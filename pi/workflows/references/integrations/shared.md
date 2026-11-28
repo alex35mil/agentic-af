@@ -176,6 +176,18 @@ For initialized entities, update workflow kind and artifacts first.
 
 Adding work to Backlog or Todo creates no workflow artifact or saved recovery state. Recover uncertain results by reading provider state.
 
+## Blocked-by relations
+
+Any work item (Epic, Task, or queued item) can be blocked by others. The relation lives on the tracker; Status and Phase don't change, so a blocked item keeps its lifecycle.
+
+- **Open blocker:** one that isn't Done or Canceled, read fresh. The blocker tools decide this; never judge it from a title or a cached read.
+- **Recording:** when planning or work finds that an item needs other work first, call `add_blocker` on the blocked item and report it in one line. No separate approval is needed.
+- **Start and resume:** `initialize_integration` and `resume_integration` return a `blockers` step. Run it before planning or continuing: when `read_blockers` returns `blocked`, name each open blocker and ask whether to continue anyway. The answer holds for this run only; never record it.
+- **Unblocking:** `prepare_integration_shipping`, and `prepare_tracker_mutation` for an Epic's lifecycle, return an `afterDone` step. Run it once Done is set, before cleanup, and list the `unblocked` items in the report.
+- **Removing:** call `remove_blocker` only when the user asks. When work is canceled, call `read_blocked_items` for it, list what it blocks, and remove those relations only if the user confirms.
+- **Linear:** issues relate only to issues and Projects only to Projects, so a Task and an Epic can't block each other there.
+- **Off:** a local Task, or a tracker that's off, has no relations; skip these steps.
+
 ## Labels
 
 - Label groups live in `labels.groups`. Each value maps to one tracker label, and the group's cardinality limits how many an item carries. When adopting, use the `labelGroups` that `inspect_adoption` returns; otherwise read them with `inspect_integrations`.

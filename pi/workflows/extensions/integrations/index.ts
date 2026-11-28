@@ -66,6 +66,19 @@ import { registerTrackerPublication } from "./tracker-publication.js"
 import { registerWorkflowContext } from "./workflow-context.js"
 import { inspectTaskDesign, recordTaskDesign, TaskDesignSchema, TaskDesignValidator } from "./task-design.js"
 import {
+    addBlocker,
+    blockerStep,
+    BlockerRelationSchema,
+    BlockerRelationValidator,
+    readBlockedItems,
+    ReadBlockedItemsSchema,
+    ReadBlockedItemsValidator,
+    readBlockers,
+    ReadBlockersSchema,
+    ReadBlockersValidator,
+    removeBlocker,
+} from "./blockers.js"
+import {
     orderLinearEpicIssues,
     OrderLinearEpicIssuesSchema,
     OrderLinearEpicIssuesValidator,
@@ -313,6 +326,54 @@ export default function (pi: ExtensionAPI): void {
             const result = await orderLinearEpicIssues(ctx.cwd, input, tools, {
                 projectTrusted: ctx.isProjectTrusted(),
             })
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+
+    const blockerOptions = (ctx: ExtensionContext) => ({ projectTrusted: ctx.isProjectTrusted() })
+    const BLOCKER_API =
+        "The official MCP servers have no dependency methods, so this calls the tracker's GraphQL API with the registered tracker server's credential."
+    toolsApi.registerTool({
+        name: "read_blockers",
+        label: "read_blockers",
+        description: `Read a work item's blockers fresh, each with its lifecycle: \`blocked\` with the open ones (anything not Done or Canceled) and the closed ones, or \`clear\`. Before starting or continuing an Epic or Task. ${BLOCKER_API} Read-only.`,
+        parameters: ReadBlockersSchema,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+            const input = parse(ReadBlockersValidator, params)
+            const result = await readBlockers(ctx.cwd, input.item, blockerOptions(ctx))
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+    toolsApi.registerTool({
+        name: "read_blocked_items",
+        label: "read_blocked_items",
+        description: `Read the open items a work item blocks, each with its own blockers: \`unblocked\` (no open blocker left) and \`stillBlocked\` (with the open ones). After shipping a Task or completing an Epic, and before removing a canceled item's relations. ${BLOCKER_API} Read-only.`,
+        parameters: ReadBlockedItemsSchema,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+            const input = parse(ReadBlockedItemsValidator, params)
+            const result = await readBlockedItems(ctx.cwd, input.item, blockerOptions(ctx))
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+    toolsApi.registerTool({
+        name: "add_blocker",
+        label: "add_blocker",
+        description: `Record that a work item is blocked by another, as a native tracker relation: a GitHub issue dependency, a Linear \`blocks\` issue relation, or a Linear Project dependency. Returns \`added\`, or \`exists\` when it's already there, so a rerun is safe. Refuses an item blocking itself, a Linear issue paired with a Project, and a Linear pair that already has another relation. ${BLOCKER_API}`,
+        parameters: BlockerRelationSchema,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+            const input = parse(BlockerRelationValidator, params)
+            const result = await addBlocker(ctx.cwd, input, blockerOptions(ctx))
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+    toolsApi.registerTool({
+        name: "remove_blocker",
+        label: "remove_blocker",
+        description: `Remove a blocked-by relation, only when the user asks, or after the blocking work is canceled and the user confirms. Returns \`removed\`, or \`absent\` when there's none. ${BLOCKER_API}`,
+        parameters: BlockerRelationSchema,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+            const input = parse(BlockerRelationValidator, params)
+            const result = await removeBlocker(ctx.cwd, input, blockerOptions(ctx))
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
@@ -731,6 +792,7 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                     : {}),
                 roles: { tracker: tracker(trackerBoard), forge: forge() },
                 entity: entity!,
+                blockers: blockerStep("start", entityTracker ? entity!.status.tracker : "trackerOff"),
             }
         case "artifactProjection":
             return {
@@ -739,8 +801,15 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                 roles: { tracker: tracker(trackerBoard) },
             }
         case "pullRequest":
-        case "shippingRead":
             return { ...base(input.operation), roles: { forge: forge() }, entity: entity! }
+        case "shippingRead":
+            // After Done, before cleanup: a failed cleanup must not skip the report.
+            return {
+                ...base(input.operation),
+                roles: { forge: forge() },
+                entity: entity!,
+                afterDone: blockerStep("finish", entityTracker ? entity!.status.tracker : "trackerOff"),
+            }
         case "shippingMerge":
             // A forge operation already required the forge, so shipping always comes with an enabled forge.
             return {
@@ -760,6 +829,10 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                           input.native,
                           (server, operation) => getMcpToolName(server, operation, tools),
                       )
+                    : {}),
+                // Completing an Epic is a lifecycle change with no tool of its own, so its report rides here.
+                ...(input.change === "lifecycle" && entity!.status.entity === "epic"
+                    ? { afterDone: blockerStep("finish", entity!.status.tracker) }
                     : {}),
                 roles: { tracker: tracker(trackerBoard) },
                 entity: entity!,

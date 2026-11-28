@@ -13,7 +13,7 @@ import {
     TASK_ROOT,
     trackerReferenceLabel,
 } from "../__lib/domain.js"
-import { readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
+import { findLocalEpic, readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
 import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/epic-tasks.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
@@ -26,7 +26,6 @@ import {
     type TaskTrackerParent,
     trackerReference,
 } from "../integrations/records.js"
-import { findLocalEpic } from "./entity.js"
 
 // Decides how a `/task` request starts, from the tracker reads it's given and local artifacts, so the model
 // never infers whether work is standalone or an Epic's. The tracker decides the parent; local folders only
@@ -79,7 +78,7 @@ export type TaskRoute =
     | { route: "blocked"; reason: TaskRouteBlock; detail: string }
 
 const NEXT: Record<TaskRoute["route"], string> = {
-    resume: "Resume this Task.",
+    resume: "Resume this Task. resume_integration returns its blocker check; run it before continuing.",
     epicTask: "Start this Epic Task: adopt its issue and call init_task with the same reads and the plan Kind.",
     restoreEpic: "Restore the Epic (restore_epic), then call route_task again with the same reads.",
     restoreTask: "The Task started in another clone: call restore_task with the same reads.",

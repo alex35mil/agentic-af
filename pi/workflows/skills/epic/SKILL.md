@@ -15,6 +15,10 @@ allowed-tools:
     - "plan_epic_task_issues"
     - "record_epic_task_issue"
     - "order_linear_epic_issues"
+    - "read_blockers"
+    - "read_blocked_items"
+    - "add_blocker"
+    - "remove_blocker"
     - "render_provider_body"
     - "prepare_tracker_publication"
     - "prepare_tracker_publication_update"
@@ -71,7 +75,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
    Create missing notes when continuing local work.
 2. **Lifecycle:** read lifecycle and Priority fresh from the tracker. Epic artifacts live outside Git, so no branch switch is needed.
 3. **Published plan:** [compare](../../references/epic.md#compare-with-the-published-plan) the local `epic.md` with it.
-4. **Integrations:** reuse the `resume_integration` result from the artifact gate. Read [integration roles](../../references/integrations/shared.md), then the provider reference: [GitHub tracker](../../references/integrations/tracker/github.md) or [Linear tracker](../../references/integrations/tracker/linear.md), and [GitHub forge](../../references/integrations/forge/github.md).
+4. **Integrations:** reuse the `resume_integration` result from the artifact gate, and run its `blockers` step before continuing ([blocked-by relations](../../references/integrations/shared.md#blocked-by-relations)). Read [integration roles](../../references/integrations/shared.md), then the provider reference: [GitHub tracker](../../references/integrations/tracker/github.md) or [Linear tracker](../../references/integrations/tracker/linear.md), and [GitHub forge](../../references/integrations/forge/github.md).
 5. **Task issues:** once the Task list is accepted, run [Task issue processing](../../references/epic-tasks.md#task-issue-processing) before any publication. It finishes interrupted runs and is safe to repeat.
 6. **Publication:** after `epic.md` changes, call `prepare_integration_projection` and publish as described in [provider bodies](../../references/integrations/shared.md#provider-bodies). GitHub keeps one managed plan comment; Linear keeps one document attached to the Project. Every update to the published plan posts a plan-update note.
 7. **Summarize** the current state and continue. Never create another Epic.
@@ -84,7 +88,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
    - Call `init_github_epic` or `init_linear_epic` with the intake values, the Request as `request`, the slug, and the issue or Project as `object`.
 
    The tool names the directory and branch from the object (a Linear Epic is dated by its Project's creation) and starts from and targets the repository default.
-3. **Set up the board:** call `initialize_integration` with `entityDir`, and follow the provider reference. A board failure is reconciled on resume and never rolls back working-tree work.
+3. **Set up the board:** call `initialize_integration` with `entityDir`, and follow the provider reference. Run its `blockers` step before planning. A board failure is reconciled on resume and never rolls back working-tree work.
 
 ## Working state
 
@@ -175,7 +179,7 @@ When the user explicitly resumes the Epic and asks to complete it:
 
 1. Resolve every Task through its issue's lifecycle. When any Task is untagged, queued, or started but neither `done` nor `canceled`, report them and stop.
 2. Set native Status straight from In Progress to the configured `done` value and, when Phase is configured, clear native Phase ([Phase](../../references/phase.md)).
-3. Report the completion evidence. Change no committed file; Epic completion never creates a commit, push, PR, or CI run.
+3. Report the completion evidence, and run the `afterDone` step that `prepare_tracker_mutation` returned to list what the Epic unblocked. Change no committed file; Epic completion never creates a commit, push, PR, or CI run.
 4. Call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../../references/session-analysis.md).
 
 Never implement Task work from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.

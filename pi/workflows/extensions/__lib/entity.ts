@@ -21,6 +21,7 @@ import { writeTextAtomically } from "./files.js"
 import {
     assertTrackerRecordInvariants,
     describeTaskParent,
+    type EpicTrackerItem,
     EntityTrackerSchema,
     ForgeRecordSchema,
     isEpicTrackerItem,
@@ -326,6 +327,64 @@ export function readEpicTaskDirectories(epicDirectory: string): Map<string, stri
         tasks.set(marker, path.join(EPIC_ROOT, path.basename(epicDirectory), "tasks", entry.name))
     }
     return tasks
+}
+
+// Only the part of an Epic's metadata that names its tracker item. Other fields aren't checked here, so an
+// unrelated Epic's outdated or broken metadata never stops a lookup for another Epic.
+const EpicIdentityValidator = compile(
+    Type.Union([
+        Type.Object({
+            entity: Type.Literal("epic"),
+            tracker: Type.Object({
+                provider: Type.Literal("github"),
+                external: Type.Object({ issueNumber: Type.Integer({ minimum: 1 }) }),
+            }),
+        }),
+        Type.Object({
+            entity: Type.Literal("epic"),
+            tracker: Type.Object({
+                provider: Type.Literal("linear"),
+                resource: Type.Literal("project"),
+                external: Type.Object({ projectId: OneLineSchema }),
+            }),
+        }),
+    ]),
+)
+
+function namesEpic(metadata: unknown, metadataPath: string, epic: EpicTrackerItem): boolean {
+    // Metadata that names no tracker item could be this Epic's, so it stops the lookup.
+    if (!EpicIdentityValidator.check(metadata))
+        throw new Error(`invalid entity metadata in ${metadataPath}: it names no Epic tracker item`)
+    const tracker = metadata.tracker
+    switch (epic.provider) {
+        case "github":
+            return tracker.provider === "github" && tracker.external.issueNumber === epic.issueNumber
+        case "linear":
+            return tracker.provider === "linear" && tracker.external.projectId === epic.projectId
+    }
+}
+
+/**
+ * The local Epic directory for a tracker item, when this clone has one. Each Epic's metadata is read only
+ * for the tracker item it names, and only the matching Epic is fully validated. A directory without metadata
+ * is no Epic. Metadata that can't be read or names no tracker item could be the matching Epic's, so it stops
+ * the lookup.
+ */
+export function findLocalEpic(root: string, epic: EpicTrackerItem): string | undefined {
+    const epicsRoot = path.join(root, EPIC_ROOT)
+    if (!fs.existsSync(epicsRoot)) return undefined
+    for (const entry of fs
+        .readdirSync(epicsRoot, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!entry.isDirectory()) continue
+        const directory = path.join(epicsRoot, entry.name)
+        const metadataPath = path.join(directory, ENTITY_METADATA_FILE)
+        if (!fs.existsSync(metadataPath)) continue
+        if (!namesEpic(readJson(metadataPath, "entity metadata"), metadataPath, epic)) continue
+        readEntityStatus(directory)
+        return path.relative(root, directory)
+    }
+    return undefined
 }
 
 export function writeEntityStatus(entityDirectory: string, status: EntityStatus): void {
