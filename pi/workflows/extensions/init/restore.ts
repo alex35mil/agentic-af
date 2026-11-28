@@ -9,6 +9,7 @@ import * as project from "../../../extensions/__lib/project.js"
 import { EPIC_ROOT, entityName, readyBranch, slugify } from "../__lib/domain.js"
 import {
     EntityStatusValidator,
+    findLocalEpic,
     LOCAL_NOTES_FILE,
     LOCAL_REVIEWS_DIR,
     LOCAL_SCRATCH_DIR,
@@ -23,6 +24,7 @@ import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../int
 import { stripPublicationSignature } from "../integrations/publication.js"
 import type { RecoveryReads } from "../integrations/plan-publication.js"
 import {
+    type EpicTrackerItem,
     requireTrackerItem,
     trackerReference,
     type TrackerObject,
@@ -193,6 +195,20 @@ function unpublishedRecord(object: TrackerObject, tracker: TrackerConfig): Track
     }
 }
 
+function epicTrackerItem(object: TrackerObject): EpicTrackerItem {
+    switch (object.provider) {
+        case "github":
+            return { provider: "github", issueNumber: object.issueNumber }
+        case "linear":
+            switch (object.resource) {
+                case "project":
+                    return { provider: "linear", projectId: object.projectId }
+                case "issue":
+                    throw new Error("a Linear Epic is a Project")
+            }
+    }
+}
+
 // Recreates a missing local Epic from its tracker object and published plan.
 export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpToolCatalog) {
     const root = project.resolveRootDir(cwd)
@@ -209,13 +225,8 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
     // Restore never touches an existing directory, with or without metadata.
     if (fs.existsSync(directory)) throw new Error(`target directory already exists: ${path.join(EPIC_ROOT, name)}`)
     // Any local Epic for the same tracker item, under any slug, blocks restore.
-    const epicsRoot = path.join(root, EPIC_ROOT)
-    const reference = JSON.stringify(trackerReference(facts.object))
-    for (const entry of fs.existsSync(epicsRoot) ? fs.readdirSync(epicsRoot) : []) {
-        if (!fs.existsSync(path.join(epicsRoot, entry, "metadata.json"))) continue
-        if (JSON.stringify(trackerReference(readEntityStatus(path.join(epicsRoot, entry)).tracker)) === reference)
-            throw new Error(`a local Epic already exists for this tracker item: ${path.join(EPIC_ROOT, entry)}`)
-    }
+    const existing = findLocalEpic(root, epicTrackerItem(facts.object))
+    if (existing) throw new Error(`a local Epic already exists for this tracker item: ${existing}`)
 
     const tracker = plan.tracker
     const defaultBranch = resolveDefaultBranch(root)
@@ -228,7 +239,7 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
         // The published plan's Task list was accepted before it was published.
         acceptedTasks: plan.tasks,
     })
-    fs.mkdirSync(epicsRoot, { recursive: true })
+    fs.mkdirSync(path.join(root, EPIC_ROOT), { recursive: true })
     // Non-recursive, so a directory created concurrently fails here instead of being reused.
     fs.mkdirSync(directory)
     try {

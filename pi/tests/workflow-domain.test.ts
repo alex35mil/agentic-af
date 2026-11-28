@@ -956,6 +956,20 @@ describe("Task routing, parent checks, and restore", () => {
             assert.equal(reason(route(cwd, child(5))), "routing")
             fs.writeFileSync(epicPath, plan(created.status.branch.name))
 
+            // Another Epic's outdated metadata never stops routing; only the parent Epic's is validated.
+            const other = await init(cwd, epic("Other", issue(3)))
+            const otherStatus = readEntityStatus(path.join(cwd, other.directory))
+            writeMetadata(cwd, other.directory, { ...otherStatus, phase: "execution" })
+            assert.equal(route(cwd, child(5)).route, "epicTask")
+            const parentStatus = readEntityStatus(path.join(cwd, created.directory))
+            writeMetadata(cwd, created.directory, { ...parentStatus, phase: "execution" })
+            assert.throws(() => route(cwd, child(5)), /invalid entity metadata.*unknown field/)
+            writeMetadata(cwd, created.directory, parentStatus)
+            // Metadata that names no tracker item could be the parent's, so it stops the lookup.
+            writeMetadata(cwd, other.directory, { ...otherStatus, tracker: {} })
+            assert.throws(() => route(cwd, child(5)), /names no Epic tracker item/)
+            fs.rmSync(path.join(cwd, other.directory), { recursive: true })
+
             // Started Tasks resume, by issue or by path; the Task records the tracker's parent.
             const built = await init(cwd, task("Build", created.directory, issue(5), "bugfix"))
             assert.deepEqual(built.status.entity === "task" && built.status.parent, {

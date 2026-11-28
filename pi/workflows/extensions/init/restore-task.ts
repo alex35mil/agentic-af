@@ -15,6 +15,7 @@ import {
 } from "../__lib/domain.js"
 import {
     EntityStatusValidator,
+    findLocalEpic,
     LOCAL_DESIGNS_DIR,
     LOCAL_NOTES_FILE,
     LOCAL_PENDING_FILE,
@@ -32,7 +33,7 @@ import { issueParent, IssueReadsSchema } from "../integrations/issue-parent.js"
 import { stripPublicationSignature } from "../integrations/publication.js"
 import { describeTaskParent, type TaskTrackerParent, trackerRecordFromObject } from "../integrations/records.js"
 import { EvidenceSchema } from "../integrations/resource-id-tool.js"
-import { findLocalEpic, resolveDefaultBranch } from "./entity.js"
+import { resolveDefaultBranch } from "./entity.js"
 import { restorePublishedPlan } from "./restore.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { startedTask } from "./route.js"

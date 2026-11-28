@@ -27,6 +27,7 @@ import {
     LOCAL_SCRATCH_DIR,
     type EntityStatus,
     EntityStatusValidator,
+    findLocalEpic,
     readEntityStatus,
     readEpicTaskDirectories,
     resolveEntityDirectory,
@@ -49,8 +50,6 @@ import {
     GitHubTrackerObjectSchema,
     GitHubTrackerObjectValidator,
     describeTaskParent,
-    type EpicTrackerItem,
-    isEpicTrackerItem,
     LinearProjectObjectSchema,
     LinearProjectObjectValidator,
     type TaskTrackerParent,
@@ -236,21 +235,6 @@ function resolveTaskIssue(
             return { object: result.facts.object, parent, prepared: { kind: "epic", epic: readParentEpic(root, epic) } }
         }
     }
-}
-
-/** The local Epic directory for a tracker item, when this clone has one. */
-export function findLocalEpic(root: string, epic: EpicTrackerItem): string | undefined {
-    const epicsRoot = path.join(root, EPIC_ROOT)
-    if (!fs.existsSync(epicsRoot)) return undefined
-    for (const entry of fs
-        .readdirSync(epicsRoot, { withFileTypes: true })
-        .sort((a, b) => a.name.localeCompare(b.name))) {
-        if (!entry.isDirectory()) continue
-        const directory = path.join(epicsRoot, entry.name)
-        const status = readEntityStatus(directory)
-        if (status.entity === "epic" && isEpicTrackerItem(status.tracker, epic)) return path.relative(root, directory)
-    }
-    return undefined
 }
 
 // Runs every local check that doesn't need the tracker object, so a failure stops
