@@ -1,58 +1,16 @@
-// End-to-end tests of how a sandboxed launch builds pi's environment with real mise: the workspace's mise
-// configuration runs inside the sandbox, and a `PI_CODING_AGENT_DIR` it sets is accepted only inside the checkout.
-// Usage (in cli/): cargo build && node tests/e2e/environment.mjs, or `mise run cli:test`.
+// End-to-end tests of how a sandboxed launch builds pi's environment with real mise: a `PI_CODING_AGENT_DIR` the
+// workspace's mise configuration sets is accepted only inside the checkout.
+// Usage (in cli/): cargo build && node tests/e2e/environment.mjs, or `mise run cli:test:unit`.
 //
-// Checked through `piton sandbox show|why`, which prepare a launch exactly as the daemon does. Sandboxes don't nest:
-// inside a sandbox (`piton sandbox inside`) mise runs inside that session's sandbox instead of the launch's, so
-// the containment check runs only on the host.
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+// Checked through `piton sandbox show|why`, which prepare a launch exactly as the daemon does. That mise runs inside
+// the launch's sandbox needs the host: environment-host.mjs.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 
-import { insideSandbox, pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { cli, runTests } from "./environment-fixture.mjs";
 
-const root = resolve(import.meta.dirname, "../..");
-const piton = join(root, "target/debug/piton");
-const nested = insideSandbox(piton);
-
-function setup() {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "piton-env-")));
-    const repo = join(dir, "repo");
-    mkdirSync(join(repo, ".git"), { recursive: true });
-    // What a sandboxed agent must not write, though it's in the temp folder the sandbox may write.
-    const guarded = join(dir, "guarded");
-    mkdirSync(guarded);
-    mkdirSync(join(dir, "state"));
-    writeConfig(dir, {
-        daemon: {
-            socket: join(dir, "state/piton.sock"),
-            env: { login_shell: false },
-            integrations: { mise: { enabled: true } },
-        },
-        project: { sandbox: { filesystem: { [guarded]: "deny" } } },
-    });
-    const env = testEnv({ PI_CODING_AGENT_DIR: join(dir, "agent"), MISE_TRUSTED_CONFIG_PATHS: dir });
-    return { dir, repo, guarded, env };
-}
-
-function cli(ctx, args) {
-    const r = spawnSync(piton, pitonArgs(ctx.dir, args), { env: ctx.env, cwd: ctx.repo, encoding: "utf8" });
-    return { code: r.status, out: r.stdout, err: r.stderr };
-}
-
-const tests = {
-    async "the workspace's mise configuration runs inside the sandbox"(ctx) {
-        if (nested) return;
-        const marker = join(ctx.guarded, "ran");
-        writeFileSync(join(ctx.repo, "mise.toml"), `[env]\nX = "{{ exec(command='touch ${marker} && echo v') }}"\n`);
-        const shown = cli(ctx, ["sandbox", "show", "--workspace", ctx.repo]);
-        assert.notEqual(shown.code, 0, "the launch is refused when mise fails");
-        assert.match(shown.err, /mise env failed/);
-        assert.ok(!existsSync(marker), "mise's command ran outside the sandbox");
-    },
-
+await runTests({
     async "an agent directory the workspace sets out of the checkout is refused"(ctx) {
         writeFileSync(join(ctx.repo, "mise.toml"), `[env]\nPI_CODING_AGENT_DIR = "${join(ctx.dir, "elsewhere")}"\n`);
         const shown = cli(ctx, ["sandbox", "show", "--workspace", ctx.repo]);
@@ -76,17 +34,4 @@ const tests = {
         assert.equal(shown.code, 3, shown.err);
         assert.ok(shown.err.includes(join(ctx.dir, "mise.toml")), shown.err);
     },
-};
-
-let failed = 0;
-for (const [name, fn] of Object.entries(tests)) {
-    const ctx = setup();
-    try {
-        await fn(ctx);
-        console.log(`ok   ${name}${nested && name.includes("inside the sandbox") ? " (skipped: nested sandbox)" : ""}`);
-    } catch (e) {
-        failed++;
-        console.log(`FAIL ${name}\n     ${e.stack?.split("\n").slice(0, 6).join("\n     ")}`);
-    }
-}
-process.exit(failed ? 1 : 0);
+});

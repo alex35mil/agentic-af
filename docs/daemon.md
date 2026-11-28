@@ -589,12 +589,12 @@ there: name the socket itself when you can.
 Every Docker socket (Docker Desktop's, OrbStack's `~/.orbstack/run/docker.sock`, `/var/run/docker.sock`) gives whoever
 connects control of this Mac: allowing one lets the agent run anything as you.
 
-Sockets a command creates and connects to itself in temp (this repository's e2e tests start a daemon there) are
-blocked too: the command meets the question below, or takes a per-command grant:
+Sockets a command creates and connects to itself in temp (this repository's socket test groups start a daemon there)
+are blocked too: the command meets the question below, or takes a per-command grant:
 
 ```toml
 [[sandbox.commands]]
-match = "bash(mise run cli:test*)"
+match = "bash(mise run cli:test:sockets)"
 runtime = "sandbox"
 grant = { network = { unix_socket_connections = { "$TMPDIR" = "allow" } } }
 ```
@@ -956,18 +956,26 @@ the daemon without restarting sessions, until the switch expires or the daemon r
 ## Tests
 
 ```sh
-mise run cli:test                                 # unit tests + e2e against real pi (faux model)
+mise run cli:test                                 # every group this environment can run, then what it skipped
+mise run cli:test:unit                            # unit tests + e2e that need no daemon socket
+mise run cli:test:sockets                         # e2e against the debug daemon's socket (pi in host mode)
+mise run cli:test:host                            # e2e that run pi in the real sandbox (host only)
 cd cli && node tests/probe/probe.mjs <scenario>      # pi RPC probes, see pi-findings.md
 ```
 
+The groups and how a run reports what it skipped are in [development.md](development.md#test-groups).
+
 The e2e tests use pi's faux provider through `cli/tests/fixtures/faux-extension.ts`, so they need no credentials, and
-a scratch configuration, never yours. Most run pi in host mode. Three run it in the real sandbox on the host, sharing
+a scratch configuration, never yours. Most run pi in host mode. The `cli:test:host` suites need the host:
+`environment-host.mjs` (mise runs in the launch's sandbox), `worker-host.mjs` (a worker's sandboxed session, and the
+source update's hooks in the source's sandbox), and three that run pi in the real sandbox, sharing
 `cli/tests/e2e/sandboxed.mjs`: `blocks.mjs` (the block question, reruns, saved grants), `network.mjs` (`strict`'s
 filtered network), and `sandbox.mjs`, which launches pi in each profile and checks its startup (it answers, writes its
 session file, loads global settings and packages and a project's `.pi/`) and what the profile grants and refuses. None
 of them writes to your home folder: a write outside every grant goes to a folder of the run's own under
 `/private/var/tmp`. `sandbox.mjs` reads only what isn't secret there (SSH's config, known hosts, and one public key,
-output discarded). In a sandboxed session these three skip, since a sandboxed launch can't start (sandboxes don't
-nest), and the worker test checks its sandbox through `piton sandbox show`. `sh cli/tests/probe/protected.sh` checks
+output discarded). In a sandboxed session each host suite fails at once, naming `cli:test:host`, since a sandboxed
+launch can't start there (sandboxes don't nest); `worker.mjs` checks a worker's sandbox through `piton sandbox show`
+wherever it runs. `sh cli/tests/probe/protected.sh` checks
 the applied sandbox with a shell on the host, with the same run folder. `mise run cli:nono-policy-check` compares the vendored deny groups with nono's at the `nono` version in
 `Cargo.lock`; a unit test fails when the crate is bumped without re-vendoring.

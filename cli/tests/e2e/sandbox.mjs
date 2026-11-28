@@ -12,8 +12,8 @@
 // the run's folder under /private/var/tmp (`away()`), never the home folder. The SSH agent and the other socket are
 // listeners this test starts in its scratch folder, never the user's.
 //
-// Usage (in cli/): cargo build && node tests/e2e/sandbox.mjs, or `mise run cli:test`. Sandboxes don't nest, so in a
-// sandbox (`piton sandbox inside`) every test is skipped. TCP probes reach 1.1.1.1:80.
+// Usage (in cli/): cargo build && node tests/e2e/sandbox.mjs, or `mise run cli:test:host`. Sandboxes don't nest, so
+// in a sandbox (`piton sandbox inside`) it fails at once, naming the group. TCP probes reach 1.1.1.1:80.
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";

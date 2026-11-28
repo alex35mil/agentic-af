@@ -1,18 +1,12 @@
-import { withSessionFacts } from "./host-runtime.ts"
+import "./host-runtime.ts"
+import { harness } from "./status-fixture.ts"
 
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import type { AssistantMessageDiagnostic } from "@earendil-works/pi-ai"
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
-import status, {
-    claudeLimits,
-    codexLimits,
-    formatLimits,
-    LIMITS_STATUS,
-    RUNTIME_STATUS,
-} from "../extensions/status/index.ts"
+import { claudeLimits, codexLimits, formatLimits, LIMITS_STATUS, RUNTIME_STATUS } from "../extensions/status/index.ts"
 
 const H5_RESET = 1793359800
 const WK_RESET = 1793588400
@@ -44,40 +38,6 @@ function codexEvent(primary: unknown, secondary: unknown) {
 
 function codexWindow(usedPercent: unknown, resetAt: unknown = undefined) {
     return { used_percent: usedPercent, reset_at: resetAt }
-}
-
-type Handler = (event: unknown, ctx: unknown) => unknown
-
-function harness(provider: string | undefined) {
-    const handlers = new Map<string, Handler>()
-    const statuses = new Map<string, string | undefined>()
-    const ctx = {
-        model: provider === undefined ? undefined : { provider },
-        ui: { setStatus: (key: string, text: string | undefined) => statuses.set(key, text) },
-    }
-    status({ on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI)
-    const emit = (name: string, event: Record<string, unknown>) => {
-        const handler = handlers.get(name)
-        assert.ok(handler, `missing handler for ${name}`)
-        return handler({ type: name, ...event }, ctx)
-    }
-    return {
-        statuses,
-        selectModel(next: string) {
-            ctx.model = { provider: next }
-            emit("model_select", { model: { provider: next }, previousModel: undefined, source: "set" })
-        },
-        start: () => emit("session_start", { reason: "startup" }),
-        claudeMessage: (diagnostics: AssistantMessageDiagnostic[]) =>
-            emit("message_end", { message: { role: "assistant", provider: "claude-code", diagnostics } }),
-        codexEvent: (data: unknown) =>
-            emit("provider_stream_event", {
-                provider: "openai-codex",
-                api: "openai-codex-responses",
-                model: "m",
-                data,
-            }),
-    }
 }
 
 describe("status limits parsing", () => {
@@ -145,18 +105,13 @@ describe("status limits parsing", () => {
 })
 
 describe("status extension", () => {
-    it("publishes the session's runtime on session start, and clears it when the daemon can't be asked", async () => {
+    // In a session, the session's runtime: tests/sockets/status.test.ts.
+    it("publishes the host runtime on session start, and clears it when the daemon can't be asked", async () => {
         const host = harness("claude-code")
         await host.start()
         assert.equal(host.statuses.get(RUNTIME_STATUS), "host", "outside a session")
         assert.ok(host.statuses.has(LIMITS_STATUS))
         assert.equal(host.statuses.get(LIMITS_STATUS), undefined)
-
-        await withSessionFacts("sandbox", async () => {
-            const sandbox = harness("claude-code")
-            await sandbox.start()
-            assert.equal(sandbox.statuses.get(RUNTIME_STATUS), "sandbox")
-        })
 
         const previous = { socket: process.env.PITON_AGENT_SOCKET, token: process.env.PITON_AGENT_TOKEN }
         process.env.PITON_AGENT_SOCKET = "/nowhere/agent.sock"

@@ -31,9 +31,10 @@ Piton: the user's setup for running pi coding agents on macOS.
 - Piton is a product: design for every user's setup. This machine's configuration, Git settings, and checkout state
   are one example, never the basis for a design decision. Use them only to reproduce or verify behavior.
 - Run project tasks through mise from the repository root: `mise run <task>` (`pi:test`, `pi:typecheck`,
-  `cli:build`, `cli:test`, `cli:lint`, `apps:build`, `apps:test`, `apps:test:unit`, `apps:test:e2e`, `nvim:test`,
-  `build`, `test`, `lint`, `format`).
-  `mise tasks` lists them.
+  `cli:build`, `cli:test`, `cli:lint`, `apps:build`, `apps:test`, `nvim:test`, `build`, `test`, `lint`, `format`).
+  `mise tasks` lists them. Tests are grouped by what they need (`pi:test:unit`, `pi:test:sockets`, `cli:test:unit`,
+  `cli:test:sockets`, `cli:test:host`, `apps:test:unit`, `apps:test:e2e`): the aggregates run what the environment
+  allows and list the groups they skipped (`docs/development.md`).
 - `apps/Piton.xcodeproj` and `apps/*/Info.plist` are generated from `apps/project.yml` by XcodeGen. Never edit or
   commit them; Info.plist keys go in the target's `info.properties`.
 - Piton must not change how pi works: the daemon runs `pi --mode rpc` as the user would and never touches pi's
@@ -41,8 +42,9 @@ Piton: the user's setup for running pi coding agents on macOS.
   directory included) that the user approved as a diff.
 - Domain modeling: sum types matched exhaustively, no wildcard arms over domain enums (enforced by clippy lints in
   `cli/Cargo.toml`), typed errors.
-- Installing or launching (`cli:install`, running an app) and device-log collection (`logs:install`,
-  `piton logging collect`) are host-only; in a sandboxed worker, build and test. Agents read the dedicated
+- Installing or launching (`cli:install`, running an app), device-log collection (`logs:install`,
+  `piton logging collect`), and `cli:test:host` are host-only. For any of them, ask for a host run up front with the
+  reason, and never start it in the sandbox first. In a sandboxed worker, build and run the other test groups. Agents read the dedicated
   `~/.local/state/piton/logs/` directory, never its parent or the daemon socket.
 - Host steps for the user: list them in the final message with each step's exact commands or edits, never a pointer
   to notes. For configuration, read the user's files first and say what changes on this machine, or that nothing

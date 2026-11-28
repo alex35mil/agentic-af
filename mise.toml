@@ -9,6 +9,11 @@ xcodegen = "2.46.0"
 # sandbox, SwiftPM and the Swift compiler can't start their own (macOS doesn't nest them), so the Swift tasks turn
 # those off: Piton's sandbox already confines the process. On the host the tools keep their sandboxes, and only there
 # do host-only tasks run. See docs/development.md.
+#
+# Tests are grouped by what they need: nothing, local Unix sockets (a sandbox refuses connections to test sockets
+# unless a grant opens them), or the host. `scripts/tests.mjs` holds the groups: each group task asks it first and
+# fails at once when its need isn't met; the aggregates (`pi:test`, `cli:test`, `apps:test`, `test`) run what can run
+# here and end by listing what they skipped and how to run it.
 
 # pi package (pi/)
 
@@ -18,10 +23,26 @@ dir = "pi"
 run = "npm ci"
 
 [tasks."pi:test"]
-description = "Test the pi package (configuration resolves through the debug piton binary)"
+description = "Every pi package test group this environment can run; lists the ones it skipped"
+depends = ["cli:build"]
+run = "node scripts/tests.mjs run pi:test:unit pi:test:sockets"
+
+# Every test file imports tests/host-runtime.ts first: configuration resolves through this checkout's debug piton. The
+# time limit is a backstop above the slowest test (about 80 s), so a hang fails with the test's name.
+[tasks."pi:test:unit"]
+description = "pi package tests that need nothing but the debug piton (pi/tests/*.test.ts)"
 dir = "pi"
 depends = ["cli:build"]
-run = "npm test"
+run = "npx tsx --test --test-timeout=180000 'tests/*.test.ts'"
+
+[tasks."pi:test:sockets"]
+description = "pi package tests against a fake daemon on a local Unix socket (pi/tests/sockets/)"
+dir = "pi"
+depends = ["cli:build"]
+run = [
+  "node ../scripts/tests.mjs need pi:test:sockets",
+  "npx tsx --test --test-timeout=180000 'tests/sockets/*.test.ts'",
+]
 
 [tasks."pi:typecheck"]
 description = "Typecheck the pi package"
@@ -41,23 +62,55 @@ dir = "cli"
 run = "cargo build"
 
 [tasks."cli:test"]
-description = "Unit tests, then the e2e tests against real pi (faux model; the sandboxed suites skip in a sandboxed session)"
+description = "Every CLI test group this environment can run; lists the ones it skipped"
+depends = ["cli:build"]
+run = "node scripts/tests.mjs run cli:test:unit cli:test:sockets cli:test:host"
+
+# The e2e suites run real pi with the faux model against the debug daemon (cli/tests/e2e/).
+[tasks."cli:test:unit"]
+description = "CLI unit tests and the e2e suites that need no daemon socket"
 dir = "cli"
+depends = ["cli:build"]
 run = '''
 set -eu
 logs=$(mktemp -d "${TMPDIR:-/tmp}/piton-test-logs.XXXXXX")
 trap 'rm -rf "$logs"' EXIT
 export PITON_LOGS_DIR="$logs"
 cargo test --quiet
-cargo build --quiet
+node tests/e2e/environment.mjs
+node tests/e2e/setup.mjs
+'''
+
+[tasks."cli:test:sockets"]
+description = "CLI e2e suites that talk to the debug daemon over its socket (pi in host mode)"
+dir = "cli"
+depends = ["cli:build"]
+run = '''
+set -eu
+node ../scripts/tests.mjs need cli:test:sockets
+logs=$(mktemp -d "${TMPDIR:-/tmp}/piton-test-logs.XXXXXX")
+trap 'rm -rf "$logs"' EXIT
+export PITON_LOGS_DIR="$logs"
 node tests/e2e/attach.mjs
 node tests/e2e/worker.mjs
-node tests/e2e/environment.mjs
 node tests/e2e/view.mjs
 node tests/e2e/websocket.mjs
 node tests/e2e/logging.mjs
-node tests/e2e/setup.mjs
 node tests/e2e/fnox.mjs
+'''
+
+[tasks."cli:test:host"]
+description = "CLI e2e suites that run pi in the real sandbox (host only: sandboxes don't nest)"
+dir = "cli"
+depends = ["cli:build"]
+run = '''
+set -eu
+node ../scripts/tests.mjs need cli:test:host
+logs=$(mktemp -d "${TMPDIR:-/tmp}/piton-test-logs.XXXXXX")
+trap 'rm -rf "$logs"' EXIT
+export PITON_LOGS_DIR="$logs"
+node tests/e2e/environment-host.mjs
+node tests/e2e/worker-host.mjs
 node tests/e2e/blocks.mjs
 node tests/e2e/network.mjs
 node tests/e2e/sandbox.mjs
@@ -148,18 +201,9 @@ xcodebuild -project Piton.xcodeproj -scheme 'Piton macOS' -configuration Debug -
 # which run PitonKit against this checkout's debug piton and real pi (faux model, host mode).
 
 [tasks."apps:test"]
-description = "Run every Swift package test: unit, then integration against the debug piton"
-dir = "apps"
+description = "Every Swift package test group this environment can run; lists the ones it skipped"
 depends = ["cli:build"]
-run = """
-set -eu
-logs=$(mktemp -d "${TMPDIR:-/tmp}/piton-app-test-logs.XXXXXX")
-trap 'rm -rf "$logs"' EXIT
-export PITON_LOGS_DIR="$logs"
-flag=
-[ "$("{{config_root}}/cli/target/debug/piton" sandbox inside)" != true ] || flag=--disable-sandbox
-swift test --quiet $flag
-"""
+run = "node scripts/tests.mjs run apps:test:unit apps:test:e2e"
 
 [tasks."apps:test:unit"]
 description = "Run the Swift package unit tests (no daemon or pi)"
@@ -176,11 +220,12 @@ swift test --quiet --skip IntegrationTests $flag
 """
 
 [tasks."apps:test:e2e"]
-description = "PitonKit against the debug piton daemon and real pi (faux model, host mode)"
+description = "PitonKit against the debug piton daemon over its socket and real pi (faux model, host mode)"
 dir = "apps"
 depends = ["cli:build"]
 run = """
 set -eu
+node ../scripts/tests.mjs need apps:test:e2e
 logs=$(mktemp -d "${TMPDIR:-/tmp}/piton-app-test-logs.XXXXXX")
 trap 'rm -rf "$logs"' EXIT
 export PITON_LOGS_DIR="$logs"
@@ -327,9 +372,13 @@ description = "Build the daemon and the apps"
 depends = ["cli:build", "apps:build"]
 
 [tasks.test]
-description = "Run every test suite"
+description = "Every test group this environment can run; lists the ones it skipped"
 # One after another: the e2e suites run real pi with timing-sensitive streaming, and flake when they share the CPU.
-run = [{ task = "cli:test" }, { task = "apps:test" }, { task = "nvim:test" }, { task = "pi:test" }]
+depends = ["cli:build"]
+run = '''
+node scripts/tests.mjs run cli:test:unit cli:test:sockets cli:test:host apps:test:unit apps:test:e2e nvim:test \
+  pi:test:unit pi:test:sockets
+'''
 
 [tasks.lint]
 description = "Run every static check"

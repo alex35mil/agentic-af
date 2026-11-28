@@ -1,4 +1,4 @@
-import "./host-runtime.ts"
+import "../host-runtime.ts"
 
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
@@ -14,7 +14,7 @@ import type {
     ToolDefinition,
 } from "@earendil-works/pi-coding-agent"
 
-import { clearFactsCache, type RefusedLine, type RunLine } from "../extensions/__lib/agent.ts"
+import { clearFactsCache, type RefusedLine, type RunLine } from "../../extensions/__lib/agent.ts"
 import {
     addonPath,
     holdLifts,
@@ -23,9 +23,9 @@ import {
     resetAddon,
     type Addon,
     type LiftGranted,
-} from "../extensions/__lib/lift.ts"
-import { runProgram, type Program } from "../extensions/__lib/run.ts"
-import { compile } from "../extensions/__lib/schema.ts"
+} from "../../extensions/__lib/lift.ts"
+import { runProgram, type Program } from "../../extensions/__lib/run.ts"
+import { compile } from "../../extensions/__lib/schema.ts"
 import {
     BLOCKED_SEPARATOR,
     ranLine,
@@ -33,7 +33,7 @@ import {
     RerunSchema,
     SANDBOX_GUIDELINE,
     unprefixed,
-} from "../extensions/permissions/sandbox.ts"
+} from "../../extensions/permissions/sandbox.ts"
 
 /**
  * A fake daemon on a Unix socket: records each request (and the token it came with) and answers with the lines `answer`
@@ -558,7 +558,9 @@ describe("lifts for pi's live sandbox", { skip: process.platform !== "darwin" },
             const env = withAddon(addon, socket)
             const stream = holdLifts((g) => granted.push(g), env)
             assert.ok(stream)
-            await open
+            // A refused connection closes the stream without opening it: fail then, instead of waiting forever.
+            const closedFirst = await Promise.race([open.then(() => false), stream.closed.then(() => true)])
+            assert.equal(closedFirst, false, "the lifts stream closed before the daemon saw its request")
             const send = (line: object) => peer!.write(`${JSON.stringify(line)}\n`)
             send({
                 type: "grant",
