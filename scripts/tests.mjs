@@ -28,10 +28,21 @@ export const GROUPS = {
     "nvim:test": "none",
 };
 
+/// What each need is, how to check it here, and where a group with that need runs when this place doesn't meet it.
 const NEEDS = {
-    none: { what: "nothing", probe: async () => ({ kind: "met" }) },
-    sockets: { what: "local Unix sockets", probe: probeSockets },
-    host: { what: "the host, outside any sandbox", probe: probeHost },
+    none: { what: "nothing", probe: async () => ({ kind: "met" }), whereToRun: (task) => `run ${howToRun(task)}` },
+    sockets: {
+        what: "local Unix sockets",
+        probe: probeSockets,
+        // A sandbox entry matches only the exact command, so a pipe, redirect, or wrapper loses its grant.
+        whereToRun: (task) =>
+            `run exactly \`${howToRun(task)}\`, with no pipe, redirect, or wrapper, in a sandbox whose per-command entry grants $TMPDIR sockets (docs/development.md#test-groups), or on the host`,
+    },
+    host: {
+        what: "the host, outside any sandbox",
+        probe: probeHost,
+        whereToRun: (task) => `run \`${howToRun(task)}\` on the host`,
+    },
 };
 
 /// Listens on a socket in a fresh temp folder and connects to it, within 2 s.
@@ -94,7 +105,9 @@ async function check(task) {
     return { need, outcome: await NEEDS[need].probe() };
 }
 
-const howToRun = (task) => `mise run ${task}`;
+function howToRun(task) {
+    return `mise run ${task}`;
+}
 
 async function need(task) {
     const { need, outcome } = await check(task);
@@ -102,7 +115,7 @@ async function need(task) {
         case "met":
             return 0;
         case "unmet":
-            console.error(`${task} needs ${NEEDS[need].what}: ${outcome.reason}. Run it on the host: ${howToRun(task)}`);
+            console.error(`${task} needs ${NEEDS[need].what}: ${outcome.reason}; ${NEEDS[need].whereToRun(task)}`);
             return 1;
         case "error":
             console.error(`${task}: ${outcome.reason}`);
@@ -133,7 +146,7 @@ async function run(tasks) {
     const of = (kind) => results.filter((r) => r.kind === kind);
     console.log(`\ntest groups: ${of("passed").length} passed, ${of("failed").length} failed, ${of("skipped").length} skipped`);
     for (const r of of("failed")) console.log(`  failed:  ${r.task}`);
-    for (const r of of("skipped")) console.log(`  skipped: ${r.task} (needs ${NEEDS[r.need].what}); run it on the host: ${howToRun(r.task)}`);
+    for (const r of of("skipped")) console.log(`  skipped: ${r.task} (needs ${NEEDS[r.need].what}); ${NEEDS[r.need].whereToRun(r.task)}`);
     return of("failed").length ? 1 : 0;
 }
 
