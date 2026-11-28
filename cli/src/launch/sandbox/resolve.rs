@@ -96,6 +96,18 @@ pub struct Resolution {
     pub ignored: Vec<String>,
 }
 
+impl Resolution {
+    /// pi's credentials in its agent directories: what every sandbox a command of this launch runs in closes.
+    pub fn pi_credentials(&self) -> super::grant::PiCredentials {
+        super::grant::PiCredentials::in_dirs(&self.agent_dirs)
+    }
+
+    /// What a command of this launch runs with when nothing widens it: the policy with pi's credentials closed.
+    pub fn command_policy(&self) -> Policy {
+        self.pi_credentials().close(&self.policy)
+    }
+}
+
 /// One `silence` entry, expanded, and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Silenced {
@@ -2558,6 +2570,31 @@ mod tests {
             &f.home.join(".config/pi/agent/settings.json"),
             Access::Write
         ));
+    }
+
+    /// A launch's command policy (a session's commands, the environment tools at launch, Git on the source) closes pi's
+    /// credentials in the host's agent directory and the launch's, which pi's own policy opens.
+    #[test]
+    fn the_command_policy_closes_pi_s_credentials_in_both_agent_directories() {
+        let f = fixture("", "");
+        let r = resolve_in(
+            &f,
+            &f.repo,
+            &Env::new(),
+            &env(&[(Widening::AgentDir.var(), "~/p/repo/agent")]),
+        )
+        .unwrap();
+        let command = r.command_policy();
+        for dir in [f.home.join(".pi/agent"), f.repo.join("agent")] {
+            for file in ["auth.json", "mcp-auth.json"] {
+                assert!(allowed(&r.policy, &dir.join(file), Access::Read), "pi reads {file}");
+                assert!(!allowed(&command, &dir.join(file), Access::Read), "{}", dir.display());
+                assert!(!allowed(&command, &dir.join(file), Access::Write), "{}", dir.display());
+            }
+        }
+        assert!(allowed(&r.policy, &f.repo.join("agent/auth.json"), Access::Write));
+        assert!(allowed(&command, &f.repo.join("agent/sessions/s.jsonl"), Access::Write));
+        assert!(allowed(&command, &f.repo.join("src/x"), Access::Write));
     }
 
     #[test]

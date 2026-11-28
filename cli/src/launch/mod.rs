@@ -297,7 +297,7 @@ async fn host_env(tools: &crate::integrations::Integrations, base: &Env, workspa
 }
 
 /// A sandboxed launch's environment and policy. The environment tools run inside the sandbox, under the launch's
-/// policy with the host's agent directory (none of their values yet); the launch's policy is then resolved from their
+/// command policy with the host's agent directory (none of their values yet; pi's credentials there closed); the launch's policy is then resolved from their
 /// environment, which accepts a widening value only from a file the agent can't write. When a credential proxy applies,
 /// every file fnox loads is closed in the policy (and in the environment tools' sandbox), and the launch is refused when
 /// the policy can read the keychain.
@@ -329,11 +329,13 @@ pub async fn prepare_sandbox(
     let launch_env = match tools.is_empty() {
         true => env::SandboxEnv::daemon(base),
         false => {
+            // The tools run the workspace's code (`mise.toml` templates), which the agent can write: a command's policy,
+            // pi's credentials closed.
             env::sandboxed(
                 &tools,
                 base,
                 workspace,
-                &bootstrap.policy,
+                &bootstrap.command_policy(),
                 sandbox::containment(),
                 &helper()?,
             )
@@ -369,6 +371,7 @@ pub async fn prepare_sandbox(
     });
     let commands = sandbox::grant::command_policies(
         &resolution.policy,
+        resolution.pi_credentials(),
         credentials,
         resolver,
         resolution.silence.clone(),

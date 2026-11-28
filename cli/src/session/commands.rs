@@ -222,7 +222,8 @@ impl Commands {
         Ok(path)
     }
 
-    /// A saved process entry joins the session's command policies (the launch's, `all`, each narrowed grant's), so
+    /// A saved process entry joins the session's command policies (the launch's, the session's, `all`, each narrowed
+    /// grant's), so
     /// calls started from now on get it, as after a restart. pi's own sandbox got it live. Only when this session's
     /// configuration reads `file`.
     pub fn add_saved_entry(&mut self, lift: &crate::launch::sandbox::grant::Lift, file: &Path) -> Result<(), String> {
@@ -240,6 +241,7 @@ impl Commands {
         };
         let mut updated = command_policies(
             &launch,
+            policies.pi_credentials.clone(),
             policies.credentials,
             resolver,
             policies.silence.clone(),
@@ -261,8 +263,8 @@ impl Commands {
         own.into_iter().any(|f| f == file) || file.parent().is_some_and(in_level)
     }
 
-    /// A saved connection entry joins the launch's policy and every narrowed grant's, so calls started from now on reach
-    /// it. (`all` opens the network already.)
+    /// A saved connection entry joins the launch's policy, the session's, and every narrowed grant's, so calls started
+    /// from now on reach it. (`all` opens the network already.)
     pub fn add_network_entry(&mut self, target: crate::config::NetworkTarget, source: crate::launch::sandbox::Source) {
         let grant = crate::launch::sandbox::NetworkGrant {
             target,
@@ -277,6 +279,7 @@ impl Commands {
             }
         };
         add(&mut self.policies.launch);
+        add(&mut self.policies.session);
         for (_, runtime) in &mut self.policies.entries {
             if let EntryRuntime::Sandbox(Ok(policy)) = runtime {
                 add(policy);
@@ -590,7 +593,7 @@ impl Commands {
             Origin::Typed { .. } => {
                 return self.run(
                     request,
-                    Runtime::Session(tagged(&self.policies.launch, &calls.typed_tag())),
+                    Runtime::Session(tagged(&self.policies.session, &calls.typed_tag())),
                 );
             }
             Origin::Pi { program, runtime } => return self.decide_pi(calls, request, program, runtime),
@@ -617,7 +620,7 @@ impl Commands {
                         Ok(analysis) => analysis.commands,
                         Err(e) => return not_run(e.to_string()),
                     };
-                    match open::check(&nodes, &request.cwd, &self.policies.launch) {
+                    match open::check(&nodes, &request.cwd, &self.policies.session) {
                         OpenCheck::Refused { reason } => not_run(reason),
                         OpenCheck::Ask { note } => First::Ask {
                             refusals,
@@ -642,7 +645,7 @@ impl Commands {
                 // Not a saved entry's: the user's approval for this session, for exactly this command.
                 Saved::None => match self.session_grant(command, &Widen::All) {
                     Some(target) => self.run(request, self.approved_runtime(&tag, target, &Widen::All, Why::Session)),
-                    None => self.run(request, Runtime::Session(tagged(&self.policies.launch, &tag))),
+                    None => self.run(request, Runtime::Session(tagged(&self.policies.session, &tag))),
                 },
             },
         }
@@ -668,7 +671,7 @@ impl Commands {
             Saved::None => {}
         }
         let widen = match runtime {
-            Asked::Sandbox {} => return self.run(request, Runtime::Session(tagged(&self.policies.launch, &tag))),
+            Asked::Sandbox {} => return self.run(request, Runtime::Session(tagged(&self.policies.session, &tag))),
             Asked::Host {} => Widen::All,
             Asked::Widened { grants } => match self.widened(grants) {
                 Ok(policy) => Widen::Grants {
@@ -690,8 +693,9 @@ impl Commands {
         }
     }
 
-    /// The policy `grants` widen the launch's to, as a saved narrowed grant listed in this project's own file would:
-    /// refused when it would reopen what one of the launch's own entries closes ([`check_widening`]).
+    /// The policy `grants` widen the launch's to, as a saved narrowed grant listed in this project's own file would (pi's
+    /// credentials closed): refused when it would reopen what one of the launch's own entries closes
+    /// ([`check_widening`]).
     fn widened(&self, grants: &crate::config::GrantEntries) -> Result<crate::launch::sandbox::Policy, String> {
         use crate::launch::sandbox::grant::check_widening;
         let config = &self.policies.resolver.config;
@@ -703,7 +707,7 @@ impl Commands {
         let file = self
             .scope_file(PersistScope::Project)
             .ok_or_else(|| "this project has no configuration file to widen with".to_string())?;
-        self.policies.resolver.with(grants, &file)
+        self.policies.widened_command(grants, &file)
     }
 
     /// What a saved `[[sandbox.commands]]` entry says for `command`: where it runs (tagged `tag`), or why the entry
@@ -784,7 +788,7 @@ impl Commands {
                     // The gate already asked the user about this host, or a `silence` entry refused it.
                     (false, GATE_PROCESS) => Treated::Shown("refused by the network gate"),
                     (false, _) => {
-                        match command_block(&self.policies.launch, &self.policies.all, &r.operation, &r.target) {
+                        match command_block(&self.policies.session, &self.policies.all, &r.operation, &r.target) {
                             CommandBlock::Liftable => Treated::Asked,
                             CommandBlock::CredentialRead => Treated::Shown("a credential read"),
                             CommandBlock::Floor => Treated::Shown("protected: no approval lifts it"),
@@ -821,7 +825,7 @@ impl Commands {
                     .map(|a| a.commands)
                     .unwrap_or_default(),
                 &request.cwd,
-                &self.policies.launch,
+                &self.policies.session,
             ) {
                 OpenCheck::Refused { reason } => return report(blocks, Some(reason)),
                 OpenCheck::Ask { note } => Some(note),
@@ -1062,7 +1066,9 @@ mod tests {
         Commands {
             policies: CommandPolicies {
                 launch: policy(),
+                session: policy(),
                 all,
+                pi_credentials: crate::launch::sandbox::grant::PiCredentials::in_dirs(&[]),
                 entries: grants
                     .iter()
                     .map(|g| (g.clone(), EntryRuntime::Sandbox(Ok(Box::new(policy())))))
@@ -1228,6 +1234,7 @@ mod tests {
         };
         let mut c = commands(dir.path(), &["vendor *"]);
         filtered(&mut c.policies.launch);
+        filtered(&mut c.policies.session);
         for (_, runtime) in &mut c.policies.entries {
             if let EntryRuntime::Sandbox(Ok(p)) = runtime {
                 filtered(p);
@@ -1288,7 +1295,7 @@ mod tests {
             home.join(".ssh"),
             crate::launch::sandbox::Source::NonoGroup { group: "ssh".into() },
         );
-        c.policies.launch.rules = vec![floor.clone(), ssh];
+        c.policies.session.rules = vec![floor.clone(), ssh];
         c.policies.all.rules = vec![
             crate::launch::sandbox::Rule {
                 effect: crate::launch::sandbox::Effect::Allow,
@@ -1301,7 +1308,7 @@ mod tests {
             },
             floor,
         ];
-        c.policies.launch.apps = crate::launch::sandbox::Apps::Closed;
+        c.policies.session.apps = crate::launch::sandbox::Apps::Closed;
         c.policies.all.apps = crate::launch::sandbox::Apps::Open {
             source: crate::launch::sandbox::Source::Workspace,
         };
@@ -1407,7 +1414,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = std::fs::canonicalize(dir.path()).unwrap();
         let mut c = commands(&dir, &[]);
-        c.policies.launch.apps = crate::launch::sandbox::Apps::Closed;
+        c.policies.session.apps = crate::launch::sandbox::Apps::Closed;
         c.policies.all.apps = crate::launch::sandbox::Apps::Open {
             source: crate::launch::sandbox::Source::Workspace,
         };
@@ -1458,7 +1465,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = std::fs::canonicalize(dir.path()).unwrap();
         let mut c = commands(&dir, &[]);
-        c.policies.launch.listen = crate::launch::sandbox::Listen::Closed;
+        c.policies.session.listen = crate::launch::sandbox::Listen::Closed;
         c.policies.all.listen = crate::launch::sandbox::Listen::Open {
             source: crate::launch::sandbox::Source::Workspace,
         };
@@ -1611,7 +1618,7 @@ mod tests {
         let plain = run(c.decide(&mut calls, &request(&dir, "2", "ls", false)));
         assert!(matches!(plain.runtime, Runtime::Session(_)), "the session's own policy");
         assert_eq!(sandbox(&plain).tag, "7-ab-2");
-        assert_eq!(sandbox(&plain).rules, c.policies.launch.rules);
+        assert_eq!(sandbox(&plain).rules, c.policies.session.rules);
         assert_eq!(plain.env["FROM"], "request", "pi's shell environment");
         assert_eq!(calls.owner("7-ab-2"), TagOwner::Call("2".into()));
         assert_eq!(calls.owner("7-ab"), TagOwner::Session, "pi's own sandbox");
@@ -2120,5 +2127,129 @@ mod tests {
                 "the file's other entries stay"
             );
         }
+    }
+
+    /// Every sandbox a command runs in keeps pi's credentials closed: a plain call, a typed command, a run from pi's
+    /// process in its own sandbox or widened, an approved rerun (`all`), a session approval, a saved `grant = "all"` and
+    /// a narrowed entry, and the policies after a saved entry joins them. A call's block on them is reported, never
+    /// asked about. pi's own policy still opens them.
+    #[test]
+    fn every_command_sandbox_closes_pi_s_credentials() {
+        use crate::{
+            agent::run::Asked,
+            launch::sandbox::{
+                Access, Effect, Rule, Source, Target as Path_,
+                grant::{Credentials, Lift, PiCredentials, Resolver, command_policies},
+            },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(dir.path()).unwrap();
+        let agent = dir.join("agent");
+        let auth = agent.join("auth.json");
+        // pi's policy opens its runtime state, as resolution does.
+        let pi = {
+            let auth = auth.clone();
+            move |_: &crate::config::LaunchConfig| {
+                let mut p = policy();
+                p.rules.push(Rule {
+                    effect: Effect::Allow,
+                    access: vec![Access::Write],
+                    target: Path_::Literal { path: auth.clone() },
+                    source: Source::AgentDir,
+                });
+                Ok(p)
+            }
+        };
+        let mut c = commands(&dir, &[]);
+        let mut config = c.policies.resolver.config.clone();
+        let entry = |pattern: &str, grant| Listed {
+            value: CommandGrant {
+                pattern: CommandPattern::new(pattern).unwrap(),
+                runtime: CommandRuntime::Sandbox(grant),
+            },
+            file: dir.join(".piton/config.local.toml"),
+        };
+        let narrowed: crate::config::GrantEntries = toml::from_str("allow_tcp_listening = true\n").unwrap();
+        config.sandbox.commands = vec![
+            entry("vendor *", Grant::All(AllGrant::All)),
+            entry("serve *", Grant::Entries(narrowed.clone())),
+        ];
+        c.grants = config.sandbox.commands.clone();
+        let launch = pi(&config).unwrap();
+        c.policies = command_policies(
+            &launch,
+            PiCredentials::in_dirs(std::slice::from_ref(&agent)),
+            Credentials::Liftable,
+            Resolver::new(config, pi),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        c.policies.set_tag("7-ab");
+        assert!(c.policies.launch.decide(&auth, Access::Read).allowed, "pi's own");
+        let closed = |c: &Commands, approved: &Approved, what: &str| {
+            let p = sandbox(approved);
+            for access in [Access::Read, Access::Write] {
+                assert!(!p.decide(&auth, access).allowed, "{what}: {access:?}");
+            }
+            assert!(!c.policies.session.decide(&auth, Access::Read).allowed);
+        };
+        let check = |c: &Commands| {
+            let mut calls = Calls::new("7-ab");
+            for (id, command) in [("1", "cat x"), ("2", "vendor sync"), ("3", "serve .")] {
+                start(&mut calls, id, command, false);
+                let approved = run(c.decide(&mut calls, &request(&dir, id, command, false)));
+                closed(c, &approved, command);
+            }
+            let typed = run(c.decide(&mut calls, &request(&dir, "user:1", "cat x", false)));
+            closed(c, &typed, "typed");
+            let own = run(c.decide(&mut calls, &pi_request(&dir, &["cat"], Asked::Sandbox {})));
+            closed(c, &own, "pi's run");
+            let rerun = c.approved_rerun(
+                &request(&dir, "1", "cat x", true),
+                "7-ab-1",
+                Target::Sandbox,
+                &Widen::All,
+            );
+            closed(c, &rerun, "rerun");
+            let First::Ask { tag, widen, .. } = c.decide(
+                &mut calls,
+                &pi_request(
+                    &dir,
+                    &["x"],
+                    Asked::Widened {
+                        grants: narrowed.clone(),
+                    },
+                ),
+            ) else {
+                panic!("a widened run asks");
+            };
+            let widened = c.approved_rerun(
+                &pi_request(&dir, &["x"], Asked::Sandbox {}),
+                &tag,
+                Target::Sandbox,
+                &widen,
+            );
+            closed(c, &widened, "widened pi run");
+        };
+        check(&c);
+        c.allow_for_session("cat y", &Widen::All, Target::Sandbox);
+        let mut calls = Calls::new("7-ab");
+        start(&mut calls, "9", "cat y", false);
+        let session = run(c.decide(&mut calls, &request(&dir, "9", "cat y", false)));
+        assert!(matches!(session.runtime, Runtime::Widened { by: Why::Session, .. }));
+        closed(&c, &session, "session approval");
+
+        // A block on them is the floor: reported, never asked.
+        let req = begin(&c, &mut calls, &dir, "4", "cat auth");
+        calls.note("4", refusal("file-read-data", &auth.display().to_string()));
+        let (blocks, _) = reported(after(&c, &mut calls, &req, false));
+        assert!(blocks[0].ends_with("(protected: no approval lifts it)"), "{blocks:?}");
+
+        // A saved entry joins the policies; they stay closed.
+        let file = dir.join(".piton/config.local.toml");
+        c.add_saved_entry(&Lift::TcpListen, &file).unwrap();
+        assert_eq!(c.policies.session.tag, "7-ab");
+        check(&c);
     }
 }

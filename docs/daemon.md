@@ -314,7 +314,8 @@ placeholder = "sk-ant-oat01-placeholder"   # claude checks the token's shape
 
 Limits:
 
-- Credentials pi manages itself (`auth.json`: `/login` providers, MCP OAuth) aren't covered.
+- Credentials pi manages itself (`auth.json`: `/login` providers; `mcp-auth.json`: MCP OAuth) aren't covered. Commands
+  can't read them (Sandbox, below), but pi's process can.
 - A program that ignores the proxy variables or fnox's certificate sends the placeholder, and its request fails. Go
   programs on macOS read `SSL_CERT_FILE` only from Go 1.27: those built with Go 1.26 or older check certificates
   only against the system trust store, so they refuse fnox's ("certificate is not trusted"). `gh` 2.104 and later
@@ -362,6 +363,10 @@ The base, the same idea as Claude Code's, Codex's, and Gemini CLI's:
   configuration level, pi's agent directory except its runtime state, the files fnox loads, what their symlinks point
   to (a dotfiles repository), and the folders on the way to each, so none can be moved aside and replaced. Also the
   daemon's state folder (except `logs/` for reading and `agent.sock`), and the daemon's control socket.
+- **Closed to commands:** pi's credentials in its agent directory, `auth.json` (provider logins) and `mcp-auth.json`
+  (MCP OAuth tokens), for reading and writing, in every sandbox a command runs in: bash calls, `!` commands, runs
+  from pi's process, the environment tools at launch (`mise env`), and Git on a source checkout. pi's own process
+  keeps them; no approval reopens them for a command. Only a command you run on the host reaches them.
 - **Proposed changes:** every configuration file you edit by hand (the protected files above, outside the checkout
   too: the global tier, `.piton/` and `.agents/` in parent folders, pi's agent directory, fnox's files, and a linked
   file at its real path) can be changed by the agent with its `edit` or `write` tool, which sends the change to the
@@ -743,8 +748,8 @@ The question opens in the sandbox when Piton asks, and on the agent's hint when 
 again, then answer:
 
 - **In the sandbox:** everything open except the floor: protected files, configuration, pi's agent
-  directory, Piton's state, your own `"deny"` and `"read"` entries and `false` switches, and credentials while fnox
-  is on. Every other Mach service and launching apps are open too, so an approved `open` opens.
+  directory and its credentials, Piton's state, your own `"deny"` and `"read"` entries and `false` switches, and
+  credentials while fnox is on. Every other Mach service and launching apps are open too, so an approved `open` opens.
 - **On the host:** no sandbox at all, as you. For commands no sandbox can run: anything that starts a sandbox of its
   own (`piton sandbox-exec`, `sh cli/tests/probe/protected.sh`), `log`, and tools that must write the floor. It
   gets the session's environment, the workspace's `mise env` included, so it runs whatever the agent wrote into the
@@ -873,9 +878,11 @@ Known limits:
   listening on localhost TCP are reachable. `strict` closes both. In any profile, pi's own provider hosts are
   reachable by anything in pi's process, so an agent could send data to one with a key it supplies (as with Claude
   Code's API host).
-- pi's own credentials (its `auth.json`, provider keys in its environment) are readable: the whole pi process is
-  sandboxed, and pi needs them. Keys in its environment can be placeholders instead, with the credential proxy
-  (above).
+- pi's own credentials are readable in pi's process: the whole process is sandboxed, and pi needs them. Commands
+  can't read `auth.json` or `mcp-auth.json` (above), but the read tool and MCP servers run in pi's process, so the
+  sandbox can't close the files for them. A `[tools.permissions]` deny such as `read(*auth.json)` covers the read
+  tool. Provider keys in pi's environment reach every command too; they can be placeholders instead, with the
+  credential proxy (above).
 - macOS only.
 
 ### Repository trust

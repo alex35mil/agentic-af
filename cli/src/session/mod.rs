@@ -749,6 +749,15 @@ impl Startup {
 /// The id of the records the daemon sends about how pi started in pi's `extension_ui_request` format.
 const STARTUP_UI_ID: &str = "piton:startup";
 
+/// The sandbox a process block (not a running call's) came from, which decides the policy it's judged against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockedSandbox {
+    /// pi's own, or a process pi started (an MCP server): pi's policy, lifted live or by an entry.
+    Pi,
+    /// A command's: a call's background job that outlived it. The command policy; only an entry, never pi's token.
+    Command,
+}
+
 /// The folders where host processes create sockets and files of their own: the temp roots and pi's `$TMPDIR`, as
 /// written and real. No folder at or below them is offered from the block question.
 fn shared_folders(env: &launch::Env) -> Vec<std::path::PathBuf> {
@@ -2104,14 +2113,14 @@ impl SessionTask {
         // A call's sandbox: kept for that call, shown when it's asked to run again. A typed command: the user saw it fail
         // and it's never rerun. A run from pi's process: its caller reads the exit and output. pi's own sandbox: lifted
         // live. A call's background job outliving it: it can't take pi's token, so only an entry.
-        let own = match self.calls.owner(&refusal.tag) {
+        let blocked = match self.calls.owner(&refusal.tag) {
             commands::TagOwner::Call(id) => {
                 self.calls.note(&id, commands::CallRefusal::from(&refusal));
                 return;
             }
             commands::TagOwner::Typed | commands::TagOwner::PiRun | commands::TagOwner::Other => return,
-            commands::TagOwner::Session => true,
-            commands::TagOwner::GoneCall => false,
+            commands::TagOwner::Session => BlockedSandbox::Pi,
+            commands::TagOwner::GoneCall => BlockedSandbox::Command,
         };
         let Some(commands) = &self.commands else { return };
         let key = lock(&self.shared).key;
@@ -2142,6 +2151,12 @@ impl SessionTask {
         }
         let projects = [commands.source.as_path(), commands.checkout.as_path()];
         let shared = shared_folders(&commands.env);
+        // pi's sandbox is judged by pi's policy; a command's (a call's background job) by the command policy, which keeps
+        // pi's credentials closed whatever an entry opens.
+        let judged = match blocked {
+            BlockedSandbox::Pi => &commands.policies.launch,
+            BlockedSandbox::Command => &commands.policies.session,
+        };
         let widened = |lift: &grant::Lift, scope: Scope| {
             let file = commands
                 .scope_file(match scope {
@@ -2149,7 +2164,10 @@ impl SessionTask {
                     Scope::Everywhere => crate::agent::block::PersistScope::Global,
                 })
                 .ok_or_else(|| "no file for that scope".to_string())?;
-            commands.policies.resolver.with(&lift.entries(), &file)
+            match blocked {
+                BlockedSandbox::Pi => commands.policies.resolver.with(&lift.entries(), &file),
+                BlockedSandbox::Command => commands.policies.widened_command(&lift.entries(), &file),
+            }
         };
         let refused = Refused {
             operation: &refusal.operation,
@@ -2162,15 +2180,17 @@ impl SessionTask {
             shared: &shared,
             credentials: commands.policies.credentials,
         };
-        let decided = grant::lift_for(&commands.policies.launch, refused, &bounds, widened);
+        let decided = grant::lift_for(judged, refused, &bounds, widened);
         // What a token opens in pi's own sandbox, checked against every covering deny.
-        let live = match (own, self.lifts.stream()) {
-            (false, _) => Live::No(NoLive::OtherProcess),
-            (true, lifts::Stream::Closed) => Live::No(NoLive::NoStream),
-            (true, lifts::Stream::Open) => match grant::live_lift(&commands.policies.launch, refused, &bounds) {
-                Ok(lift) => Live::Lift(lift),
-                Err(why) => Live::No(NoLive::Refused(why.to_string())),
-            },
+        let live = match (blocked, self.lifts.stream()) {
+            (BlockedSandbox::Command, _) => Live::No(NoLive::OtherProcess),
+            (BlockedSandbox::Pi, lifts::Stream::Closed) => Live::No(NoLive::NoStream),
+            (BlockedSandbox::Pi, lifts::Stream::Open) => {
+                match grant::live_lift(&commands.policies.launch, refused, &bounds) {
+                    Ok(lift) => Live::Lift(lift),
+                    Err(why) => Live::No(NoLive::Refused(why.to_string())),
+                }
+            }
         };
         let process = &refusal.process;
         let question = |offer: Option<grant::Offer>, live: Live| commands::ProcessQuestion {
