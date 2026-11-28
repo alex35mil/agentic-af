@@ -1,10 +1,4 @@
-import {
-    createCodemodeExtension,
-    type AgentToolResult,
-    type ExtensionAPI,
-    type ExtensionToolContext,
-    type ToolDefinition,
-} from "@earendil-works/pi-coding-agent"
+import { type AgentToolResult, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { Type, type Static } from "typebox"
 import { compile } from "../__lib/schema.js"
 
@@ -71,7 +65,7 @@ export function isFileReviewDetails(details: unknown): details is FileReviewDeta
     return !!details && typeof details === "object" && "review" in details && ReviewValidator.check(details.review)
 }
 
-function readReview(details: unknown): FileReview | undefined {
+export function readReview(details: unknown): FileReview | undefined {
     return isFileReviewDetails(details) ? details.review : undefined
 }
 
@@ -121,16 +115,4 @@ export function decorateReviewCodemode(native: ToolDefinition): ToolDefinition {
             }
         },
     }
-}
-
-export function registerReviewCodemode(pi: ExtensionAPI) {
-    return createCodemodeExtension()(
-        new Proxy(pi, {
-            get(target, property, receiver) {
-                return property === "registerTool"
-                    ? (native: ToolDefinition) => pi.registerTool(decorateReviewCodemode(native))
-                    : Reflect.get(target, property, receiver)
-            },
-        }),
-    )
 }

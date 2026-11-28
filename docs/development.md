@@ -69,8 +69,9 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
 | local Unix sockets | `cli:test:sockets`, `apps:test:e2e`, `pi:test:sockets` | a test can connect to a socket it creates in `$TMPDIR` |
 | the host | `cli:test:host` | not inside a sandbox (`cli/target/debug/piton sandbox inside`) |
 
-- A group task whose need isn't met fails at once with one line: what it needs, why it isn't met here, and the command
-  to run on the host. It never skips silently or hangs.
+- A group task whose need isn't met fails at once with one line: what it needs, why it isn't met here, and where to run
+  it. For a socket group, that's the exact command in a sandbox with the entry below, or on the host; for
+  `cli:test:host`, the host. It never skips silently or hangs.
 - The aggregates (`test`, `cli:test`, `apps:test`, `pi:test`) run every group whose need is met, skip the rest, and
   end with a summary: the groups that failed, and each skipped group with its command. Skipping alone isn't a failure.
 - In a sandboxed worker, Unix-socket connections are refused unless a grant opens them, so only the groups that need
