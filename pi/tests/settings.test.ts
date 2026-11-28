@@ -1,11 +1,5 @@
 import "./host-runtime.ts"
-import {
-    resetGlobalSettings,
-    TEST_CONFIG_HOME,
-    withSessionFacts,
-    writeConfig,
-    writeGlobalSetting,
-} from "./host-runtime.ts"
+import { resetGlobalSettings, TEST_CONFIG_HOME, writeConfig, writeGlobalSetting } from "./host-runtime.ts"
 import { permissionsTable } from "./config-fixture.ts"
 
 import assert from "node:assert/strict"
@@ -38,38 +32,36 @@ function fixture() {
 }
 
 describe("runtime selection", () => {
-    it("is the host outside a session and the session's inside one", async () => {
+    // In a session, the session's runtime: tests/sockets/settings.test.ts.
+    it("is the host outside a session, and fails when the daemon can't be reached", async () => {
         assert.equal(await currentRuntime({}), "host")
-        await withSessionFacts("sandbox", async () => assert.equal(await currentRuntime(), "sandbox"))
         await assert.rejects(
             currentRuntime({ PITON_AGENT_SOCKET: "/nowhere/agent.sock", PITON_AGENT_TOKEN: "t" }),
             /can't reach piton's daemon/,
         )
     })
 
-    it("resolves configuration in the session's runtime when none is named", async () => {
-        const h = fixture()
-        try {
-            writeConfig(h.repositoryRoot, { "tools.permissions.sandbox.allow": ["bash(npm *)"] })
-            assert.equal(inspectPersistentPermissions(h.nested).runtime, "host")
-            await withSessionFacts("sandbox", () => {
-                const sandbox = inspectPersistentPermissions(h.nested)
-                assert.equal(sandbox.runtime, "sandbox")
-                assert.deepEqual(sandbox.settings.allow, ["bash(npm *)"])
-            })
-        } finally {
-            await h.cleanup()
-        }
-    })
-
     it("runs every test file in the host runtime regardless of the launching runtime", () => {
         const testsDir = import.meta.dirname
-        const files = fs.readdirSync(testsDir).filter((file) => file.endsWith(".test.ts"))
-        assert.ok(files.length > 0)
-        const missing = files.filter((file) => {
-            const source = fs.readFileSync(path.join(testsDir, file), "utf8")
-            const firstImport = source.match(/^import\b.*$/m)?.[0]
-            return !firstImport?.endsWith('from "./host-runtime.ts"') && firstImport !== 'import "./host-runtime.ts"'
+        // Each group's folder, with the import its files start with.
+        const groups = [
+            { dir: testsDir, module: "./host-runtime.ts" },
+            { dir: path.join(testsDir, "sockets"), module: "../host-runtime.ts" },
+        ]
+        const files = groups.flatMap(({ dir, module }) =>
+            fs
+                .readdirSync(dir)
+                .filter((file) => file.endsWith(".test.ts"))
+                .map((file) => ({ file: path.join(dir, file), module })),
+        )
+        for (const { dir } of groups)
+            assert.ok(
+                files.some(({ file }) => path.dirname(file) === dir),
+                dir,
+            )
+        const missing = files.filter(({ file, module }) => {
+            const firstImport = fs.readFileSync(file, "utf8").match(/^import\b.*$/m)?.[0]
+            return !firstImport?.endsWith(`from "${module}"`) && firstImport !== `import "${module}"`
         })
         assert.deepEqual(missing, [])
     })

@@ -1,21 +1,20 @@
 // What the suites that run real pi in the real sandbox share (blocks.mjs, network.mjs, sandbox.mjs): a scratch
 // configuration with the faux model and Piton's pi package, the debug daemon, an attached client, and the loop that runs
-// each test against a daemon of its own. Sandboxes don't nest, so inside a sandbox (`piton sandbox inside`) a suite skips
-// every test.
+// each test against a daemon of its own. Sandboxes don't nest, so they're the `cli:test:host` group: inside a sandbox
+// (`piton sandbox inside`) a suite fails at once, naming the group.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
 
-import { insideSandbox, pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { pitonArgs, requireHost, testEnv, writeConfig } from "./config.mjs";
 
 export const root = resolve(import.meta.dirname, "../..");
 export const piton = join(root, "target/debug/piton");
 export const ext = join(root, "tests/fixtures/faux-extension.ts");
 export const pkg = resolve(root, "../pi");
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export const nested = insideSandbox(piton);
 
 /// Where writes outside every grant go: no profile's write root, and not the user's home folder. Each run makes a folder
 /// of its own there (`away()`); `runSuite` removes it, and removes earlier runs' folders older than a day first, since a
@@ -146,11 +145,8 @@ export function attach(ctx, { onRecord } = {}) {
 /// needs running before the daemon starts), `cleanup(ctx)` removes what it left outside the scratch folder and `away()`.
 /// Exits 1
 /// when any test failed; prints the daemon log's tail for a failure.
-export async function runSuite(file, tests, { prepare, cleanup = () => {}, skip = "sandboxes don't nest" }) {
-    if (nested) {
-        console.log(`skip  ${file}: ${skip}`);
-        process.exit(0);
-    }
+export async function runSuite(file, tests, { prepare, cleanup = () => {}, needsHost = "sandboxes don't nest" }) {
+    requireHost(piton, file, needsHost);
     sweepAway();
     let failed = 0;
     for (const [name, test] of Object.entries(tests)) {

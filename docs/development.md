@@ -38,20 +38,62 @@ docs/              confirmed documentation
 | Command | What it does |
 | --- | --- |
 | `mise run cli:build` | Build the daemon and CLI (debug) |
-| `mise run cli:test` | Unit tests, then the e2e tests against real pi |
+| `mise run cli:test` | Every CLI test group this environment can run (below) |
+| `mise run cli:test:unit` | Rust unit tests and the e2e suites that need no daemon socket |
+| `mise run cli:test:sockets` | The e2e suites against the debug daemon over its socket (pi in host mode) |
+| `mise run cli:test:host` | The e2e suites that run pi in the real sandbox (host only) |
 | `mise run cli:lint` | Formatting (pinned nightly rustfmt), then clippy with warnings as errors |
 | `mise run cli:format` | Format the Rust sources (pinned nightly rustfmt) |
 | `mise run cli:install` | Install the stable binary and (re)load its launchd agent (host only; ends all sessions) |
 | `mise run apps:generate` | Generate `apps/Piton.xcodeproj` from `apps/project.yml` |
 | `mise run apps:build` | Build the iOS (simulator) and macOS apps into `apps/.build/xcode` |
-| `mise run apps:test` | Every Swift package test: `apps:test:unit`, then `apps:test:e2e` |
+| `mise run apps:test` | Every Swift package test group this environment can run: `apps:test:unit`, `apps:test:e2e` |
 | `mise run apps:test:unit` | Swift package unit tests (protocol fixtures; no daemon or pi) |
 | `mise run apps:test:e2e` | PitonKit's `Connection` against this checkout's debug daemon and real pi (faux model, host mode) |
 | `mise run nvim:test` | Clean headless module-load and editor-integration checks (mocked dependencies) |
+| `mise run pi:test` | Every pi package test group this environment can run |
+| `mise run pi:test:unit` | pi package tests in `pi/tests/` (mocked providers, the debug piton) |
+| `mise run pi:test:sockets` | pi package tests against a fake daemon on a local Unix socket (`pi/tests/sockets/`) |
 | `mise run logs:install` | Install the independent paired-iPhone log collector (host only) |
 | `mise run build` / `test` / `lint` / `format` | Aggregate project tasks |
 
-- `mise run test` runs the suites one after another: the e2e suites stream real pi and flake when they share the CPU.
+- `mise run test` runs the groups one after another: the e2e suites stream real pi and flake when they share the CPU.
+
+### Test groups
+
+Every suite belongs to one group by what it needs, and each group is a task. `scripts/tests.mjs` holds the list.
+
+| Need | Groups | Met when |
+| --- | --- | --- |
+| nothing | `cli:test:unit`, `apps:test:unit`, `nvim:test`, `pi:test:unit` | always |
+| local Unix sockets | `cli:test:sockets`, `apps:test:e2e`, `pi:test:sockets` | a test can connect to a socket it creates in `$TMPDIR` |
+| the host | `cli:test:host` | not inside a sandbox (`cli/target/debug/piton sandbox inside`) |
+
+- A group task whose need isn't met fails at once with one line: what it needs, why it isn't met here, and the command
+  to run on the host. It never skips silently or hangs.
+- The aggregates (`test`, `cli:test`, `apps:test`, `pi:test`) run every group whose need is met, skip the rest, and
+  end with a summary: the groups that failed, and each skipped group with its command. Skipping alone isn't a failure.
+- In a sandboxed worker, Unix-socket connections are refused unless a grant opens them, so only the groups that need
+  nothing run. To run the socket groups there too, grant them `$TMPDIR` sockets in the source checkout's
+  `.piton/config.local.toml` (your own file, never committed). A grant covers only the command it matches, not the
+  `mise run <group>` an aggregate starts inside it, so the aggregates need entries too:
+
+  ```toml
+  [[sandbox.commands]]
+  match = "bash(mise run pi:test:sockets)"   # and cli:test:sockets, apps:test:e2e, test, pi:test, cli:test, apps:test
+  runtime = "sandbox"
+  grant = { network = { unix_socket_connections = { "$TMPDIR" = "allow" } } }
+  ```
+
+  The command must be exactly that: a wrapper (`time mise run …`), a pipe (`mise run test | tail`), or a redirect
+  (`mise run test > log`) matches no entry. The session reads its entries when it starts: after an edit, restart it
+  (stop it, then resume it, which keeps the conversation).
+- `cli:test:host` runs only on the host, and gets no entry: a `runtime = "host"` entry would run, unsandboxed and
+  without a question, whatever an agent wrote into the suites or the task. When a change needs it (the sandbox,
+  launching, workers, the block, rerun, and network questions, or the host suites themselves), the agent asks you to
+  approve a host run of `mise run cli:test:host` before shipping.
+- The pi test tasks fail a test that runs over 180 s. A test that needs a socket goes in `pi/tests/sockets/` and
+  imports `../host-runtime.ts` first; `settings.test.ts` checks both folders.
 - Protocol fixtures (`apps/packages/PitonKit/Tests/Fixtures`) are written by the daemon test `fixtures`
   (`cli/src/session/view.rs`), which fails when they're stale. After a protocol change, run
   `PITON_WRITE_FIXTURES=1 cargo test fixtures` in `cli/`, then fix PitonKit until `mise run apps:test` passes.

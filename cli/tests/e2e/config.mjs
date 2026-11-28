@@ -49,6 +49,14 @@ export function insideSandbox(piton) {
     return execFileSync(piton, ["sandbox", "inside"], { encoding: "utf8" }).trim() === "true";
 }
 
+/// For a suite of the `cli:test:host` group: inside a sandbox, fails at once with one line naming why and how to run it,
+/// instead of skipping its tests.
+export function requireHost(piton, file, why) {
+    if (!insideSandbox(piton)) return;
+    console.error(`FAIL  ${file} needs the host (${why}); run it on the host: mise run cli:test:host`);
+    process.exit(1);
+}
+
 /// A fixed host identity, so replies are comparable; the daemon opens the database at version 1 and migrates it. A
 /// database the daemon already opened is left alone: setting its version back would run its migrations again.
 export function seedState(path) {

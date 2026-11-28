@@ -7,7 +7,6 @@
     "type": "module",
     "scripts": {
         "fmt": "oxfmt",
-        "test": "tsx --test tests/*.test.ts",
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {

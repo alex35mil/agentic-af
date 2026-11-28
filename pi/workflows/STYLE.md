@@ -24,4 +24,4 @@ This guide is for people and agents editing `workflows/skills/` and `workflows/r
 ## Changing instructions
 
 - An instruction-only change needs no new test. Tests only check structure (see `.agents/rules/testing.md`).
-- Run `npm test`. When the size-budget test fails, cut or move text before raising a budget. Raising a budget is a deliberate change that needs a reason in the commit or PR.
+- Run `mise run pi:test` from the repository root. When the size-budget test fails, cut or move text before raising a budget. Raising a budget is a deliberate change that needs a reason in the commit or PR.

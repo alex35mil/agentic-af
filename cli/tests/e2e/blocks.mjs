@@ -6,8 +6,8 @@
 // its dependencies come from `mise run pi:install`) and the faux extension (the scripted model and its test tools).
 // The test's `[tools.permissions] default_mode = "allow"` keeps the extension from asking before each call.
 //
-// Usage (in cli/): cargo build && node tests/e2e/blocks.mjs, or `mise run cli:test`. Sandboxes don't nest and `log`
-// refuses inside one, so inside a sandbox (`piton sandbox inside`) every test is skipped.
+// Usage (in cli/): cargo build && node tests/e2e/blocks.mjs, or `mise run cli:test:host`. Sandboxes don't nest and
+// `log` refuses inside one, so inside a sandbox (`piton sandbox inside`) it fails at once, naming the group.
 //
 // macOS may not report a process's first sandbox refusals for some seconds (docs/pi-findings.md), so the faux tool
 // that blocks pi's own process keeps trying for 10 s until the kernel's record reaches the daemon.
@@ -325,5 +325,5 @@ await runSuite("blocks.mjs", tests, {
             rmSync(`${ctx.outside}${suffix}`, { force: true });
         }
     },
-    skip: "sandboxes don't nest and `log` refuses inside one",
+    needsHost: "sandboxes don't nest and `log` refuses inside one",
 });
