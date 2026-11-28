@@ -151,21 +151,25 @@ extension Image {
                 window.animator().alphaValue = 1
             }
             overlay = window
-            // Esc, ← and → while the overlay is key, without anything in it needing focus.
+            // Esc, ⌘W, ← and → while the overlay is key, without anything in it needing focus. It's its own window, so
+            // it closes itself on Esc and ⌘W, as every modal does (`ModalStack`).
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let target = event.window
-                let code = event.keyCode
-                let handled = MainActor.assumeIsolated { self?.handleKey(code, in: target) ?? false }
+                let chord = KeyEquivalents.chord(event)
+                let handled = MainActor.assumeIsolated { self?.handleKey(chord, in: target) ?? false }
                 return handled ? nil : event
             }
         }
 
-        private func handleKey(_ code: UInt16, in window: NSWindow?) -> Bool {
-            guard let overlay, window === overlay, let gallery else { return false }
-            switch code {
-            case 53: close()  // Esc
-            case 123: gallery.step(-1)  // ←
-            case 124: gallery.step(1)  // →
+        private func handleKey(_ chord: KeyChord?, in window: NSWindow?) -> Bool {
+            guard let overlay, window === overlay, let gallery, let chord else { return false }
+            if ModalStack.closes(chord) {
+                close()
+                return true
+            }
+            switch chord {
+            case KeyChord(.left): gallery.step(-1)
+            case KeyChord(.right): gallery.step(1)
             default: return false
             }
             return true

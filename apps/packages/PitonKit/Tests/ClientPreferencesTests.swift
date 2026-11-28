@@ -12,6 +12,7 @@ private func state(textFont: JSON) throws -> DaemonState {
         "sessions": .integer(0),
         "logging": .object(["policy": .object(["mode": .string("info")]), "default": .string("info")]),
         "settings_error": .null,
+        "keyboard_shortcuts": .array([]),
         "settings": .array([
             .object([
                 "key": .string("appearance.text_font"),

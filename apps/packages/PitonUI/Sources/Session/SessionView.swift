@@ -6,7 +6,7 @@ public struct SessionView: View {
     let store: Store
     let session: SessionKey
     @State private var draft = ""
-    @State private var stopping: SessionInfo?
+    @Environment(ActionHandler.self) private var actions
     /// The session's images, fetched once while the conversation is open.
     @State private var images: ImageLibrary
 
@@ -73,14 +73,17 @@ public struct SessionView: View {
             .padding(.vertical, 8)
             .background(Theme.canvas.opacity(0.94))
         }
+        // Its bindings while focus is in it.
+        .keymapContext(.conversation)
         .navigationTitle(info?.title ?? "Session")
         .toolbar {
             ToolbarItem(placement: .destructiveAction) {
-                Button("Stop Session", systemImage: "xmark") { stopping = info }
-                    .disabled(info == nil)
+                Button("Stop Session", systemImage: "xmark") {
+                    actions.perform(.stopSession, on: KeymapContext.conversation.path)
+                }
+                .disabled(!actions.canRun(.stopSession, on: KeymapContext.conversation.path))
             }
         }
-        .stopSessionConfirmation(store: store, session: $stopping)
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }

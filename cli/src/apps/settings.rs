@@ -289,6 +289,8 @@ pub struct Snapshot {
     /// Warnings by setting: each enabled integration that isn't installed, on its `enabled` key; a `socket` a release build
     /// ignores.
     warnings: BTreeMap<Id, String>,
+    /// The client file's keymap blocks at the last good read.
+    pub keyboard_shortcuts: Vec<crate::config::KeymapBlock>,
     /// Why some file's latest version can't be used (its values are the last good ones).
     pub error: Option<String>,
 }
@@ -302,6 +304,7 @@ impl Snapshot {
             placements: BTreeMap::new(),
             started: BTreeMap::new(),
             warnings: integration_warnings(integrations),
+            keyboard_shortcuts: Vec::new(),
             error: None,
         };
         snapshot.reload(paths);
@@ -335,6 +338,9 @@ impl Snapshot {
             None => self.warnings.remove(&(Scope::Host, "socket")),
         };
         let mut errors = Vec::new();
+        if let Ok(client) = &client {
+            self.keyboard_shortcuts = client.keyboard.shortcuts.clone();
+        }
         let scopes: [(Scope, Result<Value, String>); 3] = [
             (
                 Scope::Host,

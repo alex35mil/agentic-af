@@ -44,8 +44,14 @@ public final class Store {
 
     public private(set) var link: Link = .connecting
     public private(set) var sessions: [SessionInfo] = []
-    /// Daemon-wide state (keep-awake); nil until the daemon sends it.
-    public private(set) var daemon: DaemonState?
+    /// Daemon-wide state (keep-awake); nil until the daemon sends it. Setting it updates the key bindings.
+    public private(set) var daemon: DaemonState? {
+        didSet { if let daemon { keymapBlocks = daemon.keyboardShortcuts } }
+    }
+    /// The host's `[[keyboard.shortcuts]]` blocks: this device's cache until the daemon sends its state.
+    public private(set) var keymapBlocks = KeymapCache().blocks()
+    /// The defaults and the host's blocks, for this device.
+    public var keymap: Keymap { Keymap(file: keymapBlocks, device: device) }
     /// Models of watched sessions, by key.
     public private(set) var models: [SessionKey: SessionModel] = [:]
     /// The last failed request, for the UI to show.
@@ -312,6 +318,22 @@ public final class Store {
     ) async -> Bool {
         do {
             let state = try await require().setSetting(scope, key, to: value, target: target)
+            daemon = state
+            ClientPreferences().cache(state)
+            return true
+        } catch {
+            lastError = String(describing: error)
+            return false
+        }
+    }
+
+    /// Changes bindings in the client file's keymap block for `context` and `device` (see `Request.keyboardEdit`).
+    public func editKeyboard(
+        context: KeymapContext, device: BlockDevice?, newBlock: Bool = false, changes: [KeymapChange]
+    ) async -> Bool {
+        do {
+            let state = try await require().editKeyboard(
+                context: Array(context.path.dropFirst()), device: device, newBlock: newBlock, changes: changes)
             daemon = state
             ClientPreferences().cache(state)
             return true

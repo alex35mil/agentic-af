@@ -30,6 +30,8 @@ struct PitonApp: App {
             }
             .pitonTheme()
         }
+        // The app's actions with their shortcuts: the menu bar and the ⌘-hold overlay with a keyboard.
+        .commands { AppCommands() }
     }
 }
 

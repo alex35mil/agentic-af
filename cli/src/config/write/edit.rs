@@ -270,16 +270,47 @@ fn place(item: &mut Item, position: Option<isize>) {
     }
 }
 
+/// Read-modify-write of a whole document: `edit` changes the parsed file (or an empty one) and says whether it
+/// changed anything. Checked, written through a symlink, and retried when the file changes underneath, as
+/// [`write_changes`].
+pub fn write_document(
+    path: &Path,
+    edit: &mut dyn FnMut(&mut DocumentMut) -> Result<bool, EditError>,
+    validate: &dyn Fn(&str, &Path) -> Result<(), ConfigError>,
+) -> Result<(), EditError> {
+    write_with(path, validate, &mut || {}, &mut |text| {
+        let mut doc = document(text.unwrap_or(""), path)?;
+        if !edit(&mut doc)? {
+            return Ok(None);
+        }
+        let new = doc.to_string().trim_start_matches('\n').to_string();
+        Ok((Some(new.as_str()) != text).then_some(new))
+    })
+}
+
 fn write_key_with(
     path: &Path,
     changes: &[Change],
     validate: &dyn Fn(&str, &Path) -> Result<(), ConfigError>,
     before_commit: &mut dyn FnMut(),
 ) -> Result<(), EditError> {
+    write_with(path, validate, before_commit, &mut |text| edited(text, changes, path))
+}
+
+/// Turns a file's current text (`None`: it doesn't exist) into the new one (`None`: nothing to write).
+type NewText<'a> = dyn FnMut(Option<&str>) -> Result<Option<String>, EditError> + 'a;
+
+/// The retried read-modify-write.
+fn write_with(
+    path: &Path,
+    validate: &dyn Fn(&str, &Path) -> Result<(), ConfigError>,
+    before_commit: &mut dyn FnMut(),
+    new: &mut NewText,
+) -> Result<(), EditError> {
     let target = link_target(path)?;
     for _ in 0..5 {
         let before = read(&target)?;
-        let Some(new) = edited(before.as_deref(), changes, path)? else {
+        let Some(new) = new(before.as_deref())? else {
             return Ok(());
         };
         validate(&new, path)?;

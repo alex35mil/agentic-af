@@ -213,6 +213,25 @@
         "warning": "tailscale is enabled ([integrations.tailscale] enabled = true) but \"tailscale\" isn't installed"
       }
     ],
+    "keyboard_shortcuts": [
+      {
+        "bindings": {
+          "command+k": "command_palette",
+          "command+p": false
+        }
+      },
+      {
+        "context": [
+          "session_list"
+        ],
+        "device": "ipad",
+        "override": true,
+        "bindings": {
+          "j": "next_session",
+          "command+j x": "stop_session"
+        }
+      }
+    ],
     "settings_error": null
   }
 }

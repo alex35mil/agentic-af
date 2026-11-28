@@ -40,6 +40,19 @@ pub enum ViewRequest {
         #[serde(default)]
         section: Option<crate::config::DeviceSection>,
     },
+    /// Change bindings in the client file's block for `context` and `device` (the last with exactly those and no
+    /// `override`, or a new one; with `new_block`, always a new one at the end): each change sets a sequence to an
+    /// action, to `false`, or removes it (`null`). Replies with the new daemon state.
+    #[serde(rename = "keyboard.edit")]
+    KeyboardEdit {
+        #[serde(default)]
+        context: Vec<crate::config::ContextName>,
+        #[serde(default)]
+        device: Option<crate::config::BlockDevice>,
+        #[serde(default)]
+        new_block: bool,
+        changes: Vec<KeyboardChangeWire>,
+    },
     /// Switch host logging until the policy expires or the daemon restarts (`[debugging] log_level` in `config.host.toml`
     /// is the default).
     #[serde(rename = "daemon.logging")]
@@ -132,6 +145,51 @@ pub enum TrustDecisionWire {
     Declined,
 }
 
+/// One change of `keyboard.edit`: `binding` is an action's name, `false`, or `null` (remove the key).
+#[derive(Debug, Deserialize)]
+pub struct KeyboardChangeWire {
+    pub sequence: crate::config::KeySequence,
+    pub binding: KeyboardBindingWire,
+}
+
+#[derive(Debug)]
+pub enum KeyboardBindingWire {
+    Action(crate::config::ActionName),
+    Off,
+    Remove,
+}
+
+impl<'de> Deserialize<'de> for KeyboardBindingWire {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Null => Ok(KeyboardBindingWire::Remove),
+            serde_json::Value::Bool(false) => Ok(KeyboardBindingWire::Off),
+            serde_json::Value::String(name) => crate::config::ActionName::parse(&name)
+                .map(KeyboardBindingWire::Action)
+                .map_err(D::Error::custom),
+            serde_json::Value::Bool(true)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_) => Err(D::Error::custom("expected an action's name, false, or null")),
+        }
+    }
+}
+
+impl From<KeyboardChangeWire> for crate::config::BindingChange {
+    fn from(wire: KeyboardChangeWire) -> Self {
+        let value = match wire.binding {
+            KeyboardBindingWire::Action(action) => crate::config::BindingEdit::Action(action),
+            KeyboardBindingWire::Off => crate::config::BindingEdit::Off,
+            KeyboardBindingWire::Remove => crate::config::BindingEdit::Remove,
+        };
+        crate::config::BindingChange {
+            sequence: wire.sequence,
+            value,
+        }
+    }
+}
+
 impl From<TrustDecisionWire> for crate::state::Decision {
     fn from(wire: TrustDecisionWire) -> Self {
         match wire {
@@ -167,6 +225,9 @@ pub struct DaemonState {
     pub logging: crate::logging::State,
     /// Every setting the apps show: its value, where it lives, and whether it waits for a restart.
     pub settings: Vec<crate::apps::SettingInfo>,
+    /// The client file's `[[keyboard.shortcuts]]` blocks as written, every device's (the apps resolve them and check a
+    /// write for the devices it covers): the last good read's when the file can't be used.
+    pub keyboard_shortcuts: Vec<crate::config::KeymapBlock>,
     /// Why the global files' latest version can't be used (the settings are the last good values).
     pub settings_error: Option<String>,
 }

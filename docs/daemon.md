@@ -99,7 +99,7 @@ for tests). Inside a session, `piton` uses the session's (it asks the daemon). E
 
 - **`config.host.toml`** (and `config.host.local.toml`, not committed): how the daemon runs on this host and this
   host's preferences. Only this file can stop the daemon from starting; a typo in it does.
-- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`), each for every device or per device
+- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, and `[keyboard]` for the keymap), each for every device or per device
   (below); the host serves each client the values for its device.
 - **`config.toml`** (and `config.local.toml`): the defaults every project inherits, the chain's farthest level. The
   daemon reads its `[sandbox]` and `[workers]` for each launch.
@@ -174,7 +174,33 @@ Durations are a whole number and one unit: `ms`, `s`, `m`, or `h` (`"500ms"`, `"
 [appearance]
 text_font = "Inter"       # one value: every device
 code_font = { default = "Iosevka", mobile = "Fira Code", ipad = "Berkeley Mono" }
+
+[[keyboard.shortcuts]]                    # no context: anywhere in the window
+bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session" }
+
+[[keyboard.shortcuts]]
+device = "ipad"                           # mac, mobile, iphone, ipad; absent: every device
+bindings = { "shift+command+n" = "new_session" }
+
+[[keyboard.shortcuts]]
+context = ["session_list"]                # while focus is in the session list
+bindings = { j = "next_session", k = "previous_session", x = "stop_session" }
+
+[[keyboard.shortcuts]]
+context = ["conversation"]
+override = true                           # takes keys from other actions on purpose
+bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 ```
+
+`[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
+`conversation`; absent: the window), an optional `device`, an optional `override`, and `bindings` from a key sequence
+to an action (`new_session`, `stop_session`, `command_palette`, `next_session`, `previous_session`) or `false` to
+turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
+separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
+a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from
+another action without `override` are shown in Settings > Keyboard, which also edits the blocks; `docs/design.md`
+("Keyboard and actions") has the defaults and the rules.
 
 A client setting is one value for every device, or a table of device sections: `default` (every device), `mac`,
 `mobile` (iPhone and iPad), `iphone`, `ipad`. The most specific section that applies wins: a Mac reads `mac`, then

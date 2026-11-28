@@ -14,7 +14,8 @@ public struct RootView: View {
     let store: Store
     let settings: DeviceSettings?
     @State private var mode = RootMode.sessions
-    @State private var selection: SessionKey?
+    /// The window's actions, and the state they change: the selection, the new-session sheet, the palette.
+    @State private var actions: ActionHandler
     @State private var section: SettingsSection?
     /// The image viewer, for every image strip in the app.
     @State private var viewer = ImageViewerModel()
@@ -35,7 +36,10 @@ public struct RootView: View {
     public init(store: Store, settings: DeviceSettings? = nil) {
         self.store = store
         self.settings = settings
+        _actions = State(initialValue: ActionHandler(store: store))
     }
+
+    private var selection: SessionKey? { actions.selection }
 
     public var body: some View {
         NavigationSplitView {
@@ -62,7 +66,24 @@ public struct RootView: View {
             detail
         }
         .readingType()
-        .environment(viewer)
+        // Every modal joins the window's modal stack, so Esc and ⌘W close the topmost one. Inside `.environment` below:
+        // they read the handler from it.
+        .sheet(isPresented: $actions.creating) {
+            NewSessionView(store: store) { key in
+                actions.creating = false
+                if let key { actions.selection = key }
+            }
+            .modalKeys()
+        }
+        .modalDismissal(isPresented: actions.creating) { actions.creating = false }
+        .stopSessionConfirmation(store: store, session: $actions.stopping)
+        .modalDismissal(isPresented: actions.stopping != nil) { actions.stopping = nil }
+        .overlay {
+            if let path = actions.palette {
+                CommandPalette(handler: actions, path: path)
+            }
+        }
+        .modalDismissal(isPresented: actions.palette != nil) { actions.palette = nil }
         #if os(iOS)
             // Over the whole app, without a sheet: the conversation shows through as a swipe down fades the backdrop.
             .overlay {
@@ -72,7 +93,13 @@ public struct RootView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: viewer.gallery == nil)
+            .modalDismissal(isPresented: viewer.gallery != nil) { viewer.close() }
         #endif
+        .environment(viewer)
+        .environment(actions)
+        .focusedSceneValue(\.actionHandler, actions)
+        // Every key goes through the keymap first.
+        .keyDispatch(actions)
         // The selection is the source of truth for which session is watched: it changes only when the user navigates
         // (on iPhone, going back clears it). View appear/disappear events aren't reliable for this on iPhone. It stays
         // watched while the iPad shows the settings, so switching back finds it current.
@@ -86,12 +113,12 @@ public struct RootView: View {
     @ViewBuilder private var sidebar: some View {
         switch (mode, settings) {
         case (.sessions, _), (.settings, nil):
-            SessionListView(store: store, selection: $selection)
+            SessionListView(store: store, selection: $actions.selection)
         case (.settings, .some):
             #if os(iOS)
                 SettingsSidebar(sections: deviceSections, section: $section)
             #else
-                SessionListView(store: store, selection: $selection)
+                SessionListView(store: store, selection: $actions.selection)
             #endif
         }
     }
