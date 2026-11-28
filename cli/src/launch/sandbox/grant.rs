@@ -1,9 +1,11 @@
-//! What a command the user approved runs with: the launch's policy widened by a per-command grant (`all`, or the
-//! `[sandbox]` entries of a narrowed one), never past the floor.
+//! What a command runs with: the launch's policy with pi's credentials closed ([`PiCredentials`]), and, once the user
+//! approved it, widened by a per-command grant (`all`, or the `[sandbox]` entries of a narrowed one), never past the
+//! floor.
 //!
 //! The floor is what no approval lifts: protected files, every configuration level and pi's agent directory (what a
-//! later pi or Piton loads, so a lifted command could grant the agent more), the daemon's state and control socket, the
-//! user's own `"deny"` and `"read"` entries, and the credential denies while fnox is on (the sandbox could run `fnox get`). Git's hooks and
+//! later pi or Piton loads, so a lifted command could grant the agent more), pi's credentials for a command, the
+//! daemon's state and control socket, the user's own `"deny"` and `"read"` entries, and the credential denies while
+//! fnox is on (the sandbox could run `fnox get`). Git's hooks and
 //! configuration and the credential denies otherwise are liftable: `husky install` and Git's keychain sign-in work once
 //! approved. So are Mach services, launching apps, and TCP listening: an approved `open https://…` opens the page (what
 //! `open` may name is checked before the question, `agent/open.rs`).
@@ -23,10 +25,15 @@ use crate::config::{
 /// entry's.
 #[derive(Debug, Clone)]
 pub struct CommandPolicies {
-    /// The launch's own policy: what a process block is judged against.
+    /// The launch's own policy, pi's: what a block of pi's process (or one it started) is judged against.
     pub launch: Policy,
+    /// What a command runs with at the session's own policy: the launch's, with pi's credentials closed. A command's
+    /// block is judged against it.
+    pub session: Policy,
     /// Everything except the floor: "Allow once" in the sandbox and `grant = "all"`.
     pub all: Policy,
+    /// pi's credentials, closed in every command policy (`session`, `all`, each narrowed entry's).
+    pub pi_credentials: PiCredentials,
     /// Each entry in matching order, with where it runs.
     pub entries: Vec<(Listed<CommandGrant>, EntryRuntime)>,
     /// The launch's resolution with a widened configuration: what a process block's entry is checked against.
@@ -81,6 +88,7 @@ impl CommandPolicies {
     /// Tags every policy with the launch's tag, as pi's own policy is.
     pub fn set_tag(&mut self, tag: &str) {
         self.launch.tag = tag.to_string();
+        self.session.tag = tag.to_string();
         self.all.tag = tag.to_string();
         for (_, runtime) in &mut self.entries {
             match runtime {
@@ -88,6 +96,12 @@ impl CommandPolicies {
                 EntryRuntime::Sandbox(Err(_)) | EntryRuntime::Host => {}
             }
         }
+    }
+
+    /// What a command widened by `entries`, as if `file` (the user's own) held them, runs with: the launch's policy
+    /// resolved with them, pi's credentials closed.
+    pub fn widened_command(&self, entries: &GrantEntries, file: &Path) -> Result<Policy, String> {
+        command_widened(&self.resolver, &self.pi_credentials, entries, file)
     }
 
     /// Where a matched entry runs.
@@ -117,17 +131,71 @@ pub fn widened_config(config: &LaunchConfig, entries: &GrantEntries, file: &Path
     config
 }
 
-/// The policies for every entry of the resolver's configuration: `all` from `policy`, and each narrowed grant resolved
-/// again with its lists.
+/// pi's credentials of one launch ([`policy::PI_CREDENTIALS`] in each of its agent directories), which only pi's own
+/// process needs: closed for reading and writing in every sandbox a command runs in, whatever an approval widens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiCredentials {
+    /// Each file as named and at its real path, deduplicated.
+    files: Vec<PathBuf>,
+}
+
+impl PiCredentials {
+    /// The credentials in `agent_dirs` (the host's and the launch's, the same folder when the launch uses the host's).
+    pub fn in_dirs(agent_dirs: &[PathBuf]) -> Self {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for dir in agent_dirs {
+            for name in policy::PI_CREDENTIALS {
+                let named = crate::agent::lexical(&dir.join(name));
+                let real = crate::agent::canonical_target(&named);
+                for file in [named, real] {
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+        Self { files }
+    }
+
+    /// `policy` with the credentials closed: a read and write deny of each, last, so it decides over every rule before
+    /// it (an entry, a preset, pi's runtime grant) and stays floor in a widened policy ([`liftability`]).
+    pub fn close(&self, policy: &Policy) -> Policy {
+        let mut closed = policy.clone();
+        closed.rules.extend(self.files.iter().map(|file| Rule {
+            effect: Effect::Deny,
+            access: vec![Access::Read, Access::Write],
+            target: Target::Literal { path: file.clone() },
+            source: Source::Piton {
+                area: PitonArea::PiCredentials,
+            },
+        }));
+        closed
+    }
+}
+
+/// A command's policy widened by `entries` (listed in `file`): resolved with them, pi's credentials closed.
+fn command_widened(
+    resolver: &Resolver,
+    credentials: &PiCredentials,
+    entries: &GrantEntries,
+    file: &Path,
+) -> Result<Policy, String> {
+    resolver.with(entries, file).map(|p| credentials.close(&p))
+}
+
+/// The policies for every entry of the resolver's configuration: the session's (`policy` with `pi_credentials`
+/// closed), `all` from it, and each narrowed grant resolved again with its lists and closed the same way.
 pub fn command_policies(
     policy: &Policy,
+    pi_credentials: PiCredentials,
     credentials: Credentials,
     resolver: Resolver,
     silence: Vec<super::Silenced>,
     claude_login: Option<crate::config::ClaudeLogin>,
     writable_vars: Vec<crate::launch::env::WritableVars>,
 ) -> CommandPolicies {
-    let widened = all(policy, credentials);
+    let session = pi_credentials.close(policy);
+    let widened = all(&session, credentials);
     let entries = resolver
         .config
         .sandbox
@@ -139,16 +207,18 @@ pub fn command_policies(
                 CommandRuntime::Sandbox(Grant::All(AllGrant::All)) => {
                     EntryRuntime::Sandbox(Ok(Box::new(widened.clone())))
                 }
-                CommandRuntime::Sandbox(Grant::Entries(entries)) => {
-                    EntryRuntime::Sandbox(resolver.with(entries, &entry.file).map(Box::new))
-                }
+                CommandRuntime::Sandbox(Grant::Entries(entries)) => EntryRuntime::Sandbox(
+                    command_widened(&resolver, &pi_credentials, entries, &entry.file).map(Box::new),
+                ),
             };
             (entry.clone(), runtime)
         })
         .collect();
     CommandPolicies {
         launch: policy.clone(),
+        session,
         all: widened,
+        pi_credentials,
         entries,
         resolver,
         silence,
@@ -304,6 +374,8 @@ pub enum FloorItem {
     UserSwitch,
     /// A credential while fnox is on: the sandbox could run `fnox get`.
     Credential,
+    /// pi's credentials, for a command: only pi's own process needs them.
+    PiCredentials,
     /// A deny no classification covers yet: kept closed until it's classified here.
     Unclassified,
 }
@@ -336,6 +408,7 @@ pub fn liftability(rule: &Rule, credentials: Credentials) -> Liftability {
                 PitonArea::GitControl => Liftable(LiftableDeny::GitControl),
                 PitonArea::StateFolder => Floor(FloorItem::StateFolder),
                 PitonArea::ControlSocket => Floor(FloorItem::ControlSocket),
+                PitonArea::PiCredentials => Floor(FloorItem::PiCredentials),
                 // Allows only; a deny of them would be new.
                 PitonArea::Logs | PitonArea::SshWrapper | PitonArea::Native | PitonArea::AgentSocket => {
                     Floor(FloorItem::Unclassified)
@@ -559,6 +632,7 @@ fn denied_by(policy: &Policy, path: &Path, access: Access) -> Option<DeniedBy> {
                 | FloorItem::StateFolder
                 | FloorItem::Configuration
                 | FloorItem::AllowedSocket
+                | FloorItem::PiCredentials
                 | FloorItem::Unclassified,
             ) => DeniedBy::Floor,
         }),
@@ -1375,6 +1449,110 @@ mod tests {
         assert!(!allowed("/new-top-level", Access::Write));
     }
 
+    /// pi's policy with its runtime grant on the credentials, as resolution writes it (writes allowed, reads by the base).
+    fn pi_with_runtime(agent: &Path) -> Policy {
+        let mut pi = launch();
+        for name in policy::PI_CREDENTIALS {
+            pi.rules.push(Rule {
+                effect: Effect::Allow,
+                access: vec![Access::Write],
+                target: Target::Literal { path: agent.join(name) },
+                source: Source::AgentDir,
+            });
+        }
+        pi
+    }
+
+    /// A command's policy closes pi's credentials in both agent directories, as named, at a linked real path, and in
+    /// another case, for reading and writing; `all` keeps them closed (floor). pi's own policy is left as it is, and the
+    /// rest of its runtime state stays writable.
+    #[test]
+    fn pi_s_credentials_are_closed_to_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let host = home.join(".pi/agent");
+        let real = home.join("dotfiles/agent");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(home.join("p")).unwrap();
+        // The launch's agent directory links to a folder elsewhere.
+        let launch_dir = home.join("p/agent");
+        std::os::unix::fs::symlink(&real, &launch_dir).unwrap();
+        let pi = pi_with_runtime(&launch_dir);
+        let credentials = PiCredentials::in_dirs(&[host.clone(), launch_dir.clone()]);
+        let command = credentials.close(&pi);
+        let widened = all(&command, Credentials::Liftable);
+        for file in ["auth.json", "mcp-auth.json"] {
+            for path in [host.join(file), launch_dir.join(file), real.join(file)] {
+                for access in [Access::Read, Access::Write] {
+                    for policy in [&command, &widened] {
+                        assert!(!policy.decide(&path, access).allowed, "{} {access:?}", path.display());
+                    }
+                }
+            }
+            let other_case = PathBuf::from(launch_dir.join(file).to_string_lossy().to_uppercase());
+            assert!(!command.decide(&other_case, Access::Read).allowed);
+            // pi's own process still writes and reads them.
+            assert!(pi.decide(&launch_dir.join(file), Access::Write).allowed);
+            assert!(pi.decide(&launch_dir.join(file), Access::Read).allowed);
+        }
+        assert!(command.decide(&launch_dir.join("auth.json.lock"), Access::Read).allowed);
+        assert!(
+            command
+                .decide(&launch_dir.join("models-store.json"), Access::Read)
+                .allowed
+        );
+        let closing = command.rules.last().unwrap();
+        assert_eq!(closing.source, piton(PitonArea::PiCredentials));
+        assert_eq!(
+            liftability(closing, Credentials::Liftable),
+            Liftability::Floor(FloorItem::PiCredentials)
+        );
+        assert_eq!(
+            command_block(
+                &command,
+                &widened,
+                "file-read-data",
+                &launch_dir.join("auth.json").to_string_lossy()
+            ),
+            CommandBlock::Floor,
+            "never asked about"
+        );
+    }
+
+    /// A narrowed grant widening a command is resolved and closed: an entry naming the file doesn't reopen it.
+    #[test]
+    fn a_narrowed_grant_keeps_pi_s_credentials_closed() {
+        let agent = PathBuf::from("/h/.pi/agent");
+        let opened = {
+            let agent = agent.clone();
+            Resolver::new(empty_config(), move |_| {
+                let mut p = pi_with_runtime(&agent);
+                p.rules.push(Rule {
+                    effect: Effect::Allow,
+                    access: vec![Access::Read, Access::Write],
+                    target: Target::Subpath { path: agent.clone() },
+                    source: Source::Workspace,
+                });
+                Ok(p)
+            })
+        };
+        let credentials = PiCredentials::in_dirs(std::slice::from_ref(&agent));
+        let widened = command_widened(&opened, &credentials, &GrantEntries::default(), Path::new("/g.toml")).unwrap();
+        assert!(!widened.decide(&agent.join("auth.json"), Access::Read).allowed);
+        assert!(widened.decide(&agent.join("extensions/x.ts"), Access::Write).allowed);
+    }
+
+    fn empty_config() -> LaunchConfig {
+        LaunchConfig {
+            sandbox: Default::default(),
+            workers: Default::default(),
+            source: "/w".into(),
+            checkout: "/w".into(),
+            levels: Vec::new(),
+            untrusted: Vec::new(),
+        }
+    }
+
     /// The root entries of the test policies' paths.
     fn roots() -> Vec<PathBuf> {
         ["/h", "/w", "/tmp", "/etc"].map(PathBuf::from).to_vec()
@@ -1911,6 +2089,36 @@ mod tests {
             Lift::Write(_) | Lift::Bind(_) | Lift::Service(_) | Lift::Network(_) | Lift::TcpListen => {}
         }
         policy
+    }
+
+    /// A block in a command's sandbox (a call's background job) on pi's credentials is judged against the command
+    /// policy: the floor, never an entry that couldn't lift it. In pi's own sandbox the same write isn't refused at all.
+    #[test]
+    fn a_command_s_block_on_pi_s_credentials_is_never_offered() {
+        let agent = PathBuf::from("/h/.pi/agent");
+        let pi = pi_with_runtime(&agent);
+        let credentials = PiCredentials::in_dirs(std::slice::from_ref(&agent));
+        let command = credentials.close(&pi);
+        let shared = shared();
+        let bounds = Bounds {
+            projects: &[Path::new("/w")],
+            home: Path::new("/h"),
+            shared: &shared,
+            credentials: Credentials::Liftable,
+        };
+        for (op, file) in [("file-write-data", "auth.json"), ("file-read-data", "mcp-auth.json")] {
+            let target = agent.join(file).display().to_string();
+            let refused = Refused {
+                operation: op,
+                target: &target,
+                pid: 4242,
+            };
+            let offered = lift_for(&command, refused, &bounds, |lift, _| {
+                Ok(credentials.close(&with_lift(&pi, lift)))
+            });
+            assert_eq!(offered, Err(NoLift::Decided(DeniedBy::Floor)), "{op} {file}");
+            assert!(pi.decide(&agent.join(file), Access::Write).allowed, "pi's own");
+        }
     }
 
     /// The temp folders a test's bounds name as shared.

@@ -40,7 +40,8 @@ impl SourceGit {
         // A credential proxy that applies here is checked against this sandbox too (no keychain, no writable fnox
         // files), so the user's hooks don't run where launches are refused. Git itself doesn't run behind the proxy.
         let sandboxed = prepare_sandbox(config, tools, &resolved, base, source, ClaudeSockets::None).await?;
-        let mut policy = sandboxed.resolution.policy;
+        // A command's policy: the hooks are code the agent can write, so pi's credentials stay closed to them.
+        let mut policy = sandboxed.commands.session;
         let gate = gate_for(&mut policy, config, source)?;
         Ok(Self {
             env: sandboxed.env,

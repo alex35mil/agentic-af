@@ -971,8 +971,8 @@ The sandbox follows what Claude Code, Codex, and Gemini CLI converged on: read b
 credentials. Unlike them, Piton sandboxes the whole pi process, not each shell command: pi's file tools, every
 extension and pi package, local MCP servers, and whatever they start are inside one OS boundary, where per-command
 sandboxing would leave them all with the user's access behind application-level checks (OpenCode's experimental
-whole-agent sandbox still trusts its plugins and MCP servers). The cost: pi's own credentials are readable inside,
-and the network can be closed only to everything but pi's own destinations (the gate, below).
+whole-agent sandbox still trusts its plugins and MCP servers). The cost: pi's own credentials are readable in pi's process (the commands
+the daemon runs, each in its own sandbox, can't read its `auth.json` and `mcp-auth.json`), and the network can be closed only to everything but pi's own destinations (the gate, below).
 
 **The model.** The base is the floor: everything that can be closed is closed. `[sandbox]` is one map per resource,
 Codex-style (#379): `filesystem` (a path to `"read"`, `"write"`, or `"deny"`), `network.connections` (a host,
@@ -1075,6 +1075,15 @@ denies:
    launch is refused naming the file. A relative value is the workspace's, as pi resolves it. Limit: whether a file
    is writable is judged by this launch's policy, so a session opened in a parent folder can edit that folder's
    `mise.toml` for later launches in projects below it, as with links planted from another workspace.
+   pi's credentials there, `auth.json` and `mcp-auth.json` (`policy::PI_CREDENTIALS`), are runtime state only pi's
+   own process reads. Every sandbox a command runs in is a command policy (`grant::PiCredentials::close`): this
+   policy with a read and write deny of each, in both agent directories, as named and at the real path, appended
+   last so nothing before it reopens them. That covers bash calls, `!` commands, runs from pi's process, the
+   environment tools at launch (their bootstrap policy closes the host's agent directory, the only one known then),
+   and Git on a source checkout (`launch/git.rs`, whose hooks the agent can write). The deny is floor
+   (`FloorItem::PiCredentials`), so `all` and every narrowed grant keep it. Their locks stay writable: holding one
+   reveals nothing. pi's own sandbox keeps the files open, so the read tool and MCP servers (pi's process) still
+   reach them; a `[tools.permissions]` deny such as `read(*auth.json)` covers the read tool.
 5. **The files fnox loads** (below), then each socket an entry allows and every folder entry on its way, fixed in
    place (a literal write deny, as for fnox's files). The macOS SSH agent's socket is under
    `/private/tmp`, a write root, so without it a session could move the real socket aside and link Neovim's in its
@@ -1187,8 +1196,9 @@ writable from the sandbox, which runs the real `ssh` with `ProxyCommand=piton ga
   (nobody to ask), dialing directly.
 - `piton sandbox gate` (hidden) starts a gate for a workspace's policy for the host probe.
 
-Known limits: in `standard` and `yolo` the network is open, so anything readable can leave, and localhost TCP services are reachable; a trusted provider host is reachable by anything in pi's process; pi's own credentials are readable, except keys behind the
-credential proxy ("Launching pi"); macOS only.
+Known limits: in `standard` and `yolo` the network is open, so anything readable can leave, and localhost TCP services are reachable; a trusted provider host is reachable by anything in pi's process; pi's own credentials are readable in pi's process
+(its read tool, its MCP servers; commands can't read `auth.json` or `mcp-auth.json`, step 4), and provider keys in its
+environment reach commands too, except keys behind the credential proxy ("Launching pi"); macOS only.
 
 **Protected files** are everything a later pi loads from the workspace that could widen what an agent may do without
 asking, or run code outside the sandbox: the source checkout's `.piton/` (except `.local/`); pi's project `.pi/`
@@ -1406,6 +1416,7 @@ and by block reports; the daemon checks it again before granting anything.
 | A socket an entry allows, and the folders on its way | Moved aside, another socket could take its place | None |
 | The user's own `"deny"`, `"read"`, and `false` switches | The user's explicit choice | None; the user edits the entry |
 | Credentials while fnox is on | The sandbox could run `fnox get` | A host run the user approves |
+| pi's credentials (`auth.json`, `mcp-auth.json`), for a command | Only pi's own process needs them | A host run the user approves |
 
 Everything else is liftable once the user approves it: Git's control files, credentials while fnox is off, sockets,
 services, TCP listens, and paths outside every grant.
@@ -1492,8 +1503,8 @@ unsandboxed unless the user chooses the host for a command (#335). Permissions d
 call; the sandbox decides what a running process may touch; when the sandbox blocks something, the user decides.
 
 **The floor** is what no approval lifts: protected files, every configuration level and pi's agent directory (and
-the folders on the way to them), the daemon's state and control socket, the user's own `"deny"` and `"read"` entries
-and `false` switches, the files
+the folders on the way to them), pi's credentials for a command, the daemon's state and control socket, the user's
+own `"deny"` and `"read"` entries and `false` switches, the files
 fnox loads, and, while fnox is on, the credential denies (the sandbox could run `fnox get`). The configuration in it
 changes only through a write the user approves ("Protected files"); the rest never. Only a command the user chose to
 run on the host passes it, since a host run has no sandbox at all. `all` is the launch's policy with everything else open: writes

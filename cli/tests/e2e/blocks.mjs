@@ -33,6 +33,10 @@ const tests = {
         const ok = await a.bash("bash echo inside > out.txt && cat out.txt");
         assert.match(ok, /inside/);
         assert.ok(existsSync(join(ctx.ws, "out.txt")), "the workspace is writable");
+        // pi's credentials are closed to commands, and a block on them isn't asked about.
+        writeFileSync(join(ctx.agent, "auth.json"), "{}");
+        const auth = await a.bash(`bash cat ${join(ctx.agent, "auth.json")} 2>&1 || echo creds-closed`);
+        assert.match(auth, /creds-closed/, `pi's auth.json is closed: ${auth}`);
         // A block Piton sees is asked about without the agent's `rerun`; a denial keeps the failed run and lists it.
         const dialog = a.waitNew((r) => r.type === "extension_ui_request" && r.method === "select" && QUESTION.test(r.title ?? ""));
         const done = a.bash(`bash touch ${ctx.outside}-plain`);
@@ -66,8 +70,11 @@ const tests = {
     async "a rerun is asked, runs at all, and keeps the floor"(ctx) {
         const a = attach(ctx);
         const target = `${ctx.outside}-rerun`;
-        // The floor: a protected file stays closed even at `all`.
-        const command = `touch ${target}; touch .pi/x 2>&1 || echo floor-held`;
+        // The floor: a protected file and pi's credentials stay closed even at `all`.
+        writeFileSync(join(ctx.agent, "auth.json"), "{}");
+        const command =
+            `touch ${target}; touch .pi/x 2>&1 || echo floor-held; ` +
+            `cat ${join(ctx.agent, "auth.json")} 2>&1 || echo creds-held`;
         const dialog = a.waitNew((r) => r.type === "extension_ui_request" && r.method === "select" && QUESTION.test(r.title));
         const done = a.bash(`rerun needs home|${command}`);
         const first = await dialog;
@@ -82,6 +89,7 @@ const tests = {
         const result = await done;
         assert.ok(existsSync(target), "allowed once: it ran outside the sandbox");
         assert.match(result, /floor-held/, "a protected file stays closed");
+        assert.match(result, /creds-held/, "pi's credentials stay closed");
         assert.match(result, /sandbox with everything open/, "the result says where it ran");
         await a.close();
     },

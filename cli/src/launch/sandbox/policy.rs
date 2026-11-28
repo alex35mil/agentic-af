@@ -39,6 +39,8 @@ pub enum PitonArea {
     AgentSocket,
     /// The daemon's control socket.
     ControlSocket,
+    /// pi's credentials in its agent directory ([`PI_CREDENTIALS`]), closed to the commands the daemon runs.
+    PiCredentials,
 }
 
 impl PitonArea {
@@ -70,6 +72,10 @@ impl PitonArea {
             PitonArea::Native => "the addon pi widens its sandbox with, after the user approves",
             PitonArea::AgentSocket => "the agent socket (the channel to the daemon)",
             PitonArea::ControlSocket => "the daemon's control socket (clients only)",
+            PitonArea::PiCredentials => {
+                "pi's credentials (provider logins, MCP OAuth tokens): only pi's own process reads them; a command \
+                 reaches them only on the host"
+            }
         }
     }
 }
@@ -271,6 +277,11 @@ pub const AGENT_DIR_WRITES: &[AgentDirWrite] = &[
     // Read at startup when the workspace has `.pi/` resources or `.agents/skills`: without its lock pi exits.
     AgentDirWrite::Lock("trust.json"),
 ];
+
+/// The runtime files in pi's agent directory that only pi's own process reads: provider logins (`/login`, token
+/// refreshes) and MCP OAuth tokens. pi's sandbox writes them ([`AGENT_DIR_WRITES`]); every sandbox a command runs in
+/// closes them for reading and writing (`grant::PiCredentials`). Their locks stay writable: holding one reveals nothing.
+pub const PI_CREDENTIALS: &[&str] = &["auth.json", "mcp-auth.json"];
 
 /// Whether `relative` (a path inside pi's agent directory, relative to it) is runtime state pi writes itself
 /// ([`AGENT_DIR_WRITES`]), compared without case as the sandbox compares. Everything else there is configuration or
