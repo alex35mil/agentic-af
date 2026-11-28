@@ -454,6 +454,8 @@ describe("native codemode review handoff", () => {
                     assert.equal(h.aborted(), false)
                     assert.equal(outer.signal.aborted, false)
                     assert.ok(textOf(outcome).includes(longNote.note))
+                    // The reviewed edit and the call the handoff refused aren't failures the script hid.
+                    assert.doesNotMatch(textOf(outcome), new RegExp(FAILED_CALLS_HEADING))
                     const details = outcome.result.details
                     assert.equal(details.reviewHandoff.status, "returned-to-model")
                     assert.equal(details.reviewHandoff.outcomes[0].isError, result === "Rejected")
@@ -544,6 +546,120 @@ describe("native codemode review handoff", () => {
             assert.equal(result.usage, usage)
             assert.match(JSON.stringify(result.content), /partial output/)
             assert.equal((result.details as { retained: string }).retained, "native")
+        } finally {
+            await h.cleanup()
+        }
+    })
+})
+
+const FAILED_CALLS_HEADING = "Tool calls that failed during this script"
+
+describe("native codemode failed-call list", () => {
+    async function failing(deny: readonly string[] = []) {
+        const h = await fixture("ask", { allow: ["strict", "structured", "slow"], deny })
+        h.pi.registerTool({
+            name: "strict",
+            label: "strict",
+            description: "Takes an outcome",
+            parameters: Type.Object({ outcome: Type.String() }),
+            async execute() {
+                return { content: [{ type: "text", text: "recorded" }], details: undefined }
+            },
+        })
+        h.pi.registerTool({
+            name: "structured",
+            label: "structured",
+            description: "Returns its failure as a value",
+            parameters: Type.Object({}),
+            outputSchema: Type.Object({ exit_code: Type.Number() }),
+            async execute() {
+                return {
+                    content: [{ type: "text", text: "exit 1" }],
+                    details: undefined,
+                    structuredContent: { exit_code: 1 },
+                    isError: true,
+                }
+            },
+        })
+        return h
+    }
+    const listed = (text: string) => text.slice(text.indexOf(FAILED_CALLS_HEADING))
+
+    it("lists a caught validation failure below the output and keeps the script's success", async () => {
+        const h = await failing()
+        try {
+            const code =
+                'await tools.strict({ response: "reject" }).catch((e) => "dropped"); ' +
+                'await tools.strict({ outcome: "rejected" }); text("script output");'
+            const outcome = await h.run("codemode", { code })
+            assert.equal(outcome.isError, false)
+            const text = textOf(outcome)
+            assert.ok(text.indexOf("script output") < text.indexOf(FAILED_CALLS_HEADING))
+            const list = listed(text)
+            assert.match(list, /- strict: Validation failed/)
+            assert.match(list, /outcome/)
+            assert.equal(list.match(/^- strict/gm)?.length, 1, "the successful call isn't listed")
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("keeps call order for failures that finish out of order", async () => {
+        const h = await failing()
+        try {
+            h.pi.registerTool({
+                name: "slow",
+                label: "slow",
+                description: "Fails after a delay",
+                parameters: Type.Object({}),
+                async execute() {
+                    await new Promise((resolve) => setTimeout(resolve, 50))
+                    throw new Error("slow failed")
+                },
+            })
+            const code = "await Promise.all([tools.slow({}).catch(() => {}), tools.strict({}).catch(() => {})]);"
+            const list = listed(textOf(await h.run("codemode", { code })))
+            assert.ok(list.indexOf("- slow: slow failed") < list.indexOf("- strict: "), list)
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("lists a caught permission denial", async () => {
+        const h = await failing(["strict"])
+        try {
+            const outcome = await h.run("codemode", {
+                code: 'try { await tools.strict({ outcome: "x" }) } catch (_) {}',
+            })
+            assert.match(listed(textOf(outcome)), /- strict: .*Denied/)
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("leaves out failures the script received as values, and adds nothing to a clean script", async () => {
+        const h = await failing()
+        try {
+            for (const code of ["text(JSON.stringify(await tools.structured({})));", 'text("clean");']) {
+                const outcome = await h.run("codemode", { code })
+                assert.equal(outcome.isError, false)
+                assert.doesNotMatch(textOf(outcome), new RegExp(FAILED_CALLS_HEADING))
+            }
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("lists failures of a failed script too, and names calls past the cap", async () => {
+        const h = await failing()
+        try {
+            const code =
+                "for (let i = 0; i < 12; i++) await tools.strict({}).catch(() => {}); " + 'throw new Error("stop")'
+            const outcome = await h.run("codemode", { code })
+            assert.equal(outcome.isError, true)
+            const list = listed(textOf(outcome))
+            assert.equal(list.match(/^- strict: /gm)?.length, 10)
+            assert.match(list, /^- 2 more failed: strict, strict$/m)
         } finally {
             await h.cleanup()
         }

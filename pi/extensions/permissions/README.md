@@ -208,6 +208,8 @@ Native edit/write execution wrappers return success for editor-applied Accepted/
 
 Review notes from nested calls stop only the codemode script, preserve the child's outcome, and reach the model in full even when the script discards its result. Already completed effects are not rolled back. The model must quote each note completely and respond before further tool calls.
 
+Codemode results also list the nested calls that failed, below the script's output, so a failure the script caught and dropped still reaches the model. A call is listed when it rejected in the script: validation failures, permission denials, and errors a tool reports. Each entry gives the tool name and the first 500 characters of its error; after 10 entries, the rest are named in one line. Not listed: failures the script got as a value (a tool with an output schema whose result carries `structuredContent`, such as a `bash` exit code or an MCP `isError` result), cancelled calls, and edits whose review notes are already shown. The list is added whether the script succeeds or fails, and doesn't change the result's error status.
+
 Rejection policy:
 
 - Rejected with notes: file unchanged; the model continues to address the notes.

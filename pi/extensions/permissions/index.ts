@@ -59,7 +59,7 @@ import {
 import { analyzeBash, type BashAnalyzer } from "./bash.js"
 import { registerPermissionFiles } from "./files.js"
 import { PROTECTED_TOOLS, registerProtectedTools } from "./protected.js"
-import { registerReviewCodemode } from "./review.js"
+import { registerCodemode } from "./codemode.js"
 import { registerSandboxBash } from "./sandbox.js"
 import { WORKER_TOOLS } from "../workers/index.js"
 import { channel, type LiftsStream } from "../__lib/agent.js"
@@ -374,7 +374,7 @@ export default async function (pi: ExtensionAPI) {
         if (!change) return undefined
         return { content: [...event.content, { type: "text" as const, text: protectedHint(change) }] }
     })
-    return registerReviewCodemode(pi)
+    return registerCodemode(pi)
 }
 
 /**
