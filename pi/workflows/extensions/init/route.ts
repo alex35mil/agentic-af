@@ -78,7 +78,7 @@ export type TaskRoute =
     | { route: "blocked"; reason: TaskRouteBlock; detail: string }
 
 const NEXT: Record<TaskRoute["route"], string> = {
-    resume: "Resume this Task.",
+    resume: "Resume this Task. resume_integration returns its blocker check; run it before continuing.",
     epicTask: "Start this Epic Task: adopt its issue and call init_task with the same reads and the plan Kind.",
     restoreEpic: "Restore the Epic (restore_epic), then call route_task again with the same reads.",
     restoreTask: "The Task started in another clone: call restore_task with the same reads.",

@@ -890,14 +890,49 @@ describe("workflow integration configuration", () => {
                 inspect: ["forge", "tracker+labels"],
                 queueIntake: ["labels", "tracker"],
                 adopt: ["labelGroups", "tracker"],
-                initialize: ["entity", "forge", "phaseProjection", "tracker"],
-                resume: ["entity", "forge", "phaseProjection", "tracker"],
+                initialize: ["blockers", "entity", "forge", "phaseProjection", "tracker"],
+                resume: ["blockers", "entity", "forge", "phaseProjection", "tracker"],
                 artifactProjection: ["projection", "tracker"],
                 pullRequest: ["entity", "forge"],
-                shippingRead: ["entity", "forge"],
+                shippingRead: ["afterDone", "entity", "forge"],
+                // A Task's lifecycle carries no report: shipping does. Only an Epic's completion does.
                 trackerMutation: ["entity", "tracker"],
                 labelMutation: ["entity", "labelMutation", "tracker"],
             })
+
+            // The tool the agent already calls at each point names the blocker step and the item.
+            const step = (input: Parameters<typeof buildIntegrationContext>[1], key: string) =>
+                (buildIntegrationContext(ctx, input, mcpTools) as Record<string, unknown>)[key] as {
+                    tool: string
+                    item: unknown
+                }
+            assert.deepEqual(
+                [step({ operation: "resume", entityDir }, "blockers")].map(({ tool, item }) => [tool, item]),
+                [["read_blockers", { issue: "#42" }]],
+            )
+            assert.deepEqual(
+                [step({ operation: "shippingRead", entityDir }, "afterDone")].map(({ tool, item }) => [tool, item]),
+                [["read_blocked_items", { issue: "#42" }]],
+            )
+            // An Epic's completion is a lifecycle change, so its report rides there; Priority carries none.
+            const epicDir = writeEntity(
+                cwd,
+                "epic",
+                "41-rollout",
+                {
+                    provider: "github",
+                    repository: { owner: "alex", repo: "example" },
+                    external: { issueNumber: 41 },
+                    planComment: { state: "unpublished" },
+                },
+                "rollout",
+            )
+            const lifecycle = { operation: "trackerMutation", entityDir: epicDir, change: "lifecycle" } as const
+            assert.deepEqual(
+                [step(lifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
+                [["read_blocked_items", { issue: "#41" }]],
+            )
+            assert.equal(step({ ...lifecycle, change: "priority" }, "afterDone"), undefined)
 
             // Adoption lists each group for the item type by label name, without setup-only fields.
             const { epic: _epic, ...deliverableKinds } = kindLabelNames

@@ -28,6 +28,7 @@ Initialization starts from the tracker object ([integration roles](./integration
 
 - Read [integration roles](./integrations/shared.md), then the provider reference for each enabled role: [GitHub tracker](./integrations/tracker/github.md) or [Linear tracker](./integrations/tracker/linear.md), and [GitHub forge](./integrations/forge/github.md). Report an unavailable role without blocking the other.
 - A role that's off, or a local Task, skips its steps throughout this lifecycle ([when a role is off](./integrations/shared.md#when-a-role-is-off)).
+- Run the `blockers` step that `initialize_integration` and `resume_integration` return before planning or continuing ([blocked-by relations](./integrations/shared.md#blocked-by-relations)).
 - Permission denial, invalid configuration, or provider failure: follow the [MCP boundary](./core.md#mcp-boundary). Nothing local replaces an unavailable tracker.
 
 After every `plan.md` change, publish the plan as described in [provider bodies](./integrations/shared.md#provider-bodies). Once it's published, each change posts a one-line [plan-update note](./integrations/shared.md#plan-update-notes), without asking.

@@ -64,6 +64,7 @@ Run it after `accept_epic_tasks` and on every Epic resume, before any publicatio
 - A tagged Task that hasn't started must be a child of this Epic in Backlog, Todo, or Canceled. A local Task directory on a queued issue is an error.
 - Processing ensures every queued Task's board state itself, whatever Project automations did first: on the Project, Status Todo (Backlog or empty becomes Todo), and the Epic's Priority when the Task has none. A Priority already set on the Task is kept, and a Canceled issue is left alone. To defer a Task, mark it canceled or replan; a manual Backlog move is reverted.
 - A started Task (In Progress or In Review) marked canceled is set to Canceled and closed. Its branch, PR, and local directory stay as they are. A Done Task can't be canceled.
+- A canceled Task's blocked-by relations stay until the user confirms removing them ([removing](./integrations/shared.md#blocked-by-relations)).
 - Once every Task is settled, the Epic's children are ordered to the plan: its Tasks first, in section order, then canceled Tasks and other children in their current order. GitHub gets reorder steps; Linear uses step 5.
 - An uncertain create needs no separate recovery: the next run's title lookup finds the issue or confirms it's absent.
 - Creating issues never initializes a Task. Task issues stay unassigned until the Task starts.

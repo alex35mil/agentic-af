@@ -222,7 +222,7 @@ export function formatInitializedEntity(initialized: Pick<InitializedEntity, "di
     const board =
         initialized.status.tracker.provider === "local"
             ? "This Task is local: skip board setup and every tracker step."
-            : "Next: set up the board (Project membership, Status, Priority, Assignee, and Phase and labels when configured)."
+            : "Next: set up the board (Project membership, Status, Priority, Assignee, and Phase and labels when configured), then run the blocker check initialize_integration returns."
     return [
         `Initialized ${initialized.directory}.`,
         `Branch: ${branch.name}`,

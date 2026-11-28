@@ -207,11 +207,12 @@ describe("workflow guidance structure", () => {
     it("keeps each skill's up-front instructions within its size budget", () => {
         // Measured plus ~10% headroom, never above the previous budget (last lowered in #194).
         // Lower these as text shrinks; raising one is a deliberate change that needs a stated reason.
+        // task and epic: raised for the blocker steps (#440); fitting them in meant dropping the step and tool names.
         const budgets: Record<string, number> = {
             backlog: 12_200,
             todo: 12_500,
-            task: 38_000,
-            epic: 39_200,
+            task: 38_200,
+            epic: 39_500,
             pr: 29_700,
             "project-setup": 46_300,
         }

@@ -55,6 +55,10 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 
 Context tools return configuration, addressing, evidence requirements, or native call arguments. They never call providers or grant approval.
 
+## Blocked-by relations
+
+`read_blockers`, `read_blocked_items`, `add_blocker`, and `remove_blocker` read and write native tracker relations between work items, addressed by tracker reference ([blocked-by relations](./integrations/shared.md#blocked-by-relations)). The official MCP servers have no dependency methods, so these call the tracker's API directly with the registered server's credential. Writes read first, so a rerun is safe.
+
 ## Resource identity and publication
 
 - **PR creation:** `begin_resource_creation` takes a fresh tracker issue read for the title, saves the PR intent, and returns the PR create call, then `record_resource_creation` takes that call's evidence.
