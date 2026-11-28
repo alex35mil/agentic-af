@@ -596,6 +596,9 @@ public struct DaemonState: Codable, Sendable, Hashable {
     public let logging: HostLogging
     /// Every setting the apps show: its value, where it lives, and whether it waits for a restart.
     public let settings: [Setting]
+    /// The client file's `[[keyboard.shortcuts]]` blocks as written, every device's (the last good read's when the
+    /// file can't be used).
+    public let keyboardShortcuts: [KeymapBlockWire]
     /// Why the host's configuration files can't be used right now (the settings are the last good values).
     public let settingsError: String?
 
@@ -603,6 +606,7 @@ public struct DaemonState: Codable, Sendable, Hashable {
         case version, awake, sessions, logging, settings
         case hostID = "host_id"
         case keepAwake = "keep_awake"
+        case keyboardShortcuts = "keyboard_shortcuts"
         case settingsError = "settings_error"
     }
 
@@ -634,7 +638,7 @@ public enum SettingScope: String, Codable, Sendable, Hashable {
 
 /// The device a client runs on, as its hello tells the host: it decides which of the client file's device sections
 /// apply.
-public enum ClientDevice: String, Codable, Sendable, Hashable {
+public enum ClientDevice: String, Codable, Sendable, Hashable, CaseIterable {
     case mac
     case iphone
     case ipad
@@ -1017,6 +1021,9 @@ public enum Request: Sendable, Hashable {
     /// Changes one setting of `scope`; `value: .null` returns it to the default (for a client setting, removes the
     /// section). `target` is a file for host and project settings, a device section for client ones.
     case settingsSet(scope: SettingScope, key: String, value: JSON, target: SettingTarget)
+    /// Changes bindings in the client file's block for `context` and `device` (the last with exactly those and no
+    /// `override`, or a new one; with `newBlock`, always a new one at the end).
+    case keyboardEdit(context: [KeymapContext], device: BlockDevice?, newBlock: Bool, changes: [KeymapChange])
     /// Switches host logging until the policy expires or the daemon restarts.
     case daemonLogging(LoggingPolicy)
     /// Folders under the daemon's roots, one level (the roots when `path` is nil).
@@ -1056,6 +1063,21 @@ public enum Request: Sendable, Hashable {
             case .file(let local): if let local { fields["local"] = .bool(local) }
             case .section(let section): fields["section"] = .string(section.rawValue)
             }
+        case .keyboardEdit(let context, let device, let newBlock, let changes):
+            fields["type"] = .string("keyboard.edit")
+            fields["context"] = .array(context.map { .string($0.rawValue) })
+            if let device { fields["device"] = .string(device.rawValue) }
+            if newBlock { fields["new_block"] = .bool(true) }
+            fields["changes"] = .array(
+                changes.map { change in
+                    let binding: JSON =
+                        switch change.binding {
+                        case .some(.action(let action)): .string(action.rawValue)
+                        case .some(.off): .bool(false)
+                        case nil: .null
+                        }
+                    return .object(["sequence": .string(change.sequence.description), "binding": binding])
+                })
         case .daemonLogging(let policy):
             fields["type"] = .string("daemon.logging")
             // Encoding a plain Codable enum can't fail.

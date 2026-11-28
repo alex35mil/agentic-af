@@ -127,6 +127,17 @@ public actor Connection {
             as: DaemonState.self)
     }
 
+    /// Changes bindings in the client file's keymap block for `context` and `device`; returns the new state.
+    @discardableResult
+    public func editKeyboard(
+        context: [KeymapContext], device: BlockDevice?, newBlock: Bool, changes: [KeymapChange]
+    ) async throws -> DaemonState {
+        try decode(
+            try await send(.keyboardEdit(context: context, device: device, newBlock: newBlock, changes: changes))[
+                "state"],
+            as: DaemonState.self)
+    }
+
     /// Switches host logging until the policy expires or the daemon restarts; returns the new state.
     @discardableResult
     public func setLogging(_ policy: LoggingPolicy) async throws -> DaemonState {

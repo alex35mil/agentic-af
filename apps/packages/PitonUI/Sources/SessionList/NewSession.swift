@@ -55,7 +55,10 @@ struct NewSessionView: View {
                         await start()
                     }
                 }
+                .modalKeys()
             }
+            // On top of this sheet: Esc and ⌘W close it first (answering nothing).
+            .modalDismissal(isPresented: trust != nil) { trust = nil }
         }
     }
 

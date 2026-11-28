@@ -1,7 +1,8 @@
 //! `config.client.toml` in the global tier: the apps' preferences, served by the host to every client (the Mac app,
 //! iPhone, iPad). Settings are grouped (`[appearance]`), and each takes one value for every device or a table of
 //! device sections (`code_font = { default = "Iosevka", ipad = "Berkeley Mono" }`); the most specific section that
-//! matches a device wins. A device keeps a value of its own in its app, never in a file.
+//! matches a device wins. A device keeps a value of its own in its app, never in a file. `[keyboard]` is in
+//! [`super::keyboard`].
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -216,6 +217,9 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for PerDevice<T> {
 pub struct ClientFile {
     #[serde(default)]
     pub appearance: AppearanceGroup,
+    /// Key bindings for the apps' actions.
+    #[serde(default)]
+    pub keyboard: super::keyboard::KeyboardGroup,
 }
 
 /// `[appearance]`: fonts.
@@ -351,7 +355,10 @@ mod tests {
         let file = parse("[appearance]\ntext_font = \"Inter\"\ncode_font = { mac = \"A\", ipad = \"B\" }\n").unwrap();
         assert_eq!(
             serde_json::to_value(&file).unwrap(),
-            serde_json::json!({"appearance": {"text_font": "Inter", "code_font": {"mac": "A", "ipad": "B"}}})
+            serde_json::json!({
+                "appearance": {"text_font": "Inter", "code_font": {"mac": "A", "ipad": "B"}},
+                "keyboard": {},
+            })
         );
         // Read back from JSON, as the apps' writes are.
         let json: PerDevice<serde_json::Value> = serde_json::from_value(serde_json::json!({"ipad": "B"})).unwrap();

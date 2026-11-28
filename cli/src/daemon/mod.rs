@@ -326,6 +326,7 @@ impl Daemon {
             sessions,
             logging: crate::logging::current_policy(),
             settings: app_settings.info(device),
+            keyboard_shortcuts: app_settings.keyboard_shortcuts.clone(),
             settings_error: app_settings.error.clone(),
         }
     }
@@ -417,6 +418,24 @@ impl Daemon {
         snapshot.check_editable(&change)?;
         crate::apps::write_setting(&self.config().paths, &change)?;
         crate::log!("config: {} ({:?}) changed from the apps", change.key, change.scope);
+        self.reload_locked(&mut snapshot);
+        Ok(())
+    }
+
+    /// Changes bindings in the client file's keymap block for `context` and `device`, then rereads the files.
+    pub fn edit_keymap(
+        &self,
+        context: &[crate::config::ContextName],
+        device: Option<crate::config::BlockDevice>,
+        target: crate::config::BlockTarget,
+        changes: &[crate::config::BindingChange],
+    ) -> Result<(), crate::config::EditError> {
+        let mut snapshot = lock(&self.app_settings);
+        crate::config::edit_keymap(&self.config().paths, context, device, target, changes)?;
+        crate::log!(
+            "config: keyboard shortcuts changed from the apps ({} change(s))",
+            changes.len()
+        );
         self.reload_locked(&mut snapshot);
         Ok(())
     }

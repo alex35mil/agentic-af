@@ -23,6 +23,8 @@ struct PitonApp: App {
             .frame(minWidth: 720, minHeight: 480)
             .pitonTheme()
         }
+        // The app's actions with their shortcuts; New Session replaces New Window.
+        .commands { AppCommands() }
         Settings {
             if let store = connection.store {
                 MacSettings(store: store, role: connection.roleBinding, hostAddress: connection.hostAddressBinding)

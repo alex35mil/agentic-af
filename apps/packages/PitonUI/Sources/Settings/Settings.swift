@@ -13,6 +13,8 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Senda
     case host
     /// Fonts: shared through the host, or local to this device.
     case appearance
+    /// Shortcuts for the app's actions, kept by the host.
+    case keyboard
     case logging
 
     public var id: Self { self }
@@ -23,6 +25,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Senda
         case .general: "General"
         case .host: "Host"
         case .appearance: "Appearance"
+        case .keyboard: "Keyboard"
         case .logging: "Logging"
         }
     }
@@ -33,6 +36,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Senda
         case .general: "gearshape"
         case .host: "server.rack"
         case .appearance: "textformat"
+        case .keyboard: "keyboard"
         case .logging: "waveform.path.ecg"
         }
     }
@@ -130,13 +134,15 @@ struct SettingsSplit<Content: View>: View {
 
         public var body: some View {
             SettingsSplit(
-                sections: [.general, .connection, .host, .appearance, .logging], sidebarWidth: Self.sidebarWidth
+                sections: [.general, .connection, .host, .appearance, .keyboard, .logging],
+                sidebarWidth: Self.sidebarWidth
             ) { section in
                 switch section {
                 case .general: GeneralSettings(store: store)
                 case .connection: MacConnectionSettings(role: $role, hostAddress: $hostAddress)
                 case .host: HostSettings(store: store)
                 case .appearance: AppearanceSettings(store: store)
+                case .keyboard: KeyboardSettings(store: store)
                 case .logging: LoggingSettings(scope: .host(store))
                 }
             }
@@ -230,7 +236,7 @@ struct SettingsSplit<Content: View>: View {
     }
 
     /// A device's settings sections (iPhone, iPad): the daemon in General, then the device's own settings.
-    let deviceSections: [SettingsSection] = [.general, .connection, .host, .appearance, .logging]
+    let deviceSections: [SettingsSection] = [.general, .connection, .host, .appearance, .keyboard, .logging]
 
     /// One of a device's settings sections (iPhone, iPad).
     struct DeviceSettingsSection: View {
@@ -245,6 +251,7 @@ struct SettingsSplit<Content: View>: View {
             case .connection: ConnectionSettings(host: $host, port: $port)
             case .host: HostSettings(store: store)
             case .appearance: AppearanceSettings(store: store)
+            case .keyboard: KeyboardSettings(store: store)
             case .logging: LoggingSettings(scope: .device)
             }
         }
@@ -278,6 +285,8 @@ struct SettingsSplit<Content: View>: View {
                 case (.general, nil), (.host, nil): EmptyView()
                 case (.host, .some(let store)): HostSettings(store: store)
                 case (.appearance, let store): AppearanceSettings(store: store)
+                case (.keyboard, .some(let store)): KeyboardSettings(store: store)
+                case (.keyboard, nil): EmptyView()
                 case (.logging, _): LoggingSettings(scope: .device)
                 }
             }
@@ -285,7 +294,7 @@ struct SettingsSplit<Content: View>: View {
 
         private var sections: [SettingsSection] {
             switch store {
-            case .some: [.general, .connection, .host, .appearance, .logging]
+            case .some: [.general, .connection, .host, .appearance, .keyboard, .logging]
             case nil: [.connection, .appearance, .logging]
             }
         }

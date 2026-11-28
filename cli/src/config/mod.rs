@@ -18,7 +18,11 @@ mod write;
 use std::path::PathBuf;
 
 #[cfg(test)]
-pub use self::model::tables::{SandboxTable, TrustTable};
+pub use self::model::{
+    client as model_client_file_for_tests,
+    keyboard::{ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier},
+    tables::{SandboxTable, TrustTable},
+};
 pub use self::{
     check::portability::warnings as portability_warnings,
     model::{
@@ -27,6 +31,7 @@ pub use self::{
         duration::{ConfigDuration, Timeout},
         grants::{GrantEntry, GrantFilter, Grants},
         key::Location,
+        keyboard::{ActionName, BlockDevice, ContextName, KeySequence, KeymapBlock},
         paths::{AGENTS_DIR, LOCAL_DIR, PITON_DIR, Paths, Scope, Sharing, expand_home, home},
         tables::{
             AllGrant, ClaudeCodeOptions, ClaudeLogin, CommandGrant, CommandPattern, CommandRuntime, Effect, FileAccess,
@@ -45,6 +50,7 @@ pub use self::{
     write::{
         edit::{EditError, Placement},
         file::{ConfigFile, KeyChange, KeyPath, WriteLevel, set_global},
+        keymap::{BindingChange, BindingEdit, BlockTarget, edit_keymap},
     },
 };
 

@@ -60,6 +60,11 @@ impl WriteLevel {
         }
     }
 
+    /// The client file's new text, checked as the daemon reads it.
+    pub(super) fn validate_text(&self, text: &str, path: &Path) -> Result<(), ConfigError> {
+        self.validate(text, path, Sharing::Shared)
+    }
+
     /// A file's new text, checked as every reader will read it.
     fn validate(&self, text: &str, path: &Path, sharing: Sharing) -> Result<(), ConfigError> {
         match self {

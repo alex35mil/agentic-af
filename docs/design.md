@@ -684,10 +684,11 @@ to the phone, and works offline. No logging control changes pi's settings, uses 
 Settings ownership: each setting lives in exactly one place; see "Configuration and state" below.
 
 Settings UI: one view per section, shared by both apps; only the container differs. The Mac has a Settings window (⌘,,
-also in the menu bar item) with a sidebar: General (keep-awake, daemon version), Appearance, Logging (host level). It
+also in the menu bar item) with a sidebar: General (keep-awake, daemon version), Appearance, Keyboard, Logging (host
+level). It
 follows System Settings' geometry: a fixed width (715 pt, sidebar 215 pt) and resizable height, and Esc closes it, after
 anything inside that uses Esc first (a search field, an open picker). The phone has a Settings tab next to Sessions:
-General, Connection (the Mac's address), Appearance, Logging (the phone's capture). Before an address is set, the phone
+General, Connection (the Mac's address), Appearance, Keyboard, Logging (the phone's capture). Before an address is set, the phone
 opens on Connection. The tab bar shows only at the top level, not inside a conversation. The iPad, when its window is
 wide enough for two columns, has no tab bar: one split view whose sidebar switches between the sessions and the
 settings sections (the phone's) with a Sessions | Settings switcher at its bottom, and whose content is the selected
@@ -707,7 +708,7 @@ it the same way: one viewer over a dimmed backdrop, holding the message's images
 button on top. On the Mac the viewer covers the whole screen in a borderless window above everything, so stepping
 swaps the image in place; the image is centered across and a little above center vertically, but never higher than a
 full-size (80%) image, which sits exactly centered. ← and →, or the arrow buttons at the screen's edges (shown for more
-than one image), step through the images; Esc, the close button, or a click
+than one image), step through the images; Esc, ⌘W, the close button, or a click
 outside the image closes. On the phone the viewer covers the app: swipe across to page, pinch or double-tap to zoom,
 tap to hide or show the controls (counter, close button, status bar), swipe down to close, as in Photos: the image follows
 the finger and shrinks a little while the backdrop and controls fade in place; released far or fast enough, they vanish
@@ -730,6 +731,65 @@ device lacks shows as the system font there. Settings > Host shows every host se
 (a paid one like Berkeley Mono can't be bundled) are imported from .otf/.ttf files: copied into the app's Application
 Support and registered for the process at launch. Fonts installed system-wide through configuration-profile apps need
 the "Use Installed Fonts" entitlement, which the app doesn't have.
+
+Keyboard and actions (#218): every operation that has a shortcut is an action (`AppAction`, `PitonKit/Keyboard/`), and
+menus, the command palette, buttons, and shortcuts all run it through the window's `ActionHandler`. An action declares
+its title, the context it runs in, and its devices (a Mac-only one isn't offered, bound, or shown on iOS); every
+decision about one is an exhaustive switch, so a new action needs all of them before it compiles. Keys aren't part of
+an action: the keymap binds them. The model follows Zed's (and Kiddo's planned keymap).
+
+- **Contexts follow focus.** `app` is the window; views inside it add theirs while keyboard focus is inside them:
+  `session_list`, `conversation`. The tree is fixed in code; a diff view or picker adds a case under the context it
+  lives in. An action can be bound in its context or any context inside it (Stop Session on `x` in the list).
+- **The keymap is blocks.** `Keymap.defaults` is one list of blocks in Swift; the user's `[[keyboard.shortcuts]]`
+  blocks in `config.client.toml` (all devices', sent in `daemon.state`, cached for offline start) follow it. A block
+  has an optional `context` (an array of names, matching when each is on the focus path in order; absent: the
+  window), an optional `device` (`mac`, `mobile`, `iphone`, `ipad`), an optional `override = true`, and `bindings`
+  from a key sequence to an action's name or `false` (off). Several keys may run one action. Conditions beyond
+  context and device (Zed's expressions) will be block fields.
+- **Precedence:** of the blocks matching the focus path and this device, the deepest context wins, then the more
+  specific device (`ipad` over `mobile` over none), then the later block (the file's after the defaults).
+  One resolution (`Keymap.resolve`) decides every key.
+- **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
+  one selected and shown, after a confirmation), Command Palette ⌘P, in the window; Next and Previous Session ↓ and ↑
+  in the session list. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
+- **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
+  shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
+  `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
+  character the current layout types there (`UCKeyTranslate`), so ⌘P is the same key on any layout. iOS can't
+  translate a layout: it uses the US character with the system's automatic remapping, and recording maps the typed
+  character back to a US key.
+- **Sequences:** a prefix waits without a timeout, with "⌘J …" at the bottom of the window; Esc, a key that matches
+  nothing, or a focus change cancels, and that key is dropped (`SequenceMatcher`).
+- **Dispatch:** on the Mac a key monitor per window asks the keymap first and lets only unbound keys through to the
+  menus and the focused view, so a context's `false` or override always wins over a menu's shortcut. On iOS the
+  window registers hidden shortcuts for the active first chords (a plain key only while its context has focus), and
+  while a sequence is pending an invisible view takes first responder so typing can't reach the composer.
+- **Issues,** shown in Settings: a binding outside its action's context, one whose first chord is reserved, a plain
+  first key (no ⌘, ⌃, or ⌥, function keys excepted) in a context that holds text, or a sequence that's both bound and
+  the prefix of another active binding isn't bound. A user binding that takes a key an earlier layer gives another
+  action still applies, with a warning unless its block says `override = true`.
+- **Reserved chords:** the system's (⌘Tab, ⌘Space, screenshots, ⌃ + arrows on the Mac) and the standard app-menu and
+  text-editing ones (⌘Q, ⌘H, ⌘W, ⌘M, ⌘,, the Find menu, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A). Shortcuts the user defined in
+  System Settings aren't read.
+- **Command palette** (⌘P; a toolbar button on iOS): fuzzy search over what can run on the focus path it was opened
+  from, each entry with every shortcut it has there. Its list takes entries, so ones generated from data can join
+  later.
+- **Modals close with Esc and ⌘W,** every one: the palette, sheets (new session, the trust question), the stop
+  confirmation, the image viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
+  the keys close the topmost, before the keymap sees them; ⌘W closes the window only when none is open. A new modal
+  joins the same way.
+- **Menus** show each action's first single-chord shortcut on the focused path, recomputed as focus moves; on iPadOS
+  they're what the ⌘-hold overlay lists. The palette and Settings show sequences too.
+- **Settings > Keyboard:** each action with its shortcuts as fields, grouped by context, with their issues, and an
+  empty field to add one. "Applies to" picks the devices edits target. Click a field and type: each key is a chord,
+  and a short pause saves the sequence (Esc cancels, ⌫ removes); the app's shortcuts are suspended meanwhile. A new
+  shortcut is checked for every device the target covers: a conflict (the same sequence, or a prefix of it either way,
+  for another action in an overlapping context) is refused, naming the other action. Removing (×) deletes the key
+  from Settings' own block, or writes `false` in the binding's own context for devices at least as specific as its
+  block's, so the `false` wins. Reset (↺) removes the action's keys and `false`s from Settings' blocks. Edits go through `keyboard.edit`, which changes
+  the last block with exactly that context and device and no `override` (or appends one) and leaves the user's other
+  blocks and comments as written.
 
 The independent collector uses Apple's paired-device file service, not Piton's WebSocket: it can retrieve logs of a
 failed Piton connection when CoreDevice can still reach the phone. At Info it makes no device calls. It
@@ -792,7 +852,7 @@ Three families of files, each read by its own consumer:
   through `piton config resolve --global` on whichever machine pi runs). Durations are strings: a whole number and
   one unit (`"500ms"`, `"10s"`, `"10m"`, `"1h"`); `approval_timeout` also takes `"never"`.
 - **`config.client.toml`, global only:** the apps' preferences, grouped (`[appearance]` `text_font`, `code_font`;
-  themes and keybindings later). Each is one value for every device or a table of device sections (`default`, `mac`,
+  `[[keyboard.shortcuts]]`, the keymap's blocks; themes later). Each is one value for every device or a table of device sections (`default`, `mac`,
   `mobile` for iPhone and iPad, `iphone`, `ipad`); the most specific section that applies to a device wins, and the
   host serves each client the values for the device its hello names. Sections are named by device, never by OS. It
   has no local file: a device keeps a value of its own in its app.

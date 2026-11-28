@@ -1655,8 +1655,29 @@ mod tests {
                             },
                         ]
                     },
+                    // Every block field, a sequence written in another spelling (read back canonically), and `false`.
+                    keyboard_shortcuts: toml::from_str::<crate::config::model_client_file_for_tests::ClientFile>(
+                        "[[keyboard.shortcuts]]\nbindings = { \"command+k\" = \"command_palette\", \"command+p\" = false }\n\n\
+                         [[keyboard.shortcuts]]\ncontext = [\"session_list\"]\ndevice = \"ipad\"\noverride = true\n\
+                         bindings = { j = \"next_session\", \"Command+J x\" = \"stop_session\" }\n",
+                    )
+                    .unwrap()
+                    .keyboard
+                    .shortcuts,
                     settings_error: None,
                 }})
+                .to_string(),
+            ),
+            (
+                // The names `[keyboard]` takes, for PitonKit to check against its own context, action, modifier, and
+                // key enums.
+                "keyboard.json",
+                json!({
+                    "contexts": crate::config::KEYBOARD_CONTEXTS,
+                    "actions": crate::config::KEYBOARD_ACTIONS,
+                    "modifiers": crate::config::Modifier::ALL.map(crate::config::Modifier::name),
+                    "keys": crate::config::KEY_NAMES,
+                })
                 .to_string(),
             ),
             (

@@ -5,8 +5,7 @@ import SwiftUI
 public struct SessionListView: View {
     @Bindable var store: Store
     @Binding var selection: SessionKey?
-    @State private var starting = false
-    @State private var stopping: SessionInfo?
+    @Environment(ActionHandler.self) private var actions
 
     public init(store: Store, selection: Binding<SessionKey?>) {
         self.store = store
@@ -36,16 +35,8 @@ public struct SessionListView: View {
             }
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 0)
-            #if os(macOS)
-                .onMoveCommand { direction in
-                    switch direction {
-                    case .up: moveSelection(by: -1)
-                    case .down: moveSelection(by: 1)
-                    case .left, .right: break
-                    @unknown default: break
-                    }
-                }
-            #endif
+            // Its bindings (↓ and ↑ by default) while focus is in the list.
+            .keymapContext(.sessionList)
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             #if os(macOS)
@@ -58,18 +49,22 @@ public struct SessionListView: View {
         .navigationTitle("Sessions")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("New session", systemImage: "plus") { starting = true }
-                    .disabled(store.link != .connected)
+                Button("New session", systemImage: "plus") { actions.perform(.newSession, on: Self.path) }
+                    .disabled(!actions.canRun(.newSession, on: Self.path))
             }
+            #if os(iOS)
+                // The palette without a keyboard.
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Command Palette", systemImage: "command") {
+                        actions.perform(.commandPalette, on: Self.path)
+                    }
+                }
+            #endif
         }
-        .sheet(isPresented: $starting) {
-            NewSessionView(store: store) { key in
-                starting = false
-                if let key { selection = key }
-            }
-        }
-        .stopSessionConfirmation(store: store, session: $stopping)
     }
+
+    /// The list's buttons run in its context.
+    private static let path = KeymapContext.sessionList.path
 
     /// iPhone uses List selection to navigate the split view. On the Mac, plain buttons update our selection without
     /// opting into the native blue row highlight; the card's border is the selection indicator.
@@ -80,16 +75,6 @@ public struct SessionListView: View {
             $selection
         #endif
     }
-
-    #if os(macOS)
-        private func moveSelection(by offset: Int) {
-            let keys = store.projects.flatMap(\.checkouts).flatMap(\.sessions).map(\.key)
-            guard !keys.isEmpty else { return }
-            let index = selection.flatMap { keys.firstIndex(of: $0) }
-            let next = index.map { min(max($0 + offset, 0), keys.count - 1) } ?? 0
-            selection = keys[next]
-        }
-    #endif
 
     private func row(_ session: SessionInfo) -> some View {
         Group {
@@ -110,10 +95,10 @@ public struct SessionListView: View {
         .id(session.key)
         .listRowStyle()
         .contextMenu {
-            Button("Stop Session…", systemImage: "xmark", role: .destructive) { stopping = session }
+            Button("Stop Session…", systemImage: "xmark", role: .destructive) { actions.confirmStop(session) }
         }
         .swipeActions(edge: .trailing) {
-            Button("Stop", systemImage: "xmark") { stopping = session }
+            Button("Stop", systemImage: "xmark") { actions.confirmStop(session) }
                 .tint(.red)
         }
     }
