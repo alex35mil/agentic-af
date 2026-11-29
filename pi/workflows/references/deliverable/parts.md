@@ -27,7 +27,7 @@ A Task in parts ships several PRs from one issue, one after another. The issue s
 
 ### After a part merges
 
-[Shipping](./shipping.md) runs as for a Task through the merge proof (steps 1 to 3). Then `prepare_integration_shipping` returns `afterMerge` instead of `afterDone`:
+[Shipping](./shipping.md) runs as for a Task through the merge proof (steps 1 to 3), with one difference: the squash `commit_title` summarizes the part's PR title, not `metadata.title`. Then `prepare_integration_shipping` returns `afterMerge` instead of `afterDone`:
 
 1. Call `record_task_part` with the merged PR read. It archives the part's `result.md` and review rounds under `parts/`, returns to the updated base, and deletes the local part branch. Never call `cleanup_delivery_branch` for a part.
 2. Set native Status to In Progress and, when Phase is configured, Phase to Execution. When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.

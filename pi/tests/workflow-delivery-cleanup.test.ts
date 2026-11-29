@@ -30,7 +30,7 @@ import {
 import { pullRequestState } from "../workflows/extensions/integrations/resource-id-operations.ts"
 import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
-import { initializeEntity } from "../workflows/extensions/init/entity.ts"
+import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"
 import { githubReads } from "./workflow-issue-reads-fixture.ts"
 
 const issueTools = workflowMcpCatalog("github")
@@ -538,6 +538,32 @@ describe("Deliverable branch cleanup", () => {
             assert.ok(fs.existsSync(path.join(directory, "parts", "02-risky-change")))
             // Only pushed part branches had settings to remove, each with the user's grant.
             assert.ok(settings.every((argv) => argv.slice(0, 4).join(" ") === "git config --local --remove-section"))
+        } finally {
+            fs.rmSync(parent, { recursive: true, force: true })
+        }
+    })
+
+    it("marks a Task in parts only with the forge on, a local Task included", async () => {
+        const { parent, root } = repository()
+        try {
+            const local = await initializeLocalTask(
+                { title: "Local", slug: "local", request: "Local work.", kind: "chore" },
+                { cwd: root, now: new Date("2026-11-30T00:00:00Z") },
+            )
+            const forge = { provider: "github", mcpServer: "github", repository: repo }
+            writeProjectConfig(root, {
+                branchFormat: "identifier-title",
+                tracker: { provider: "none" },
+                forge: { provider: "none" },
+            })
+            await assert.rejects(markTaskInParts(root, local.directory), /forge/)
+            const metadata = () =>
+                JSON.parse(fs.readFileSync(path.join(root, local.directory, "metadata.json"), "utf-8"))
+            assert.equal("parts" in metadata(), false)
+            writeProjectConfig(root, { branchFormat: "identifier-title", tracker: { provider: "none" }, forge })
+            const marked = await markTaskInParts(root, local.directory)
+            assert.equal(marked.state === "marked" && marked.prefix, "20261130-")
+            assert.deepEqual(metadata().parts, { shipped: [], current: { state: "working", branch: "20261130-local" } })
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }

@@ -28,6 +28,7 @@ import {
 } from "../__lib/parts.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { REVIEW_PHASES, type ReviewPhase } from "../__lib/review-rounds.js"
+import { loadIntegrationRoles, requireForge } from "../integrations/config.js"
 import { trackerReference } from "../integrations/records.js"
 import {
     invalidateResourceIds,
@@ -105,9 +106,13 @@ function withMetadata<T>(directory: string, run: () => Promise<T> | T): Promise<
     return withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), async () => run())
 }
 
-/** Marks a Task as shipping in parts, before its first PR intent exists. Its first part works on the Task's branch. */
+/**
+ * Marks a Task as shipping in parts, before its first PR intent exists. Its first part works on the Task's branch.
+ * Parts are PRs, so it needs the forge; a local Task with the forge on can ship in parts.
+ */
 export async function markTaskInParts(cwd: string, entityDir: string) {
     const context = partContext(cwd, entityDir, "Shipping in parts")
+    requireForge(loadIntegrationRoles(context.root), "Shipping in parts")
     return withMetadata(context.directory, () => {
         const status = requireDeliverable(readEntityStatus(context.directory), "Shipping in parts")
         if (status.parts) return { state: "unchanged" as const, branch: currentBranch(status.parts) }
