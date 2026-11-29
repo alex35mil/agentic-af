@@ -99,15 +99,15 @@ Then continue through the Deliverable lifecycle.
 
 Call `route_task` with the Task path, the issue's reads and native Status, or `new`, and run the reads it asks for. Keep the reads for `init_task`. Follow its route; never infer the parent yourself:
 
-| Route               | Start                                                                                                                                                                                                                                                     |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `resume`            | [Resume](#resume)                                                                                                                                                                                                                                         |
-| `planTask`          | [Planned Task](#planned-task), with its parent and Kind                                                                                                                                                                                                   |
-| `restoreEpic`       | [Restore the Epic](../../references/epic.md#restore-an-epic), then route again                                                                                                                                                                            |
-| `restoreParentTask` | Restore the parent's issue with `restore_task`, then route again                                                                                                                                                                                          |
-| `restoreTask`       | Call `restore_task` with the reads and the [recovery](../../references/integrations/recovery.md#pending-plan-publication) plan reads, running the fetch it asks for, then [resume](#resume). When In Review, record its PR with `find_pull_request` first |
-| `standalone`, `new` | [Standalone Task](#standalone-task)                                                                                                                                                                                                                       |
-| `blocked`           | Stop and tell the user the reason; ask on `unclassified`. On `epic`, the issue is an Epic now: offer `/epic`                                                                                                                                              |
+| Route | Start |
+| --- | --- |
+| `resume` | [Resume](#resume) |
+| `planTask` | [Planned Task](#planned-task), with its parent and Kind |
+| `restoreEpic` | [Restore the Epic](../../references/epic.md#restore-an-epic), then route again |
+| `restoreParentTask` | Restore the parent's issue with `restore_task`, then route again |
+| `restoreTask` | Call `restore_task` with the reads and the [recovery](../../references/integrations/recovery.md#pending-plan-publication) plan reads, running the fetch it asks for, then [resume](#resume). When In Review, record its PR with `find_pull_request` first |
+| `standalone`, `new` | [Standalone Task](#standalone-task) |
+| `blocked` | Stop and tell the user the reason; ask on `unclassified`. On `epic`, the issue is an Epic now: offer `/epic` |
 
 ### Standalone Task
 
@@ -136,13 +136,13 @@ Finish board setup before planning.
 
 Only a planned Task has this step. Its [parent](../../references/plan-tasks.md)'s plan is the current state of the parent's work, so its Task keeps it true. Stay on the Task's stored branch; parent files live outside Git.
 
-| Situation                                                                                                                       | Action                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The parent's plan is still accurate                                                                                             | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle.                                                                                                            |
-| A Task decision makes part of the parent's plan wrong, and the user decided it or it follows from their decision                | Rewrite that text in place, then republish the parent's plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
-| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the parent's section. Don't ask.                                                    |
-| A mismatch the user hasn't decided on                                                                                           | Explain it and ask before touching the parent's plan.                                                                                                                                              |
-| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers                                        | Ask. It needs the parent's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list).                                                                                              |
+| Situation | Action |
+| --- | --- |
+| The parent's plan is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
+| A Task decision makes part of the parent's plan wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the parent's plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
+| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the parent's section. Don't ask. |
+| A mismatch the user hasn't decided on | Explain it and ask before touching the parent's plan. |
+| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the parent's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list). |
 
 - Name each parent plan edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
 - A change to the Task's own published `plan.md` posts its note on the Task's issue, with no origin.
