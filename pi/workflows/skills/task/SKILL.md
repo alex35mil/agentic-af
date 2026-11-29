@@ -60,6 +60,8 @@ allowed-tools:
     - "prepare_merge_resolution_comment"
     - "begin_user_review"
     - "end_user_review"
+    - "sync_umbrella_branch"
+    - "push_umbrella_branch"
     - "read(.piton/*)"
     - "write(.piton/*)"
     - "edit(.piton/*)"
@@ -74,8 +76,6 @@ A Task is a Deliverable whose parent is an Epic, a parent Task, or nothing. A pl
 - [Core rules](../../references/core.md)
 - [Deliverable lifecycle](../../references/deliverable.md)
 - [Artifacts](../../references/artifacts.md)
-
-The Deliverable lifecycle owns the shared flow. This file owns choosing the parent, initialization, and parent synchronization.
 
 ## Resume
 

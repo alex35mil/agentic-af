@@ -1,4 +1,4 @@
-import { type EntityStatus, requireDeliverable } from "../../../__lib/entity.js"
+import { type EntityStatus, requireDelivery } from "../../../__lib/entity.js"
 import * as project from "../../../../../extensions/__lib/project.js"
 import * as Git from "../../../__lib/git.js"
 import { loadIntegrationRoles } from "../../config.js"
@@ -66,8 +66,7 @@ export async function findPullRequest(
     status: EntityStatus,
     options: GitHubApiOptions,
 ): Promise<PullRequestSearch> {
-    const deliverable = requireDeliverable(status, "Finding the PR")
-    const intent = deliverable.forge
+    const intent = requireDelivery(status, "Finding the PR").forge
     if (!intent) throw new Error("finding the PR requires saved PR intent; prepare the PR with begin_resource_creation")
     const roles = loadIntegrationRoles(cwd)
     if (roles.forge.state !== "on") throw new Error("finding the PR requires the forge")

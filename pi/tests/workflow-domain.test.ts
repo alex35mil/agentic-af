@@ -1801,7 +1801,7 @@ describe("Parent Tasks", () => {
                     },
                     { cwd },
                 ),
-                /a parent Task has none/,
+                /this parent Task has no umbrella branch/,
             )
             assert.throws(() => preflightTaskConversion(cwd, started.directory), /is a parent Task/)
         } finally {

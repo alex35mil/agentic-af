@@ -154,8 +154,14 @@ export interface PlanTaskIssueNextStep {
     tool: "order_linear_plan_task_issues" | "sync_plan_task_blockers"
     entityDir: string
 }
+/** A planned Task whose issue isn't Done or Canceled yet: the parent can't ship its umbrella branch until none is. */
+export interface OpenPlanTask {
+    title: string
+    marker: string
+    lifecycle: Exclude<LifecycleState, "done" | "canceled">
+}
 export type PlanTaskIssuePlan =
-    | { state: "complete"; next: PlanTaskIssueNextStep[] }
+    | { state: "complete"; next: PlanTaskIssueNextStep[]; open: OpenPlanTask[] }
     | { state: "steps-needed"; steps: PlanTaskIssueStep[] }
     | { state: "blocked"; steps: PlanTaskIssueStep[]; task: string; reason: string }
 
@@ -267,7 +273,32 @@ function reconcile<C extends ChildFacts>(
     }
     // Creates append new children, so the order is settled only once every Task is.
     if (steps.length === 0) steps.push(...native.order(tasks, issues))
-    return steps.length ? { state: "steps-needed", steps } : { state: "complete", next: nextSteps(ctx) }
+    return steps.length
+        ? { state: "steps-needed", steps }
+        : { state: "complete", next: nextSteps(ctx), open: openTasks(tasks, r) }
+}
+
+/**
+ * The planned Tasks still open once processing is complete. Every Task then has its issue on the board, and every
+ * canceled one is Canceled, so only the lifecycles of the others decide.
+ */
+function openTasks<C extends ChildFacts>(tasks: PlanTask[], r: Reconciliation<C>): OpenPlanTask[] {
+    return tasks.flatMap((task) => {
+        if (task.issue === "pending" || task.canceled) return []
+        const lifecycle = r.lifecycle(requireChild(task.marker, r).status)
+        switch (lifecycle) {
+            case "done":
+            case "canceled":
+                return []
+            case "backlog":
+            case "todo":
+            case "inProgress":
+            case "inReview":
+                return [{ title: task.title, marker: task.marker, lifecycle }]
+            case undefined:
+                throw new Error(`${task.marker} is off the board after processing completed`)
+        }
+    })
 }
 
 // Linear orders its Project's issues through its own tool; every tracker then syncs the graph.

@@ -80,12 +80,13 @@ None of these turn identity, lifecycle, or merge facts into cache. They call pro
 - **Label catalog:** `inspect_label_setup`, `preview_label_setup`, `apply_label_setup`, for both trackers.
 - **Standalone review:** `review` reviews uncommitted work, a commit, a range, a branch, or paths, with optional stated requirements. It needs no entity, tracker, or forge, and saves nothing ([review](./review.md#standalone-review)).
 - **Reviews:** `review_epic`, `review_task`, and `record_review_response`. The review tool chooses between a review and a verification pass ([review](./review.md)). The reviewer uses an explicit model override or the configured startup default, not the current session's model, and loads only the selected Claude Code extension with rules and permissions.
-  - Task reviews, and parent reviews for an umbrella branch, also have `conflict-plan` and `conflict-merge` categories for [conflict resolution](./deliverable/conflicts.md).
+  - Task reviews, and parent reviews for an umbrella branch, also have `conflict-plan` and `conflict-merge` categories for [conflict resolution](./deliverable/conflicts.md). A parent with an umbrella branch also has a `final` round before it ships ([umbrella branches](./umbrella.md#shipping)).
   - Epic and Task reviewers read files with `read`, `grep`, `find`, and `ls`, and Git with the read-only `git_read`. They run headless under your permission settings, so with `default_mode = "ask"` those tools must be allowed. Incoming-PR reviewers get file reads only.
+- **Delivery:** PR creation, shipping, cleanup, and user review work on a delivered branch: a Task's branch into its target, or a parent's umbrella branch into its base. A parent without one has none, and they refuse it.
 - **Delivery cleanup:** `cleanup_delivery_branch` takes the merged PR read as `evidence`. It doesn't establish Done or authorize cleanup outside the shipping gates.
 - **Conflict resolution comment:** `prepare_merge_resolution_comment` returns the PR comment call that records a pushed conflict resolution.
 - **Umbrella branches:** `sync_umbrella_branch` brings a parent's umbrella branch up to date with `origin`, or creates it from there, and `push_umbrella_branch` pushes it with its upstream ([umbrella branches](./umbrella.md)).
-- **User review:** `begin_user_review` puts a Task branch's diff in the worktree for the user, and `end_user_review` returns to the branch ([user review](./deliverable/user-review.md)).
+- **User review:** `begin_user_review` puts a delivered branch's diff in the worktree for the user, and `end_user_review` returns to the branch ([user review](./deliverable/user-review.md)).
 
 ## Incoming PRs
 

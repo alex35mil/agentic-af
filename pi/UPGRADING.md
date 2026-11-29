@@ -1,5 +1,16 @@
 # Upgrading
 
+## Shipping an umbrella branch
+
+A parent with an umbrella branch ships it into its base like a Task ships its branch: a final review of its `result.md` and the branch, then the same PR, merge, Done, and cleanup steps. See `workflows/references/umbrella.md#shipping`.
+
+- **Tools:** `begin_resource_creation`, `record_resource_creation`, `find_pull_request`, `select_pull_request_resource`, `prepare_merge_resolution_comment`, `prepare_integration_shipping`, `prepare_integration_merge`, `cleanup_delivery_branch`, and `begin_user_review` / `end_user_review` take a parent with an umbrella branch. A parent without one is refused with the reason, and their messages name a delivered branch, not a Task branch.
+- **Reviews:** `review_epic` takes `final`, and `review_task` takes it for a parent Task, only with an umbrella branch and the checkout on it.
+- **PR titles:** a Linear Epic's PR takes its title from a `get_project` read.
+- **Issue processing:** `reconcile_plan_task_issues`'s `complete` result adds `open`, the planned Tasks not yet Done or Canceled.
+- **Metadata:** a parent's umbrella record gains an optional `forge` with the PR intent. Nothing migrates; existing metadata stays valid.
+- **Permissions:** if your settings prompt for workflow tools by name, expect the Epic skill to use the delivery tools above, and both skills `sync_umbrella_branch` and `push_umbrella_branch`.
+
 ## Branch relations and umbrella branches
 
 A parent's plan records its branch relation as an optional ``**Branch relation:** `none|umbrella` `` line at the top of its `## Tasks` or `## Subtasks` section, in place of the `## Task delivery strategy` section's `**Task target:**` and `**Epic branch:**` lines. Accepting an `umbrella` plan creates the parent's umbrella branch and adds its ``**Umbrella branch:** `<name>` `` line. An Epic no longer gets a branch at initialization. See `workflows/references/plan-tasks.md#branch-relation` and `workflows/references/umbrella.md`.

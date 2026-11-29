@@ -20,7 +20,7 @@ import {
 import registerReviewTools, {
     assertReviewPreconditions,
     buildDeliverableReviewPrompt,
-    buildParentConflictPrompt,
+    buildParentBranchPrompt,
     createReviewRoundDirectory,
     failedReviewGate,
     ReviewRequestValidator,
@@ -379,7 +379,12 @@ describe("workflow reviewer isolation", () => {
                 return directory
             }
             // Runs the registered tool and returns its error, or stops at the reviewer boundary.
-            const run = async (tool: string, directory: string, phase: "plan" | "final", expected: RegExp | Error) => {
+            const run = async (
+                tool: string,
+                directory: string,
+                phase: "plan" | "interim" | "final",
+                expected: RegExp | Error,
+            ) => {
                 const before = fs.existsSync(path.join(directory, "reviews"))
                     ? fs.readdirSync(path.join(directory, "reviews"))
                     : []
@@ -453,7 +458,8 @@ describe("workflow reviewer isolation", () => {
             fs.writeFileSync(path.join(fixed, "result.md"), result["result.md"])
             assert.deepEqual(await run("review_task", fixed, "final", stopBeforeRunner), ["final-001"])
 
-            // A parent Task has no branch: review_task reviews its plan, and refuses a final review.
+            // A parent Task without an umbrella branch has nothing to deliver: review_task reviews its plan, and refuses
+            // a final review and an interim one.
             const parent = path.join(repository, ".piton/.local/tasks/7-parent")
             fs.mkdirSync(parent, { recursive: true })
             fs.writeFileSync(
@@ -476,7 +482,8 @@ describe("workflow reviewer isolation", () => {
             )
             fs.writeFileSync(path.join(parent, "brief.md"), "# Brief\n\nSplit.\n")
             fs.writeFileSync(path.join(parent, "plan.md"), "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n")
-            assert.deepEqual(await run("review_task", parent, "final", /a parent Task has plan reviews/), [])
+            assert.deepEqual(await run("review_task", parent, "final", /no umbrella branch|without an umbrella/), [])
+            assert.deepEqual(await run("review_task", parent, "interim", /a parent Task has plan reviews/), [])
             assert.deepEqual(await run("review_task", parent, "plan", stopBeforeRunner), ["plan-001"])
         } finally {
             fs.rmSync(repository, { recursive: true, force: true })
@@ -714,6 +721,14 @@ describe("workflow reviewer isolation", () => {
                 entity: "epic",
                 entityDir: ".piton/.local/epics/example",
                 phase: "final",
+            }),
+            true,
+        )
+        assert.equal(
+            ReviewRequestValidator.check({
+                entity: "epic",
+                entityDir: ".piton/.local/epics/example",
+                phase: "interim",
             }),
             false,
         )
@@ -1154,8 +1169,18 @@ describe("workflow reviewer isolation", () => {
             fs.writeFileSync(path.join(root, epicDir, "metadata.json"), JSON.stringify(epicMetadata))
             fs.writeFileSync(path.join(root, epicDir, "brief.md"), "# Brief\n\nUmbrella.\n")
             await assert.rejects(
+                respond.execute(
+                    "test",
+                    { entityDir: epicDir, phase: "interim", ...response },
+                    undefined,
+                    undefined,
+                    ctx,
+                ),
+                /an Epic has plan reviews/,
+            )
+            await assert.rejects(
                 respond.execute("test", { entityDir: epicDir, phase: "final", ...response }, undefined, undefined, ctx),
-                /an Epic has plan reviews, and conflict reviews/,
+                /without an umbrella branch has no final review/,
             )
             const reviewEpic = tools.find((tool) => tool.name === "review_epic")!
             const runEpic = (params: Record<string, unknown>) =>
@@ -1188,7 +1213,7 @@ describe("workflow reviewer isolation", () => {
                 ),
             )
             assert.deepEqual(epicConflict, firstConflict)
-            const epicPrompt = await buildParentConflictPrompt(ctx, path.join(root, epicDir), {
+            const epicPrompt = await buildParentBranchPrompt(ctx, path.join(root, epicDir), {
                 phase: "conflict-plan",
                 conflict: epicConflict,
                 record: "conflict.json",
@@ -1198,6 +1223,28 @@ describe("workflow reviewer isolation", () => {
                 epicPrompt.includes(`"--write-tree", "--name-only", "--messages", "${branchHead}", "${targetSha}"`),
             )
             assert.doesNotMatch(epicPrompt, /Feature focus/)
+
+            // The final round reviews the parent's result.md with the umbrella branch's diff against its base.
+            await assert.rejects(runEpic({ phase: "final" }), /non-empty result\.md/)
+            fs.writeFileSync(
+                path.join(root, epicDir, "result.md"),
+                "# Result\n\n## Overview\n\n- Integrated.\n\n## Verification\n\n- tests — passed\n",
+            )
+            fs.writeFileSync(path.join(root, epicDir, "notes.md"), "# Notes\n\n- abc1234 fix: a parent nit\n")
+            git("switch", "-q", "main")
+            await assert.rejects(runEpic({ phase: "final" }), /switch to it first/)
+            git("switch", "-q", branch)
+            await assert.rejects(runEpic({ phase: "final" }), (error: unknown) => error === stop)
+            const epicFinal = path.join(reviewRoundDir(path.join(root, epicDir), "final", 1), "candidate.md")
+            assert.match(fs.readFileSync(epicFinal, "utf-8"), /Integrated\./)
+            const finalPrompt = await buildParentBranchPrompt(ctx, path.join(root, epicDir), {
+                phase: "final",
+                completionSnapshot: epicFinal,
+            })
+            assert.match(finalPrompt, /# Branch changes/)
+            assert.match(finalPrompt, /abc1234 fix: a parent nit/)
+            assert.match(finalPrompt, /completion artifact under review/)
+            assert.doesNotMatch(finalPrompt, /# Merge conflict/)
 
             const merge = mergeTarget("a\nbranch\ntarget\nc\n")
             await reachesReviewer({ phase: "conflict-merge" })

@@ -37,6 +37,15 @@ allowed-tools:
     - "prepare_integration_pull_request"
     - "prepare_integration_shipping"
     - "prepare_integration_merge"
+    - "begin_resource_creation"
+    - "record_resource_creation"
+    - "find_pull_request"
+    - "cleanup_delivery_branch"
+    - "prepare_merge_resolution_comment"
+    - "begin_user_review"
+    - "end_user_review"
+    - "sync_umbrella_branch"
+    - "push_umbrella_branch"
     - "prepare_tracker_mutation"
     - "prepare_label_mutation"
     - "prepare_github_phase_mutation"
@@ -173,6 +182,6 @@ Changing the Task list needs another review and acceptance ([accepted Task list]
 
 ### Completing the Epic
 
-When the user explicitly resumes the Epic and asks to complete it, follow [completing a parent](../../references/plan-tasks.md#completing-a-parent).
+When the user explicitly resumes the Epic and asks to complete it, follow [completing a parent](../../references/plan-tasks.md#completing-a-parent). An Epic with an umbrella branch ships it there.
 
 Never initialize or implement Tasks from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.

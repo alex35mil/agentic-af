@@ -432,30 +432,67 @@ describe("Deliverable branch cleanup", () => {
         }
     })
 
-    it("refuses an Epic, which has no Task branch", async () => {
+    it("refuses an Epic without an umbrella branch, and cleans up a shipped umbrella branch to the base", async () => {
         const { parent, root } = repository()
         try {
             const epic = await initializeEntity(
                 {
                     entity: "epic",
-                    title: "Permanent branch",
-                    slug: "permanent-branch",
-                    request: "Keep it",
+                    title: "Rollout",
+                    slug: "rollout",
+                    request: "Roll out",
                     object: issue(9),
                 },
                 { cwd: root },
             )
+            const work = { branch: "9-rollout", target: "main" }
             await assert.rejects(
                 () =>
                     runDeliveryCleanup(
-                        {
-                            entityDir: epic.directory,
-                            merge: mergeProof({ branch: "permanent-branch", target: "main" }, "0".repeat(40)),
-                        },
+                        { entityDir: epic.directory, merge: mergeProof(work, "0".repeat(40)) },
                         { cwd: root },
                     ),
-                /an Epic has no Task branch/,
+                /this Epic has no umbrella branch/,
             )
+
+            // An umbrella branch with its PR recorded, as the parent's submission leaves it.
+            const epicDir = path.join(root, epic.directory)
+            umbrellaEpic(root, epicDir, work.branch)
+            const metadataPath = path.join(epicDir, "metadata.json")
+            const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
+            const forge = { provider: "github", repository: repo, head: work.branch, target: work.target }
+            metadata.umbrella = { name: work.branch, forge }
+            fs.writeFileSync(metadataPath, JSON.stringify(metadata))
+            const entity = path.basename(epic.directory)
+            fs.writeFileSync(
+                path.join(epicDir, "resource-ids.json"),
+                JSON.stringify({
+                    entity,
+                    resourceIds: [
+                        {
+                            scope: {
+                                entity,
+                                kind: "github-pull-request",
+                                mcpServer: "github",
+                                repository: repo,
+                                head: work.branch,
+                                target: work.target,
+                            },
+                            value: { number: 7, url: "https://github.com/example/project/pull/7" },
+                        },
+                    ],
+                }),
+            )
+            commitBranch(root, work.branch)
+            const headCommitSha = squashMerge(root, work)
+            const applied = await runDeliveryCleanup(
+                { entityDir: epic.directory, merge: mergeProof(work, headCommitSha) },
+                { cwd: root },
+            )
+            assert.equal(applied.deletedBranch, work.branch)
+            assert.equal(git(root, ["branch", "--show-current"]), "main")
+            assert.equal(cloneBranchExists(root, work.branch), false)
+            assert.equal(git(root, ["ls-remote", "--heads", "origin", work.branch]).includes(work.branch), true)
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }

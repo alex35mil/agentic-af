@@ -149,7 +149,7 @@ Progress comes from the plan and each tagged Task's lifecycle, read fresh from t
 
 ## Completing a parent
 
-When the user explicitly resumes the parent and asks to complete it:
+When the user explicitly resumes the parent and asks to complete it, a parent with an umbrella branch completes by [shipping it](./umbrella.md#shipping). Without one:
 
 1. Resolve every Task through its issue's lifecycle. When any Task is untagged, queued, or started but neither `done` nor `canceled`, report them and stop.
 2. Set native Status straight from In Progress to the configured `done` value with `prepare_tracker_mutation` and, when Phase is configured, clear native Phase ([Phase](./phase.md)).

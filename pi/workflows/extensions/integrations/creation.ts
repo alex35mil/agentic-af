@@ -13,14 +13,15 @@ import {
     type EntityStatus,
     ENTITY_METADATA_FILE,
     readEntityStatus,
-    requireDeliverable,
+    requireDelivery,
     resolveEntityDirectory,
+    withForgeIntent,
     writeEntityStatus,
 } from "../__lib/entity.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { readReviewCycle, unfinishedCycleReason } from "../__lib/review-rounds.js"
 import { type IntegrationRoles, loadIntegrationRoles, requireForge } from "./config.js"
-import { readTrackerIssue, trackerIssueTitle } from "./issue-read.js"
+import { trackerItemTitle } from "./issue-read.js"
 import { assertEntityTracker } from "./policy.js"
 import { gitHubResourceNumber, parseResourceIds, recordResourceIds } from "./resource-ids.js"
 import { resolveResourceIdsContext, type ProviderEvidence } from "./resource-id-operations.js"
@@ -40,9 +41,9 @@ function pullRequestCreateArguments(
 /** Whether PR creation changed the stored title to the tracker issue's current one. */
 export type PullRequestTitleSync = { state: "unchanged" } | { state: "updated"; from: string; to: string }
 
-// The PR title: the tracker issue's current title from a fresh read, since the issue may have been
-// retitled after initialization. Without an issue to read (a local Task, or the tracker role off),
-// the stored title stands and evidence is refused.
+// The PR title: the tracker item's current title from a fresh read, since it may have been retitled after
+// initialization. That's the Task's or parent's issue, or a Linear Epic's Project. Without an item to read (a local
+// Task, or the tracker role off), the stored title stands and evidence is refused.
 function currentTitle(
     status: EntityStatus,
     roles: IntegrationRoles,
@@ -69,15 +70,16 @@ function currentTitle(
     }
     const tracker = roles.tracker.config
     assertEntityTracker(status, tracker)
-    if (!evidence) throw new Error("PR creation needs a fresh read of the tracker issue, for its current title")
-    return trackerIssueTitle(readTrackerIssue(record, tracker, evidence, tools, "tracker issue"))
+    if (!evidence) throw new Error("PR creation needs a fresh read of the tracker item, for its current title")
+    return trackerItemTitle(record, tracker, evidence, tools, "tracker item")
 }
 
 // PR creation: save the immutable repository, head, and target intent and return the exact
 // create call, then record the created PR's number and URL. Tracker objects are created
 // before the entity exists. A new PR needs the newest final review cycle finished; an existing
 // PR needs no local review state, so a fresh clone can still update and merge it. The title
-// follows the tracker issue and is saved with the intent, so recording and shipping use it too.
+// follows the tracker item and is saved with the intent, so recording and shipping use it too.
+// The delivery is a Task's branch into its target, or a parent's umbrella branch into its base.
 export async function beginPullRequestCreation(
     cwd: string,
     entityDir: string,
@@ -90,8 +92,9 @@ export async function beginPullRequestCreation(
     const forge = requireForge(roles, "PR creation")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
     return withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), async () => {
-        const status = requireDeliverable(readEntityStatus(directory), "PR creation")
-        if (status.forge) throw new Error("PR intent already exists; reconcile it instead of creating a replacement")
+        const delivery = requireDelivery(readEntityStatus(directory), "PR creation")
+        const status = delivery.status
+        if (delivery.forge) throw new Error("PR intent already exists; reconcile it instead of creating a replacement")
         const cycle = readReviewCycle(directory, "final")
         switch (cycle.state) {
             case "none":
@@ -104,27 +107,19 @@ export async function beginPullRequestCreation(
         const title = currentTitle(status, roles, evidence, tools)
         const titleSync: PullRequestTitleSync =
             title === status.title ? { state: "unchanged" } : { state: "updated", from: status.title, to: title }
-        writeEntityStatus(directory, {
-            ...status,
-            title,
-            forge: {
-                provider: "github",
-                repository: { ...forge.repository },
-                head: status.branch.name,
-                target: status.branch.target,
-            },
+        const intent = withForgeIntent(delivery, {
+            provider: "github",
+            repository: { ...forge.repository },
+            head: delivery.branch,
+            target: delivery.target,
         })
+        writeEntityStatus(directory, { ...intent, title })
         return {
             entity: path.basename(directory),
             state: "intent" as const,
             mutation: {
                 tool,
-                arguments: pullRequestCreateArguments(
-                    forge.repository,
-                    status.branch.name,
-                    status.branch.target,
-                    title,
-                ),
+                arguments: pullRequestCreateArguments(forge.repository, delivery.branch, delivery.target, title),
             },
             title: titleSync,
             authorization:

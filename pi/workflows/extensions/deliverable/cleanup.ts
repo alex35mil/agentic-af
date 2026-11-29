@@ -4,7 +4,7 @@ import { type Static, Type } from "typebox"
 
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import * as project from "../../../extensions/__lib/project.js"
-import { readEntityStatus, requireDeliverable, resolveEntityDirectory } from "../__lib/entity.js"
+import { readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
@@ -58,17 +58,17 @@ export async function runDeliveryCleanup(
     const root = project.resolveRootDir(options.cwd)
     assertArtifactPersistencePrepared(root)
     const entityDirectory = resolveEntityDirectory(root, root, input.entityDir)
-    // An Epic branch is permanent, and a parent Task has none: only a Task branch is cleaned up.
-    const status = requireDeliverable(readEntityStatus(entityDirectory), "Branch cleanup")
+    // The delivered branch: a Task's, or a parent's umbrella branch once it shipped into the base.
+    const delivery = requireDelivery(readEntityStatus(entityDirectory), "Branch cleanup")
 
-    const branch = status.branch.name
-    const target = status.branch.target
+    const branch = delivery.branch
+    const target = delivery.target
     if (branch === target) throw new Error(`Deliverable branch and target are identical: ${branch}`)
     requireCloneBranch(root, branch)
     requireCloneBranch(root, target)
     assertWorktreeAvailability(root, branch, target)
 
-    const forge = status.forge
+    const forge = delivery.forge
     if (!forge) throw new Error("cleanup requires stored PR intent")
     const { scope } = resolveResourceIdsContext(root, entityDirectory, "github-pull-request")
     const saved = readCachedResourceIds(entityDirectory, scope)
@@ -84,7 +84,7 @@ export async function runDeliveryCleanup(
     if (merge.head !== branch || merge.base !== target)
         throw new Error("merge evidence head/base does not match the stored branch contract")
     if (merge.headCommitSha.toLowerCase() !== Git.run(root, ["rev-parse", branch]).toLowerCase())
-        throw new Error("merge evidence head commit does not match the Deliverable branch in the current clone")
+        throw new Error("merge evidence head commit does not match the delivered branch in the current clone")
     Git.run(root, ["remote", "get-url", "origin"])
 
     Git.run(root, ["fetch", "--no-tags", "origin", `refs/heads/${target}`])

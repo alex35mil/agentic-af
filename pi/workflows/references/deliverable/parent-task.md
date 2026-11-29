@@ -16,7 +16,7 @@ A Task can be a [parent](../plan-tasks.md), as an Epic is: its `plan.md` lists s
 
 ## Resume
 
-A parent Task has no Task branch: never switch to one, submit, or ship it. Task branch, PR, and final review tools refuse it. An umbrella parent Task commits only as [umbrella branches](../umbrella.md#the-parents-own-commits) allows.
+A parent Task has no Task branch: never switch to one. Without an umbrella branch, the PR and final review tools refuse it. An umbrella parent Task commits only as [umbrella branches](../umbrella.md#the-parents-own-commits) allows, and submits or ships only its umbrella branch ([shipping](../umbrella.md#shipping)).
 
 1. Read `brief.md`, `metadata.json`, `notes.md`, and `plan.md`, and its lifecycle and Priority fresh.
 2. Run `resume_integration`'s blocker step, then Task issue processing before any publication. With an umbrella branch, run `sync_umbrella_branch`.
