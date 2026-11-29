@@ -98,6 +98,7 @@ The workflow asks you only for clarifications and decisions. It reports everythi
 - After the final review, the agent stops once: it shows the result's overview and any open concerns, with nothing pushed.
 - Say "submit" to commit, push, open the PR for team review, and stop. Say "ship it" to do the same, then merge, mark the work Done, and clean up the local branch.
 - A Deliverable may have several commits within its scope. When the plan defines commit steps, each is committed locally once its checks pass; nothing is pushed before you ask.
+- A Task can ship in several PRs from one issue, one after another, when its plan says so or you ask before its first PR. Each part has its own branch, title, review, and result, and its PR says `Part of` the issue instead of closing it. After each merge the agent asks whether there's another part or the Task is done; "done" closes the issue. See [parts](references/deliverable/parts.md).
 - Work with no repository changes gets one empty commit so the PR can open.
 
 See [Deliverable guidance](references/deliverable.md) for the full flow and [Epic guidance](skills/epic/SKILL.md) for Epic completion.

@@ -1,5 +1,13 @@
 # Upgrading
 
+## Shipping a Task in parts
+
+A Task can ship several PRs from one issue, one after another, when it's marked before its first PR. Each part's PR has its own title and says `Part of` the issue instead of closing it, and the user says when the Task is done. See `workflows/references/deliverable/parts.md`.
+
+- **Tools:** new `mark_task_in_parts`, `record_task_part`, `drop_task_part`, `discard_task_part`, and `start_next_task_part`. `begin_resource_creation` takes `partTitle` for a part. `prepare_integration_shipping` returns `afterMerge` for a part instead of `afterDone`, and `prepare_tracker_mutation` with `lifecycle` returns `partsCompletion` and `afterDone` for a Task in parts. `restore_task` can return `restoredParts`. `cleanup_delivery_branch`, Epic conversion, and `accept_plan_tasks` refuse a Task in parts.
+- **Metadata:** a Task gains an optional `parts`. Nothing migrates; existing metadata stays valid, and a Task with one PR is unchanged.
+- **Permissions:** if your settings prompt for workflow tools by name, allow the five part tools for the task skill.
+
 ## Shipping an umbrella branch
 
 A parent with an umbrella branch ships it into its base like a Task ships its branch: a final review of its `result.md` and the branch, then the same PR, merge, Done, and cleanup steps. See `workflows/references/umbrella.md#shipping`.

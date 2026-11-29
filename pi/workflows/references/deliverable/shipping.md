@@ -13,6 +13,7 @@ commit the work → push the stored branch → create or update the PR → merge
 - Complete every required verification, review, and merge-protection gate first.
 - An ordinary resume or an externally changed tracker status is not a request to ship.
 - Shipping a Task never authorizes merging its parent's umbrella branch, choosing a different target or merge method, or deleting remote or umbrella branches. A parent ships its own umbrella branch as [umbrella branches](../umbrella.md#shipping) describes.
+- When the Task ships in parts, read [parts](./parts.md): a merged part isn't Done, and `record_task_part` replaces cleanup.
 
 ## Merge and clean up
 
