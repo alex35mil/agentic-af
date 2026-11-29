@@ -13,12 +13,18 @@ import {
     TASK_ROOT,
     trackerReferenceLabel,
 } from "../__lib/domain.js"
-import { findLocalEpic, readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
+import {
+    findLocalEpic,
+    findLocalEpicForIssue,
+    readEntityStatus,
+    resolveEntityDirectory,
+    type TaskIssueIdentity,
+} from "../__lib/entity.js"
 import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/epic-tasks.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { lifecycleFromStatus, loadIntegrationRoles, type TrackerConfig } from "../integrations/config.js"
-import { issueParent, IssueReadsSchema, type ReadRequest } from "../integrations/issue-parent.js"
+import { type IssueFacts, issueParent, IssueReadsSchema, type ReadRequest } from "../integrations/issue-parent.js"
 import {
     describeTaskParent,
     type EpicTrackerItem,
@@ -65,7 +71,7 @@ export const RouteTaskSchema = Type.Object(
 export const RouteTaskValidator = compile(RouteTaskSchema)
 export type RouteTaskInput = Static<typeof RouteTaskSchema>
 
-export type TaskRouteBlock = "untagged" | "canceled" | "routing" | "unclassified" | "finished"
+export type TaskRouteBlock = "untagged" | "canceled" | "routing" | "unclassified" | "finished" | "epic"
 
 export type TaskRoute =
     | { route: "resume"; entityDir: string }
@@ -133,6 +139,8 @@ function routeIssue(root: string, tracker: TrackerConfig, target: IssueTarget, t
     const label = result.facts.label
     const started = startedTask(root, label)
     if (started) return { route: "resume", entityDir: started }
+    const epic = epicIssue(root, tracker, result.facts)
+    if (epic) return { route: "blocked", reason: "epic", detail: `${epic}; resume it with /epic` }
     switch (result.state) {
         case "readRequired":
             return { route: "readRequired", as: result.as, call: result.read }
@@ -178,6 +186,22 @@ function lifecycleOf(tracker: TrackerConfig, status: string): LifecycleState {
         case "linear":
             return lifecycleFromStatus(tracker.statuses.issues, status)
     }
+}
+
+/**
+ * Why a Task issue is an Epic now, when it is: a local Epic is on it (or, on Linear, replaced it), or it carries the
+ * Epic Kind label. Every path that would start or restore a Task from an issue refuses on it.
+ */
+export function epicIssue(root: string, tracker: TrackerConfig, facts: IssueFacts): string | undefined {
+    const identity: TaskIssueIdentity =
+        facts.object.provider === "github"
+            ? { provider: "github", issueNumber: facts.object.issueNumber }
+            : { provider: "linear", issueId: facts.object.issueId }
+    const local = findLocalEpicForIssue(root, identity)
+    if (local) return `${facts.label} was converted to the Epic ${local}`
+    const epicLabel = tracker.labels?.groups?.kind?.values.epic?.name
+    if (epicLabel && facts.labels.includes(epicLabel)) return `${facts.label} carries ${epicLabel}, so it's an Epic`
+    return undefined
 }
 
 /** The local Task directory, standalone or an Epic's, whose tracker reference is `label`. */

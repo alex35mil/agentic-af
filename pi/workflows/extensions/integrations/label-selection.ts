@@ -1,5 +1,7 @@
 import { type Static, Type } from "typebox"
 
+import { compile } from "../../../extensions/__lib/schema.js"
+
 import {
     isUnknownLabel,
     type Cardinality,
@@ -7,6 +9,9 @@ import {
     type GitHubLabels,
     groupValuesFor,
     KIND_GROUP_KEY,
+    GATE_GROUP_KEY,
+    gateAppliesTo,
+    GateSchema,
     type LabelItemType,
     type LinearLabelGroup,
     type LinearLabels,
@@ -131,12 +136,26 @@ function groupsFor(labels: AnyLabels | undefined, itemType: LabelItemType): [str
     return Object.entries(labels?.groups ?? {}).filter(([, group]) => group.appliesTo.includes(itemType))
 }
 
-/** Every managed label name for an item type, the `kind` group included. */
-export function managedLabelNames(labels: AnyLabels | undefined, itemType: LabelItemType): string[] {
-    return groupsFor(labels, itemType).flatMap(([key, group]) =>
-        groupValues(key, group, itemType).map(([, name]) => name),
-    )
+/**
+ * The label names an update replaces, with the group each comes from: every value of the groups that apply to the
+ * item, every `kind` value (a Kind left from another item type would give the item two Kinds), and the gates that
+ * don't apply to the item's type. Other labels of groups that don't apply stay; their meaning on this type is the
+ * user's.
+ */
+function managedLabels(labels: AnyLabels | undefined, itemType: LabelItemType): [string, AnyGroup][] {
+    return Object.entries(labels?.groups ?? {}).flatMap(([key, group]) => {
+        const values = Object.entries(group.values)
+        const managed = group.appliesTo.includes(itemType)
+            ? values
+            : key === KIND_GROUP_KEY
+              ? values
+              : key === GATE_GROUP_KEY
+                ? values.filter(([value]) => GateValidator.check(value) && !gateAppliesTo(value, itemType))
+                : []
+        return managed.map(([, definition]): [string, AnyGroup] => [definition.name, group])
+    })
 }
+const GateValidator = compile(GateSchema)
 
 /** Each group that applies to an item type, with its cardinality and value label names: the catalog without its setup-only colors and descriptions. */
 export function labelGroupSummary(
@@ -241,7 +260,8 @@ export interface LabelUpdate<T> {
 
 /**
  * The complete GitHub label set for an item: managed labels of the selected groups replaced by the
- * selection, every other label kept. Without a selection, only `kind` follows the Kind.
+ * selection, every other label kept. Without a selection, only `kind` follows the Kind. A Kind or gate left from
+ * another item type is dropped (`managedLabels`).
  */
 export function planGitHubLabelUpdate(
     labels: GitHubLabels | undefined,
@@ -257,13 +277,14 @@ export function planGitHubLabelUpdate(
         selection ?? {},
         selectionFromNames(labels, itemType, current),
     )
-    const managed = new Set(managedLabelNames(labels, itemType).map((name) => name.toLowerCase()))
+    const lower = (values: readonly string[]) => new Set(values.map((value) => value.toLowerCase()))
+    const managed = lower(managedLabels(labels, itemType).map(([name]) => name))
     const kept = current.filter((name) => !managed.has(name.toLowerCase()))
     const next = [...kept, ...desired]
-    const lower = (values: readonly string[]) => new Set(values.map((value) => value.toLowerCase()))
     const before = lower(current)
     const after = lower(next)
-    const everyManaged = lower(
+    // A configured label is never unknown, even one kept from a group that doesn't apply to this item.
+    const configured = lower(
         Object.values(labels?.groups ?? {}).flatMap((group) => Object.values(group.values).map((value) => value.name)),
     )
     const repository = { catalog: "repository", scope: "repository" } as const
@@ -276,7 +297,7 @@ export function planGitHubLabelUpdate(
         changed: before.size !== after.size || [...after].some((name) => !before.has(name)),
         unknown: kept.filter(
             (name) =>
-                !everyManaged.has(name.toLowerCase()) &&
+                !configured.has(name.toLowerCase()) &&
                 isUnknownLabel({ name, location: repository, parentName: null }, lists),
         ),
     }
@@ -319,11 +340,9 @@ export function planLinearLabelUpdate(
     const find = (name: string, scope: "workspace" | "team") => linearLabelsNamed(facts.catalog, name, scope, team)
     const managedIds = new Set<string>()
     const nameScope = new Map<string, "workspace" | "team">()
-    for (const [key, group] of Object.entries(labels?.groups ?? {})) {
-        for (const [, name] of groupValues(key, group, itemType)) {
-            nameScope.set(name, group.scope)
-            for (const label of find(name, group.scope)) managedIds.add(label.id)
-        }
+    for (const [name, group] of managedLabels(labels, itemType) as [string, LinearLabelGroup][]) {
+        nameScope.set(name, group.scope)
+        for (const label of find(name, group.scope)) managedIds.add(label.id)
     }
     const desiredIds = desiredNames.map((name) => {
         const active = find(name, nameScope.get(name) ?? "workspace").filter((label) => label.retiredAt === null)

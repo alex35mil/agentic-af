@@ -28,7 +28,7 @@ Adoption applies only to an explicitly selected existing issue, before initializ
 
 **Stops adoption:** the wrong repository, Project, or parent, a non-queue Status, ambiguity, denied access, or an unconfigured Priority.
 
-**Kind:** a single `kind` group label on the issue becomes the initialized Kind unless the user changes it. Missing or conflicting Kind needs a user choice. After initialization, workflow metadata owns Kind.
+**Kind:** a single `kind` group label on the issue becomes the initialized Kind unless the user changes it. Missing or conflicting Kind needs a user choice; a request to make Task work an Epic is that choice ([Epic conversion](../../deliverable/epic-conversion.md)). After initialization, workflow metadata owns Kind, and the label mutation replaces any `kind` label that doesn't match it.
 
 ## Initialize
 

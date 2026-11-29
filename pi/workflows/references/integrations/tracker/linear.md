@@ -11,6 +11,7 @@ This procedure extends [integration roles](../shared.md).
 - With a configured `kind` group, Tasks carry a `kind` issue label ([labels](../shared.md#labels)). Epics carry none: a Project is always an Epic.
 - Project and issue labels carry native Phase through the configured single-select groups. When reconciling Phase, read [Phase](../../phase.md).
 - Native Priority is fixed: `Urgent=1`, `High=2`, `Medium=3`, `Low=4`, `not set=0`.
+- A Task issue can't become a Project. Turning Task work into an Epic creates a Project and cancels the issue ([Epic conversion](../../deliverable/epic-conversion.md)).
 
 ## Setup discovery
 

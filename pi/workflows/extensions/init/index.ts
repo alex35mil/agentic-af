@@ -41,6 +41,23 @@ import {
 } from "./route.js"
 import { restoreTask, RestoreTaskSchema, RestoreTaskValidator } from "./restore-task.js"
 import { recordResourceIds } from "../integrations/resource-ids.js"
+import {
+    convertGitHubTask,
+    convertLinearIssue,
+    convertLinearTask,
+    GitHubTaskConversionSchema,
+    GitHubTaskConversionValidator,
+    IssueConversionPreflightSchema,
+    IssueConversionPreflightValidator,
+    LinearIssueConversionSchema,
+    LinearIssueConversionValidator,
+    LinearTaskConversionSchema,
+    LinearTaskConversionValidator,
+    preflightIssueConversion,
+    preflightTaskConversion,
+    TaskConversionPreflightSchema,
+    TaskConversionPreflightValidator,
+} from "./convert.js"
 
 export default function (pi: ExtensionAPI): void {
     const tools = workflowTools(pi, "initialization")
@@ -182,6 +199,81 @@ export default function (pi: ExtensionAPI): void {
             const initialized = await initializeLocalTask(parse(LocalTaskInitializationValidator, params), {
                 cwd: ctx.cwd,
             })
+            return {
+                content: [{ type: "text" as const, text: formatInitializedEntity(initialized) }],
+                details: initialized,
+            }
+        },
+    })
+
+    tools.registerTool({
+        name: "preflight_task_conversion",
+        label: "preflight_task_conversion",
+        description:
+            "Check that a started standalone Task can become an Epic (a tracker item, no commits on its branch, no PR intent, no publication in flight) and list what moves and what's removed, for the user's one confirmation. Changes nothing.",
+        parameters: TaskConversionPreflightSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const result = preflightTaskConversion(ctx.cwd, parse(TaskConversionPreflightValidator, params).entityDir)
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+
+    tools.registerTool({
+        name: "convert_github_task_to_epic",
+        label: "convert_github_task_to_epic",
+        description:
+            "Turn a confirmed started standalone GitHub Task into the Epic on the same issue: same directory name, branch, and plan comment. Builds the Epic from copies, then removes the Task; brief, notes, and scratch carry over, the plan, pending list, and designs move into scratch, review rounds and Resource IDs go. Changes nothing on the tracker.",
+        parameters: GitHubTaskConversionSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const result = await convertGitHubTask(parse(GitHubTaskConversionValidator, params).entityDir, {
+                cwd: ctx.cwd,
+            })
+            const { resourceIds: _ids, ...details } = result
+            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+        },
+    })
+
+    tools.registerTool({
+        name: "convert_linear_task_to_epic",
+        label: "convert_linear_task_to_epic",
+        description:
+            "Turn a confirmed started standalone Linear Task into an Epic on the Project created from its issue: a dated directory and a new branch, recording the issue it came from. Builds the Epic from copies, then removes the Task and deletes its empty branch. The issue is retired with prepare_linear_issue_retirement.",
+        parameters: LinearTaskConversionSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const result = await convertLinearTask(parse(LinearTaskConversionValidator, params), {
+                cwd: ctx.cwd,
+                tools: mcpTools,
+            })
+            await recordResourceIds(path.join(project.resolveRootDir(ctx.cwd), result.directory), result.resourceIds)
+            const { resourceIds: _ids, ...details } = result
+            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+        },
+    })
+
+    tools.registerTool({
+        name: "preflight_issue_conversion",
+        label: "preflight_issue_conversion",
+        description:
+            "Before a queued standalone issue becomes an Epic, and before anything is created: check it isn't an Epic's Task, already an Epic, or started, and that it's in Backlog or Todo. Takes the issue's reads, as route_task does, and its native Status. Changes nothing.",
+        parameters: IssueConversionPreflightSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const result = preflightIssueConversion(ctx.cwd, parse(IssueConversionPreflightValidator, params), mcpTools)
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+
+    tools.registerTool({
+        name: "convert_linear_issue_to_epic",
+        label: "convert_linear_issue_to_epic",
+        description:
+            "Initialize an Epic from the Linear Project created from a queued standalone issue, as init_linear_epic does, and record the issue it replaced. Repeats the issue conversion checks. The issue is retired with prepare_linear_issue_retirement.",
+        parameters: LinearIssueConversionSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const initialized = await convertLinearIssue(parse(LinearIssueConversionValidator, params), {
+                cwd: ctx.cwd,
+                tools: mcpTools,
+            })
+            await seedInitializedEntityResourceIds(initialized, ctx.cwd)
             return {
                 content: [{ type: "text" as const, text: formatInitializedEntity(initialized) }],
                 details: initialized,

@@ -7,6 +7,10 @@ allowed-tools:
     - "preflight_task"
     - "init_local_task"
     - "init_task"
+    - "preflight_task_conversion"
+    - "convert_github_task_to_epic"
+    - "convert_linear_task_to_epic"
+    - "prepare_linear_issue_retirement"
     - "check_task_parent"
     - "restore_task"
     - "restore_epic"
@@ -138,4 +142,4 @@ Only an Epic Task has this step. The parent's `epic.md` is the current state of 
 - Keep every Task marker (`[#N]` or `[ENG-N]`) through Epic edits.
 - Follow the shared delivery and cleanup. The Task's `done` lifecycle completes its plan Task without another commit.
 
-A Task never changes its parent: a standalone Task never joins an Epic, and an Epic Task never leaves it.
+A Task never changes its parent. To make an unimplemented one an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).

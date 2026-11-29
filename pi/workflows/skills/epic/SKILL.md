@@ -6,6 +6,9 @@ allowed-tools:
     - "preflight_epic"
     - "init_github_epic"
     - "init_linear_epic"
+    - "preflight_issue_conversion"
+    - "convert_linear_issue_to_epic"
+    - "prepare_linear_issue_retirement"
     - "review_epic"
     - "record_review_response"
     - "accept_epic_tasks"
@@ -82,7 +85,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
 
 ## Initialize
 
-1. **Adoption preflight:** when adopting Backlog or Todo work, first read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. An adopted Epic is a GitHub Backlog or Todo issue, or a Linear Backlog or Todo Project.
+1. **Adoption preflight:** when adopting Backlog or Todo work, first read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. For queued Task work, read [Epic conversion](../../references/deliverable/epic-conversion.md).
 2. **Create the entity:** follow the intake in [artifacts](../../references/artifacts.md#initialization-inputs), then [initialize from the tracker object](../../references/integrations/shared.md#initialize-from-the-tracker-object).
    - New work: call `preflight_epic`, then create the GitHub issue or Linear Project as the tracker reference describes.
    - Call `init_github_epic` or `init_linear_epic` with the intake values, the Request as `request`, the slug, and the issue or Project as `object`.
@@ -100,7 +103,7 @@ When the Epic is the active workflow, write workflow artifacts only inside its d
 
 After research and inquiry, write `epic.md` in the shape below. Apply Project Policies to planning, decomposition, review, and completion.
 
-Each Task is a `### ` section under `## Tasks`, in the [Epic Task format](../../references/epic-tasks.md#epic-task-format). Accepting the Task list creates its tracker issue, but never a Task directory, branch, or artifact. Never initialize Tasks from the Epic workflow.
+Each Task is a `### ` section under `## Tasks`, in the [Epic Task format](../../references/epic-tasks.md#epic-task-format). Accepting the Task list creates its tracker issue, but never a Task directory, branch, or artifact.
 
 ### Task delivery strategy
 
@@ -182,4 +185,4 @@ When the user explicitly resumes the Epic and asks to complete it:
 3. Report the completion evidence, and run the `afterDone` step that `prepare_tracker_mutation` returned to list what the Epic unblocked. Change no committed file; Epic completion never creates a commit, push, PR, or CI run.
 4. Call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../../references/session-analysis.md).
 
-Never implement Task work from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.
+Never initialize or implement Tasks from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.

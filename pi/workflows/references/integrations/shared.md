@@ -191,7 +191,7 @@ Any work item (Epic, Task, or queued item) can be blocked by others. The relatio
 ## Labels
 
 - Label groups live in `labels.groups`. Each value maps to one tracker label, and the group's cardinality limits how many an item carries. When adopting, use the `labelGroups` that `inspect_adoption` returns; otherwise read them with `inspect_integrations`.
-- The `kind` value always comes from the item's Kind. `gate` values are the user's: keep them as the item has them, and set one at intake only when the user asks. Values for other groups come from Project Policies and the work; ask the user only when one can't be derived.
+- The `kind` value always comes from the item's Kind. `gate` values are the user's: keep them as the item has them, and set one at intake only when the user asks. A Task that becomes an Epic loses the gates that don't apply to Epics, such as `plan`. Values for other groups come from Project Policies and the work; ask the user only when one can't be derived.
 - For new work, report the chosen labels with the other intake values.
 - New work gets its labels from preflight or queue intake. Existing work changes them only through `prepare_label_mutation`, which returns the complete label set; apply it only when `changed`.
 - A selection names only the groups it sets, never `kind`. A group it leaves out has no value on new work and keeps its labels on existing work; `[]` clears a group.
