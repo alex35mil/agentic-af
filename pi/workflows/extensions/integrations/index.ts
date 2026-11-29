@@ -293,14 +293,17 @@ export default function (pi: ExtensionAPI): void {
         name: "accept_plan_tasks",
         label: "accept_plan_tasks",
         description:
-            "Call after the user accepts a parent's plan or a change to its Task list: an Epic's epic.md `## Tasks`, or a Task's plan.md `## Subtasks`. Saves the Task list (titles, Kind, labels, blockers, status, order) as accepted. Refuses unless the newest plan review cycle finished and reviewed this exact list. A Task accepting its first subtasks becomes a parent Task: it needs no commits and no PR, its unused branch is deleted, and its start becomes the subtasks' base (`becameParent`). Task issue processing and plan publication refuse while the list differs from the accepted one. Never calls providers.",
+            "Call after the user accepts a parent's plan or a change to its branch relation or Task list: an Epic's epic.md `## Tasks`, or a Task's plan.md `## Subtasks`. Saves the relation and the Task list (titles, Kind, labels, blockers, status, order) as accepted. Refuses unless the newest plan review cycle finished and reviewed this exact relation and list. Under the umbrella relation, creates the parent's umbrella branch from its base when it has none, records it, and writes its `**Umbrella branch:**` line into the plan; nothing is pushed (`umbrella.next` says what to ask). A Task accepting its first subtasks becomes a parent Task: it needs no commits and no PR, its unused Task branch is deleted, and its start becomes the parent's base (`becameParent`). Task issue processing and plan publication refuse while the plan differs from the accepted one. Never calls providers.",
         parameters: AcceptPlanTasksSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(AcceptPlanTasksValidator, params)
             const root = project.resolveRootDir(ctx.cwd)
-            assertArtifactPersistencePrepared(root)
+            const projectConfig = assertArtifactPersistencePrepared(root)
             assertWorkerArtifactsLinked(root)
-            const result = await acceptPlanTasks(resolveEntityDirectory(root, ctx.cwd, input.entityDir), { root })
+            const result = await acceptPlanTasks(resolveEntityDirectory(root, ctx.cwd, input.entityDir), {
+                root,
+                projectConfig,
+            })
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })

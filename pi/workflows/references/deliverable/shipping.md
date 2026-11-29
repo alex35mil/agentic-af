@@ -12,7 +12,7 @@ commit the work → push the stored branch → create or update the PR → merge
 - A ship request covers the current work and the head that shipping builds from it. Any head produced afterward, such as by resolving a conflict, needs new approval.
 - Complete every required verification, review, and merge-protection gate first.
 - An ordinary resume or an externally changed tracker status is not a request to ship.
-- Shipping never authorizes merging an Epic, choosing a different target or merge method, or deleting remote or Epic branches.
+- Shipping a Task never authorizes merging a parent's umbrella branch, choosing a different target or merge method, or deleting remote or umbrella branches.
 
 ## Merge and clean up
 
@@ -29,7 +29,7 @@ Follow the [repository merge contract](../integrations/forge/merge.md).
 6. Call `cleanup_delivery_branch` once with the merged PR read as `evidence`.
 7. After cleanup succeeds, call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../session-analysis.md).
 
-Never merge locally or merge an Epic.
+Never merge locally or merge an umbrella branch here.
 
 ## Merge conflicts
 
@@ -44,10 +44,10 @@ The cleanup tool:
 - requires exact equality with origin, the recorded PR and head, and safe worktree state. It doesn't check lifecycle; setting Done comes first;
 - deletes only the local Deliverable branch. The remote head branch is left to GitHub's automatic head-branch deletion setting, which setup offers.
 
-An Epic-target Task stays on the Epic branch and leaves main untouched.
+A Task that targets an umbrella branch ends on that branch and leaves the default branch untouched.
 
 ## When something blocks
 
 A blocked merge, missing evidence, unavailable origin, ahead or diverged target, head mismatch, or worktree failure stops shipping and preserves the Deliverable branch. Report what completed and the exact blocker. Claim it fully shipped only when the clone is on the synchronized target and the local branch is deleted.
 
-Never stash, reset, clean unrelated files, force checkout, push the target to hide divergence, delete remote or Epic branches, or revert a confirmed `done`. The one allowed reset is the approved `git reset --keep` of an unpushed conflict merge in [conflict resolution](./conflicts.md#review-the-merge).
+Never stash, reset, clean unrelated files, force checkout, push the target to hide divergence, delete remote or umbrella branches, or revert a confirmed `done`. The one allowed reset is the approved `git reset --keep` of an unpushed conflict merge in [conflict resolution](./conflicts.md#review-the-merge).

@@ -8,6 +8,8 @@ It takes the merged PR's exact `pull_request_read` get as `evidence`; `githubMer
 
 ## User review
 
+`umbrella.ts` registers `sync_umbrella_branch` and `push_umbrella_branch` over `../__lib/umbrella.ts`, for a parent's umbrella branch. Sync fetches it and fast-forwards the local branch with `update-ref` when no worktree has it checked out, or `merge --ff-only` when this one does with a clean tree; anything else moves nothing. It creates a missing local branch from `origin`. Both record the upstream with `git branch --set-upstream-to` through `runProgram`, widened by `allow_git_control_files`, since the sandbox keeps `.git/config` closed; a declined write is reported as `notSet`. Acceptance creates the branch (`../__lib/plan-task-acceptance.ts`).
+
 `user-review.ts` owns `begin_user_review` and `end_user_review`, which put a Task branch's diff in the current checkout for the user and return to the branch ([guidance](../../references/deliverable/user-review.md)).
 
 Stateless: begin detaches HEAD at the merge base with the target (`branchBase` from `review/diff.ts`, so the user sees the reviewer's diff); end points HEAD back at the branch. Only HEAD moves, so uncommitted work and edits carry through. Both refuse during a merge, rebase, cherry-pick, or revert. End also refuses unless HEAD is still at the base, since reattaching would drop a commit made during the review.

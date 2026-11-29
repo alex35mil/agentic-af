@@ -11,7 +11,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
 import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
-import { acceptTaskList } from "./workflow-phase-fixtures.ts"
+import { acceptTaskList, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { buildIntegrationContext } from "../workflows/extensions/integrations/index.ts"
 import { type AnnouncementInput, planFingerprint } from "../workflows/extensions/integrations/plan-announcement.ts"
@@ -84,10 +84,11 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone") {
     if (kind === "task") {
         const parent = await initializeEntity({ ...common, entity: "epic", object: project }, { cwd: root })
         parentDirectory = parent.directory
-        fs.writeFileSync(
-            path.join(root, parent.directory, "epic.md"),
-            `# Parent\n\n## Overview\n\nParent.\n\n## Task delivery strategy\n\n**Task target:** \`epic\`\n**Epic branch:** \`${parent.status.branch.name}\`\n\n## Tasks\n\n### [${issue.identifier}] Work\n\n**Kind:** \`feature\`\n**Summary:** Work.\n`,
-        )
+        const epicDirectory = path.join(root, parent.directory)
+        const lines = umbrellaEpic(root, epicDirectory)
+        const plan = `# Parent\n\n## Overview\n\nParent.\n\n## Tasks\n\n${lines}\n### [${issue.identifier}] Work\n\n**Kind:** \`feature\`\n**Summary:** Work.\n`
+        fs.writeFileSync(path.join(epicDirectory, "epic.md"), plan)
+        acceptTaskList(epicDirectory, plan)
     }
     const initialization =
         kind === "epic"

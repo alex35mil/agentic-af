@@ -15,11 +15,11 @@ import {
 } from "./entity.js"
 import * as Git from "./git.js"
 import {
+    type BranchRelation,
     hasPlanTasksSection,
     type PlanDocument,
     type PlanTask,
     planTaskMarker,
-    readEpicRouting,
     readPlanTasksFile,
     tasksHeading,
 } from "./plan-tasks.js"
@@ -190,22 +190,66 @@ export function readParentTasks(parent: Parent): PlanTask[] {
     return readPlanTasksFile(parent.planPath, parent.plan.document)
 }
 
-/** Why a parent can't start a child now, or the branch its children start from. */
-export type ParentStart =
-    | { state: "ready"; branch: string }
-    | { state: "blocked"; reason: "untagged" | "routing"; detail: string }
-
-/**
- * The branch a parent's children start from and target: an Epic's routing (its branch or its default target), or a
- * parent Task's base. The branch must exist locally.
- */
-export function parentStart(root: string, parent: Parent): ParentStart {
-    const status = parent.status
+/** The branch relation the user accepted for a parent's children: `none` before an Epic's first acceptance. */
+export function acceptedRelation(status: ParentStatus): BranchRelation {
     switch (status.entity) {
         case "epic":
-            return epicStart(root, parent, status)
+            return status.accepted?.relation ?? "none"
         case "parentTask":
-            return localStart(root, parent, status.base)
+            return status.accepted.relation
+    }
+}
+
+/**
+ * Where a parent's children start from and deliver to, by its accepted relation: its base under `none`, its umbrella
+ * branch under `umbrella`, or nothing yet when an `umbrella` was accepted but its branch is missing from metadata.
+ */
+export type ChildBase =
+    | { kind: "base"; branch: string }
+    | { kind: "umbrella"; branch: string }
+    | { kind: "umbrellaMissing"; detail: string }
+
+export function childBase(parent: Parent): ChildBase {
+    const status = parent.status
+    const relation = acceptedRelation(status)
+    switch (relation) {
+        case "none":
+            return { kind: "base", branch: status.base }
+        case "umbrella":
+            return status.umbrella
+                ? { kind: "umbrella", branch: status.umbrella.name }
+                : {
+                      kind: "umbrellaMissing",
+                      detail: `the ${parent.plan.noun} accepted the umbrella relation but records no umbrella branch; accept its plan again (accept_plan_tasks) to create it`,
+                  }
+    }
+}
+
+/** Why a parent can't start a child now, or the branch its children start from. */
+export type ParentStart =
+    | { state: "ready"; branch: string; startsFrom: "base" | "umbrella" }
+    /** The umbrella branch isn't in this clone yet: `sync_umbrella_branch` creates it from `origin`. */
+    | { state: "syncRequired"; branch: string }
+    | { state: "blocked"; reason: "routing"; detail: string }
+
+/** The branch a parent's children start from and target, which must exist locally to start one. */
+export function parentStart(root: string, parent: Parent): ParentStart {
+    const base = childBase(parent)
+    switch (base.kind) {
+        case "umbrellaMissing":
+            return { state: "blocked", reason: "routing", detail: base.detail }
+        case "base":
+            if (!localBranchExists(root, base.branch))
+                return {
+                    state: "blocked",
+                    reason: "routing",
+                    detail: `the ${parent.plan.noun}'s children start from ${base.branch}, which this clone doesn't have; fetch or create it first`,
+                }
+            return { state: "ready", branch: base.branch, startsFrom: "base" }
+        case "umbrella":
+            return localBranchExists(root, base.branch)
+                ? { state: "ready", branch: base.branch, startsFrom: "umbrella" }
+                : { state: "syncRequired", branch: base.branch }
     }
 }
 
@@ -214,63 +258,18 @@ export function parentStart(root: string, parent: Parent): ParentStart {
  * locally, since restore tracks the child's own pushed branch.
  */
 export function restoredChildStart(parent: Parent): string {
-    const status = parent.status
-    switch (status.entity) {
-        case "epic":
-            return epicTarget(status, readEpicRouting(parent.planPath).taskTarget)
-        case "parentTask":
-            return status.base
+    const base = childBase(parent)
+    switch (base.kind) {
+        case "base":
+        case "umbrella":
+            return base.branch
+        case "umbrellaMissing":
+            throw new Error(base.detail)
     }
 }
 
-function epicTarget(epic: Extract<ParentStatus, { entity: "epic" }>, target: "default" | "epic"): string {
-    switch (target) {
-        case "default":
-            return epic.branch.target
-        case "epic":
-            return epic.branch.name
-    }
-}
-
-/** An Epic's routing: Tasks start from the default target, which needs nothing local, or from the Epic branch. */
-function epicStart(root: string, parent: Parent, epic: Extract<ParentStatus, { entity: "epic" }>): ParentStart {
-    if (!fs.existsSync(parent.planPath))
-        return {
-            state: "blocked",
-            reason: "untagged",
-            detail: `${parent.directory} has no epic.md yet; resume the Epic first`,
-        }
-    let routing: ReturnType<typeof readEpicRouting>
-    try {
-        routing = readEpicRouting(parent.planPath)
-    } catch (error) {
-        return { state: "blocked", reason: "routing", detail: error instanceof Error ? error.message : String(error) }
-    }
-    if (routing.epicBranch !== epic.branch.name)
-        return {
-            state: "blocked",
-            reason: "routing",
-            detail: `epic.md names the Epic branch ${routing.epicBranch}, but the Epic's branch is ${epic.branch.name}`,
-        }
-    // A default-target Task needs nothing from the Epic branch; an Epic-target Task starts from it.
-    const branch = epicTarget(epic, routing.taskTarget)
-    switch (routing.taskTarget) {
-        case "default":
-            return { state: "ready", branch }
-        case "epic":
-            return localStart(root, parent, branch)
-    }
-}
-
-/** A start that must exist as a local branch before a child can branch from it. */
-function localStart(root: string, parent: Parent, branch: string): ParentStart {
-    if (!Git.succeeds(root, ["show-ref", "--verify", `refs/heads/${branch}`]))
-        return {
-            state: "blocked",
-            reason: "routing",
-            detail: `the ${parent.plan.noun}'s children start from ${branch}; fetch or create it locally first`,
-        }
-    return { state: "ready", branch }
+function localBranchExists(root: string, branch: string): boolean {
+    return Git.succeeds(root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])
 }
 
 /** One of a parent's planned Tasks a child issue can start as, or why it can't. */

@@ -10,7 +10,7 @@ import { describe, it } from "node:test"
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
-import { phaseValues } from "./workflow-phase-fixtures.ts"
+import { acceptTaskList, phaseValues, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 import type { Program, RunOptions } from "../extensions/__lib/run.ts"
 import * as Git from "../workflows/extensions/__lib/git.ts"
 import type { ProgramRunner } from "../workflows/extensions/__lib/git.ts"
@@ -183,7 +183,7 @@ function cloneBranchExists(root: string, branch: string): boolean {
 }
 
 describe("Deliverable branch cleanup", () => {
-    it("registers the cleanup, merge-resolution, and user-review tools under the Deliverable extension", async () => {
+    it("registers the cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
         const tools: string[] = []
         registerDeliverable({
             on() {},
@@ -193,6 +193,8 @@ describe("Deliverable branch cleanup", () => {
         assert.deepEqual(tools, [
             "cleanup_delivery_branch",
             "prepare_merge_resolution_comment",
+            "sync_umbrella_branch",
+            "push_umbrella_branch",
             "begin_user_review",
             "end_user_review",
         ])
@@ -430,7 +432,7 @@ describe("Deliverable branch cleanup", () => {
         }
     })
 
-    it("keeps Epic branches permanent", async () => {
+    it("refuses an Epic, which has no Task branch", async () => {
         const { parent, root } = repository()
         try {
             const epic = await initializeEntity(
@@ -448,7 +450,7 @@ describe("Deliverable branch cleanup", () => {
                     runDeliveryCleanup(
                         {
                             entityDir: epic.directory,
-                            merge: mergeProof({ branch: epic.status.branch.name, target: "main" }, "0".repeat(40)),
+                            merge: mergeProof({ branch: "permanent-branch", target: "main" }, "0".repeat(40)),
                         },
                         { cwd: root },
                     ),
@@ -493,7 +495,7 @@ describe("Deliverable branch cleanup", () => {
         }
     })
 
-    it("cleans up an Epic-target Task on the synchronized Epic branch and leaves main untouched", async () => {
+    it("cleans up an umbrella Epic's Task on the synchronized umbrella branch and leaves main untouched", async () => {
         const { parent, root } = repository()
         try {
             const mainCommit = git(root, ["rev-parse", "main"])
@@ -501,11 +503,11 @@ describe("Deliverable branch cleanup", () => {
                 { entity: "epic", title: "Umbrella", slug: "umbrella", request: "Deliver Tasks", object: issue(10) },
                 { cwd: root },
             )
-            const epicBranch = epic.status.branch.name
-            fs.writeFileSync(
-                path.join(root, epic.directory, "epic.md"),
-                `# Epic\n\n## Task delivery strategy\n\n**Task target:** \`epic\`\n**Epic branch:** \`${epicBranch}\`\n\n## Tasks\n\n### [#11] Child\n\n**Kind:** \`feature\`\n**Summary:** Implement it.\n`,
-            )
+            const epicDirectory = path.join(root, epic.directory)
+            const epicBranch = path.basename(epic.directory)
+            const plan = `# Epic\n\n## Tasks\n\n${umbrellaEpic(root, epicDirectory, epicBranch)}\n### [#11] Child\n\n**Kind:** \`feature\`\n**Summary:** Implement it.\n`
+            fs.writeFileSync(path.join(epicDirectory, "epic.md"), plan)
+            acceptTaskList(epicDirectory, plan)
             git(root, ["push", "origin", epicBranch])
             const task = await initializeEntity(
                 {

@@ -62,7 +62,7 @@ An Epic is an initiative and an ordered plan of Tasks. `epic.md` is its current 
 
 When reviewing, read [review](../../references/review.md). When writing human-facing text or prose artifacts, read [communication](../../references/communication.md).
 
-**Commits:** use the available `commit` skill for any explicitly authorized Epic commit, such as the empty commit that lets the Epic branch open a PR.
+**Commits:** use the available `commit` skill for any explicitly authorized Epic commit, such as a fix straight on its umbrella branch.
 
 ## Start or resume
 
@@ -77,7 +77,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
    - `scratch/` only when that context is relevant.
 
    Create missing notes when continuing local work.
-2. **Lifecycle:** read lifecycle and Priority fresh from the tracker. Epic artifacts live outside Git, so no branch switch is needed.
+2. **Lifecycle:** read lifecycle and Priority fresh from the tracker. Epic artifacts live outside Git, so no branch switch is needed. An Epic with an umbrella branch runs `sync_umbrella_branch` ([umbrella branches](../../references/umbrella.md)).
 3. **Published plan:** [compare](../../references/epic.md#compare-with-the-published-plan) the local `epic.md` with it.
 4. **Integrations:** reuse the `resume_integration` result from the artifact gate, and run its `blockers` step before continuing ([blocked-by relations](../../references/integrations/shared.md#blocked-by-relations)). Read [integration roles](../../references/integrations/shared.md), then the provider reference: [GitHub tracker](../../references/integrations/tracker/github.md) or [Linear tracker](../../references/integrations/tracker/linear.md), and [GitHub forge](../../references/integrations/forge/github.md).
 5. **Task issues:** once the Task list is accepted, run [Task issue processing](../../references/plan-tasks.md#task-issue-processing) before any publication. It finishes interrupted runs and is safe to repeat.
@@ -91,7 +91,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
    - New work: call `preflight_epic`, then create the GitHub issue or Linear Project as the tracker reference describes.
    - Call `init_github_epic` or `init_linear_epic` with the intake values, the Request as `request`, the slug, and the issue or Project as `object`.
 
-   The tool names the directory and branch from the object (a Linear Epic is dated by its Project's creation) and starts from and targets the repository default.
+   The tool names the directory from the object (a Linear Epic is dated by its Project's creation) and records the repository default as its base. It creates no branch.
 3. **Set up the board:** call `initialize_integration` with `entityDir`, and follow the provider reference. Run its `blockers` step before planning. A board failure is reconciled on resume and never rolls back working-tree work.
 
 ## Working state
@@ -106,16 +106,16 @@ After research and inquiry, write `epic.md` in the shape below. Apply Project Po
 
 Each Task is a `### ` section under `## Tasks`, in the [Task format](../../references/plan-tasks.md#task-format). Accepting the Task list creates its tracker issue, but never a Task directory, branch, or artifact.
 
-### Task delivery strategy
+### Branch relation
 
 1. **Recommend.** Before the first Task starts, explain the tradeoff:
-   - independently shippable Tasks can target the repository default branch;
-   - intermediate work that needs integration can target the Epic branch.
+   - `none`: independently shippable Tasks start from and ship to the default branch;
+   - `umbrella`: intermediate work integrates on the Epic's branch, which merges into the default branch at the end.
 
    Recommend one from the decomposition and get explicit approval.
-2. **Record.** Put the approved strategy in `epic.md`: the `**Task target:**` and `**Epic branch:**` lines and the rationale in the Task delivery strategy section, and the choice in Plan highlights. [Epic routing](../../references/epic.md#routing) owns the format and how Tasks apply it.
+2. **Record.** Put the approved relation in `epic.md`'s `**Branch relation:**` line, the rationale in a Task delivery strategy section, and the choice in Plan highlights. [Branch relation](../../references/plan-tasks.md#branch-relation) owns the format and how Tasks apply it.
 
-A strategy change needs another plan review and the user's acceptance. Never retarget existing Tasks.
+A relation change needs another plan review and the user's acceptance. Never retarget existing Tasks.
 
 Minimum shape:
 
@@ -132,12 +132,11 @@ Minimum shape:
 
 ## Task delivery strategy
 
-**Task target:** `<default | epic>`
-**Epic branch:** `<the Epic's branch name>`
-
-<Rationale from the decomposition and delivery prerequisites.>
+<Rationale for the branch relation from the decomposition and delivery prerequisites.>
 
 ## Tasks
+
+**Branch relation:** `<none | umbrella>` <omit for none>
 
 ### <Task-sized unit>
 
@@ -155,22 +154,16 @@ Minimum shape:
 
 ## Review and acceptance
 
-1. **Review.** Follow [Epic plans](../../references/planning.md#epic-plans) with `review_epic`. The reviewer checks the goal against the brief and user decisions, the Task decomposition, the routing lines, and that existing Task markers survive.
+1. **Review.** Follow [Epic plans](../../references/planning.md#epic-plans) with `review_epic`. The reviewer checks the goal against the brief and user decisions, the Task decomposition, the branch relation, and that existing Task markers survive.
 2. **Wait.** Summarize the plan and its Task list in chat, and wait for the user's acceptance. Phase stays Planning until then.
 3. **On acceptance:**
-   - call `accept_plan_tasks`;
+   - call `accept_plan_tasks`; under `umbrella`, it creates the Epic's branch: follow [umbrella branches](../../references/umbrella.md#creation);
    - set Execution when Phase is configured ([Phase](../../references/phase.md)); lifecycle stays `inProgress`;
    - run [Task issue processing](../../references/plan-tasks.md#task-issue-processing); accepting the Task list approves its creates, cancellations, and board updates;
    - publish `epic.md` through the same integration steps as on resume.
 4. **Stop** without initializing or implementing a Task.
 
 ## Ongoing synchronization and completion
-
-### Epic branch
-
-- The Epic's branch identity never changes, and the plan's `**Epic branch:**` line records it for every clone.
-- It's the merge target for Epic-target Tasks. With explicit user approval, it merges into its default target through its own PR.
-- Default-target Tasks never depend on it. Never delete it while a Task targets it.
 
 ### Task markers and progress
 

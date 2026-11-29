@@ -1,26 +1,6 @@
-# Epic routing and restore
+# Epic restore
 
-The Epic skill owns the approved Task delivery strategy. This file owns how that strategy is recorded and applied, and how a clone without the Epic's local files recreates it.
-
-## Routing
-
-`epic.md` records routing in its `## Task delivery strategy` section, before the rationale prose:
-
-```markdown
-**Task target:** `default`
-**Epic branch:** `21-routing`
-```
-
-- `**Task target:**` is `default` or `epic`, as a code span. It decides where Tasks started from now on begin and deliver.
-- `**Epic branch:**` is the Epic's branch name, as a code span, from its metadata. Every clone reads it from the published plan.
-- The reviewed lines are the approval. Changing them needs another Epic plan review and the user's acceptance, and affects only Tasks started afterward. Existing Tasks keep their copied start and target.
-
-**Starting a Task:**
-
-- `default`: the Task starts from and targets the repository default. Nothing about the Epic branch is checked, and it may be deleted.
-- `epic`: the Task starts from and targets the Epic branch, which must exist locally. When it's missing, fetch or create it with the user's approval first.
-
-**Approvals:** strategy approval and plan acceptance don't authorize a commit, push, PR, merge, fetch, checkout, or cleanup. Never delete the Epic branch while a Task targets it.
+This file owns how a clone without an Epic's local files recreates it. The Epic's branch relation, and where its Tasks start, are in [branch relation](./plan-tasks.md#branch-relation).
 
 ## Restore an Epic
 
@@ -28,7 +8,7 @@ When a clone has no local directory for an Epic, recreate it before resuming the
 
 1. Read the Epic: GitHub `issue_read` `get`, or Linear `get_project`.
 2. Read its published plan with the same reads as [publication recovery](./integrations/recovery.md#pending-plan-publication): every comment page on GitHub; on Linear, the parent read, every document page, and full reads of the Plan documents.
-3. Call `restore_epic` with a slug and that evidence. It requires exactly one published plan, rebuilds `epic.md` from it, and writes the directory, metadata, and brief, with the plan's Task list as accepted. It creates no branch.
+3. Call `restore_epic` with a slug and that evidence. It requires exactly one published plan, rebuilds `epic.md` from it, and writes the directory, metadata, and brief, with the plan's relation and Task list as accepted. It records the plan's umbrella branch, but creates no branch: `sync_umbrella_branch` does.
 
 ## Compare with the published plan
 
@@ -37,5 +17,5 @@ The local `epic.md` is a working copy. Another clone may republish the plan, and
 On Epic resume, best effort:
 
 1. Read the published plan as in restore, and call `restore_epic_plan_source` to get it as `epic.md` source.
-2. Compare its Tasks, markers, Kinds, and routing lines with the local copy.
+2. Compare its Tasks, markers, Kinds, and branch lines with the local copy.
 3. When they differ, show the difference and ask the user which to keep. Write the published source, or publish the local copy.

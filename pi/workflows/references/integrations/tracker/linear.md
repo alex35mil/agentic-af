@@ -4,7 +4,7 @@ This procedure extends [integration roles](../shared.md).
 
 | Workflow entity | Linear object | Relationship | Branch |
 | --- | --- | --- | --- |
-| Epic | Project | configured team | static format; with `tracker`, the Epic's dated name |
+| Epic | Project | configured team | umbrella branch only: static format; with `tracker`, the Epic's dated name |
 | Epic Task | issue | `project` equals the parent Epic's Project; no `parentId` | static format, or the issue's exact `gitBranchName` for `tracker` |
 | Subtask | issue | `parentId` names the parent Task's issue; Linear also puts it in that issue's Project | static format, or the issue's exact `gitBranchName` for `tracker` |
 | standalone Task | issue | no Project | static format, or the issue's exact `gitBranchName` for `tracker` |

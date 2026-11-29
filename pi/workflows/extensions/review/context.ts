@@ -36,6 +36,8 @@ export function parentTaskListChecks(plan: ParentPlan): string[] {
         "- Task sections that are too broad, too granular, or implementation-level",
         "- removal or alteration of any existing Task marker ([#N] or [ENG-N]); Task identity must survive title or ordering changes",
         "- a tagged Task deleted instead of kept with ``**Status:** `canceled` ``",
+        `- a \`\`**Branch relation:** \`none|umbrella\` \`\` line at the top of \`${plan.heading}\` (absent means \`none\`) that disagrees with the plan's rationale or highlights: \`umbrella\` when children must integrate before reaching the base, \`none\` when each ships on its own`,
+        `- a hand-written or edited \`\`**Umbrella branch:**\`\` line; only accepting the plan writes it, and it must survive later edits`,
     ]
 }
 

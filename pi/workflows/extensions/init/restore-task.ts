@@ -25,7 +25,7 @@ import {
     readEntityStatus,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { parsePlanTasks, planTaskList } from "../__lib/plan-tasks.js"
+import { parsePlanBranching, planAcceptance } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
@@ -209,16 +209,19 @@ interface ParentTaskRestore {
 }
 
 /**
- * Rebuilds a parent Task started in another clone from its issue and published plan alone: the plan's subtask list
- * is the accepted one, its base is where it would have started, and it has no branch, so nothing is fetched. Its
- * slug comes from its title, as the clone that started it had no branch name to keep.
+ * Rebuilds a parent Task started in another clone from its issue and published plan alone: the plan's relation and
+ * subtask list are the accepted ones, its base is where it would have started, and its umbrella branch, when the
+ * plan names one, is recorded but not fetched (sync_umbrella_branch does that). Its slug comes from its title, as the
+ * clone that started it had no branch name to keep.
  */
 function restoreParentTask(
     root: string,
     input: ParentTaskRestore,
 ): RestoreTaskResult & { resourceIds: ReturnType<typeof resourceIdsFromTrackerObject> } {
     const { facts, kind, owner, parent, plan, tracker } = input
-    const subtasks = planTaskList(parsePlanTasks(plan.source, parentPlan("parentTask").document))
+    const document = parentPlan("parentTask").document
+    const accepted = planAcceptance(plan.source, document)
+    const branching = parsePlanBranching(plan.source, document)
     const slug = slugify(facts.title)
     const directoryName = `${facts.label.replace(/^#/, "")}-${slug}`
     const relativeDirectory = path.join(owner.directory, directoryName)
@@ -232,7 +235,8 @@ function restoreParentTask(
         parent,
         tracker: plan.tracker,
         base: owner.start,
-        acceptedTasks: subtasks,
+        ...(branching.umbrella ? { umbrella: { name: branching.umbrella } } : {}),
+        accepted,
     })
     fs.mkdirSync(path.dirname(directory), { recursive: true })
     fs.mkdirSync(directory)
@@ -255,7 +259,7 @@ function restoreParentTask(
         state: "restoredParent",
         directory: relativeDirectory,
         base: owner.start,
-        subtasks: subtasks.length,
+        subtasks: accepted.tasks.length,
         resourceIds: resourceIdsFromTrackerObject(facts.object, tracker, directoryName),
     }
 }

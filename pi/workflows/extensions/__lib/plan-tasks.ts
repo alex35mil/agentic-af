@@ -111,8 +111,9 @@ const isSectionEnd = (line: Line) => !line.fenced && /^#{1,3}\s/.test(line.text)
 
 // Plan field lines read `**Name:** value`: a bold name, then the value. Values other than the
 // summary are code spans: ``**Kind:** `feature` ``, ``**Labels:** `area=fe`, `perf=perf` ``.
-type FieldName = "Kind" | "Labels" | "Blocked by" | "Status" | "Summary" | "Task target" | "Epic branch"
+type FieldName = "Kind" | "Labels" | "Blocked by" | "Status" | "Summary" | "Branch relation" | "Umbrella branch"
 const TASK_FIELDS = ["Kind", "Labels", "Blocked by", "Status", "Summary"] as const satisfies readonly FieldName[]
+const BRANCHING_FIELDS = ["Branch relation", "Umbrella branch"] as const satisfies readonly FieldName[]
 
 /** The trimmed value of a `**<name>:** value` line, or undefined when the line is another line. */
 function fieldValue(line: Line | undefined, name: FieldName): string | undefined {
@@ -459,49 +460,115 @@ export function taskListDifference(
     return lines.length ? lines.join("\n") : undefined
 }
 
-// The accepted routing for Tasks started from now on, published with the plan.
-export interface EpicRouting {
-    taskTarget: "default" | "epic"
-    epicBranch: string
+/**
+ * How a parent's children branch. `none`: the parent has no branch, and its children use the parent's own base.
+ * `umbrella`: the parent has a branch cut from its base, its children branch from it, and it merges into the base at
+ * the end. A closed set, so `stack` can join it later.
+ */
+export const BRANCH_RELATIONS = ["none", "umbrella"] as const
+export type BranchRelation = (typeof BRANCH_RELATIONS)[number]
+export const BranchRelationSchema = Type.Enum(BRANCH_RELATIONS, { type: "string" })
+
+/**
+ * The branch lines at the top of a parent's Task list section, before its first Task: ``**Branch relation:** `…` ``
+ * (absent means `none`) and the code-written ``**Umbrella branch:** `<name>` `` once the umbrella branch exists.
+ */
+export interface PlanBranching {
+    relation: BranchRelation
+    /** The umbrella branch's name, once acceptance created it; kept after the relation returns to `none`. */
+    umbrella?: string
 }
 
-const ROUTING_HEADING = "## Task delivery strategy"
+/** The Task list section's lines before its first Task, where the branch lines live. */
+function branchingLines(lines: Line[], document: PlanDocument): Line[] {
+    const heading = tasksHeading(document)
+    const start = lines.find((line) => !line.fenced && line.text.trim() === heading)
+    if (!start) return []
+    const end = lines.find((line) => line.index > start.index && isSectionEnd(line))?.index ?? lines.length
+    return lines.slice(start.index + 1, end)
+}
 
-// Reads ``**Task target:** `…` `` and ``**Epic branch:** `…` `` from the `## Task delivery strategy` section.
-export function parseEpicRouting(content: string): EpicRouting {
-    const lines = scanLines(content)
-    const start = lines.find((line) => !line.fenced && line.text.trim() === ROUTING_HEADING)
-    if (!start)
-        throw new Error(
-            "Epic has no `## Task delivery strategy` section with `**Task target:**` and `**Epic branch:**`",
-        )
-    const end = lines.find((line) => line.index > start.index && isLevelOneOrTwo(line))?.index ?? lines.length
-    const names = ["Task target", "Epic branch"] as const
-    const fields = new Map<FieldName, string>()
-    for (const line of lines.slice(start.index + 1, end)) {
-        const plain = plainField(line, names)
-        if (plain) throw new Error(`Epic ${plainFieldMessage(plain)}`)
-        for (const name of names) {
+/** Reads the branch lines of a parent's plan. A plan without its Task list section has the `none` relation. */
+export function parsePlanBranching(content: string, document: PlanDocument): PlanBranching {
+    const noun = nouns(document).plan
+    const fields = new Map<(typeof BRANCHING_FIELDS)[number], string>()
+    for (const line of branchingLines(scanLines(content), document)) {
+        const plain = plainField(line, BRANCHING_FIELDS)
+        if (plain) throw new Error(`${noun} ${plainFieldMessage(plain)}`)
+        for (const name of BRANCHING_FIELDS) {
             const value = fieldValue(line, name)
             if (value === undefined) continue
-            if (fields.has(name)) throw new Error(`Epic repeats \`**${name}:**\``)
+            if (fields.has(name)) throw new Error(`${noun} repeats \`**${name}:**\``)
             fields.set(name, value)
         }
     }
-    const targetValue = fields.get("Task target")
-    const target = targetValue === undefined ? undefined : codeSpan(targetValue)
-    if (target !== "default" && target !== "epic")
+    const relationValue = fields.get("Branch relation")
+    const relation = relationValue === undefined ? "none" : branchRelation(codeSpan(relationValue))
+    if (!relation)
         throw new Error(
-            "Epic `## Task delivery strategy` needs ``**Task target:** `default` `` or ``**Task target:** `epic` ``",
+            `${noun} needs \`\`**Branch relation:** \`none\` \`\` or \`\`**Branch relation:** \`umbrella\` \`\`, not ${JSON.stringify(relationValue)}`,
         )
-    const branchValue = fields.get("Epic branch")
-    const branch = branchValue === undefined ? undefined : codeSpan(branchValue)
-    if (!branch) throw new Error("Epic `## Task delivery strategy` needs ``**Epic branch:** `<name>` ``")
-    return { taskTarget: target, epicBranch: branch }
+    const umbrellaValue = fields.get("Umbrella branch")
+    if (umbrellaValue === undefined) return { relation }
+    const umbrella = codeSpan(umbrellaValue)
+    if (!umbrella) throw new Error(`${noun} needs \`\`**Umbrella branch:** \`<name>\` \`\`, one code span`)
+    return { relation, umbrella }
 }
 
-export function readEpicRouting(epicPath: string): EpicRouting {
-    return parseEpicRouting(fs.readFileSync(epicPath, "utf-8"))
+/** The relation a plan line names, or undefined for anything else. */
+function branchRelation(value: string | undefined): BranchRelation | undefined {
+    return BRANCH_RELATIONS.find((relation) => relation === value)
+}
+
+export function readPlanBranching(planPath: string, document: PlanDocument): PlanBranching {
+    return parsePlanBranching(fs.readFileSync(planPath, "utf-8"), document)
+}
+
+/** What the user accepts of a parent's plan: its branch relation and its Task list. */
+export const AcceptedPlanSchema = Type.Object(
+    { relation: BranchRelationSchema, tasks: Type.Array(AcceptedTaskSchema) },
+    { additionalProperties: false },
+)
+export type AcceptedPlan = Static<typeof AcceptedPlanSchema>
+
+/** The accepted form of a plan source: its relation and Task list. */
+export function planAcceptance(content: string, document: PlanDocument): AcceptedPlan {
+    return {
+        relation: parsePlanBranching(content, document).relation,
+        tasks: planTaskList(parsePlanTasks(content, document)),
+    }
+}
+
+/** How `current` differs from `accepted`, one line per difference, or undefined when they are equal. */
+export function acceptedPlanDifference(accepted: AcceptedPlan, current: AcceptedPlan): string | undefined {
+    const relation =
+        accepted.relation === current.relation ? [] : [`Branch relation: ${accepted.relation} → ${current.relation}`]
+    const tasks = taskListDifference(accepted.tasks, current.tasks)
+    const lines = [...relation, ...(tasks ? [tasks] : [])]
+    return lines.length ? lines.join("\n") : undefined
+}
+
+/**
+ * Records the umbrella branch in the plan: a ``**Umbrella branch:** `<name>` `` line right after the
+ * ``**Branch relation:** `umbrella` `` line. Writing the same name again is a no-op; another name refuses.
+ */
+export function writeUmbrellaBranch(planPath: string, document: PlanDocument, name: string): "written" | "unchanged" {
+    const content = fs.readFileSync(planPath, "utf-8")
+    const branching = parsePlanBranching(content, document)
+    if (branching.umbrella === name) return "unchanged"
+    const noun = nouns(document).plan
+    if (branching.umbrella !== undefined)
+        throw new Error(`${noun} already names the umbrella branch ${branching.umbrella}, not ${name}`)
+    const relationLine = branchingLines(scanLines(content), document).find(
+        (line) => fieldValue(line, "Branch relation") !== undefined,
+    )
+    if (branching.relation !== "umbrella" || !relationLine)
+        throw new Error(`${noun} has no \`\`**Branch relation:** \`umbrella\` \`\` line to record the branch under`)
+    const newline = content.includes("\r\n") ? "\r\n" : "\n"
+    const lines = content.split(/\r?\n/)
+    lines.splice(relationLine.index + 1, 0, `**Umbrella branch:** \`${name}\``)
+    writeTextAtomically(planPath, lines.join(newline))
+    return "written"
 }
 
 // Tags an untagged Task's heading with its new issue's marker and drops its design, which now

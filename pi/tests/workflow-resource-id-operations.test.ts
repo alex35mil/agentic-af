@@ -569,7 +569,7 @@ describe("resource ID operations", () => {
                     slug: "rollout",
                     title: "Rollout",
                     entity: "epic",
-                    branch: { state: "ready", name: "9-rollout", start: "main", target: "main", source: "generated" },
+                    base: "main",
                     tracker: {
                         provider: "github",
                         repository: repo,
@@ -600,7 +600,7 @@ describe("resource ID operations", () => {
                         planComment: { state: "unpublished" },
                     },
                     base: "main",
-                    acceptedTasks: [],
+                    accepted: { relation: "none", tasks: [] },
                 }),
             )
             await assert.rejects(

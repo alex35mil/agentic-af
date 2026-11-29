@@ -19,9 +19,10 @@ export function assertEntityTracker(status: EntityStatus, configured: TrackerCon
 export function assertEntityForge(status: EntityStatus, forge: GitHubForge): void {
     const saved = (() => {
         switch (status.entity) {
-            case "epic":
             case "task":
                 return status.forge
+            // A parent's own PR is shipping work (#445); it records none yet.
+            case "epic":
             case "parentTask":
                 return undefined
         }

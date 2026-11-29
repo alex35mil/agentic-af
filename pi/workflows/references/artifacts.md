@@ -80,10 +80,10 @@ Use concise lowercase kebab-case, with a soft cap around 48 characters; shorten 
 ## Names and initial branches
 
 - An entity's directory is `<reference>-<slug>`: `12-<slug>` for a GitHub issue, `ENG-12-<slug>` for a Linear issue, and `<YYYYMMDD>-<slug>` for a Linear Epic or a local Task, dated by its creation.
-- The `identifier-title` branch format uses that name in lowercase; `username/identifier-title` prefixes it with `<username>/`. A local Task's dated name is used as is under `tracker`. Only initialized entities get directories and branches.
-- An Epic and a standalone Task start from and target the repository default branch. It's resolved, in order, from `origin/HEAD`, an existing workflow contract, the current attached local branch, or the sole local branch. A remote is optional.
-- An Epic Task copies its parent Epic's current target. The Task skill owns its prerequisites and parent relation.
-- The initialization tool renders the one configured `branches.format` for every entity. Formats starting with `username` read the username from `.piton/config.local.toml` or the global `config.local.toml`; never infer it. The Linear `tracker` format uses exact issue branch names for Task, and the slug for an Epic (see [Linear tracker](./integrations/tracker/linear.md)). When configuring formats, read [setup](./setup.md#project-configuration).
+- The `identifier-title` branch format uses that name in lowercase; `username/identifier-title` prefixes it with `<username>/`. A local Task's dated name is used as is under `tracker`.
+- An Epic and a standalone Task start from the repository default branch. It's resolved, in order, from `origin/HEAD`, an existing workflow contract, the current attached local branch, or the sole local branch. A remote is optional.
+- A planned Task copies its parent's current [child base](./plan-tasks.md#branch-relation). The Task skill owns its prerequisites and parent relation.
+- Code renders the one configured `branches.format` for every branch. Formats starting with `username` read the username from `.piton/config.local.toml` or the global `config.local.toml`; never infer it. The Linear `tracker` format uses exact issue branch names for a Task (see [Linear tracker](./integrations/tracker/linear.md)). When configuring formats, read [setup](./setup.md#project-configuration).
 - Approved repository operations remain lifecycle gates.
 
 ## Brief and local working state
@@ -133,7 +133,7 @@ Precedence is in [core approvals](./core.md#approvals).
 ```text
 .piton/.local/epics/<reference>-<slug>/   # <YYYYMMDD>-<slug> for a Linear Project
   brief.md             # Approved Request.
-  metadata.json        # Tracker identity, branch contract, accepted Task list.
+  metadata.json        # Tracker identity, base, umbrella branch, accepted plan.
   epic.md              # The initiative's current state and its `## Tasks` sections.
   resource-ids.json    # Scoped Resource IDs; disposable, never lifecycle authority.
   notes.md
@@ -145,7 +145,7 @@ Precedence is in [core approvals](./core.md#approvals).
 
 - `epic.md` and review rounds appear only when their steps create them.
 - Each Task is a `### ` section in `epic.md`. Metadata keeps the Task list the user last accepted ([accepted Task list](./plan-tasks.md#accepted-task-list)). Task issue processing tags it with its issue's stable marker, `[#N]` or `[ENG-N]`; starting the Task adds its child directory ([parents and their Tasks](./plan-tasks.md)).
-- Metadata holds the immutable branch identity. Routing lives in `epic.md` as `**Task target:**` and `**Epic branch:**` lines, published with the plan ([Epic routing](./epic.md#routing)).
+- Metadata holds the Epic's base and umbrella branch; `epic.md` publishes both lines ([branch relation](./plan-tasks.md#branch-relation)).
 - An Epic converted from a Task ([Epic conversion](./deliverable/epic-conversion.md)) keeps the Task's brief, notes, and scratch; the Task's plan, pending list, and designs sit in `scratch/` as `task-*` files. A Linear one records the issue its Project replaced as `convertedFrom`.
 - Every Epic file here is a per-checkout copy, shared only when a worker links `.piton/.local` to its source checkout. A checkout without it [restores](./epic.md#restore-an-epic) the Epic from the tracker.
 

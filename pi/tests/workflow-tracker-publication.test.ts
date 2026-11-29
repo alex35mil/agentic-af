@@ -25,7 +25,7 @@ import {
 import type { ProviderEvidence } from "../workflows/extensions/integrations/resource-id-operations.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { githubReads } from "./workflow-issue-reads-fixture.ts"
-import { acceptTaskList, kindLabels } from "./workflow-phase-fixtures.ts"
+import { acceptTaskList, kindLabels, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 
 const tools = workflowMcpCatalog("github")
 const repository = { owner: "example", repo: "project" }
@@ -118,11 +118,13 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone", adop
                   { cwd: root },
               )
             : undefined
-    if (parent)
-        fs.writeFileSync(
-            path.join(root, parent.directory, "epic.md"),
-            `# Parent\n\n## Overview\n\nParent.\n\n## Task delivery strategy\n\n**Task target:** \`epic\`\n**Epic branch:** \`${parent.status.branch.name}\`\n\n## Tasks\n\n### [#42] Work\n\n**Kind:** \`feature\`\n**Summary:** Work.\n`,
-        )
+    if (parent) {
+        const epicDirectory = path.join(root, parent.directory)
+        const lines = umbrellaEpic(root, epicDirectory)
+        const plan = `# Parent\n\n## Overview\n\nParent.\n\n## Tasks\n\n${lines}\n### [#42] Work\n\n**Kind:** \`feature\`\n**Summary:** Work.\n`
+        fs.writeFileSync(path.join(epicDirectory, "epic.md"), plan)
+        acceptTaskList(epicDirectory, plan)
+    }
     const input =
         kind === "epic"
             ? { ...common, entity: kind }

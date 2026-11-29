@@ -1,5 +1,16 @@
 # Upgrading
 
+## Branch relations and umbrella branches
+
+A parent's plan records its branch relation as an optional ``**Branch relation:** `none|umbrella` `` line at the top of its `## Tasks` or `## Subtasks` section, in place of the `## Task delivery strategy` section's `**Task target:**` and `**Epic branch:**` lines. Accepting an `umbrella` plan creates the parent's umbrella branch and adds its ``**Umbrella branch:** `<name>` `` line. An Epic no longer gets a branch at initialization. See `workflows/references/plan-tasks.md#branch-relation` and `workflows/references/umbrella.md`.
+
+- **Metadata:** in every local Epic's `metadata.json`, replace `branch` with `"base": "<branch.start>"`, drop `forge`, add `"umbrella": { "name": "<branch.name>" }` when its plan used the `epic` target, and replace `acceptedTasks` with `"accepted": { "relation": "<none or umbrella>", "tasks": <acceptedTasks> }` (`umbrella` for the `epic` target). In every parent Task's, replace `acceptedTasks` the same way, with `"relation": "none"`. Until then, the workflow tools refuse its metadata. Nothing migrates it.
+- **Plans:** in each `epic.md`, remove the `**Task target:**` and `**Epic branch:**` lines. For the `epic` target, add ``**Branch relation:** `umbrella` `` and ``**Umbrella branch:** `<name>` `` right after the `## Tasks` heading, then republish the plan.
+- **Routing:** `route_task`'s `planTask` route adds `startsFrom` (`base` or `umbrella`); a missing umbrella branch routes there with a `next` that names `sync_umbrella_branch` instead of blocking.
+- **Conversion:** turning a GitHub Task into an Epic now deletes its empty Task branch, as on Linear.
+- **Reviews:** `review_epic` takes the `conflict-plan` and `conflict-merge` phases, and `review_task` takes them for a parent Task, for merging a parent's base into its umbrella branch.
+- **Permissions:** if your settings prompt for workflow tools by name, allow `sync_umbrella_branch` and `push_umbrella_branch` too.
+
 ## Parent Tasks with subtasks
 
 A Task's `plan.md` can list subtasks under `## Subtasks`, in the Epic Task format. Accepting the list with `accept_plan_tasks` makes it a parent Task (`entity: "parentTask"` in its metadata): it has no branch or PR, and its subtasks are sub-issues that start from its `base`. See `workflows/references/deliverable/parent-task.md`.

@@ -32,7 +32,7 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 - Preflight runs the local checks and changes nothing.
 - `init_local_task` starts a standalone Task with no tracker item ([local Task](../skills/task/SKILL.md#local-task)). It needs no tracker.
 - `restore_epic` recreates a missing local Epic from its tracker read and published plan; `restore_epic_plan_source` returns an existing Epic's published plan as source without writing ([Epic restore](./epic.md#restore-an-epic)).
-- `accept_plan_tasks` saves a parent's reviewed Task list as accepted after the user accepts it; a Task accepting its first subtasks becomes a parent Task ([accepted Task list](./plan-tasks.md#accepted-task-list), [parent Tasks](./deliverable/parent-task.md)).
+- `accept_plan_tasks` saves a parent's reviewed branch relation and Task list as accepted after the user accepts them, and creates its umbrella branch under `umbrella`; a Task accepting its first subtasks becomes a parent Task ([accepted Task list](./plan-tasks.md#accepted-task-list), [parent Tasks](./deliverable/parent-task.md)).
 - `reconcile_plan_task_issues` reconciles a parent's accepted Tasks (an Epic's, or a parent Task's subtasks) with fresh child-issue facts into native steps, `record_plan_task_issue` tags a Task with its issue's marker, `order_linear_plan_task_issues` puts a Linear parent's issues in plan order, and `sync_plan_task_blockers` writes the plan's `**Blocked by:**` graph as relations between its Tasks ([plan Tasks](./plan-tasks.md#task-issue-processing)).
 - `preflight_task_conversion`, `convert_github_task_to_epic`, and `convert_linear_task_to_epic` turn a started standalone Task that hasn't been implemented into an Epic; `preflight_issue_conversion` and `convert_linear_issue_to_epic` do the same for a queued issue. `prepare_linear_issue_retirement` returns the calls that cancel the Linear issue a Project replaced ([Epic conversion](./deliverable/epic-conversion.md)).
 - `inspect_task_design` compares a started Task's issue body with the design it last synced from, and `record_task_design` records the current one ([Task designs](./plan-tasks.md#task-designs)).
@@ -80,10 +80,11 @@ None of these turn identity, lifecycle, or merge facts into cache. They call pro
 - **Label catalog:** `inspect_label_setup`, `preview_label_setup`, `apply_label_setup`, for both trackers.
 - **Standalone review:** `review` reviews uncommitted work, a commit, a range, a branch, or paths, with optional stated requirements. It needs no entity, tracker, or forge, and saves nothing ([review](./review.md#standalone-review)).
 - **Reviews:** `review_epic`, `review_task`, and `record_review_response`. The review tool chooses between a review and a verification pass ([review](./review.md)). The reviewer uses an explicit model override or the configured startup default, not the current session's model, and loads only the selected Claude Code extension with rules and permissions.
-  - Task reviews also have `conflict-plan` and `conflict-merge` categories for [conflict resolution](./deliverable/conflicts.md).
+  - Task reviews, and parent reviews for an umbrella branch, also have `conflict-plan` and `conflict-merge` categories for [conflict resolution](./deliverable/conflicts.md).
   - Epic and Task reviewers read files with `read`, `grep`, `find`, and `ls`, and Git with the read-only `git_read`. They run headless under your permission settings, so with `default_mode = "ask"` those tools must be allowed. Incoming-PR reviewers get file reads only.
 - **Delivery cleanup:** `cleanup_delivery_branch` takes the merged PR read as `evidence`. It doesn't establish Done or authorize cleanup outside the shipping gates.
 - **Conflict resolution comment:** `prepare_merge_resolution_comment` returns the PR comment call that records a pushed conflict resolution.
+- **Umbrella branches:** `sync_umbrella_branch` brings a parent's umbrella branch up to date with `origin`, or creates it from there, and `push_umbrella_branch` pushes it with its upstream ([umbrella branches](./umbrella.md)).
 - **User review:** `begin_user_review` puts a Task branch's diff in the worktree for the user, and `end_user_review` returns to the branch ([user review](./deliverable/user-review.md)).
 
 ## Incoming PRs

@@ -139,14 +139,19 @@ function writeEntity(cwd: string, entity: "epic" | "task", name: string, tracker
         slug,
         title: slug,
         entity,
-        ...(entity === "epic" ? {} : { kind: "feature", parent: { kind: "none" } }),
-        branch: {
-            state: "ready",
-            name: name.toLowerCase(),
-            start: "main",
-            target: "main",
-            source: "generated",
-        },
+        ...(entity === "epic"
+            ? { base: "main" }
+            : {
+                  kind: "feature",
+                  parent: { kind: "none" },
+                  branch: {
+                      state: "ready",
+                      name: name.toLowerCase(),
+                      start: "main",
+                      target: "main",
+                      source: "generated",
+                  },
+              }),
         tracker,
     }
     fs.writeFileSync(path.join(cwd, directory, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
