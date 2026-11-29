@@ -121,7 +121,8 @@ the same `run` request with a `pi` origin, its sandbox widened by named `[sandbo
 asked by the daemon. See "Runs from pi's process" in `docs/design.md`.
 
 The daemon matches `[[sandbox.commands]]` grants with a Rust port of this extension's Bash analysis and glob; both
-run the cases in `pi/tests/fixtures/bash-matching.json`.
+run the cases in `pi/tests/fixtures/bash-matching.json`. Only the daemon lets a granted command keep its grant when
+piped into a safe filter; permission rules still check each command, filters included.
 
 ## Live lifts of pi's sandbox
 

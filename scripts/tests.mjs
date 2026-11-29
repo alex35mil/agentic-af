@@ -34,9 +34,10 @@ const NEEDS = {
     sockets: {
         what: "local Unix sockets",
         probe: probeSockets,
-        // A sandbox entry matches only the exact command, so a pipe, redirect, or wrapper loses its grant.
+        // A sandbox entry matches only the exact command (a pipe into a safe filter keeps it), so a redirect, a wrapper,
+        // or a pipe into anything else loses its grant.
         whereToRun: (task) =>
-            `run exactly \`${howToRun(task)}\`, with no pipe, redirect, or wrapper, in a sandbox whose per-command entry grants $TMPDIR sockets (docs/development.md#test-groups), or on the host`,
+            `run exactly \`${howToRun(task)}\`, with no redirect or wrapper, in a sandbox whose per-command entry grants $TMPDIR sockets (docs/development.md#test-groups), or on the host`,
     },
     host: {
         what: "the host, outside any sandbox",

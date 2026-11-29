@@ -86,13 +86,17 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
   grant = { network = { unix_socket_connections = { "$TMPDIR" = "allow" } } }
   ```
 
-  The command must be exactly that: a wrapper (`time mise run …`), a pipe (`mise run test | tail`), or a redirect
-  (`mise run test > log`) matches no entry. The session reads its entries when it starts: after an edit, restart it
+  The command must be exactly that, though it may be piped into safe filters (`mise run test 2>&1 | rg fail`, the
+  list in `docs/daemon.md`). A wrapper (`time mise run …`), a pipe into anything else (`mise run test | sh`), or a
+  redirect (`mise run test > log`) matches no entry. The session reads its entries when it starts: after an edit, restart it
   (stop it, then resume it, which keeps the conversation).
 - `cli:test:host` runs only on the host, and gets no entry: a `runtime = "host"` entry would run, unsandboxed and
   without a question, whatever an agent wrote into the suites or the task. When a change needs it (the sandbox,
   launching, workers, the block, rerun, and network questions, or the host suites themselves), the agent asks you to
   approve a host run of `mise run cli:test:host` before shipping.
+- The pi test tasks print only failures and totals (`pi/tests/reporter.ts`): each failed test with its suite path,
+  location, and error, the output of each file that failed, then the `ℹ` counts. `PITON_TEST_REPORTER=spec mise run
+  pi:test:unit` prints every test, as Node's default reporter does.
 - The pi test tasks fail a test that runs over 180 s. A test that needs a socket goes in `pi/tests/sockets/` and
   imports `../host-runtime.ts` first; `settings.test.ts` checks both folders.
 - Protocol fixtures (`apps/packages/PitonKit/Tests/Fixtures`) are written by the daemon test `fixtures`

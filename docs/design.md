@@ -1624,7 +1624,15 @@ file, only once the user trusts it;
 entry says from the start, never failing first. The
 daemon matches with a Rust port of the permissions extension's Bash analysis and glob (`agent/command.rs`), held
 identical by one fixture file run by both test suites (`pi/tests/fixtures/bash-matching.json`): every command node must
-match the same entry, and a command that writes a file through a redirect gets no grant. A narrowed grant's policy is
+match the same entry, and a command that writes a file through a redirect gets no grant. One exception, only the
+daemon's (`agent/filter.rs`): a safe filter at the end of a pipe, right after a command that matches, needn't match
+itself (`mise run test 2>&1 | rg fail`). Agents filter noisy output, and a grant lost to the filter asks the user
+again on every run. The grant widens the whole shell, so a filter qualifies only when it can't use the widening:
+`head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `grep`, or `rg`, with literal arguments, options from that
+filter's allowlist (so nothing that runs a program or opens a file, named or not), no file operand, and only output
+redirects, so it reads nothing but the pipe. A filter before the command, joined with `;`, `&&`, or `||`, or in a
+subshell gets no exception. Widening only the granted stage was rejected: a macOS sandbox only narrows inside a
+process, so the daemon would have to start the shell widened and rewrite the command to narrow every other stage. A narrowed grant's policy is
 the launch's resolved again with the grant's lists added, so it never reaches the floor either.
 
 **Who asks.** Piton asks when it sees the block: when a call run in the session's own sandbox exits non-zero, the

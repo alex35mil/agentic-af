@@ -384,6 +384,83 @@
             }
         },
         {
+            "command": "mise run pi:test:sockets 2>&1 | rg 'ℹ (pass|fail)'",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "rg 'ℹ (pass|fail)'"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets 2>&1 | rg fail 2>/dev/null | head -5",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "rg fail", "head -5"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets | sh",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "sh"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets | xargs rm",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "xargs rm"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets | rg --pre x y",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "rg --pre x y"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets | tail > out",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "tail"],
+                "writesFile": true
+            }
+        },
+        {
+            "command": "rg x | mise run pi:test:sockets",
+            "expected": {
+                "commands": ["rg x", "mise run pi:test:sockets"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets && rg x",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "rg x"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "(mise run pi:test:sockets | tail <&3) 3<file",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "tail"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets | rg x <&-",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "rg x"],
+                "writesFile": false
+            }
+        },
+        {
+            "command": "mise run pi:test:sockets | rg x < file",
+            "expected": {
+                "commands": ["mise run pi:test:sockets", "rg x"],
+                "writesFile": false
+            }
+        },
+        {
             "command": "husky install && git submodule update --init",
             "expected": {
                 "commands": ["husky install", "git submodule update --init"],

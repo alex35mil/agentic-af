@@ -28,12 +28,13 @@ depends = ["cli:build"]
 run = "node scripts/tests.mjs run pi:test:unit pi:test:sockets"
 
 # Every test file imports tests/host-runtime.ts first: configuration resolves through this checkout's debug piton. The
-# time limit is a backstop above the slowest test (about 80 s), so a hang fails with the test's name.
+# time limit is a backstop above the slowest test (about 80 s), so a hang fails with the test's name. The reporter
+# (tests/reporter.ts) prints only failures and totals; PITON_TEST_REPORTER=spec prints every test.
 [tasks."pi:test:unit"]
 description = "pi package tests that need nothing but the debug piton (pi/tests/*.test.ts)"
 dir = "pi"
 depends = ["cli:build"]
-run = "npx tsx --test --test-timeout=180000 'tests/*.test.ts'"
+run = "npx tsx --test --test-timeout=180000 --test-reporter=\"${PITON_TEST_REPORTER:-./tests/reporter.ts}\" 'tests/*.test.ts'"
 
 [tasks."pi:test:sockets"]
 description = "pi package tests against a fake daemon on a local Unix socket (pi/tests/sockets/)"
@@ -41,7 +42,7 @@ dir = "pi"
 depends = ["cli:build"]
 run = [
   "node ../scripts/tests.mjs need pi:test:sockets",
-  "npx tsx --test --test-timeout=180000 'tests/sockets/*.test.ts'",
+  "npx tsx --test --test-timeout=180000 --test-reporter=\"${PITON_TEST_REPORTER:-./tests/reporter.ts}\" 'tests/sockets/*.test.ts'",
 ]
 
 [tasks."pi:typecheck"]
