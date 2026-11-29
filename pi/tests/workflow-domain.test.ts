@@ -37,6 +37,16 @@ import {
     RouteTaskValidator,
 } from "../workflows/extensions/init/route.ts"
 import { restoreTask, RestoreTaskValidator } from "../workflows/extensions/init/restore-task.ts"
+import {
+    convertGitHubTask,
+    convertLinearIssue,
+    convertLinearTask,
+    preflightIssueConversion,
+    preflightTaskConversion,
+} from "../workflows/extensions/init/convert.ts"
+import { prepareLinearIssueRetirement } from "../workflows/extensions/integrations/issue-retirement.ts"
+import { recordResourceIds } from "../workflows/extensions/integrations/resource-ids.ts"
+import { resourceIdsFromTrackerObject } from "../workflows/extensions/init/resource-ids.ts"
 import { planPublicationMarker } from "../workflows/extensions/integrations/plan-publication.ts"
 import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
@@ -1234,6 +1244,389 @@ describe("Task routing, parent checks, and restore", () => {
             )
         } finally {
             for (const directory of [cwd, origin, other]) fs.rmSync(directory, { recursive: true, force: true })
+        }
+    })
+})
+
+describe("Task to Epic conversion", () => {
+    const project = {
+        projectId: "project-uuid",
+        projectUrl: "https://linear.app/example/project/rollout",
+        createdAt: "2026-10-02T09:00:00.000Z",
+    }
+    const write = (directory: string, file: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true })
+        fs.writeFileSync(path.join(directory, file), text)
+    }
+    const labelled = (cwd: string) => {
+        const tracker = requireTracker(loadIntegrationRoles(cwd), "test")
+        writeProjectConfig(cwd, { tracker: { ...tracker, labels: kindLabels() } })
+    }
+
+    it("turns a planned GitHub Task into the Epic on the same issue, keeping its name, branch, and plan comment", async () => {
+        const cwd = temporaryRepository()
+        try {
+            labelled(cwd)
+            const started = await init(cwd, standalone("Sessions", issue(8)))
+            const taskDir = path.join(cwd, started.directory)
+            const status = readEntityStatus(taskDir)
+            const comment = {
+                state: "published" as const,
+                token: "e3a42a1c-d263-464d-b07f-e7ebe062d12b",
+                id: 77,
+                url: "https://github.com/example/project/issues/8#issuecomment-77",
+            }
+            assert.ok(status.tracker.provider === "github")
+            writeEntityStatus(taskDir, { ...status, tracker: { ...status.tracker, planComment: comment } })
+            write(taskDir, "plan.md", "# Plan\n")
+            write(taskDir, "pending.md", "# Pending\n")
+            write(taskDir, "scratch/probe.txt", "probe\n")
+            write(taskDir, "reviews/plan-001/review.md", "ok\n")
+            await recordResourceIds(
+                taskDir,
+                resourceIdsFromTrackerObject(
+                    { provider: "github", ...issue(8) },
+                    requireTracker(loadIntegrationRoles(cwd), "test"),
+                    path.basename(taskDir),
+                ),
+            )
+
+            const preview = preflightTaskConversion(cwd, started.directory)
+            assert.equal(preview.epic, ".piton/.local/epics/8-sessions")
+            assert.deepEqual(preview.removed, ["designs", "resource-ids.json", "reviews/plan-001"])
+            assert.deepEqual(
+                preview.movedToScratch.map((move) => move.to),
+                ["scratch/task-pending.md", "scratch/task-plan.md"],
+            )
+
+            const converted = await convertGitHubTask(started.directory, { cwd })
+            const epicDir = path.join(cwd, converted.directory)
+            const epic = readEntityStatus(epicDir)
+            assert.equal(epic.entity, "epic")
+            assert.deepEqual(epic.branch, status.branch)
+            assert.ok(epic.tracker.provider === "github")
+            assert.deepEqual(epic.tracker.planComment, comment)
+            assert.ok(!fs.existsSync(taskDir))
+            assert.deepEqual(converted.leftOver, [])
+            assert.equal(fs.readFileSync(path.join(epicDir, "scratch/task-plan.md"), "utf-8"), "# Plan\n")
+            assert.equal(fs.readFileSync(path.join(epicDir, "scratch/probe.txt"), "utf-8"), "probe\n")
+            assert.ok(fs.existsSync(path.join(epicDir, "brief.md")))
+            assert.deepEqual(fs.readdirSync(path.join(epicDir, "reviews")), [])
+            assert.ok(!fs.existsSync(path.join(epicDir, "pending.md")))
+            assert.equal(
+                git(cwd, ["branch", "--list", "--format=%(refname:short)", status.branch.name]),
+                status.branch.name,
+            )
+
+            // The converted issue never starts as a Task again: not by route, init, or restore.
+            const reads = githubReads({ number: 8 })
+            const routed = routeTask(
+                cwd,
+                parse(RouteTaskValidator, { target: { kind: "issue", ...reads, status: "In Progress" } }),
+                catalog,
+            )
+            assert.equal(routed.route, "blocked")
+            assert.equal((routed as { reason?: string }).reason, "epic")
+            await assert.rejects(
+                () =>
+                    initializeEntity(
+                        parse(EntityInitializationValidator, {
+                            entity: "task",
+                            title: "S",
+                            slug: "s",
+                            request: "S",
+                            kind: "chore",
+                            reads,
+                        }),
+                        { cwd, tools: catalog },
+                    ),
+                /converted to the Epic/,
+            )
+            await assert.rejects(
+                () => restoreTask(cwd, parse(RestoreTaskValidator, { reads, fetched: true, pages: [] }), catalog),
+                /converted to the Epic/,
+            )
+            // Another clone tells it from the Epic Kind label.
+            const labelledReads = githubReads({ number: 9, labels: ["Kind: Epic"] })
+            const other = routeTask(
+                cwd,
+                parse(RouteTaskValidator, { target: { kind: "issue", ...labelledReads, status: "Todo" } }),
+                catalog,
+            )
+            assert.equal((other as { reason?: string }).reason, "epic")
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("refuses a Task that's implemented, submitted, mid-publication, an Epic's, or local", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const started = await init(cwd, standalone("Work", issue(5)))
+            const taskDir = path.join(cwd, started.directory)
+            const status = readEntityStatus(taskDir)
+            assert.ok(status.entity === "task" && status.tracker.provider === "github")
+
+            writeEntityStatus(taskDir, {
+                ...status,
+                tracker: {
+                    ...status.tracker,
+                    planComment: { state: "pending", token: "e3a42a1c-d263-464d-b07f-e7ebe062d12b" },
+                },
+            })
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /publication is in flight/)
+            writeEntityStatus(taskDir, {
+                ...status,
+                forge: { provider: "github", repository, head: status.branch.name, target: "main" },
+            })
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /PR intent/)
+            writeEntityStatus(taskDir, status)
+
+            git(cwd, ["switch", status.branch.name])
+            fs.writeFileSync(path.join(cwd, "notes.txt"), "untracked\n")
+            assert.equal(preflightTaskConversion(cwd, started.directory).state, "ready", "untracked files aren't work")
+            fs.writeFileSync(path.join(cwd, "README.md"), "changed\n")
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /uncommitted changes/)
+            git(cwd, ["commit", "-am", "work"])
+            await assert.rejects(() => convertGitHubTask(started.directory, { cwd }), /1 commit\(s\)/)
+            assert.ok(fs.existsSync(taskDir), "a refused conversion leaves the Task")
+            git(cwd, ["switch", "main"])
+
+            const created = await init(cwd, epic("Rollout", issue(9)))
+            fs.writeFileSync(
+                path.join(cwd, created.directory, "epic.md"),
+                epicPlan(created.status.branch.name, "default", planTask("Build", "#6")),
+            )
+            const child = await init(cwd, task("Build", created.directory, issue(6)))
+            assert.throws(() => preflightTaskConversion(cwd, child.directory), /an Epic can't sit inside an Epic/)
+
+            writeProjectConfig(cwd, { tracker: { provider: "none" } })
+            prepareArtifactPersistence(cwd)
+            const local = await initializeLocalTask(
+                { title: "Local", slug: "local", request: "Local", kind: "chore" },
+                { cwd, now: new Date("2026-01-02T00:00:00Z") },
+            )
+            assert.throws(() => preflightTaskConversion(cwd, local.directory), /needs a tracker item/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("leaves the Task intact when building the Epic fails", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const started = await init(cwd, standalone("Sessions", issue(8)))
+            const taskDir = path.join(cwd, started.directory)
+            write(taskDir, "plan.md", "# Plan\n")
+            // An unreadable scratch file fails the build after the brief and notes landed.
+            const unreadable = path.join(taskDir, "scratch", "secret")
+            fs.writeFileSync(unreadable, "x")
+            fs.chmodSync(unreadable, 0o000)
+            try {
+                await assert.rejects(() => convertGitHubTask(started.directory, { cwd }), /EACCES/)
+            } finally {
+                fs.chmodSync(unreadable, 0o644)
+            }
+            assert.ok(!fs.existsSync(path.join(cwd, ".piton/.local/epics/8-sessions")))
+            assert.equal(fs.readFileSync(path.join(taskDir, "plan.md"), "utf-8"), "# Plan\n")
+            assert.equal(readEntityStatus(taskDir).entity, "task")
+
+            // An existing Epic directory of the same name is never merged into or overwritten.
+            fs.rmSync(path.join(taskDir, "scratch", "secret"))
+            const existing = path.join(cwd, ".piton/.local/epics/8-sessions")
+            write(existing, "marker", "theirs\n")
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /entity directory already exists/)
+            await assert.rejects(() => convertGitHubTask(started.directory, { cwd }), /entity directory already exists/)
+            assert.deepEqual(fs.readdirSync(existing), ["marker"])
+            assert.equal(readEntityStatus(taskDir).entity, "task")
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("turns a Linear Task into an Epic on a new Project, deleting its empty branch, and retires the issue", async () => {
+        const cwd = temporaryRepository("linear")
+        try {
+            const started = await init(cwd, standalone("Sessions", linearIssue("ENG-4")))
+            const branch = started.status.branch.name
+            const preview = preflightTaskConversion(cwd, started.directory)
+            assert.deepEqual(preview.branch, { deleted: branch })
+            git(cwd, ["switch", branch])
+            await assert.rejects(
+                () => convertLinearTask({ entityDir: started.directory, object: project }, { cwd, tools: catalog }),
+                /checked out/,
+            )
+            git(cwd, ["switch", "main"])
+
+            // A taken Epic name or branch refuses before anything is written.
+            const epicName = "20261002-sessions"
+            git(cwd, ["branch", epicName])
+            await assert.rejects(
+                () => convertLinearTask({ entityDir: started.directory, object: project }, { cwd, tools: catalog }),
+                /workflow branch already exists/,
+            )
+            git(cwd, ["branch", "-D", epicName])
+            const taken = path.join(cwd, ".piton/.local/epics", epicName)
+            write(taken, "marker", "theirs\n")
+            await assert.rejects(
+                () => convertLinearTask({ entityDir: started.directory, object: project }, { cwd, tools: catalog }),
+                /entity directory already exists/,
+            )
+            assert.deepEqual(fs.readdirSync(taken), ["marker"])
+            assert.equal(git(cwd, ["branch", "--list", epicName]), "")
+            assert.equal(readEntityStatus(path.join(cwd, started.directory)).entity, "task")
+            fs.rmSync(taken, { recursive: true })
+
+            const converted = await convertLinearTask(
+                { entityDir: started.directory, object: project },
+                { cwd, tools: catalog },
+            )
+            assert.equal(converted.directory, ".piton/.local/epics/20261002-sessions")
+            const epic = readEntityStatus(path.join(cwd, converted.directory))
+            assert.ok(epic.entity === "epic")
+            assert.deepEqual(epic.convertedFrom, { issueId: "eng-4-uuid", identifier: "ENG-4" })
+            assert.equal(epic.branch.name, "20261002-sessions")
+            assert.equal(git(cwd, ["branch", "--list", branch]), "")
+            assert.ok(!fs.existsSync(path.join(cwd, started.directory)))
+            await recordResourceIds(path.join(cwd, converted.directory), converted.resourceIds)
+
+            // The issue now routes to its Epic, never back to a Task.
+            const routed = routeTask(
+                cwd,
+                parse(RouteTaskValidator, {
+                    target: { kind: "issue", ...linearReads({ identifier: "ENG-4" }), status: "Canceled" },
+                }),
+                catalog,
+            )
+            assert.equal((routed as { reason?: string }).reason, "epic")
+
+            const labels = {
+                catalog: [
+                    { id: "phase", name: "Phase", isGroup: true, groupType: "singleSelect" as const },
+                    { id: "planning", name: "Planning", isGroup: false, parentId: "phase" },
+                    { id: "execution", name: "Execution", isGroup: false, parentId: "phase" },
+                    { id: "self-review", name: "Self-Review", isGroup: false, parentId: "phase" },
+                    { id: "customer", name: "Customer", isGroup: false },
+                ],
+                applied: ["planning", "customer"],
+            }
+            const read = (uuid: string, status: string) => ({
+                tool: "mcp__linear__get_issue",
+                arguments: { id: uuid },
+                response: {
+                    content: [
+                        { type: "text", text: JSON.stringify({ id: "ENG-4", uuid, status, team: "Engineering" }) },
+                    ],
+                },
+            })
+            const retirement = prepareLinearIssueRetirement(
+                cwd,
+                { entityDir: converted.directory, issue: read("eng-4-uuid", "In Progress"), labels },
+                catalog,
+            )
+            assert.deepEqual(
+                retirement.calls.map((call) => call.tool),
+                ["mcp__linear__save_issue", "mcp__linear__save_comment"],
+            )
+            assert.deepEqual(retirement.calls[0].arguments, {
+                id: "eng-4-uuid",
+                state: "Canceled",
+                labels: ["customer"],
+            })
+            assert.match(String(retirement.calls[1].arguments.body), /linear\.app\/example\/project\/rollout/)
+            const rerun = prepareLinearIssueRetirement(
+                cwd,
+                {
+                    entityDir: converted.directory,
+                    issue: read("eng-4-uuid", "Canceled"),
+                    labels: { ...labels, applied: ["customer"] },
+                },
+                catalog,
+            )
+            assert.deepEqual(
+                rerun.calls.map((call) => call.tool),
+                ["mcp__linear__save_comment"],
+            )
+            assert.throws(
+                () =>
+                    prepareLinearIssueRetirement(
+                        cwd,
+                        { entityDir: converted.directory, issue: read("eng-9-uuid", "Todo"), labels },
+                        catalog,
+                    ),
+                /id must be "eng-4-uuid"/,
+            )
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("checks a queued issue before anything is created, and converts a Linear one onto its Project", async () => {
+        const cwd = temporaryRepository()
+        try {
+            labelled(cwd)
+            const check = (reads: unknown, status = "Todo") =>
+                preflightIssueConversion(cwd, { ...(reads as object), status } as never, catalog)
+            assert.equal(check(githubReads({ number: 5 })).state, "ready")
+            assert.equal(check({ issue: githubReads({ number: 5 }).issue }).state, "readRequired")
+            assert.throws(
+                () => check(githubReads({ number: 5, parent: 9, parentLabels: ["Kind: Epic"] })),
+                /an Epic's Task/,
+            )
+            assert.throws(() => check(githubReads({ number: 5 }), "In Progress"), /started work/)
+            assert.throws(() => check(githubReads({ number: 5, labels: ["Kind: Epic"] })), /it's an Epic/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+        const linear = temporaryRepository("linear")
+        try {
+            assert.throws(
+                () =>
+                    preflightIssueConversion(
+                        linear,
+                        { ...linearReads({ identifier: "ENG-2", projectId: "p" }), status: "Todo" },
+                        catalog,
+                    ),
+                /an Epic's Task/,
+            )
+            const reads = linearReads({ identifier: "ENG-3" })
+            const converted = await convertLinearIssue(
+                { title: "Rollout", slug: "rollout", request: "Rollout", object: project, reads, status: "Backlog" },
+                { cwd: linear, tools: catalog },
+            )
+            assert.equal(converted.directory, ".piton/.local/epics/20261002-rollout")
+            assert.ok(converted.status.entity === "epic")
+            assert.deepEqual(converted.status.convertedFrom, { issueId: "eng-3-uuid", identifier: "ENG-3" })
+            await assert.rejects(
+                () =>
+                    convertLinearIssue(
+                        {
+                            title: "Again",
+                            slug: "again",
+                            request: "Again",
+                            object: { ...project, projectId: "other" },
+                            reads,
+                            status: "Backlog",
+                        },
+                        { cwd: linear, tools: catalog },
+                    ),
+                /converted to the Epic/,
+            )
+        } finally {
+            fs.rmSync(linear, { recursive: true, force: true })
+        }
+    })
+
+    it("keeps a converted-from record off a GitHub Epic", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const created = await init(cwd, epic("Rollout", issue(9)))
+            const directory = path.join(cwd, created.directory)
+            const status = readEntityStatus(directory)
+            writeMetadata(cwd, created.directory, { ...status, convertedFrom: { issueId: "x", identifier: "ENG-1" } })
+            assert.throws(() => readEntityStatus(directory), /only a Linear Epic/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
         }
     })
 })

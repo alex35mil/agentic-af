@@ -18,6 +18,7 @@ import {
     trackerReferenceLabel,
 } from "../__lib/domain.js"
 import {
+    type ConvertedFrom,
     ENTITY_METADATA_FILE,
     entityLabel,
     LOCAL_DESIGNS_DIR,
@@ -37,6 +38,7 @@ import { type EpicTask, epicTaskMarker, readEpicRouting, readEpicTasks } from ".
 import type { ResourceIds } from "../integrations/resource-ids.js"
 import { stripPublicationSignature } from "../integrations/publication.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
+import { epicIssue } from "./route.js"
 import { issueParent, type IssueReads, IssueReadsSchema } from "../integrations/issue-parent.js"
 import * as Git from "../__lib/git.js"
 import {
@@ -222,6 +224,8 @@ function resolveTaskIssue(
         case "resolved":
             break
     }
+    const epic = epicIssue(root, tracker, result.facts)
+    if (epic) throw new Error(`${epic}; it can't start as a Task`)
     const parent = result.parent
     switch (parent.kind) {
         case "none":
@@ -265,9 +269,15 @@ export function preflightEntity(input: PreflightInput, options: InitializeEntity
     }
 }
 
+/** What an Epic records beyond its tracker object: the Linear issue its Project replaced, when it was converted. */
+export interface EpicOrigin {
+    convertedFrom?: ConvertedFrom
+}
+
 export async function initializeEntity(
     input: EntityInitialization,
     options: InitializeEntityOptions,
+    origin: EpicOrigin = {},
 ): Promise<InitializedEntity> {
     if (!EntityInitializationValidator.check(input)) {
         const details = describeErrors(EntityInitializationValidator.errors(input)).join("; ")
@@ -342,7 +352,7 @@ export async function initializeEntity(
         const status = parse(
             EntityStatusValidator,
             input.entity === "epic"
-                ? { ...common, entity: "epic" }
+                ? { ...common, entity: "epic", ...origin }
                 : { ...common, entity: "task", kind: input.kind, parent: resolved!.parent },
         )
         createEntityArtifacts(absoluteDirectory, input, status)
@@ -608,25 +618,29 @@ function cloneBranchExists(root: string, branch: string): boolean {
     return Git.succeeds(root, ["show-ref", "--verify", `refs/heads/${branch}`])
 }
 
-function assertBranchAvailable(root: string, branch: string, start: string): void {
+export function assertBranchAvailable(root: string, branch: string, start: string): void {
     assertCloneBranch(root, start)
     if (cloneBranchExists(root, branch)) throw new Error(`workflow branch already exists: ${branch}`)
     Git.run(root, ["check-ref-format", "--branch", branch])
 }
 
 /** A branch this initialization created, and the commit it created it at. */
-interface CreatedBranch {
+export interface CreatedBranch {
     name: string
     commit: string
 }
 
-function createBranch(root: string, contract: ReadyBranchContract): CreatedBranch {
+export function createBranch(root: string, contract: ReadyBranchContract): CreatedBranch {
     Git.run(root, ["branch", contract.name, contract.start])
     return { name: contract.name, commit: Git.run(root, ["rev-parse", "--verify", `refs/heads/${contract.name}`]) }
 }
 
 /** Best effort: removes the branch a failed initialization created. The initialization's own error is what's reported. */
-async function deleteCreatedBranch(root: string, branch: CreatedBranch, runner?: Git.ProgramRunner): Promise<void> {
+export async function deleteCreatedBranch(
+    root: string,
+    branch: CreatedBranch,
+    runner?: Git.ProgramRunner,
+): Promise<void> {
     try {
         await Git.deleteBranch(
             root,

@@ -36,7 +36,7 @@ import { EvidenceSchema } from "../integrations/resource-id-tool.js"
 import { resolveDefaultBranch } from "./entity.js"
 import { restorePublishedPlan } from "./restore.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
-import { startedTask } from "./route.js"
+import { epicIssue, startedTask } from "./route.js"
 
 // Rebuilds a Task started in another clone from what's shared: the tracker issue decides identity, parent,
 // and Kind; the published plan becomes plan.md; the pushed branch is the work. Review rounds and notes stay
@@ -91,6 +91,8 @@ export async function restoreTask(
     const { facts, parent } = resolved
     const existing = startedTask(root, facts.label)
     if (existing) throw new Error(`${facts.label} already has a local Task: ${existing}`)
+    const epic = epicIssue(root, tracker, facts)
+    if (epic) throw new Error(`${epic}; it can't be restored as a Task`)
 
     // The parent decides where the Task lives, its Kind's source, and where its branch starts.
     const owner = ownerFor(root, parent, facts.label)

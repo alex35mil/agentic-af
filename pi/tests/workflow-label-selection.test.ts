@@ -164,6 +164,27 @@ describe("GitHub label update", () => {
         assert.equal(planGitHubLabelUpdate(labels, "deliverable", "feature", undefined, current).changed, false)
     })
 
+    it("replaces the Kind and drops gates that don't apply when the item becomes an Epic, keeping other labels", () => {
+        const gated = {
+            ...labels,
+            groups: { ...labels.groups, gate: group("zeroOrMore", { plan: "Gate: Plan" }) },
+        } as GitHubLabels
+        const asEpic = planGitHubLabelUpdate(gated, "epic", "epic", undefined, [
+            "Kind: Feature",
+            "Area: FE",
+            "Perf",
+            "Gate: Plan",
+            "wontfix",
+        ])
+        assert.deepEqual(asEpic.labels, ["Perf", "wontfix", "Area: FE", "Kind: Epic"])
+        assert.deepEqual(asEpic.unknown, ["wontfix"], "a kept configured label isn't unknown")
+        const asTask = planGitHubLabelUpdate(labels, "deliverable", "chore", { size: ["s"], team: ["core"] }, [
+            "Kind: Epic",
+            "Area: FE",
+        ])
+        assert.deepEqual(asTask.labels, ["Area: FE", "Size: S", "Team: Core", "Kind: Chore"])
+    })
+
     it("reports current labels that break cardinality instead of fixing them", () => {
         const current = ["Kind: Feature", "Size: S", "Size: L", "Team: Core"]
         assert.deepEqual(
@@ -208,6 +229,28 @@ describe("Linear label update", () => {
         label("planning", "Planning", { parentId: "phase" }),
         label("other", "Customer"),
     ]
+
+    it("drops only the gates that don't apply to the item, and keeps other groups' labels", () => {
+        const gated = {
+            groups: {
+                ...linearLabels.groups,
+                gate: { ...group("zeroOrMore", { plan: "Gate: Plan" }), scope: "workspace" },
+                perf: { ...group("zeroOrOne", { perf: "Perf" }, ["deliverable"]), scope: "workspace" },
+            },
+        } as LinearLabels
+        const withGate = [...catalog, label("gate-plan", "Gate: Plan"), label("perf", "Perf")]
+        const run = (itemType: "epic" | "deliverable", kind: "epic" | "bugfix") =>
+            planLinearLabelUpdate(gated, undefined, "Engineering", itemType, kind, undefined, {
+                catalog: withGate,
+                applied: ["k-b", "gate-plan", "perf", "other"],
+            })
+        assert.deepEqual([...run("deliverable", "bugfix").labels].sort(), ["gate-plan", "k-b", "other", "perf"])
+        assert.deepEqual(
+            [...run("epic", "epic").labels].sort(),
+            ["other", "perf"],
+            "an Epic drops the Deliverable Kind and the plan gate, and keeps Perf",
+        )
+    })
 
     it("returns the full ID set, keeping Phase and unrelated labels", () => {
         const update = planLinearLabelUpdate(

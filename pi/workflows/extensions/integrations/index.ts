@@ -49,6 +49,11 @@ import {
 import { GitHubPhaseInputSchema, GitHubPhaseInputValidator, githubPhaseFacts } from "./github-phase-evidence.js"
 import { gateOutcome } from "./gate.js"
 import {
+    LinearIssueRetirementSchema,
+    LinearIssueRetirementValidator,
+    prepareLinearIssueRetirement,
+} from "./issue-retirement.js"
+import {
     assertArtifactPersistencePrepared,
     assertWorkerArtifactsLinked,
     developmentCheckout,
@@ -374,6 +379,18 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(BlockerRelationValidator, params)
             const result = await removeBlocker(ctx.cwd, input, blockerOptions(ctx))
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+
+    toolsApi.registerTool({
+        name: "prepare_linear_issue_retirement",
+        label: "prepare_linear_issue_retirement",
+        description:
+            "After a Linear Task or queued issue became an Epic: the calls that cancel the issue the Epic records, drop its Phase label, keep its other labels, and comment a link to the Project. An issue already canceled without Phase gets only the comment. Takes a fresh get_issue read and its label facts; runs nothing.",
+        parameters: LinearIssueRetirementSchema,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+            const result = prepareLinearIssueRetirement(ctx.cwd, parse(LinearIssueRetirementValidator, params), tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })

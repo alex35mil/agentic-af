@@ -25,11 +25,19 @@ import {
     EntityTrackerSchema,
     ForgeRecordSchema,
     isEpicTrackerItem,
+    LinearIdentifierSchema,
     TaskTrackerParentSchema,
     trackerReference,
 } from "../integrations/records.js"
 
 const OneLineSchema = Type.String({ minLength: 1, pattern: "^[^\\r\\n]+$" })
+
+/** The Linear Task issue a converted Epic's Project replaced. */
+export const ConvertedFromSchema = Type.Object(
+    { issueId: OneLineSchema, identifier: LinearIdentifierSchema },
+    { additionalProperties: false },
+)
+export type ConvertedFrom = Static<typeof ConvertedFromSchema>
 
 export function resolveEntityPath(root: string, cwd: string, raw: string): string {
     const resolved = path.isAbsolute(raw)
@@ -108,6 +116,8 @@ const baseMetadataProperties = {
 const epicProperties = {
     entity: Type.Literal("epic"),
     acceptedTasks: Type.Optional(Type.Array(AcceptedTaskSchema)),
+    // Linear only: the Task issue this Epic's Project replaced. A GitHub conversion keeps the same issue.
+    convertedFrom: Type.Optional(ConvertedFromSchema),
 }
 // The tracker decides a Task's parent, read at init and checked again on resume; `parent` records it, and the
 // directory (`taskParent`) mirrors it.
@@ -222,6 +232,8 @@ function assertEntityStatusInvariants(status: EntityStatus, entityDirectory: str
         fail("branch start/target do not match the entity branch contract: both name the same branch")
     switch (status.entity) {
         case "epic":
+            if (status.convertedFrom && (status.tracker.provider !== "linear" || status.tracker.resource !== "project"))
+                fail("only a Linear Epic records the issue it was converted from")
             return
         case "task":
             return assertTaskParentInvariants(status, entityDirectory, fail)
@@ -371,6 +383,35 @@ function namesEpic(metadata: unknown, metadataPath: string, epic: EpicTrackerIte
  * the lookup.
  */
 export function findLocalEpic(root: string, epic: EpicTrackerItem): string | undefined {
+    return findLocalEpicWhere(root, (metadata, metadataPath) => namesEpic(metadata, metadataPath, epic))
+}
+
+/** A Task issue as the Epic lookup needs it: a GitHub issue by number, a Linear issue by UUID. */
+export type TaskIssueIdentity = { provider: "github"; issueNumber: number } | { provider: "linear"; issueId: string }
+
+const ConvertedFromValidator = compile(Type.Object({ convertedFrom: Type.Object({ issueId: OneLineSchema }) }))
+
+/**
+ * The local Epic a Task issue now is, when this clone has one: on GitHub the Epic on the same issue (a converted
+ * Task keeps it), on Linear the Epic whose Project replaced the issue (`convertedFrom`).
+ */
+export function findLocalEpicForIssue(root: string, issue: TaskIssueIdentity): string | undefined {
+    switch (issue.provider) {
+        case "github":
+            return findLocalEpic(root, issue)
+        case "linear":
+            return findLocalEpicWhere(
+                root,
+                (metadata) =>
+                    ConvertedFromValidator.check(metadata) && metadata.convertedFrom.issueId === issue.issueId,
+            )
+    }
+}
+
+function findLocalEpicWhere(
+    root: string,
+    matches: (metadata: unknown, metadataPath: string) => boolean,
+): string | undefined {
     const epicsRoot = path.join(root, EPIC_ROOT)
     if (!fs.existsSync(epicsRoot)) return undefined
     for (const entry of fs
@@ -380,7 +421,7 @@ export function findLocalEpic(root: string, epic: EpicTrackerItem): string | und
         const directory = path.join(epicsRoot, entry.name)
         const metadataPath = path.join(directory, ENTITY_METADATA_FILE)
         if (!fs.existsSync(metadataPath)) continue
-        if (!namesEpic(readJson(metadataPath, "entity metadata"), metadataPath, epic)) continue
+        if (!matches(readJson(metadataPath, "entity metadata"), metadataPath)) continue
         readEntityStatus(directory)
         return path.relative(root, directory)
     }

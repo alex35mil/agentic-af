@@ -77,7 +77,7 @@ describe("workflow tool discovery", () => {
             events: createEventBus(),
             registerTool: (tool: (typeof tools)[number]) => tools.push(tool),
         } as never)
-        assert.equal(tools.length, 11)
+        assert.equal(tools.length, 16)
         assert.ok(!tools.some((tool) => tool.name === "init" || tool.name.endsWith("_gig")))
         for (const tool of tools) {
             assert.ok(Type.IsObject(tool.parameters))

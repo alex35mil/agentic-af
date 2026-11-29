@@ -25,6 +25,8 @@ New work creates the tracker object first; the local entity is named after it (`
 
 A local Task, started without a tracker or kept off it, is named from its creation date (`<YYYYMMDD>-<slug>`) and skips every tracker step.
 
+A standalone Task that turns out too big can become an Epic before it's implemented (no commits, no PR). Ask for it and confirm once. On GitHub it keeps the issue, its discussion, board state, and plan comment. On Linear a new Project replaces the issue, which is canceled with a link to it. See [Epic conversion](references/deliverable/epic-conversion.md).
+
 Ask for a review of any change (uncommitted work, a commit, a range, a branch, or files) and the agent runs the standalone `review`: the same independent reviewer, findings in chat, nothing saved.
 
 `/pr` reviews an existing contribution privately. It uses the configured GitHub forge and needs no initialized entity or tracker.

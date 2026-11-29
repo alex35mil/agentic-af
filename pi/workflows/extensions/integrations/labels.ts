@@ -144,6 +144,23 @@ export const GATE_GROUP_KEY = "gate"
 export const GateSchema = Type.Enum(["plan"], { type: "string" })
 export type Gate = Static<typeof GateSchema>
 
+/**
+ * Whether a gate means anything on an item type. An item whose type changes (a Task that became an Epic) drops the
+ * gates that don't apply to its new type; each new gate decides this for itself.
+ */
+export function gateAppliesTo(gate: Gate, itemType: LabelItemType): boolean {
+    switch (gate) {
+        case "plan":
+            // An Epic plan always waits for the user's acceptance, so there's nothing to gate.
+            switch (itemType) {
+                case "epic":
+                    return false
+                case "deliverable":
+                    return true
+            }
+    }
+}
+
 export type WorkflowKind = "epic" | DeliverableKind
 
 const DELIVERABLE_KINDS: readonly DeliverableKind[] = DeliverableKindSchema.enum
