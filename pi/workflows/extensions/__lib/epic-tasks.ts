@@ -16,6 +16,9 @@ interface EpicTaskFields {
     // ``**Labels:** `group=value`, …``: the Task's label selection, grouped by label group. Without
     // the line, every group is empty; Task issue processing checks it against the configuration.
     labels: Record<string, string[]>
+    // ``**Blocked by:** `Title`, …``: the sibling Tasks that must finish first, by title, in the line's
+    // order. Without the line, nothing in the Epic blocks the Task, so it can run in parallel.
+    blockedBy: string[]
     // `**Summary:** …`: one line on what the Task is for. The Epic keeps only this once the issue exists.
     summary: string
 }
@@ -84,8 +87,8 @@ const isSectionEnd = (line: Line) => !line.fenced && /^#{1,3}\s/.test(line.text)
 
 // Epic field lines read `**Name:** value`: a bold name, then the value. Values other than the
 // summary are code spans: ``**Kind:** `feature` ``, ``**Labels:** `area=fe`, `perf=perf` ``.
-type FieldName = "Kind" | "Labels" | "Status" | "Summary" | "Task target" | "Epic branch"
-const TASK_FIELDS = ["Kind", "Labels", "Status", "Summary"] as const satisfies readonly FieldName[]
+type FieldName = "Kind" | "Labels" | "Blocked by" | "Status" | "Summary" | "Task target" | "Epic branch"
+const TASK_FIELDS = ["Kind", "Labels", "Blocked by", "Status", "Summary"] as const satisfies readonly FieldName[]
 
 /** The trimmed value of a `**<name>:** value` line, or undefined when the line is another line. */
 function fieldValue(line: Line | undefined, name: FieldName): string | undefined {
@@ -151,7 +154,75 @@ function parse(content: string): ParsedTask[] {
     const markers = tasks.flatMap((task) => epicTaskMarker(task) ?? [])
     const duplicateMarker = markers.find((marker, index) => markers.indexOf(marker) !== index)
     if (duplicateMarker) throw new Error(`Epic contains duplicate Task marker ${duplicateMarker}`)
+    assertTaskGraph(tasks)
     return tasks
+}
+
+const isCanceled = (task: EpicTask) => task.issue === "tagged" && task.canceled
+
+/**
+ * Checks the `**Blocked by:**` graph across every section: each entry names another Task that takes
+ * part in the plan, the graph has no cycle, and every Task comes after its blockers. Cycles are
+ * checked first, since any cycle also breaks the order rule and its message names the real problem.
+ */
+function assertTaskGraph(tasks: readonly EpicTask[]): void {
+    const byTitle = new Map(tasks.map((task) => [task.title, task]))
+    for (const task of tasks) {
+        const fail = (message: string): never => {
+            throw new Error(`Epic Task ${JSON.stringify(task.title)}: ${message}`)
+        }
+        if (task.blockedBy.length > 0 && isCanceled(task))
+            fail("a canceled Task takes no part in the graph; remove its `**Blocked by:**` line")
+        for (const title of task.blockedBy) {
+            if (title === task.title) fail("a Task can't block itself")
+            const blocker = byTitle.get(title)
+            if (!blocker) fail(`\`**Blocked by:**\` names ${JSON.stringify(title)}, which isn't a Task in this Epic`)
+            if (isCanceled(blocker!))
+                fail(`\`**Blocked by:**\` names ${JSON.stringify(title)}, which is canceled; remove it from the line`)
+        }
+    }
+    const cycle = findCycle(tasks)
+    if (cycle)
+        throw new Error(`Epic Tasks block each other in a cycle: ${cycle.map((t) => JSON.stringify(t)).join(" → ")}`)
+    const position = new Map(tasks.map((task, index) => [task.title, index]))
+    for (const [index, task] of tasks.entries()) {
+        const later = task.blockedBy.find((title) => position.get(title)! > index)
+        if (later)
+            throw new Error(
+                `Epic Task ${JSON.stringify(task.title)} comes before its blocker ${JSON.stringify(later)}; move it after its blockers`,
+            )
+    }
+}
+
+/** One cycle in the blocked-by graph, as titles that end where they start, or undefined. */
+function findCycle(tasks: readonly EpicTask[]): string[] | undefined {
+    const blockers = new Map(tasks.map((task) => [task.title, task.blockedBy]))
+    const state = new Map<string, "visiting" | "done">()
+    const path: string[] = []
+    const visit = (title: string): string[] | undefined => {
+        switch (state.get(title)) {
+            case "done":
+                return undefined
+            case "visiting":
+                return [...path.slice(path.indexOf(title)), title]
+            case undefined:
+                break
+        }
+        state.set(title, "visiting")
+        path.push(title)
+        for (const blocker of blockers.get(title) ?? []) {
+            const cycle = visit(blocker)
+            if (cycle) return cycle
+        }
+        path.pop()
+        state.set(title, "done")
+        return undefined
+    }
+    for (const task of tasks) {
+        const cycle = visit(task.title)
+        if (cycle) return cycle
+    }
+    return undefined
 }
 
 function parseTask(section: Line[], endIndex: number): ParsedTask {
@@ -193,6 +264,12 @@ function parseTask(section: Line[], endIndex: number): ParsedTask {
         labels = parseLabels(labelsValue, fail)
         nextField++
     }
+    const blockedByValue = fieldValue(fields[nextField], "Blocked by")
+    let blockedBy: string[] = []
+    if (blockedByValue !== undefined) {
+        blockedBy = parseBlockedBy(blockedByValue, fail)
+        nextField++
+    }
     const statusValue = fieldValue(fields[nextField], "Status")
     let canceled = false
     if (statusValue !== undefined) {
@@ -205,7 +282,7 @@ function parseTask(section: Line[], endIndex: number): ParsedTask {
     const summary = fieldValue(summaryLine, "Summary")
     if (!summary)
         fail(
-            "needs a one-line `**Summary:** <what the Task is for>` after `**Kind:**`, `**Labels:**`, and `**Status:**`",
+            "needs a one-line `**Summary:** <what the Task is for>` after `**Kind:**`, `**Labels:**`, `**Blocked by:**`, and `**Status:**`",
         )
     const design = body
         .filter((line) => line.index > summaryLine!.index)
@@ -216,6 +293,7 @@ function parseTask(section: Line[], endIndex: number): ParsedTask {
         title,
         kind: validatedKind!,
         labels,
+        blockedBy,
         summary: summary!,
         headingIndex: heading.index,
         summaryIndex: summaryLine!.index,
@@ -249,6 +327,26 @@ function parseLabels(text: string, fail: (message: string) => never): Record<str
     return labels
 }
 
+/** `` `Build the parser`, `Wire the CLI` `` → `["Build the parser", "Wire the CLI"]`. Titles may hold spaces and commas. */
+function parseBlockedBy(text: string, fail: (message: string) => never): string[] {
+    const titles: string[] = []
+    let rest = text
+    while (rest) {
+        const match = /^`([^`]*\S[^`]*)`\s*(?:,\s*|$)/.exec(rest)
+        if (!match)
+            fail(
+                `invalid \`**Blocked by:**\` entry in ${JSON.stringify(text)}; write each sibling's title as a code span, such as \`\`**Blocked by:** \`Build the parser\`, \`Wire the CLI\`\`\``,
+            )
+        const title = match![1].trim()
+        if (titles.includes(title)) fail(`\`**Blocked by:**\` repeats ${JSON.stringify(title)}`)
+        titles.push(title)
+        rest = rest.slice(match![0].length)
+        if (match![0].trimEnd().endsWith(",") && !rest) fail("`**Blocked by:**` ends with a comma")
+    }
+    if (titles.length === 0) fail("`**Blocked by:**` names no Task; remove the line when nothing blocks it")
+    return titles
+}
+
 export function hasEpicTasksSection(content: string): boolean {
     return scanLines(content).some((line) => !line.fenced && line.text.trim() === TASKS_HEADING)
 }
@@ -261,14 +359,16 @@ export function readEpicTasks(epicPath: string): EpicTask[] {
     return parseEpicTasks(fs.readFileSync(epicPath, "utf-8"))
 }
 
-// The Task list the user accepted: each Task's title, Kind, labels, and status, in order. Issue
-// markers, summaries, and designs aren't part of it, so tagging a Task or rewording its summary
-// or design keeps the list accepted.
+// The Task list the user accepted: each Task's title, Kind, labels, blockers, and status, in order.
+// Issue markers, summaries, and designs aren't part of it, so tagging a Task or rewording its
+// summary or design keeps the list accepted.
 export const AcceptedTaskSchema = Type.Object(
     {
         title: Type.String({ minLength: 1 }),
         kind: DeliverableKindSchema,
         labels: Type.Record(Type.String(), Type.Array(Type.String())),
+        // Sibling titles from `**Blocked by:**`, sorted.
+        blockedBy: Type.Array(Type.String({ minLength: 1 })),
         status: Type.Enum(["planned", "canceled"], { type: "string" }),
     },
     { additionalProperties: false },
@@ -285,13 +385,23 @@ export function epicTaskList(tasks: readonly EpicTask[]): AcceptedTask[] {
                 .sort()
                 .map((group) => [group, [...task.labels[group]].sort()]),
         ),
+        blockedBy: [...task.blockedBy].sort(),
         status: task.issue === "tagged" && task.canceled ? "canceled" : "planned",
     }))
 }
 
 function describeTask(task: AcceptedTask): string {
     const labels = Object.entries(task.labels).flatMap(([group, values]) => values.map((value) => `${group}=${value}`))
-    return [`"${task.title}"`, task.kind, ...(labels.length ? [labels.join(", ")] : []), task.status].join(" · ")
+    const blockedBy = task.blockedBy.length
+        ? [`blocked by ${task.blockedBy.map((title) => `"${title}"`).join(", ")}`]
+        : []
+    return [
+        `"${task.title}"`,
+        task.kind,
+        ...(labels.length ? [labels.join(", ")] : []),
+        ...blockedBy,
+        task.status,
+    ].join(" · ")
 }
 
 /** How `current` differs from `accepted`, one line per difference, or undefined when they are equal. */

@@ -58,6 +58,7 @@ export const expectedWorkflowTools = [
     "plan_epic_task_issues",
     "record_epic_task_issue",
     "order_linear_epic_issues",
+    "sync_epic_task_blockers",
     "read_blockers",
     "read_blocked_items",
     "add_blocker",

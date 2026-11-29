@@ -145,20 +145,27 @@ export type EpicTaskIssueStep =
           effect: "addToProject" | "setStatus" | "setPriority" | "cancel" | "close" | "reorder"
           mutation: Mutation
       }
+/** A tool to run once every Task has its issue, in order. */
+export interface EpicTaskIssueNextStep {
+    tool: "order_linear_epic_issues" | "sync_epic_task_blockers"
+    entityDir: string
+}
 export type EpicTaskIssuePlan =
-    | { state: "complete" }
+    | { state: "complete"; next: EpicTaskIssueNextStep[] }
     | { state: "steps-needed"; steps: EpicTaskIssueStep[] }
     | { state: "blocked"; steps: EpicTaskIssueStep[]; task: string; reason: string }
 
-interface Context {
+export interface EpicContext {
     root: string
     directory: string
     status: EntityStatus
     tracker: TrackerConfig
     tools: McpToolCatalog
 }
+type Context = EpicContext
 
-function context(cwd: string, entityDir: string, tools: McpToolCatalog): Context {
+/** An Epic whose accepted Task list matches epic.md, on the configured tracker. */
+export function epicContext(cwd: string, entityDir: string, tools: McpToolCatalog): EpicContext {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "Task issue processing")
@@ -180,7 +187,7 @@ export function planEpicTaskIssues(
     input: PlanEpicTaskIssuesInput,
     tools: McpToolCatalog,
 ): EpicTaskIssuePlan {
-    const ctx = context(cwd, input.entityDir, tools)
+    const ctx = epicContext(cwd, input.entityDir, tools)
     assertConfiguredPriority(ctx.tracker, input.epicPriority)
     const tasks = readEpicTasks(path.join(ctx.directory, "epic.md"))
     const children = input.children
@@ -225,7 +232,19 @@ function reconcile<C extends ChildFacts>(
     }
     // Creates append new children, so the order is settled only once every Task is.
     if (steps.length === 0) steps.push(...native.order(tasks, issues))
-    return steps.length ? { state: "steps-needed", steps } : { state: "complete" }
+    return steps.length ? { state: "steps-needed", steps } : { state: "complete", next: nextSteps(ctx) }
+}
+
+// Linear orders its Project's issues through its own tool; every tracker then syncs the graph.
+function nextSteps(ctx: Context): EpicTaskIssueNextStep[] {
+    const entityDir = path.relative(ctx.root, ctx.directory)
+    const sync = { tool: "sync_epic_task_blockers" as const, entityDir }
+    switch (ctx.tracker.provider) {
+        case "github":
+            return [sync]
+        case "linear":
+            return [{ tool: "order_linear_epic_issues", entityDir }, sync]
+    }
 }
 
 interface Reconciliation<C extends ChildFacts> {
@@ -561,7 +580,7 @@ export async function orderLinearEpicIssues(
     tools: McpToolCatalog,
     options: LinearEpicOrderOptions,
 ): Promise<LinearEpicOrder> {
-    const ctx = context(cwd, input.entityDir, tools)
+    const ctx = epicContext(cwd, input.entityDir, tools)
     if (ctx.tracker.provider !== "linear" || ctx.status.tracker.provider !== "linear")
         throw new Error(
             "order_linear_epic_issues orders only Linear Epics; GitHub Epics reorder through plan_epic_task_issues",
@@ -633,7 +652,7 @@ async function projectIssues(client: LinearClient, projectId: string): Promise<L
 // Tags one untagged plan Task with its issue's marker: a clear-success create, or the
 // single matching existing child the plan reconciliation reported.
 export function recordEpicTaskIssue(cwd: string, input: RecordEpicTaskIssueInput, tools: McpToolCatalog) {
-    const ctx = context(cwd, input.entityDir, tools)
+    const ctx = epicContext(cwd, input.entityDir, tools)
     const epicPath = path.join(ctx.directory, "epic.md")
     const task = readEpicTasks(epicPath).find((candidate) => candidate.title === input.title)
     if (!task) throw new Error(`Epic has no Task titled ${JSON.stringify(input.title)}`)

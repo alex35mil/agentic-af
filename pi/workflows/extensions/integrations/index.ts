@@ -94,6 +94,11 @@ import {
     RecordEpicTaskIssueSchema,
     RecordEpicTaskIssueValidator,
 } from "./epic-task-issues.js"
+import {
+    syncEpicTaskBlockers,
+    SyncEpicTaskBlockersSchema,
+    SyncEpicTaskBlockersValidator,
+} from "./epic-task-blockers.js"
 import { incomingPullRequestContext } from "./forge/github/incoming-pr-context.js"
 import {
     IncomingMergeContextSchema,
@@ -368,6 +373,17 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(BlockerRelationValidator, params)
             const result = await addBlocker(ctx.cwd, input, blockerOptions(ctx))
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+    toolsApi.registerTool({
+        name: "sync_epic_task_blockers",
+        label: "sync_epic_task_blockers",
+        description: `Make the blocked-by relations among an Epic's Tasks equal its accepted \`**Blocked by:**\` graph, once plan_epic_task_issues returns \`complete\` and names it. Removes relations between its Tasks the plan doesn't have (a canceled Task's included), then adds the missing ones; relations to other issues stay. Returns \`unchanged\`, or \`synced\` with the \`removed\` and \`added\` relations by marker. Refuses while a Task has no issue. ${BLOCKER_API} Keeps no state; rerun after a failure.`,
+        parameters: SyncEpicTaskBlockersSchema,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+            const input = parse(SyncEpicTaskBlockersValidator, params)
+            const result = await syncEpicTaskBlockers(ctx.cwd, input, tools, blockerOptions(ctx))
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
