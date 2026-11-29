@@ -100,7 +100,7 @@ Call `route_task` with the Task path, the issue's reads and native Status, or `n
 | `restoreEpic` | [Restore the Epic](../../references/epic.md#restore-an-epic), then route again |
 | `restoreTask` | Call `restore_task` with the reads and the [recovery](../../references/integrations/recovery.md#pending-plan-publication) plan reads, running the fetch it asks for, then [resume](#resume). When In Review, record its PR with `find_pull_request` first |
 | `standalone`, `new` | [Standalone Task](#standalone-task) |
-| `blocked` | Stop and tell the user the reason; ask on `unclassified` |
+| `blocked` | Stop and tell the user the reason; ask on `unclassified`. On `epic`, the issue is an Epic now: offer `/epic` |
 
 ### Standalone Task
 
@@ -142,4 +142,4 @@ Only an Epic Task has this step. The parent's `epic.md` is the current state of 
 - Keep every Task marker (`[#N]` or `[ENG-N]`) through Epic edits.
 - Follow the shared delivery and cleanup. The Task's `done` lifecycle completes its plan Task without another commit.
 
-A Task never changes its parent. To make an unimplemented one an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).
+A Task never changes its parent: a standalone Task never joins an Epic, and an Epic Task never leaves it. When the user asks to turn an unimplemented standalone Task into an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).
