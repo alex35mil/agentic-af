@@ -8,7 +8,7 @@ import { workflowTools } from "../__lib/tools.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { getMcpToolName, observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import { acceptPlanTasks } from "../__lib/plan-task-acceptance.js"
-import { type EntityStatus, readEntityStatus, requireDeliverable, resolveEntityDirectory } from "../__lib/entity.js"
+import { type EntityStatus, readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
 import { type EntityTracker, requireTrackerItem } from "./records.js"
 import {
     loadIntegrationRoles,
@@ -773,10 +773,10 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
     if (entity && entityTracker && role !== "forge") assertEntityTracker(entity.status, entityTracker)
     if (entity && configuredForge && role !== "tracker") assertEntityForge(entity.status, configuredForge)
     if ((operation === "shippingRead" || operation === "shippingMerge") && entity)
-        requireDeliverable(entity.status, "Shipping")
+        requireDelivery(entity.status, "Shipping")
     let shipping: GitHubMergeDecision | undefined
     if (input.operation === "shippingMerge") {
-        const status = requireDeliverable(entity!.status, "Shipping")
+        const delivery = requireDelivery(entity!.status, "Shipping")
         const context = resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
         if (context.scope.kind !== "github-pull-request") throw new Error("shipping requires PR addressing")
         const saved = readCachedResourceIds(context.directory, context.scope)
@@ -785,7 +785,7 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                 ? shippingReadDecision(
                       context.scope,
                       input.evidence,
-                      Git.run(cwd, ["rev-parse", `refs/heads/${status.branch.name}`]),
+                      Git.run(cwd, ["rev-parse", `refs/heads/${delivery.branch}`]),
                       saved.value.number,
                       tools,
                   )

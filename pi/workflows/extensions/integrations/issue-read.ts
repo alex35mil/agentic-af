@@ -48,9 +48,48 @@ export function readTrackerIssue(
 
 /** The issue's current one-line title. */
 export function trackerIssueTitle(read: TrackerIssueRead): string {
-    const value = read.response.title
+    return oneLineTitle(read.response.title, read.label)
+}
+
+/**
+ * The current title of the entity's own tracker item, from a fresh read: an issue's title (`readTrackerIssue`), or a
+ * Linear Project's name from `get_project` by its UUID.
+ */
+export function trackerItemTitle(
+    record: TrackerRecord,
+    tracker: TrackerConfig,
+    evidence: ProviderEvidence,
+    tools: McpToolCatalog,
+    label: string,
+): string {
+    switch (record.provider) {
+        case "github":
+            break
+        case "linear":
+            switch (record.resource) {
+                case "project": {
+                    const expected = { query: record.external.projectId }
+                    requireProviderCall(
+                        evidence,
+                        { server: tracker.mcpServer, operation: "get_project", expected },
+                        tools,
+                        label,
+                    )
+                    const response = mcpResponsePayload(evidence.response)
+                    if (response.uuid !== record.external.projectId)
+                        throw new Error(`${label} read is for another Project`)
+                    return oneLineTitle(response.name, label)
+                }
+                case "issue":
+                    break
+            }
+    }
+    return trackerIssueTitle(readTrackerIssue(record, tracker, evidence, tools, label))
+}
+
+function oneLineTitle(value: unknown, label: string): string {
     if (typeof value !== "string" || !value.trim() || /[\r\n]/.test(value))
-        throw new Error(`${read.label} read has no one-line title`)
+        throw new Error(`${label} read has no one-line title`)
     return value.trim()
 }
 

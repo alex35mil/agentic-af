@@ -2,7 +2,7 @@ import * as path from "node:path"
 
 import { isMcpTool, mcpResponsePayload, resolveMcpTool, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import { readEntityStatus, requireDeliverable, resolveEntityDirectory, type EntityStatus } from "../__lib/entity.js"
+import { readEntityStatus, requireDelivery, resolveEntityDirectory, type EntityStatus } from "../__lib/entity.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireForge, requireTracker } from "./config.js"
 import {
@@ -105,7 +105,7 @@ export function resolveResourceIdsContext(cwd: string, entityDir: string, resour
         }
         case "github-pull-request": {
             const configured = requireForge(roles, "PR resource IDs")
-            const forge = requireDeliverable(status, "PR resource IDs").forge
+            const forge = requireDelivery(status, "PR resource IDs").forge
             if (!forge) throw new Error("PR resource IDs require immutable forge intent prepared before submission")
             if (!sameRepository(forge.repository, configured.repository))
                 throw new Error("forge repository differs from the configured repository")

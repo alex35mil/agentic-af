@@ -1,7 +1,7 @@
 import * as fs from "node:fs"
 
 import * as project from "../../../extensions/__lib/project.js"
-import { readEntityStatus, requireDeliverable, resolveEntityDirectory } from "../__lib/entity.js"
+import { readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
 import * as Git from "../__lib/git.js"
 import { branchBase } from "../review/diff.js"
 
@@ -16,13 +16,13 @@ const OPERATIONS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-mer
 
 function deliverableBranch(cwd: string, entityDir: string) {
     const root = project.resolveRootDir(cwd)
-    const status = requireDeliverable(readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)), "User review")
+    const delivery = requireDelivery(readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)), "User review")
     for (const name of OPERATIONS)
         if (fs.existsSync(Git.run(root, ["rev-parse", "--path-format=absolute", "--git-path", name])))
             throw new Error(`A Git operation is in progress (${name}); finish it first. Nothing changed`)
-    const base = branchBase(root, status.branch.target, `refs/heads/${status.branch.name}`)
+    const base = branchBase(root, delivery.target, `refs/heads/${delivery.branch}`)
     if (base.state === "missing") throw new Error(`No merge base with the target ${base.target}`)
-    return { root, branch: status.branch.name, base: base.commit }
+    return { root, branch: delivery.branch, base: base.commit }
 }
 
 const attachedBranch = (root: string) => Git.tryRun(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])

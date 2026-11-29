@@ -179,17 +179,22 @@ const linearChild = (marker: string, title: string, facts: Partial<LinearPlanChi
 })
 const github = (...issues: GitHubPlanChild[]) => ({ provider: "github" as const, issues })
 const linear = (...issues: LinearPlanChild[]) => ({ provider: "linear" as const, issues })
-// `complete` names the follow-up tools: Linear ordering first, then the graph sync.
-const githubComplete = (entityDir: string) => ({
+// `complete` names the follow-up tools (Linear ordering first, then the graph sync) and the Tasks still open.
+type Open = { title: string; marker: string; lifecycle: string }[]
+const todo = (...tasks: [marker: string, title: string][]): Open =>
+    tasks.map(([marker, title]) => ({ title, marker, lifecycle: "todo" }))
+const githubComplete = (entityDir: string, open: Open = []) => ({
     state: "complete",
     next: [{ tool: "sync_plan_task_blockers", entityDir }],
+    open,
 })
-const linearComplete = (entityDir: string) => ({
+const linearComplete = (entityDir: string, open: Open = []) => ({
     state: "complete",
     next: [
         { tool: "order_linear_plan_task_issues", entityDir },
         { tool: "sync_plan_task_blockers", entityDir },
     ],
+    open,
 })
 
 describe("Epic Task format", () => {
@@ -473,7 +478,7 @@ describe("Epic Task issue processing", () => {
                 },
                 tools,
             )
-            assert.deepEqual(done, githubComplete(directory))
+            assert.deepEqual(done, githubComplete(directory, todo(["#11", "Parser"], ["#12", "CLI"])))
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -656,7 +661,10 @@ describe("Epic Task issue processing", () => {
                     priority: 2,
                 },
             )
-            assert.deepEqual(run({ status: "Todo", priority: "Low" }), linearComplete(directory))
+            assert.deepEqual(
+                run({ status: "Todo", priority: "Low" }),
+                linearComplete(directory, todo(["ENG-4", "Parser"])),
+            )
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -792,7 +800,13 @@ describe("Epic Task issue processing", () => {
                 ordered.map((issue) => issue.title),
                 ["A", "B", "C", "D", "E", "F", "W", "X", "Y", "Z"],
             )
-            assert.deepEqual(run(ordered), githubComplete(directory))
+            assert.deepEqual(
+                run(ordered),
+                githubComplete(
+                    directory,
+                    todo(...[...fresh, ...existing].map((issue): [string, string] => [issue.marker, issue.title])),
+                ),
+            )
 
             // While a Task still needs its issue, ordering waits for the run that settles it.
             write(plan(section("New"), ...[...fresh, ...existing].map((issue) => section(issue.title, issue.marker))))
@@ -829,7 +843,7 @@ describe("Epic Task issue processing", () => {
                 reconcilePlanTaskIssues(root, { entityDir: directory, parentPriority: "High", children }, tools)
             assert.deepEqual(
                 run(linear(linearChild("ENG-1", "B"), linearChild("ENG-2", "A"))),
-                linearComplete(directory),
+                linearComplete(directory, todo(["ENG-2", "A"], ["ENG-1", "B"])),
             )
             assert.throws(() => run(github()), /children are github issues, but the tracker is linear/)
         } finally {
@@ -1057,7 +1071,7 @@ describe("Epic Task issue processing", () => {
             const children = linear(linearChild("ENG-3", "Parser"), linearChild("ENG-9", "Parser", { parent: "ENG-3" }))
             assert.deepEqual(
                 reconcilePlanTaskIssues(root, { entityDir: directory, parentPriority: "High", children }, tools),
-                linearComplete(directory),
+                linearComplete(directory, todo(["ENG-3", "Parser"])),
             )
             // A parent Task's children must all be its own sub-issues.
             const parent = await parentTask(root, "linear")
@@ -1085,7 +1099,7 @@ describe("Epic Task issue processing", () => {
                     },
                     tools,
                 ),
-                linearComplete(parent.directory),
+                linearComplete(parent.directory, todo(["ENG-21", "Parse"])),
             )
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
@@ -1395,7 +1409,8 @@ describe("Branch relations and restore", () => {
                     { entityDir: restored.directory, parentPriority: "High", children },
                     tools,
                 ),
-                githubComplete(restored.directory),
+                // Parser is still In Progress, so the parent can't ship yet; CLI is Done.
+                githubComplete(restored.directory, [{ title: "Parser", marker: "#11", lifecycle: "inProgress" }]),
             )
         } finally {
             fs.rmSync(root, { recursive: true, force: true })

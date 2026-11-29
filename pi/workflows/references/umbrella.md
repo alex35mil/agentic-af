@@ -32,3 +32,20 @@ With the user's approval, a parent may commit a small fix straight to its umbrel
 1. Switch to the umbrella branch after a sync, make the fix, and run the affected checks.
 2. Commit it with the `commit` skill's message rules, then push the branch with `push_umbrella_branch` after the user approves.
 3. Add one line per commit to the parent's `notes.md`: the SHA, its subject, and why it didn't need a child. The final review of the branch reads these.
+
+## Shipping
+
+The parent ships its umbrella branch into its base like a Task ships its branch. Start when the user resumes the parent and asks to finish it.
+
+1. **Children:** run [Task issue processing](./plan-tasks.md#task-issue-processing). When its `complete` result lists `open` children, name them and stop: every child must be Done or Canceled first.
+2. **Branch:** run `sync_umbrella_branch`, then switch to the umbrella branch.
+3. **Verify** the integrated branch with every check the Project Policies name, not only each child's. List host-only checks with their exact commands for the user.
+4. **Fix** what verification finds as [the parent's own commits](#the-parents-own-commits). A finding that needs a plan or review becomes one more child, and shipping waits for it.
+5. **Result:** write `result.md` in the parent's directory for the whole initiative, in the [completion artifact](./deliverable.md#completion-artifact) shape. It becomes the PR body.
+6. **Review:** set Self-Review when Phase is configured, then call the parent's review tool with `phase: "final"`. It reviews `result.md` and the branch against the base. Handle the cycle as [review](./review.md) describes.
+7. **Stop** with the result's Overview, its unhandled cases, and any open concerns, one line each. Wait for "submit" or "ship it".
+
+On "submit", follow [submission](./deliverable/submission.md); on "ship it", submission then [shipping](./deliverable/shipping.md). The same tools take the parent's directory. Two steps differ:
+
+- **Push** the umbrella branch with `push_umbrella_branch`.
+- **After the merge,** GitHub may already have closed the issue: still confirm Done and clear Phase. Cleanup ends on the synchronized base and deletes only the local umbrella branch.

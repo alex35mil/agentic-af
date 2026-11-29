@@ -22,6 +22,7 @@ import {
     readTrackerIssue,
     trackerIssueBody,
     trackerIssueTitle,
+    trackerItemTitle,
 } from "../workflows/extensions/integrations/issue-read.ts"
 import { linkPullRequestIssue } from "../workflows/extensions/integrations/forge/github/issue-link.ts"
 import { findPullRequest } from "../workflows/extensions/integrations/forge/github/find-pull-request.ts"
@@ -580,9 +581,9 @@ describe("resource ID operations", () => {
             )
             await assert.rejects(
                 beginPullRequestCreation(f.root, epicDir, undefined, mcpTools),
-                /an Epic has no Task branch/,
+                /this Epic has no umbrella branch/,
             )
-            // A parent Task has no branch either: its subtasks deliver.
+            // A parent Task without an umbrella branch has nothing to deliver either: its subtasks deliver.
             const parentDir = path.join(f.root, ".piton/.local/tasks/8-split")
             fs.mkdirSync(parentDir, { recursive: true })
             fs.writeFileSync(
@@ -605,7 +606,7 @@ describe("resource ID operations", () => {
             )
             await assert.rejects(
                 beginPullRequestCreation(f.root, parentDir, undefined, mcpTools),
-                /a parent Task has none/,
+                /this parent Task has no umbrella branch/,
             )
         } finally {
             f.cleanup()
@@ -723,6 +724,133 @@ describe("resource ID operations", () => {
             () => readTrackerIssue(record, tracker, read("ENG-5"), mcpTools, "tracker issue"),
             /argument id must be/,
         )
+    })
+
+    it("reads a Linear Epic's title from its Project's name", () => {
+        const record = {
+            provider: "linear" as const,
+            resource: "project" as const,
+            external: { projectId: "project-uuid", createdAt: "2026-10-01T09:00:00.000Z" },
+            planDocument: { state: "unpublished" as const },
+        }
+        const tracker = { provider: "linear", mcpServer: "linear" } as never
+        const read = (query: string, uuid = "project-uuid") => ({
+            tool: "mcp__linear__get_project",
+            arguments: { query },
+            response: { uuid, id: "P-1", name: "Rollout v2" },
+        })
+        assert.equal(trackerItemTitle(record, tracker, read("project-uuid"), mcpTools, "tracker item"), "Rollout v2")
+        assert.throws(
+            () => trackerItemTitle(record, tracker, read("Rollout"), mcpTools, "tracker item"),
+            /argument query must be/,
+        )
+        assert.throws(
+            () => trackerItemTitle(record, tracker, read("project-uuid", "other"), mcpTools, "tracker item"),
+            /another Project/,
+        )
+    })
+
+    it("opens, records, and ships an umbrella Epic's PR from its umbrella branch to its base", async () => {
+        const f = fixture()
+        try {
+            f.git(["add", "."])
+            f.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Fixture"])
+            const branch = "9-rollout"
+            f.git(["branch", branch])
+            const epicDir = path.join(f.root, ".piton/.local/epics/9-rollout")
+            fs.mkdirSync(epicDir, { recursive: true })
+            const epic = {
+                slug: "rollout",
+                title: "Rollout",
+                entity: "epic",
+                base: "main",
+                umbrella: { name: branch },
+                accepted: { relation: "umbrella", tasks: [] },
+                tracker: {
+                    provider: "github",
+                    repository: repo,
+                    external: { issueNumber: 9 },
+                    planComment: { state: "unpublished" },
+                },
+            }
+            const metadataFile = path.join(epicDir, "metadata.json")
+            fs.writeFileSync(metadataFile, JSON.stringify(epic))
+            // Like a Task, a new PR needs the parent's finished final review.
+            await assert.rejects(
+                beginPullRequestCreation(f.root, epicDir, issueRead("Rollout", 9), mcpTools),
+                /no final review has run/,
+            )
+            const roundDir = path.join(epicDir, "reviews", "final-001")
+            fs.mkdirSync(roundDir, { recursive: true })
+            fs.writeFileSync(path.join(roundDir, "pass.json"), JSON.stringify({ kind: "review" }))
+            fs.writeFileSync(path.join(roundDir, "outcome.json"), JSON.stringify({ exitCode: 0, signoff: "approved" }))
+
+            const begun = await beginPullRequestCreation(f.root, epicDir, issueRead("Rollout, retitled", 9), mcpTools)
+            assert.deepEqual(begun.mutation.arguments, {
+                ...repo,
+                head: branch,
+                base: "main",
+                title: "Rollout, retitled",
+            })
+            const saved = readEntityStatus(epicDir)
+            assert.equal(saved.title, "Rollout, retitled")
+            assert.deepEqual(saved.entity === "epic" && saved.umbrella, {
+                name: branch,
+                forge: { provider: "github", repository: repo, head: branch, target: "main" },
+            })
+            await assert.rejects(
+                beginPullRequestCreation(f.root, epicDir, issueRead("Rollout", 9), mcpTools),
+                /PR intent already exists/,
+            )
+
+            const url = "https://github.com/alex/example/pull/12"
+            const created = {
+                tool: begun.mutation.tool,
+                arguments: { ...begun.mutation.arguments, body: "Integrated" },
+                response: { url },
+            }
+            const recorded = await recordPullRequestCreation(f.root, epicDir, created, mcpTools)
+            assert.deepEqual(recorded.resourceIds[0].value, { number: 12, url })
+            const scope = resolveResourceIdsContext(f.root, epicDir, "github-pull-request").scope
+            assert.deepEqual(scope.kind === "github-pull-request" && [scope.head, scope.target], [branch, "main"])
+
+            const sha = f.git(["rev-parse", branch])
+            const read = {
+                tool: "mcp__github__pull_request_read",
+                arguments: { method: "get", ...repo, pullNumber: 12 },
+                response: {
+                    ...pr,
+                    number: 12,
+                    html_url: url,
+                    merged: false,
+                    head: { ref: branch, sha, repo: { full_name: "alex/example" } },
+                },
+            }
+            const context = buildIntegrationContext(
+                { cwd: f.root } as never,
+                { operation: "shippingMerge", entityDir: epicDir, evidence: read },
+                mcpTools,
+            )
+            if (context.state !== "enabled") assert.fail("enabled shipping expected")
+            assert.deepEqual(context.roles.forge?.shipping, {
+                state: "merge-needed",
+                arguments: { ...repo, pullNumber: 12, merge_method: "squash", expectedHeadSha: sha },
+            })
+            // The intent must run from the umbrella branch to the base.
+            fs.writeFileSync(
+                metadataFile,
+                JSON.stringify({
+                    ...epic,
+                    umbrella: {
+                        name: branch,
+                        forge: { provider: "github", repository: repo, head: branch, target: "dev" },
+                    },
+                }),
+            )
+            assert.throws(() => readEntityStatus(epicDir), /from the umbrella branch to the base/)
+        } finally {
+            f.cleanup()
+        }
     })
 
     it("keeps the stored title when there is no tracker issue to read", async () => {

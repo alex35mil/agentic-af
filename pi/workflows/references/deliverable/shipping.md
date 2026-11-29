@@ -12,7 +12,7 @@ commit the work → push the stored branch → create or update the PR → merge
 - A ship request covers the current work and the head that shipping builds from it. Any head produced afterward, such as by resolving a conflict, needs new approval.
 - Complete every required verification, review, and merge-protection gate first.
 - An ordinary resume or an externally changed tracker status is not a request to ship.
-- Shipping a Task never authorizes merging a parent's umbrella branch, choosing a different target or merge method, or deleting remote or umbrella branches.
+- Shipping a Task never authorizes merging its parent's umbrella branch, choosing a different target or merge method, or deleting remote or umbrella branches. A parent ships its own umbrella branch as [umbrella branches](../umbrella.md#shipping) describes.
 
 ## Merge and clean up
 
@@ -29,7 +29,7 @@ Follow the [repository merge contract](../integrations/forge/merge.md).
 6. Call `cleanup_delivery_branch` once with the merged PR read as `evidence`.
 7. After cleanup succeeds, call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../session-analysis.md).
 
-Never merge locally or merge an umbrella branch here.
+Never merge locally.
 
 ## Merge conflicts
 
@@ -42,9 +42,9 @@ The cleanup tool:
 - checks out only the stored target;
 - fast-forwards it to freshly fetched origin;
 - requires exact equality with origin, the recorded PR and head, and safe worktree state. It doesn't check lifecycle; setting Done comes first;
-- deletes only the local Deliverable branch. The remote head branch is left to GitHub's automatic head-branch deletion setting, which setup offers.
+- deletes only the local delivered branch. The remote head branch is left to GitHub's automatic head-branch deletion setting, which setup offers.
 
-A Task that targets an umbrella branch ends on that branch and leaves the default branch untouched.
+A Task that targets an umbrella branch ends on that branch and leaves the default branch untouched. A shipped umbrella branch ends on the parent's base.
 
 ## When something blocks
 

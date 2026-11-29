@@ -21,10 +21,10 @@ export function assertEntityForge(status: EntityStatus, forge: GitHubForge): voi
         switch (status.entity) {
             case "task":
                 return status.forge
-            // A parent's own PR is shipping work (#445); it records none yet.
+            // A parent's PR ships its umbrella branch, so its intent lives there.
             case "epic":
             case "parentTask":
-                return undefined
+                return status.umbrella?.forge
         }
     })()
     if (saved && !sameRepository(saved.repository, forge.repository))

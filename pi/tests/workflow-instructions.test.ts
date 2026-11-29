@@ -233,6 +233,18 @@ describe("workflow guidance structure", () => {
     it("grants the workflow tools each skill requires", () => {
         // The permissions extension reads these grants at runtime; the tool-contract
         // inventory only rejects unknown names, so missing grants are checked here.
+        // Both parents (an Epic, and a parent Task through the task skill) submit and ship their umbrella branch.
+        const umbrellaDelivery = [
+            "sync_umbrella_branch",
+            "push_umbrella_branch",
+            "begin_resource_creation",
+            "record_resource_creation",
+            "find_pull_request",
+            "prepare_integration_shipping",
+            "prepare_integration_merge",
+            "cleanup_delivery_branch",
+            "prepare_merge_resolution_comment",
+        ]
         const required: Record<string, string[]> = {
             epic: [
                 "review_epic",
@@ -240,8 +252,10 @@ describe("workflow guidance structure", () => {
                 "render_provider_body",
                 "inspect_session_analysis",
                 "inspect_integrations",
+                ...umbrellaDelivery,
             ],
             task: [
+                ...umbrellaDelivery,
                 "review_task",
                 "prepare_tracker_publication",
                 "render_provider_body",

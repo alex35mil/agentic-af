@@ -22,6 +22,7 @@ import {
     describeTaskParent,
     type EpicTrackerItem,
     EntityTrackerSchema,
+    type ForgeRecord,
     ForgeRecordSchema,
     isEpicTrackerItem,
     isParentTaskItem,
@@ -134,8 +135,12 @@ const branchProperties = {
 }
 // A parent (an Epic or a parent Task) has a base: the branch it starts from, and its children's start under the
 // `none` relation. Under `umbrella`, acceptance creates its umbrella branch from the base, and its children start
-// from that; the branch stays recorded after the relation returns to `none`, until it ships.
-const UmbrellaBranchSchema = Type.Object({ name: OneLineSchema }, { additionalProperties: false })
+// from that; the branch stays recorded after the relation returns to `none`, until it ships. Shipping it saves the
+// PR intent here, since a parent's PR exists only with its umbrella branch.
+const UmbrellaBranchSchema = Type.Object(
+    { name: OneLineSchema, forge: Type.Optional(ForgeRecordSchema) },
+    { additionalProperties: false },
+)
 const parentProperties = {
     base: OneLineSchema,
     umbrella: Type.Optional(UmbrellaBranchSchema),
@@ -188,13 +193,60 @@ export const EntityStatusSchema = Type.Union([
 export const EntityStatusValidator = compile(EntityStatusSchema)
 export type EntityStatus = Static<typeof EntityStatusSchema>
 
-/** A Task with its own branch and, once submitted, PR: the only entity that delivers work through Git. */
+/** A Task with its own branch and, once submitted, PR. */
 export type DeliverableStatus = Extract<EntityStatus, { entity: "task" }>
 
+/** A parent's metadata: an Epic or a parent Task. */
+export type ParentEntityStatus = Extract<EntityStatus, { entity: "epic" | "parentTask" }>
+
 /**
- * The Deliverable Task a branch or PR operation works on. An Epic never delivers through its own PR here, and a
- * parent Task has no branch: its subtasks deliver.
+ * A branch being delivered through a PR: a Task's branch into its target, or a parent's umbrella branch into its
+ * base. Every PR, shipping, cleanup, and user-review operation works on one.
  */
+export type Delivery =
+    | { kind: "task"; status: DeliverableStatus; branch: string; target: string; forge?: ForgeRecord }
+    | { kind: "umbrella"; status: ParentEntityStatus; branch: string; target: string; forge?: ForgeRecord }
+
+/** The delivery an entity has: a Task's branch, or a parent's umbrella branch. A parent without one has none. */
+export function requireDelivery(status: EntityStatus, operation: string): Delivery {
+    switch (status.entity) {
+        case "task":
+            return {
+                kind: "task",
+                status,
+                branch: status.branch.name,
+                target: status.branch.target,
+                ...(status.forge ? { forge: status.forge } : {}),
+            }
+        case "epic":
+        case "parentTask": {
+            const umbrella = status.umbrella
+            if (!umbrella)
+                throw new Error(
+                    `${operation} needs a branch to deliver; this ${status.entity === "epic" ? "Epic" : "parent Task"} has no umbrella branch, so its children deliver to its base ${status.base}`,
+                )
+            return {
+                kind: "umbrella",
+                status,
+                branch: umbrella.name,
+                target: status.base,
+                ...(umbrella.forge ? { forge: umbrella.forge } : {}),
+            }
+        }
+    }
+}
+
+/** The entity's metadata with the delivery's PR intent saved where its kind keeps it. */
+export function withForgeIntent(delivery: Delivery, forge: ForgeRecord): EntityStatus {
+    switch (delivery.kind) {
+        case "task":
+            return { ...delivery.status, forge }
+        case "umbrella":
+            return { ...delivery.status, umbrella: { name: delivery.branch, forge } }
+    }
+}
+
+/** The Task whose own branch an operation needs: a Task's branch review. A parent has no Task branch. */
 export function requireDeliverable(status: EntityStatus, operation: string): DeliverableStatus {
     switch (status.entity) {
         case "task":
@@ -264,12 +316,12 @@ function assertEntityStatusInvariants(status: EntityStatus, entityDirectory: str
     }
 }
 
-/** A parent's metadata: an Epic or a parent Task. */
-export type ParentEntityStatus = Extract<EntityStatus, { entity: "epic" | "parentTask" }>
-
 function assertUmbrellaInvariants(status: ParentEntityStatus, fail: (message: string) => never): void {
-    if (status.umbrella && status.umbrella.name === status.base)
-        fail(`the umbrella branch ${status.umbrella.name} can't be its own base`)
+    const umbrella = status.umbrella
+    if (!umbrella) return
+    if (umbrella.name === status.base) fail(`the umbrella branch ${umbrella.name} can't be its own base`)
+    if (umbrella.forge && (umbrella.forge.head !== umbrella.name || umbrella.forge.target !== status.base))
+        fail("the umbrella branch's PR intent must run from the umbrella branch to the base")
 }
 
 /** The branches a parent's children may start from: its base, and its umbrella branch once it exists. */

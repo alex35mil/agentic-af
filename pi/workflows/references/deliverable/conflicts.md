@@ -12,7 +12,7 @@ The branch takes one ordinary merge commit of the target. History isn't rewritte
 | --- | --- | --- | --- | --- |
 | a submitted Task's | its stored target | `review_task` | nothing | the PR comment, then In Review |
 | an unsubmitted Task's | its stored target | `review_task` | commit the work locally | nothing: submission pushes it |
-| a parent's umbrella branch | the parent's base | the parent's review tool | `sync_umbrella_branch` | nothing |
+| a parent's umbrella branch | the parent's base | the parent's review tool | `sync_umbrella_branch` | nothing; once submitted, as a submitted Task's |
 
 ## Before the merge
 
@@ -60,3 +60,5 @@ Merging the new head needs a new request to ship. When the comment's outcome is 
 ## Merge the base into an umbrella branch
 
 A parent keeps its umbrella branch current with the same steps, on the umbrella branch, after `sync_umbrella_branch`, with the user's approval of the merge. The parent's own review tool runs both conflict rounds. Its Phase doesn't change. Report the merge in the parent's `notes.md` as one of its own commits ([umbrella branches](../umbrella.md#the-parents-own-commits)).
+
+Once the umbrella branch is submitted, it's a submitted branch: GitHub rejecting its merge starts this procedure, and after the push it records the PR comment and returns to In Review, as a submitted Task does.
