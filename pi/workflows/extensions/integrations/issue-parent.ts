@@ -2,7 +2,7 @@ import { type Static, Type } from "typebox"
 
 import { mcpResponsePayload, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import type { LocalParent, ParentIssueReference } from "../__lib/entity.js"
-import { hasEpicTasksSection } from "../__lib/plan-tasks.js"
+import { listsParentTasks } from "../__lib/parent.js"
 import type { TrackerConfig } from "./config.js"
 import { requireProviderCall } from "./provider-evidence.js"
 import { publishedPlanLookups, restorePublishedPlan } from "./published-plan.js"
@@ -123,7 +123,7 @@ function publishesSubtasks(
         case "none":
             return false
         case "found":
-            return hasEpicTasksSection(found.source, "task")
+            return listsParentTasks(found.source, "parentTask")
     }
 }
 

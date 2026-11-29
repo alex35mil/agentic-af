@@ -12,11 +12,10 @@ import {
     entityName,
     PROJECT_LOCAL_ROOT,
     TASK_ROOT,
-    type LifecycleState,
     slugify,
     trackerReferenceLabel,
 } from "./domain.js"
-import { AcceptedTaskSchema, readEpicTasks } from "./plan-tasks.js"
+import { AcceptedTaskSchema } from "./plan-tasks.js"
 import { writeTextAtomically } from "./files.js"
 import {
     assertTrackerRecordInvariants,
@@ -222,56 +221,6 @@ export function taskMarker(status: EntityStatus): string {
     }
 }
 
-// A tagged Task's issue and, once started, its local Task directory.
-const ProgressTaskSchema = Type.Object(
-    {
-        marker: OneLineSchema,
-        directory: Type.Optional(OneLineSchema),
-    },
-    { additionalProperties: false },
-)
-const strict = { additionalProperties: false } as const
-export const EpicTaskProgressSchema = Type.Object(
-    {
-        epic: OneLineSchema,
-        items: Type.Array(
-            Type.Union([
-                // Issue processing hasn't created or linked this Task's issue yet.
-                Type.Object({ state: Type.Literal("unpublished"), title: OneLineSchema }, strict),
-                Type.Object(
-                    {
-                        state: Type.Literal("queued"),
-                        title: OneLineSchema,
-                        lifecycle: Type.Union([Type.Literal("backlog"), Type.Literal("todo")]),
-                        task: ProgressTaskSchema,
-                    },
-                    strict,
-                ),
-                Type.Object(
-                    {
-                        state: Type.Literal("initialized"),
-                        title: OneLineSchema,
-                        lifecycle: Type.Union([Type.Literal("inProgress"), Type.Literal("inReview")]),
-                        task: ProgressTaskSchema,
-                    },
-                    strict,
-                ),
-                Type.Object(
-                    { state: Type.Literal("complete"), title: OneLineSchema, task: ProgressTaskSchema },
-                    strict,
-                ),
-                Type.Object(
-                    { state: Type.Literal("canceled"), title: OneLineSchema, task: ProgressTaskSchema },
-                    strict,
-                ),
-            ]),
-        ),
-    },
-    { additionalProperties: false },
-)
-export const EpicTaskProgressValidator = compile(EpicTaskProgressSchema)
-export type EpicTaskProgress = Static<typeof EpicTaskProgressSchema>
-
 export function readEntityStatus(entityDirectory: string): EntityStatus {
     const metadataPath = path.join(entityDirectory, ENTITY_METADATA_FILE)
     const metadata = readJson(metadataPath, "entity metadata")
@@ -366,54 +315,6 @@ function assertTaskParentInvariants(
     }
 }
 
-// Progress for every planned Task, from the plan and fresh tracker lifecycle for every
-// tagged marker. A local Task directory is optional detail: a Task may have started in
-// another clone.
-export function readEpicTaskProgress(
-    epicDirectory: string,
-    trackerLifecycle: Readonly<Record<string, LifecycleState>> = {},
-): EpicTaskProgress {
-    const epic = readEntityStatus(epicDirectory)
-    if (epic.entity !== "epic") throw new Error(`Task progress requires an Epic directory: ${epicDirectory}`)
-    const epicPath = path.join(epicDirectory, "epic.md")
-    if (!fs.existsSync(epicPath)) throw new Error(`Epic has no accepted epic.md: ${epicDirectory}`)
-    const planTasks = readEpicTasks(epicPath)
-    const directories = readEpicTaskDirectories(epicDirectory)
-
-    const progress: EpicTaskProgress = {
-        epic: entityLabel(epic),
-        items: planTasks.map((planTask) => {
-            if (planTask.issue === "pending") return { state: "unpublished" as const, title: planTask.title }
-            const marker = planTask.marker
-            const lifecycle =
-                trackerLifecycle[marker] ??
-                (() => {
-                    throw new Error(`tracker lifecycle is required for ${marker}`)
-                })()
-            const directory = directories.get(marker)
-            const task = { marker, ...(directory ? { directory } : {}) }
-            const title = planTask.title
-            switch (lifecycle) {
-                case "backlog":
-                case "todo":
-                    if (directory) throw new Error(`${planTask.marker} has a Task directory but is still queued`)
-                    return { state: "queued" as const, title, lifecycle, task }
-                case "inProgress":
-                case "inReview":
-                    return { state: "initialized" as const, title, lifecycle, task }
-                case "done":
-                    return { state: "complete" as const, title, task }
-                case "canceled":
-                    return { state: "canceled" as const, title, task }
-            }
-        }),
-    }
-    if (!EpicTaskProgressValidator.check(progress)) {
-        throw new Error(`generated invalid Task progress for ${epicDirectory}`)
-    }
-    return progress
-}
-
 /** An entity directory's path relative to the repository: from the local root on. */
 export function repoRelativeEntityDirectory(directory: string): string {
     const resolved = path.resolve(directory)
@@ -424,10 +325,10 @@ export function repoRelativeEntityDirectory(directory: string): string {
 }
 
 // The repo-relative directory of every started Task of a parent (an Epic or a parent Task), keyed by its marker.
-export function readEpicTaskDirectories(epicDirectory: string): Map<string, string> {
+export function readPlanTaskDirectories(parentDirectory: string): Map<string, string> {
     const tasks = new Map<string, string>()
-    const tasksDirectory = path.join(epicDirectory, "tasks")
-    const base = repoRelativeEntityDirectory(epicDirectory)
+    const tasksDirectory = path.join(parentDirectory, "tasks")
+    const base = repoRelativeEntityDirectory(parentDirectory)
     const entries = fs.existsSync(tasksDirectory)
         ? fs
               .readdirSync(tasksDirectory, { withFileTypes: true })

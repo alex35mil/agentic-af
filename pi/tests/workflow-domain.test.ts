@@ -17,11 +17,11 @@ import { compile, parse, SchemaValidationError } from "../extensions/__lib/schem
 import { entityName, formatBranchName, readyBranch, slugify } from "../workflows/extensions/__lib/domain.ts"
 import {
     readEntityStatus,
-    readEpicTaskDirectories,
-    readEpicTaskProgress,
+    readPlanTaskDirectories,
     taskParent,
     writeEntityStatus,
 } from "../workflows/extensions/__lib/entity.ts"
+import { readParent, readPlanTaskProgress } from "../workflows/extensions/__lib/parent.ts"
 import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
 import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
 import { resolveAnnouncementOrigin } from "../workflows/extensions/integrations/announcement-state.ts"
@@ -374,10 +374,7 @@ describe("workflow domain", () => {
                 planTask("Later"),
             )
             fs.writeFileSync(epicPath, plan)
-            await assert.rejects(
-                () => init(cwd, task("Later", created.directory, issue(16))),
-                /no Task tagged #16; finish the Epic's issue processing/,
-            )
+            await assert.rejects(() => init(cwd, task("Later", created.directory, issue(16))), /no Task tagged #16/)
             await assert.rejects(() => init(cwd, task("Dropped", created.directory, issue(15), "chore")), /canceled/)
             await assert.rejects(
                 () => init(cwd, task("Build it", created.directory, issue(13), "feature")),
@@ -394,12 +391,13 @@ describe("workflow domain", () => {
             assert.deepEqual(readEntityStatus(path.join(cwd, built.directory)), built.status)
             await assert.rejects(
                 () => init(cwd, task("Build it", created.directory, issue(13), "bugfix")),
-                /no Task tagged #13/,
+                /#13 already has a local Task directory/,
             )
 
+            const parent = () => readParent(cwd, created.directory)
             const lifecycles = { "#13": "inProgress", "#14": "todo", "#15": "canceled" } as const
-            assert.deepEqual(readEpicTaskProgress(epicDir, lifecycles), {
-                epic: "#12",
+            assert.deepEqual(readPlanTaskProgress(parent(), lifecycles), {
+                parent: "#12",
                 items: [
                     {
                         state: "initialized",
@@ -412,10 +410,10 @@ describe("workflow domain", () => {
                     { state: "unpublished", title: "Later" },
                 ],
             })
-            assert.equal(readEpicTaskProgress(epicDir, { ...lifecycles, "#13": "done" }).items[0].state, "complete")
-            assert.throws(() => readEpicTaskProgress(epicDir, { "#13": "done" }), /lifecycle is required for #14/)
+            assert.equal(readPlanTaskProgress(parent(), { ...lifecycles, "#13": "done" }).items[0].state, "complete")
+            assert.throws(() => readPlanTaskProgress(parent(), { "#13": "done" }), /lifecycle is required for #14/)
             // A Task started in another clone has no local directory.
-            assert.deepEqual(readEpicTaskProgress(epicDir, { ...lifecycles, "#14": "inProgress" }).items[1], {
+            assert.deepEqual(readPlanTaskProgress(parent(), { ...lifecycles, "#14": "inProgress" }).items[1], {
                 state: "initialized",
                 title: "Queued",
                 lifecycle: "inProgress",
@@ -426,7 +424,7 @@ describe("workflow domain", () => {
             fs.writeFileSync(epicPath, plan.replace("[#13] ", ""))
             assert.deepEqual(readEntityStatus(path.join(cwd, built.directory)), built.status)
             fs.writeFileSync(epicPath, plan.replace("[#13]", "[TASK-01KDVDNA00]"))
-            assert.throws(() => readEpicTaskProgress(epicDir), /invalid Task marker/)
+            assert.throws(() => readPlanTaskProgress(parent()), /invalid Task marker/)
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
@@ -455,7 +453,7 @@ describe("workflow domain", () => {
             // An Epic-target Task starts from the Epic branch, so it must exist locally.
             fs.writeFileSync(epicPath, epicPlan(epicBranch, "epic", ...tasks))
             const third = () => init(cwd, task("Third Task", created.directory, issue(23)))
-            await assert.rejects(third, /start from the Epic branch 20-feature-flag-rollout; fetch or create it/)
+            await assert.rejects(third, /start from 20-feature-flag-rollout; fetch or create it/)
             git(cwd, ["branch", epicBranch, "main"])
             assert.equal((await third()).status.branch.target, epicBranch)
         } finally {
@@ -470,7 +468,7 @@ describe("workflow domain", () => {
             const epicPath = path.join(cwd, created.directory, "epic.md")
             const start = () => init(cwd, task("Ship it", created.directory, issue(31)))
             fs.writeFileSync(epicPath, epicPlan("other-branch", "default", planTask("Ship it", "#31")))
-            await assert.rejects(start, /says ``\*\*Epic branch:\*\* `other-branch` ``/)
+            await assert.rejects(start, /names the Epic branch other-branch/)
             fs.writeFileSync(
                 epicPath,
                 epicPlan("30-planning-only", "default", planTask("Ship it", "#31")).replace(
@@ -1854,7 +1852,7 @@ describe("Parent Tasks", () => {
             })
             assert.equal(route(cwd, sub(41)).route, "resume")
             // The parent Task's subtask directory reads through the plan Task scan, like an Epic's.
-            assert.deepEqual([...readEpicTaskDirectories(taskDir)], [["#41", subtask.directory]])
+            assert.deepEqual([...readPlanTaskDirectories(taskDir)], [["#41", subtask.directory]])
             // A subtask's plan.md update to its parent's plan names it as the origin; another Task can't.
             const parentStatus = readEntityStatus(taskDir)
             assert.equal(

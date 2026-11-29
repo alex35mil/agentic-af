@@ -129,19 +129,19 @@ Finish board setup before planning.
 
 ## Parent synchronization
 
-Only a planned Task has this step. Its parent's plan is the current state of the parent's work, so its Task keeps it true. Stay on the Task's stored branch; parent files live outside Git. Below, "the Epic" and `epic.md` mean the parent and its plan.
+Only a planned Task has this step. Its [parent](../../references/plan-tasks.md)'s plan is the current state of the parent's work, so its Task keeps it true. Stay on the Task's stored branch; parent files live outside Git.
 
 | Situation | Action |
 | --- | --- |
-| The Epic is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
-| A Task decision makes part of `epic.md` wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the Epic plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
-| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the Epic section. Don't ask. |
-| A mismatch the user hasn't decided on | Explain it and ask before touching the Epic. |
-| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the Epic's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list). |
+| The parent's plan is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
+| A Task decision makes part of the parent's plan wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the parent's plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
+| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the parent's section. Don't ask. |
+| A mismatch the user hasn't decided on | Explain it and ask before touching the parent's plan. |
+| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the parent's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list). |
 
-- Name each Epic edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
+- Name each parent plan edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
 - A change to the Task's own published `plan.md` posts its note on the Task's issue, with no origin.
-- Keep every Task marker (`[#N]` or `[ENG-N]`) through Epic edits.
+- Keep every Task marker (`[#N]` or `[ENG-N]`) through parent plan edits.
 - Follow the shared delivery and cleanup. The Task's `done` lifecycle completes its plan Task without another commit.
 
 A Task never changes its parent: a standalone Task never joins one, and a planned Task never leaves it. When the user asks to turn an unimplemented standalone Task into an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).

@@ -20,7 +20,6 @@ import {
 import {
     type ConvertedFrom,
     ENTITY_METADATA_FILE,
-    entityLabel,
     LOCAL_DESIGNS_DIR,
     LOCAL_NOTES_FILE,
     LOCAL_PENDING_FILE,
@@ -28,19 +27,16 @@ import {
     LOCAL_SCRATCH_DIR,
     type EntityStatus,
     EntityStatusValidator,
-    findLocalEpic,
-    findLocalTask,
     localParent,
     readEntityStatus,
-    readEpicTaskDirectories,
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { type EpicTask, epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/plan-tasks.js"
 import type { ResourceIds } from "../integrations/resource-ids.js"
 import { stripPublicationSignature } from "../integrations/publication.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
-import { epicIssue, parentTaskLabel } from "./route.js"
+import { epicIssue } from "./route.js"
+import { type Parent, parentStart, plannedChild, requireParent } from "../__lib/parent.js"
 import { issueParent, type IssueReads, IssueReadsSchema } from "../integrations/issue-parent.js"
 import * as Git from "../__lib/git.js"
 import {
@@ -53,7 +49,6 @@ import { LabelSelectionFailure, LabelSelectionSchema, selectedLabelNames } from 
 import {
     GitHubTrackerObjectSchema,
     GitHubTrackerObjectValidator,
-    describeTaskParent,
     LinearProjectObjectSchema,
     LinearProjectObjectValidator,
     type TaskTrackerParent,
@@ -167,10 +162,10 @@ function initializedStatus(directory: string): InitializedEntity["status"] {
 }
 
 /**
- * A Task's parent, checked: its local Epic's plan and routing, its local parent Task's plan and base, or none. An
+ * A Task's parent, checked: a local parent (`__lib/parent.ts`) with the branch its children start from, or none. An
  * Epic has no parent.
  */
-type PreparedParent = { kind: "epic"; epic: ParentEpic } | { kind: "task"; epic: ParentEpic } | { kind: "none" }
+type PreparedParent = { kind: "parent"; parent: Parent; start: string } | { kind: "none" }
 
 interface Prepared {
     root: string
@@ -208,9 +203,8 @@ function prepare(
     const parent = resolveParent(root, tracker)
     const start = (() => {
         switch (parent.kind) {
-            case "epic":
-            case "task":
-                return parent.epic.branch
+            case "parent":
+                return parent.start
             case "none":
                 return resolveDefaultBranch(root)
         }
@@ -252,24 +246,19 @@ function resolveTaskIssue(
     switch (parent.kind) {
         case "none":
             return { object: result.facts.object, parent, prepared: { kind: "none" } }
-        case "epic": {
-            const epic = findLocalEpic(root, parent.epic)
-            if (!epic)
-                throw new Error(
-                    `${result.facts.label} belongs to ${describeTaskParent(parent)}, which this clone doesn't have; restore the Epic first`,
-                )
-            return { object: result.facts.object, parent, prepared: { kind: "epic", epic: readParentEpic(root, epic) } }
-        }
+        case "epic":
         case "task": {
-            const task = findLocalTask(root, parentTaskLabel(parent.task))
-            if (!task)
-                throw new Error(
-                    `${result.facts.label} belongs to ${describeTaskParent(parent)}, which this clone doesn't have; restore the parent Task first`,
-                )
-            return {
-                object: result.facts.object,
-                parent,
-                prepared: { kind: "task", epic: readParentTask(root, task.directory) },
+            const local = requireParent(root, parent, result.facts.label)
+            const start = parentStart(root, local)
+            switch (start.state) {
+                case "blocked":
+                    throw new Error(start.detail)
+                case "ready":
+                    return {
+                        object: result.facts.object,
+                        parent,
+                        prepared: { kind: "parent", parent: local, start: start.branch },
+                    }
             }
         }
     }
@@ -346,16 +335,17 @@ export async function initializeEntity(
     const relativeDirectory = (() => {
         if (input.entity === "epic") return path.join(EPIC_ROOT, name)
         switch (parent.kind) {
-            case "epic":
-            case "task": {
+            case "parent": {
                 // The marker selects the plan Task. Issue processing verified that the issue is a
                 // queued child of this parent before it tagged the plan; adoption re-reads it.
-                const planned = plannedTaskFor(parent.epic, trackerReferenceLabel(reference)!)
-                if (planned.kind !== input.kind)
+                const marker = trackerReferenceLabel(reference)!
+                const child = plannedChild(parent.parent, marker)
+                if (child.state === "blocked") throw new Error(`${child.detail}; it can't be started`)
+                if (child.task.kind !== input.kind)
                     throw new Error(
-                        `the parent's plan gives ${trackerReferenceLabel(reference)} the Kind ${planned.kind}, not ${input.kind}; start it with the plan's Kind or change the plan first`,
+                        `the ${parent.parent.plan.noun}'s plan gives ${marker} the Kind ${child.task.kind}, not ${input.kind}; start it with the plan's Kind or change the plan first`,
                     )
-                return path.join(parent.epic.directory, "tasks", name)
+                return path.join(parent.parent.directory, "tasks", name)
             }
             case "none":
                 return path.join(TASK_ROOT, name)
@@ -501,81 +491,6 @@ function createEntityArtifacts(
     fs.writeFileSync(path.join(absoluteDirectory, LOCAL_NOTES_FILE), "# Notes\n")
     if (input.entity !== "epic") fs.writeFileSync(path.join(absoluteDirectory, LOCAL_PENDING_FILE), "# Pending\n")
     writeEntityStatus(absoluteDirectory, status)
-}
-
-function plannedTaskFor(parent: ParentEpic, marker: string): EpicTask {
-    const task = parent.tasks.find((candidate) => epicTaskMarker(candidate) === marker)
-    if (!task || task.issue !== "tagged")
-        throw new Error(
-            `parent Epic has no Task tagged ${marker}; finish the Epic's issue processing before starting it`,
-        )
-    if (task.canceled) throw new Error(`parent Epic Task ${marker} is canceled and can't be started`)
-    return task
-}
-
-interface ParentEpic {
-    label: string
-    directory: string
-    branch: string
-    tasks: EpicTask[]
-}
-
-function readParentEpic(root: string, rawDirectory: string): ParentEpic {
-    const epicsRoot = path.join(root, EPIC_ROOT)
-    const directory = path.resolve(root, rawDirectory)
-    if (!directory.startsWith(`${epicsRoot}${path.sep}`)) {
-        throw new Error(`parent Epic directory must be inside ${EPIC_ROOT}`)
-    }
-
-    const status = readEntityStatus(directory)
-    if (status.entity !== "epic") throw new Error(`parent directory is not an Epic: ${rawDirectory}`)
-    const epicPath = path.join(directory, "epic.md")
-    if (!fs.existsSync(epicPath)) throw new Error(`parent Epic has no accepted epic.md: ${rawDirectory}`)
-    const tasks = readEpicTasks(epicPath)
-    const routing = readEpicRouting(epicPath)
-    if (routing.epicBranch !== status.branch.name)
-        throw new Error(
-            `epic.md says \`\`**Epic branch:** \`${routing.epicBranch}\` \`\`, but the Epic's branch is ${status.branch.name}`,
-        )
-    // A default-target Task needs nothing from the Epic branch; an Epic-target Task starts from it.
-    const taskBranch = routing.taskTarget === "epic" ? status.branch.name : status.branch.target
-    if (routing.taskTarget === "epic" && !cloneBranchExists(root, taskBranch))
-        throw new Error(`Epic-target Tasks start from the Epic branch ${taskBranch}; fetch or create it locally first`)
-    if (status.tracker.provider === "linear" && status.tracker.resource !== "project")
-        throw new Error("parent Epic must be bound to a Linear Project")
-    const started = readEpicTaskDirectories(directory)
-
-    return {
-        label: entityLabel(status),
-        directory: path.relative(root, directory),
-        branch: taskBranch,
-        // A Task that already has a directory can't be started again.
-        tasks: tasks.filter((task) => {
-            const marker = epicTaskMarker(task)
-            return marker === undefined || !started.has(marker)
-        }),
-    }
-}
-
-/** A local parent Task as its subtasks start from it: its plan's subtasks and its base branch. */
-function readParentTask(root: string, rawDirectory: string): ParentEpic {
-    const directory = path.resolve(root, rawDirectory)
-    const status = readEntityStatus(directory)
-    if (status.entity !== "parentTask") throw new Error(`parent directory is not a parent Task: ${rawDirectory}`)
-    const planPath = path.join(directory, "plan.md")
-    if (!fs.existsSync(planPath)) throw new Error(`parent Task has no plan.md: ${rawDirectory}`)
-    if (!cloneBranchExists(root, status.base))
-        throw new Error(`subtasks start from the parent Task's base ${status.base}; fetch or create it locally first`)
-    const started = readEpicTaskDirectories(directory)
-    return {
-        label: entityLabel(status),
-        directory: path.relative(root, directory),
-        branch: status.base,
-        tasks: readEpicTasks(planPath, "task").filter((task) => {
-            const marker = epicTaskMarker(task)
-            return marker === undefined || !started.has(marker)
-        }),
-    }
 }
 
 export function resolveDefaultBranch(root: string): string {

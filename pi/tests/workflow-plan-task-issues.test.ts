@@ -14,9 +14,9 @@ import { kindLabels, linearKindGroup, linearPhases, phaseValues } from "./workfl
 import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
 import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import {
-    epicTaskList,
+    planTaskList,
     parseEpicRouting,
-    parseEpicTasks,
+    parsePlanTasks,
     taskListDifference,
 } from "../workflows/extensions/__lib/plan-tasks.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
@@ -25,9 +25,9 @@ import { restoreEpic, restoreEpicPlanSource } from "../workflows/extensions/init
 import { renderProviderBody, restoreProviderSource } from "../workflows/extensions/integrations/projection.ts"
 import {
     childMoves,
-    type EpicTaskIssueStep,
-    type GitHubEpicChild,
-    type LinearEpicChild,
+    type PlanTaskIssueStep,
+    type GitHubPlanChild,
+    type LinearPlanChild,
     orderLinearPlanTaskIssues,
     planChildOrder,
     reconcilePlanTaskIssues,
@@ -111,7 +111,7 @@ async function repo(tracker: "github" | "linear", labels?: unknown) {
         const status = readEntityStatus(path.join(root, epic.directory))
         writeEntityStatus(path.join(root, epic.directory), {
             ...status,
-            acceptedTasks: epicTaskList(parseEpicTasks(content)),
+            acceptedTasks: planTaskList(parsePlanTasks(content, "epic")),
         } as typeof status)
     }
     return { root, directory: epic.directory, epicPath, branch: epic.status.branch.name, write }
@@ -157,7 +157,7 @@ const section = (title: string, marker?: string, extra = "") =>
     (marker ? "" : `\n${title} outcome.\n`)
 const plan = (...sections: string[]) => `# Epic\n\n## Overview\n\nPlan.\n\n## Tasks\n\n${sections.join("\n")}`
 // A queued GitHub sub-issue; its numeric issue ID is derived from the number.
-const child = (marker: string, title: string, facts: Partial<GitHubEpicChild> = {}): GitHubEpicChild => ({
+const child = (marker: string, title: string, facts: Partial<GitHubPlanChild> = {}): GitHubPlanChild => ({
     marker,
     issueId: 1000 + Number(marker.slice(1)),
     title,
@@ -167,15 +167,15 @@ const child = (marker: string, title: string, facts: Partial<GitHubEpicChild> = 
     priority: "High",
     ...facts,
 })
-const linearChild = (marker: string, title: string, facts: Partial<LinearEpicChild> = {}): LinearEpicChild => ({
+const linearChild = (marker: string, title: string, facts: Partial<LinearPlanChild> = {}): LinearPlanChild => ({
     marker,
     title,
     status: "Todo",
     priority: "High",
     ...facts,
 })
-const github = (...issues: GitHubEpicChild[]) => ({ provider: "github" as const, issues })
-const linear = (...issues: LinearEpicChild[]) => ({ provider: "linear" as const, issues })
+const github = (...issues: GitHubPlanChild[]) => ({ provider: "github" as const, issues })
+const linear = (...issues: LinearPlanChild[]) => ({ provider: "linear" as const, issues })
 // `complete` names the follow-up tools: Linear ordering first, then the graph sync.
 const githubComplete = (entityDir: string) => ({
     state: "complete",
@@ -191,7 +191,7 @@ const linearComplete = (entityDir: string) => ({
 
 describe("Epic Task format", () => {
     it("parses a tagged Task's summary and an untagged Task's multi-paragraph design as one Task each", async () => {
-        const tasks = parseEpicTasks(
+        const tasks = parsePlanTasks(
             [
                 "# Epic",
                 "",
@@ -227,6 +227,7 @@ describe("Epic Task format", () => {
                 "",
                 "Not part of a Task.",
             ].join("\n"),
+            "epic",
         )
         assert.deepEqual(tasks[0], {
             issue: "tagged",
@@ -247,35 +248,41 @@ describe("Epic Task format", () => {
     })
 
     it("rejects malformed Tasks", async () => {
-        assert.throws(() => parseEpicTasks(plan("### A\n\nNo kind.\n")), /first body line must be ``\*\*Kind/)
+        assert.throws(() => parsePlanTasks(plan("### A\n\nNo kind.\n"), "epic"), /first body line must be ``\*\*Kind/)
         assert.throws(
-            () => parseEpicTasks(plan("### A\n\n**Kind:** `epic`\n**Summary:** A.\n\nText.\n")),
+            () => parsePlanTasks(plan("### A\n\n**Kind:** `epic`\n**Summary:** A.\n\nText.\n"), "epic"),
             /invalid Kind/,
         )
         assert.throws(
-            () => parseEpicTasks(plan("### A\n\n**Kind:** chore\n**Summary:** A.\n\nText.\n")),
+            () => parsePlanTasks(plan("### A\n\n**Kind:** chore\n**Summary:** A.\n\nText.\n"), "epic"),
             /one code span/,
         )
-        assert.throws(() => parseEpicTasks(plan("### A\n\n**Kind:** `chore`\n\nText.\n")), /needs a one-line/)
+        assert.throws(() => parsePlanTasks(plan("### A\n\n**Kind:** `chore`\n\nText.\n"), "epic"), /needs a one-line/)
         assert.throws(
-            () => parseEpicTasks(plan("### A\n\n**Kind:** `chore`\n**Summary:**\n\nText.\n")),
+            () => parsePlanTasks(plan("### A\n\n**Kind:** `chore`\n**Summary:**\n\nText.\n"), "epic"),
             /needs a one-line/,
         )
         assert.throws(
-            () => parseEpicTasks(plan("### A\n\n**Kind:** `chore`\n**Summary:** A.\n")),
+            () => parsePlanTasks(plan("### A\n\n**Kind:** `chore`\n**Summary:** A.\n"), "epic"),
             /design after `\*\*Summary:\*\*` is empty/,
         )
         // A tagged Task's design lives in its issue; the Epic keeps only the summary.
         assert.throws(
-            () => parseEpicTasks(plan("### [#1] A\n\n**Kind:** `chore`\n**Summary:** A.\n\nOld design.\n")),
+            () => parsePlanTasks(plan("### [#1] A\n\n**Kind:** `chore`\n**Summary:** A.\n\nOld design.\n"), "epic"),
             /design belongs in the Task issue/,
         )
         assert.throws(
-            () => parseEpicTasks(plan(section("A", undefined, "**Status:** `canceled`\n"))),
+            () => parsePlanTasks(plan(section("A", undefined, "**Status:** `canceled`\n")), "epic"),
             /already has an issue/,
         )
-        assert.throws(() => parseEpicTasks(plan(section("A", "#1", "**Status:** `done`\n"))), /only allowed Status/)
-        assert.throws(() => parseEpicTasks(plan(section("A", "#1", "**Status:** canceled\n"))), /only allowed Status/)
+        assert.throws(
+            () => parsePlanTasks(plan(section("A", "#1", "**Status:** `done`\n")), "epic"),
+            /only allowed Status/,
+        )
+        assert.throws(
+            () => parsePlanTasks(plan(section("A", "#1", "**Status:** canceled\n")), "epic"),
+            /only allowed Status/,
+        )
         // The plain `Name: value` form is rejected with the bold form as the hint.
         for (const old of [
             "### A\n\nKind: chore\nSummary: A.\n\nText.\n",
@@ -284,23 +291,26 @@ describe("Epic Task format", () => {
             "### A\n\n**Kind:** `chore`\nSummary: A.\n\nText.\n",
         ])
             assert.throws(
-                () => parseEpicTasks(plan(old)),
+                () => parsePlanTasks(plan(old), "epic"),
                 /are written `\*\*(Kind|Labels|Status|Summary):\*\* <value>`/,
             )
-        assert.throws(() => parseEpicTasks(plan(section("A"), section("A"))), /duplicate Task title/)
-        assert.throws(() => parseEpicTasks(plan(section("A", "#1"), section("B", "#1"))), /duplicate Task marker #1/)
-        assert.throws(() => parseEpicTasks(plan(section("[x] A"))), /invalid Task marker/)
-        assert.throws(() => parseEpicTasks(`# Epic\n\n${section("Stray")}`), /outside `## Tasks`/)
+        assert.throws(() => parsePlanTasks(plan(section("A"), section("A")), "epic"), /duplicate Task title/)
+        assert.throws(
+            () => parsePlanTasks(plan(section("A", "#1"), section("B", "#1")), "epic"),
+            /duplicate Task marker #1/,
+        )
+        assert.throws(() => parsePlanTasks(plan(section("[x] A")), "epic"), /invalid Task marker/)
+        assert.throws(() => parsePlanTasks(`# Epic\n\n${section("Stray")}`, "epic"), /outside `## Tasks`/)
         // A plan without `## Tasks` simply has no Tasks.
-        assert.deepEqual(parseEpicTasks("# Epic\n\n## Ordered Tasks\n\n1. **A** — a.\n"), [])
-        const canceled = parseEpicTasks(plan(section("A", "#1", "**Status:** `canceled`\n")))[0]
+        assert.deepEqual(parsePlanTasks("# Epic\n\n## Ordered Tasks\n\n1. **A** — a.\n", "epic"), [])
+        const canceled = parsePlanTasks(plan(section("A", "#1", "**Status:** `canceled`\n")), "epic")[0]
         assert.equal(canceled.issue === "tagged" && canceled.canceled, true)
     })
 
     it("parses a dependency graph and rejects unknown, repeated, self, canceled, cyclic, and misordered blockers", () => {
         const by = (...titles: string[]) => `**Blocked by:** ${titles.map((title) => `\`${title}\``).join(", ")}\n`
         // A blocks B; B blocks C, D, and E; C, D, and E block F. Titles may hold spaces and commas.
-        const diamond = parseEpicTasks(
+        const diamond = parsePlanTasks(
             plan(
                 section("A, first", "#1"),
                 section("B", "#2", by("A, first")),
@@ -309,6 +319,7 @@ describe("Epic Task format", () => {
                 section("E", undefined, by("B")),
                 section("F", undefined, by("E", "C", "D")),
             ),
+            "epic",
         )
         assert.deepEqual(
             diamond.map((task) => [task.title, task.blockedBy]),
@@ -322,10 +333,10 @@ describe("Epic Task format", () => {
             ],
         )
         // The accepted list sorts blockers, so the line's order doesn't matter.
-        assert.deepEqual(epicTaskList(diamond)[5].blockedBy, ["C", "D", "E"])
+        assert.deepEqual(planTaskList(diamond)[5].blockedBy, ["C", "D", "E"])
 
         const rejects = (sections: string[], pattern: RegExp) =>
-            assert.throws(() => parseEpicTasks(plan(...sections)), pattern)
+            assert.throws(() => parsePlanTasks(plan(...sections), "epic"), pattern)
         rejects([section("A"), section("B", undefined, by("Z"))], /names "Z", which isn't a Task/)
         rejects([section("A"), section("B", undefined, by("A", "A"))], /repeats "A"/)
         rejects([section("A", undefined, by("A"))], /can't block itself/)
@@ -361,16 +372,17 @@ describe("Epic Task format", () => {
             )
         // Later in the design, a bold field name is ordinary text.
         assert.doesNotThrow(() =>
-            parseEpicTasks(
+            parsePlanTasks(
                 plan(section("A"), "### B\n\n**Kind:** `feature`\n**Summary:** B.\n\nIntro.\n\n**Status:** a note.\n"),
+                "epic",
             ),
         )
     })
 
     it("names a blocker change in the Task list difference", () => {
-        const accepted = epicTaskList(parseEpicTasks(plan(section("A"), section("B"))))
-        const current = epicTaskList(
-            parseEpicTasks(plan(section("A"), section("B", undefined, "**Blocked by:** `A`\n"))),
+        const accepted = planTaskList(parsePlanTasks(plan(section("A"), section("B")), "epic"))
+        const current = planTaskList(
+            parsePlanTasks(plan(section("A"), section("B", undefined, "**Blocked by:** `A`\n")), "epic"),
         )
         assert.match(
             taskListDifference(accepted, current) ?? "",
@@ -585,7 +597,7 @@ describe("Epic Task issue processing", () => {
         const { root, directory, write } = await repo("github")
         try {
             write(plan(section("Dropped", "#14", "**Status:** `canceled`\n")))
-            const run = (facts: Partial<GitHubEpicChild>) =>
+            const run = (facts: Partial<GitHubPlanChild>) =>
                 reconcilePlanTaskIssues(
                     root,
                     { entityDir: directory, parentPriority: "High", children: github(child("#14", "Dropped", facts)) },
@@ -620,7 +632,7 @@ describe("Epic Task issue processing", () => {
         const { root, directory, write } = await repo("linear")
         try {
             write(plan(section("Parser", "ENG-4")))
-            const run = (facts: Partial<LinearEpicChild>) =>
+            const run = (facts: Partial<LinearPlanChild>) =>
                 reconcilePlanTaskIssues(
                     root,
                     {
@@ -731,7 +743,7 @@ describe("Epic Task issue processing", () => {
     it("orders GitHub sub-issues to match the plan once every Task is settled", async () => {
         const { root, directory, write } = await repo("github")
         // Applies reorder steps to a sub-issue list as GitHub's reprioritize does.
-        const apply = (issues: GitHubEpicChild[], steps: readonly EpicTaskIssueStep[]) => {
+        const apply = (issues: GitHubPlanChild[], steps: readonly PlanTaskIssueStep[]) => {
             const order = [...issues]
             for (const step of steps) {
                 if (step.effect !== "reorder") throw new Error(`unexpected ${step.effect} step`)
@@ -751,7 +763,7 @@ describe("Epic Task issue processing", () => {
             const fresh = ["A", "B", "C", "D", "E", "F"].map((title, index) => child(`#${21 + index}`, title))
             const existing = ["W", "X", "Y", "Z"].map((title, index) => child(`#${11 + index}`, title))
             write(plan(...[...fresh, ...existing].map((issue) => section(issue.title, issue.marker))))
-            const run = (issues: GitHubEpicChild[]) =>
+            const run = (issues: GitHubPlanChild[]) =>
                 reconcilePlanTaskIssues(
                     root,
                     { entityDir: directory, parentPriority: "High", children: github(...issues) },
@@ -793,8 +805,9 @@ describe("Epic Task issue processing", () => {
     it("puts canceled Tasks and children outside the plan after the plan's Tasks, in their current order", async () => {
         assert.deepEqual(
             planChildOrder(
-                parseEpicTasks(
+                parsePlanTasks(
                     plan(section("A", "#3"), section("Dropped", "#1", "**Status:** `canceled`\n"), section("B", "#2")),
+                    "epic",
                 ),
                 ["#9", "#1", "#2", "#8", "#3"],
             ),

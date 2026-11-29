@@ -3,29 +3,29 @@ import { type Static, Type } from "typebox"
 import { compile } from "../../../extensions/__lib/schema.js"
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import { type BlockerOptions, blockerProvider, workItem } from "./blockers.js"
-import { epicContext, readPlanTasks } from "./plan-task-issues.js"
+import { parentContext, readPlanTasks } from "./plan-task-issues.js"
 
 export const SyncPlanTaskBlockersSchema = Type.Object(
-    { entityDir: Type.String({ minLength: 1, description: "The Epic directory" }) },
+    { entityDir: Type.String({ minLength: 1, description: "The parent's directory: an Epic or a parent Task" }) },
     { additionalProperties: false },
 )
 export const SyncPlanTaskBlockersValidator = compile(SyncPlanTaskBlockersSchema)
 export type SyncPlanTaskBlockersInput = Static<typeof SyncPlanTaskBlockersSchema>
 
-/** One blocked-by relation between two of the Epic's Tasks, by marker. */
+/** One blocked-by relation between two of the parent's Tasks, by marker. */
 export interface TaskRelation {
     item: string
     blocker: string
 }
 
-export type EpicTaskBlockersSync =
+export type PlanTaskBlockersSync =
     | { state: "unchanged" }
     | { state: "synced"; removed: TaskRelation[]; added: TaskRelation[] }
 
 const key = (relation: TaskRelation) => `${relation.blocker}→${relation.item}`
 
 /**
- * Makes the blocked-by relations among an Epic's Tasks equal its accepted `**Blocked by:**` graph.
+ * Makes the blocked-by relations among a parent's Tasks equal its accepted `**Blocked by:**` graph.
  * The siblings are every tagged Task, canceled ones included; the plan gives a canceled Task no
  * relations, so any it has to a sibling are removed. Relations to anything else stay as they are.
  * Removals run before adds, so a reversed relation is replaced without a cycle or a Linear conflict.
@@ -36,8 +36,8 @@ export async function syncPlanTaskBlockers(
     input: SyncPlanTaskBlockersInput,
     tools: McpToolCatalog,
     options: BlockerOptions,
-): Promise<EpicTaskBlockersSync> {
-    const ctx = epicContext(cwd, input.entityDir, tools)
+): Promise<PlanTaskBlockersSync> {
+    const ctx = parentContext(cwd, input.entityDir, tools)
     const tasks = readPlanTasks(ctx)
     const markers = new Map<string, string>()
     for (const task of tasks) {

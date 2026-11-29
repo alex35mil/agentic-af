@@ -10,7 +10,7 @@ import {
     planLinearLabelUpdate,
     selectedLabelNames,
 } from "../workflows/extensions/integrations/label-selection.ts"
-import { parseEpicTasks } from "../workflows/extensions/__lib/plan-tasks.ts"
+import { parsePlanTasks } from "../workflows/extensions/__lib/plan-tasks.ts"
 import type { TrackerConfig } from "../workflows/extensions/integrations/config.ts"
 import { gateOutcome } from "../workflows/extensions/integrations/gate.ts"
 import { kindLabels, linearKindGroup, linearPhaseGroup } from "./workflow-phase-fixtures.ts"
@@ -433,21 +433,21 @@ describe("Task Labels lines", () => {
         `## Tasks\n\n### Work\n\n**Kind:** \`feature\`\n${lines}**Summary:** Work.\n\nDo the work.\n`
 
     it("parses a Labels line into a selection", () => {
-        const [parsed] = parseEpicTasks(task("**Labels:** `area=fe`, `area=be`, `perf=perf`\n"))
+        const [parsed] = parsePlanTasks(task("**Labels:** `area=fe`, `area=be`, `perf=perf`\n"), "epic")
         assert.deepEqual(parsed.labels, { area: ["fe", "be"], perf: ["perf"] })
         assert.equal(parsed.issue === "pending" && parsed.design, "Do the work.")
-        assert.deepEqual(parseEpicTasks(task(""))[0].labels, {})
+        assert.deepEqual(parsePlanTasks(task(""), "epic")[0].labels, {})
     })
 
     it("rejects malformed and repeated entries", () => {
-        assert.throws(() => parseEpicTasks(task("**Labels:** `area`\n")), /invalid Labels entry/)
-        assert.throws(() => parseEpicTasks(task("**Labels:** `area=fe, area=be`\n")), /invalid Labels entry/)
-        assert.throws(() => parseEpicTasks(task("**Labels:** area=fe\n")), /invalid Labels entry/)
-        assert.throws(() => parseEpicTasks(task("**Labels:** `area=fe`, `area=fe`\n")), /repeats/)
+        assert.throws(() => parsePlanTasks(task("**Labels:** `area`\n"), "epic"), /invalid Labels entry/)
+        assert.throws(() => parsePlanTasks(task("**Labels:** `area=fe, area=be`\n"), "epic"), /invalid Labels entry/)
+        assert.throws(() => parsePlanTasks(task("**Labels:** area=fe\n"), "epic"), /invalid Labels entry/)
+        assert.throws(() => parsePlanTasks(task("**Labels:** `area=fe`, `area=fe`\n"), "epic"), /repeats/)
     })
 
     it("names kind as a selection error when the Task's labels are checked", () => {
-        const [parsed] = parseEpicTasks(task("**Labels:** `kind=bugfix`\n"))
+        const [parsed] = parsePlanTasks(task("**Labels:** `kind=bugfix`\n"), "epic")
         assert.equal(
             failure(() => selectedLabelNames(labels, "deliverable", parsed.kind, parsed.labels)).kind,
             "kindInSelection",

@@ -3,32 +3,32 @@ import * as path from "node:path"
 
 import { type EntityStatus, readEntityStatus, writeEntityStatus } from "./entity.js"
 import * as Git from "./git.js"
-import { type AcceptedTask, epicTaskList, type PlanDocument, parseEpicTasks, taskListDifference } from "./plan-tasks.js"
+import { type ParentKind, type ParentPlan, parentPlan } from "./parent.js"
+import { type AcceptedTask, planTaskList, type PlanDocument, parsePlanTasks, taskListDifference } from "./plan-tasks.js"
 import { CANDIDATE_FILE, readReviewCycle, unfinishedCycleReason } from "./review-rounds.js"
 
-// A parent's accepted Task list: an Epic's in epic.md, a parent Task's in plan.md. Only a list the user accepted,
-// after a reviewer saw it, can create issues or reach the tracker. Other plan edits need neither.
+// A parent's accepted Task list (see `parent.ts`). Only a list the user accepted, after a reviewer saw it, can create
+// issues or reach the tracker. Other plan edits need neither. A deliverable Task accepting its first list becomes a
+// parent Task.
 
-/** Where a parent's Task list lives, and the review tool that reviews it. */
-export interface ParentPlan {
-    document: PlanDocument
-    file: "epic.md" | "plan.md"
-    review: "review_epic" | "review_task"
-}
-
-/** The plan that holds an entity's Task list. A deliverable Task's plan holds one once it lists subtasks. */
-export function parentPlan(status: EntityStatus): ParentPlan {
+/** The parent kind an entity's Task list belongs to: its own, or, for a deliverable Task, the one it would become. */
+function listingKind(status: EntityStatus): ParentKind {
     switch (status.entity) {
         case "epic":
-            return { document: "epic", file: "epic.md", review: "review_epic" }
-        case "task":
         case "parentTask":
-            return { document: "task", file: "plan.md", review: "review_task" }
+            return status.entity
+        case "task":
+            return "parentTask"
     }
 }
 
+/** Where an entity keeps its Task list. */
+export function listingPlan(status: EntityStatus): ParentPlan {
+    return parentPlan(listingKind(status))
+}
+
 function readTaskList(file: string, document: PlanDocument): AcceptedTask[] {
-    return epicTaskList(parseEpicTasks(fs.readFileSync(file, "utf-8"), document))
+    return planTaskList(parsePlanTasks(fs.readFileSync(file, "utf-8"), document))
 }
 
 export type AcceptPlanTasksResult =
@@ -53,7 +53,7 @@ export async function acceptPlanTasks(
     options: AcceptPlanTasksOptions,
 ): Promise<AcceptPlanTasksResult> {
     const status = readEntityStatus(directory)
-    const plan = parentPlan(status)
+    const plan = listingPlan(status)
     const cycle = readReviewCycle(directory, "plan")
     switch (cycle.state) {
         case "none":
@@ -146,7 +146,7 @@ async function becomeParent(
 
 /** Refuses a parent's Task list, from its plan file or a plan source, that differs from the accepted one. */
 export function assertAcceptedTaskList(status: EntityStatus, source: string): void {
-    const plan = parentPlan(status)
+    const plan = listingPlan(status)
     const accepted = (() => {
         switch (status.entity) {
             case "epic":
@@ -155,14 +155,14 @@ export function assertAcceptedTaskList(status: EntityStatus, source: string): vo
                 return status.acceptedTasks
             case "task":
                 // A deliverable Task's plan has no accepted list until it lists subtasks.
-                return parseEpicTasks(source, plan.document).length === 0 ? [] : undefined
+                return parsePlanTasks(source, plan.document).length === 0 ? [] : undefined
         }
     })()
     if (!accepted)
         throw new Error(
             `the ${plan.file} Task list isn't accepted yet; get the user's acceptance, then call accept_plan_tasks`,
         )
-    const difference = taskListDifference(accepted, epicTaskList(parseEpicTasks(source, plan.document)))
+    const difference = taskListDifference(accepted, planTaskList(parsePlanTasks(source, plan.document)))
     if (difference)
         throw new Error(
             `the ${plan.file} Task list differs from the accepted one; review it with ${plan.review} (newReview), get the user's acceptance, and call accept_plan_tasks:\n${difference}`,

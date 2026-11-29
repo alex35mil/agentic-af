@@ -10,23 +10,23 @@ import {
 } from "./domain.js"
 import { writeTextAtomically } from "./files.js"
 
-interface EpicTaskFields {
+interface PlanTaskFields {
     title: string
     kind: DeliverableKind
     // ``**Labels:** `group=value`, …``: the Task's label selection, grouped by label group. Without
     // the line, every group is empty; Task issue processing checks it against the configuration.
     labels: Record<string, string[]>
     // ``**Blocked by:** `Title`, …``: the sibling Tasks that must finish first, by title, in the line's
-    // order. Without the line, nothing in the Epic blocks the Task, so it can run in parallel.
+    // order. Without the line, nothing in the parent blocks the Task, so it can run in parallel.
     blockedBy: string[]
-    // `**Summary:** …`: one line on what the Task is for. The Epic keeps only this once the issue exists.
+    // `**Summary:** …`: one line on what the Task is for. The parent keeps only this once the issue exists.
     summary: string
 }
 
-// One planned Task in accepted epic.md: a `### ` section under `## Tasks`. The Task issue is the
+// One planned Task in a parent's accepted plan: a `### ` section under its Task list. The Task issue is the
 // home of its design: before the issue exists the section carries the design that becomes the
 // issue body; once tagged, the section is only a reference and the issue body holds the design.
-export type EpicTask = EpicTaskFields &
+export type PlanTask = PlanTaskFields &
     (
         | {
               issue: "pending"
@@ -43,7 +43,7 @@ export type EpicTask = EpicTaskFields &
     )
 
 /** The marker of a tagged Task, or undefined before its issue exists. */
-export function epicTaskMarker(task: EpicTask): string | undefined {
+export function planTaskMarker(task: PlanTask): string | undefined {
     switch (task.issue) {
         case "pending":
             return undefined
@@ -58,7 +58,7 @@ export function epicTaskMarker(task: EpicTask): string | undefined {
  */
 export type PlanDocument = "epic" | "task"
 
-function tasksHeading(document: PlanDocument): string {
+export function tasksHeading(document: PlanDocument): "## Tasks" | "## Subtasks" {
     switch (document) {
         case "epic":
             return "## Tasks"
@@ -109,7 +109,7 @@ function scanLines(content: string): Line[] {
 const isLevelOneOrTwo = (line: Line) => !line.fenced && /^#{1,2}\s/.test(line.text)
 const isSectionEnd = (line: Line) => !line.fenced && /^#{1,3}\s/.test(line.text)
 
-// Epic field lines read `**Name:** value`: a bold name, then the value. Values other than the
+// Plan field lines read `**Name:** value`: a bold name, then the value. Values other than the
 // summary are code spans: ``**Kind:** `feature` ``, ``**Labels:** `area=fe`, `perf=perf` ``.
 type FieldName = "Kind" | "Labels" | "Blocked by" | "Status" | "Summary" | "Task target" | "Epic branch"
 const TASK_FIELDS = ["Kind", "Labels", "Blocked by", "Status", "Summary"] as const satisfies readonly FieldName[]
@@ -122,7 +122,7 @@ function fieldValue(line: Line | undefined, name: FieldName): string | undefined
     return text.startsWith(prefix) ? text.slice(prefix.length).trim() : undefined
 }
 
-/** The field a line writes in the plain `Name: value` form, which Epics no longer accept. */
+/** The field a line writes in the plain `Name: value` form, which plans no longer accept. */
 function plainField(line: Line | undefined, names: readonly FieldName[]): FieldName | undefined {
     if (!line || line.fenced) return undefined
     return names.find((name) => line.text.trim().startsWith(`${name}:`))
@@ -136,14 +136,14 @@ function codeSpan(value: string): string | undefined {
     return /^`([^`\s]+)`$/.exec(value)?.[1]
 }
 
-type ParsedTask = EpicTask & {
+type ParsedTask = PlanTask & {
     headingIndex: number
     // The `**Summary:**` line and the end of the section, so tagging can drop the design.
     summaryIndex: number
     endIndex: number
 }
 
-function parse(content: string, document: PlanDocument = "epic"): ParsedTask[] {
+function parse(content: string, document: PlanDocument): ParsedTask[] {
     const heading = tasksHeading(document)
     const noun = nouns(document)
     const lines = scanLines(content)
@@ -177,21 +177,21 @@ function parse(content: string, document: PlanDocument = "epic"): ParsedTask[] {
     const titles = tasks.map((task) => task.title)
     const duplicateTitle = titles.find((title, index) => titles.indexOf(title) !== index)
     if (duplicateTitle) throw new Error(`${noun.plan} contains duplicate Task title ${JSON.stringify(duplicateTitle)}`)
-    const markers = tasks.flatMap((task) => epicTaskMarker(task) ?? [])
+    const markers = tasks.flatMap((task) => planTaskMarker(task) ?? [])
     const duplicateMarker = markers.find((marker, index) => markers.indexOf(marker) !== index)
     if (duplicateMarker) throw new Error(`${noun.plan} contains duplicate Task marker ${duplicateMarker}`)
     assertTaskGraph(tasks, noun)
     return tasks
 }
 
-const isCanceled = (task: EpicTask) => task.issue === "tagged" && task.canceled
+const isCanceled = (task: PlanTask) => task.issue === "tagged" && task.canceled
 
 /**
  * Checks the `**Blocked by:**` graph across every section: each entry names another Task that takes
  * part in the plan, the graph has no cycle, and every Task comes after its blockers. Cycles are
  * checked first, since any cycle also breaks the order rule and its message names the real problem.
  */
-function assertTaskGraph(tasks: readonly EpicTask[], noun: { plan: string; task: string }): void {
+function assertTaskGraph(tasks: readonly PlanTask[], noun: { plan: string; task: string }): void {
     const byTitle = new Map(tasks.map((task) => [task.title, task]))
     for (const task of tasks) {
         const fail = (message: string): never => {
@@ -222,7 +222,7 @@ function assertTaskGraph(tasks: readonly EpicTask[], noun: { plan: string; task:
 }
 
 /** One cycle in the blocked-by graph, as titles that end where they start, or undefined. */
-function findCycle(tasks: readonly EpicTask[]): string[] | undefined {
+function findCycle(tasks: readonly PlanTask[]): string[] | undefined {
     const blockers = new Map(tasks.map((task) => [task.title, task.blockedBy]))
     const state = new Map<string, "visiting" | "done">()
     const path: string[] = []
@@ -382,17 +382,17 @@ function parseBlockedBy(text: string, fail: (message: string) => never): string[
     return titles
 }
 
-export function hasEpicTasksSection(content: string, document: PlanDocument = "epic"): boolean {
+export function hasPlanTasksSection(content: string, document: PlanDocument): boolean {
     const heading = tasksHeading(document)
     return scanLines(content).some((line) => !line.fenced && line.text.trim() === heading)
 }
 
-export function parseEpicTasks(content: string, document: PlanDocument = "epic"): EpicTask[] {
+export function parsePlanTasks(content: string, document: PlanDocument): PlanTask[] {
     return parse(content, document).map(({ headingIndex: _, summaryIndex: __, endIndex: ___, ...task }) => task)
 }
 
-export function readEpicTasks(epicPath: string, document: PlanDocument = "epic"): EpicTask[] {
-    return parseEpicTasks(fs.readFileSync(epicPath, "utf-8"), document)
+export function readPlanTasksFile(planPath: string, document: PlanDocument): PlanTask[] {
+    return parsePlanTasks(fs.readFileSync(planPath, "utf-8"), document)
 }
 
 // The Task list the user accepted: each Task's title, Kind, labels, blockers, and status, in order.
@@ -411,7 +411,7 @@ export const AcceptedTaskSchema = Type.Object(
 )
 export type AcceptedTask = Static<typeof AcceptedTaskSchema>
 
-export function epicTaskList(tasks: readonly EpicTask[]): AcceptedTask[] {
+export function planTaskList(tasks: readonly PlanTask[]): AcceptedTask[] {
     return tasks.map((task) => ({
         title: task.title,
         kind: task.kind,
@@ -507,15 +507,15 @@ export function readEpicRouting(epicPath: string): EpicRouting {
 // Tags an untagged Task's heading with its new issue's marker and drops its design, which now
 // lives in the issue body, leaving the heading, fields, and summary. Re-tagging the same Task
 // with the same marker is a no-op, so an interrupted record can be repeated safely.
-export function tagEpicTask(
-    epicPath: string,
+export function tagPlanTask(
+    planPath: string,
     title: string,
     marker: string,
-    document: PlanDocument = "epic",
+    document: PlanDocument,
 ): "tagged" | "unchanged" {
     if (!new RegExp(`^(?:${MARKER})$`).test(marker)) throw new Error(`invalid Task marker ${JSON.stringify(marker)}`)
     const noun = nouns(document)
-    const content = fs.readFileSync(epicPath, "utf-8")
+    const content = fs.readFileSync(planPath, "utf-8")
     const tasks = parse(content, document)
     const task = tasks.find((candidate) => candidate.title === title)
     if (!task) throw new Error(`${noun.plan} has no Task titled ${JSON.stringify(title)}`)
@@ -526,13 +526,13 @@ export function tagEpicTask(
         case "pending":
             break
     }
-    if (tasks.some((candidate) => epicTaskMarker(candidate) === marker))
+    if (tasks.some((candidate) => planTaskMarker(candidate) === marker))
         throw new Error(`${noun.plan} already contains Task marker ${marker}`)
     const newline = content.includes("\r\n") ? "\r\n" : "\n"
     const lines = content.split(/\r?\n/)
     lines[task.headingIndex] = lines[task.headingIndex].replace(/^(###\s+)/, `$1[${marker}] `)
     // One blank line separates the trimmed section from what follows, or ends the file.
     lines.splice(task.summaryIndex + 1, task.endIndex - task.summaryIndex - 1, "")
-    writeTextAtomically(epicPath, lines.join(newline))
+    writeTextAtomically(planPath, lines.join(newline))
     return "tagged"
 }

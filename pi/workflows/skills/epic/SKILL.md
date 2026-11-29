@@ -104,7 +104,7 @@ When the Epic is the active workflow, write workflow artifacts only inside its d
 
 After research and inquiry, write `epic.md` in the shape below. Apply Project Policies to planning, decomposition, review, and completion.
 
-Each Task is a `### ` section under `## Tasks`, in the [Epic Task format](../../references/plan-tasks.md#epic-task-format). Accepting the Task list creates its tracker issue, but never a Task directory, branch, or artifact.
+Each Task is a `### ` section under `## Tasks`, in the [Task format](../../references/plan-tasks.md#task-format). Accepting the Task list creates its tracker issue, but never a Task directory, branch, or artifact.
 
 ### Task delivery strategy
 
@@ -174,17 +174,12 @@ Minimum shape:
 
 ### Task markers and progress
 
-Issue processing tags each Task heading once with its issue's marker, `[#12]` on GitHub or `[ENG-12]` on Linear. The marker is the permanent relation. Every later edit keeps existing markers exactly. [Epic Tasks](../../references/plan-tasks.md#progress-and-replanning) defines progress states and how to remove a Task.
+Issue processing tags each Task heading once with its issue's marker, `[#12]` on GitHub or `[ENG-12]` on Linear. The marker is the permanent relation. Every later edit keeps existing markers exactly. [Parents and their Tasks](../../references/plan-tasks.md#progress-and-replanning) defines progress states and how to remove a Task.
 
 Changing the Task list needs another review and acceptance ([accepted Task list](../../references/plan-tasks.md#accepted-task-list)). Other `epic.md` edits, from the Epic or from a Task, are made in place and republished with a plan-update note. Redesigning a Task that has an issue rewrites that issue's body instead ([Task designs](../../references/plan-tasks.md#task-designs)).
 
 ### Completing the Epic
 
-When the user explicitly resumes the Epic and asks to complete it:
-
-1. Resolve every Task through its issue's lifecycle. When any Task is untagged, queued, or started but neither `done` nor `canceled`, report them and stop.
-2. Set native Status straight from In Progress to the configured `done` value and, when Phase is configured, clear native Phase ([Phase](../../references/phase.md)).
-3. Report the completion evidence, and run the `afterDone` step that `prepare_tracker_mutation` returned to list what the Epic unblocked. Change no committed file; Epic completion never creates a commit, push, PR, or CI run.
-4. Call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../../references/session-analysis.md).
+When the user explicitly resumes the Epic and asks to complete it, follow [completing a parent](../../references/plan-tasks.md#completing-a-parent).
 
 Never initialize or implement Tasks from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.

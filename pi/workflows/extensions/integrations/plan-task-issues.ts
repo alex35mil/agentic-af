@@ -12,14 +12,10 @@ import {
 } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { type LifecycleState, PRIORITY_NOT_SET } from "../__lib/domain.js"
-import {
-    readEntityStatus,
-    readEpicTaskDirectories,
-    resolveEntityDirectory,
-    type EntityStatus,
-} from "../__lib/entity.js"
-import { assertAcceptedTaskList, type ParentPlan, parentPlan } from "../__lib/plan-task-acceptance.js"
-import { type EpicTask, epicTaskMarker, readEpicTasks, tagEpicTask } from "../__lib/plan-tasks.js"
+import { readPlanTaskDirectories, resolveEntityDirectory } from "../__lib/entity.js"
+import { type Parent, type ParentItem, parentItem, readParent, readParentTasks } from "../__lib/parent.js"
+import { assertAcceptedTaskList } from "../__lib/plan-task-acceptance.js"
+import { type PlanTask, planTaskMarker, tagPlanTask } from "../__lib/plan-tasks.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import {
     assertConfiguredPriority,
@@ -32,7 +28,7 @@ import {
 } from "./config.js"
 import { registeredCredentialEnvironment } from "./mcp.js"
 import { assertEntityTracker } from "./policy.js"
-import { linearPriorityNumber, requireTrackerItem } from "./records.js"
+import { linearPriorityNumber } from "./records.js"
 import { linearClientFor, type LinearClient } from "./tracker/linear.js"
 import { LabelSelectionFailure, selectedLabelNames } from "./label-selection.js"
 import { EvidenceSchema } from "./resource-id-tool.js"
@@ -60,7 +56,7 @@ const childFacts = {
 }
 
 // A GitHub sub-issue of the parent (an Epic or a parent Task) with its configured Project item fields.
-export const GitHubEpicChildSchema = Type.Object(
+export const GitHubPlanChildSchema = Type.Object(
     {
         marker: Type.String({ pattern: "^#[1-9][0-9]*$", description: "`#N`" }),
         issueId: Type.Integer({ minimum: 1, description: "The numeric issue ID (`id`), not the number" }),
@@ -70,11 +66,11 @@ export const GitHubEpicChildSchema = Type.Object(
     },
     { additionalProperties: false },
 )
-export type GitHubEpicChild = Static<typeof GitHubEpicChildSchema>
+export type GitHubPlanChild = Static<typeof GitHubPlanChildSchema>
 
 // A Linear issue in the Epic's Project, or a sub-issue of the parent Task. Linear puts a parent Task's sub-issues in
 // its Project too, so the parent tells an Epic's Tasks (no parent) from their subtasks.
-export const LinearEpicChildSchema = Type.Object(
+export const LinearPlanChildSchema = Type.Object(
     {
         marker: Type.String({ pattern: "^[A-Z][A-Z0-9]*-[1-9][0-9]*$", description: "`ENG-N`" }),
         ...childFacts,
@@ -87,13 +83,13 @@ export const LinearEpicChildSchema = Type.Object(
     },
     { additionalProperties: false },
 )
-export type LinearEpicChild = Static<typeof LinearEpicChildSchema>
+export type LinearPlanChild = Static<typeof LinearPlanChildSchema>
 
-export const EpicChildrenSchema = Type.Union([
+export const PlanChildrenSchema = Type.Union([
     Type.Object(
         {
             provider: Type.Enum(["github"], { type: "string" }),
-            issues: Type.Array(GitHubEpicChildSchema, {
+            issues: Type.Array(GitHubPlanChildSchema, {
                 description:
                     "Every sub-issue of the parent's issue, in `get_sub_issues` order across all pages, with its configured Project Status and Priority",
             }),
@@ -103,7 +99,7 @@ export const EpicChildrenSchema = Type.Union([
     Type.Object(
         {
             provider: Type.Enum(["linear"], { type: "string" }),
-            issues: Type.Array(LinearEpicChildSchema, {
+            issues: Type.Array(LinearPlanChildSchema, {
                 description:
                     "An Epic: every issue in its Project. A parent Task: every sub-issue (`list_issues` with `parentId`). Complete pagination, any order",
             }),
@@ -111,9 +107,9 @@ export const EpicChildrenSchema = Type.Union([
         { additionalProperties: false },
     ),
 ])
-export type EpicChildren = Static<typeof EpicChildrenSchema>
+export type PlanChildren = Static<typeof PlanChildrenSchema>
 
-type ChildFacts = GitHubEpicChild | LinearEpicChild
+type ChildFacts = GitHubPlanChild | LinearPlanChild
 
 export const ReconcilePlanTaskIssuesSchema = Type.Object(
     {
@@ -122,7 +118,7 @@ export const ReconcilePlanTaskIssuesSchema = Type.Object(
             minLength: 1,
             description: "The parent's native Priority, read fresh, or `not set`",
         }),
-        children: EpicChildrenSchema,
+        children: PlanChildrenSchema,
     },
     { additionalProperties: false },
 )
@@ -143,8 +139,8 @@ export const RecordPlanTaskIssueValidator = compile(RecordPlanTaskIssueSchema)
 export type RecordPlanTaskIssueInput = Static<typeof RecordPlanTaskIssueSchema>
 
 type Mutation = { tool: string; arguments: Record<string, unknown> }
-type PendingTask = Extract<EpicTask, { issue: "pending" }>
-export type EpicTaskIssueStep =
+type PendingTask = Extract<PlanTask, { issue: "pending" }>
+export type PlanTaskIssueStep =
     | { title: string; effect: "create"; mutation: Mutation }
     | { title: string; marker: string; effect: "tag" }
     | {
@@ -154,87 +150,43 @@ export type EpicTaskIssueStep =
           mutation: Mutation
       }
 /** A tool to run once every Task has its issue, in order. */
-export interface EpicTaskIssueNextStep {
+export interface PlanTaskIssueNextStep {
     tool: "order_linear_plan_task_issues" | "sync_plan_task_blockers"
     entityDir: string
 }
-export type EpicTaskIssuePlan =
-    | { state: "complete"; next: EpicTaskIssueNextStep[] }
-    | { state: "steps-needed"; steps: EpicTaskIssueStep[] }
-    | { state: "blocked"; steps: EpicTaskIssueStep[]; task: string; reason: string }
+export type PlanTaskIssuePlan =
+    | { state: "complete"; next: PlanTaskIssueNextStep[] }
+    | { state: "steps-needed"; steps: PlanTaskIssueStep[] }
+    | { state: "blocked"; steps: PlanTaskIssueStep[]; task: string; reason: string }
 
-/** A parent with an accepted Task list: an Epic, or a parent Task. */
-export type ParentStatus = Extract<EntityStatus, { entity: "epic" | "parentTask" }>
-
-/** The parent's tracker item, as its children's creates and reads name it. */
-export type ParentItem =
-    | { provider: "github"; issueNumber: number }
-    | { provider: "linear"; resource: "project"; projectId: string }
-    | { provider: "linear"; resource: "issue"; issueId: string; identifier: string }
-
-export interface EpicContext {
+/** A parent (`__lib/parent.ts`) on the configured tracker, with its accepted Task list matching its plan. */
+export interface ParentContext {
     root: string
+    /** Absolute directory. */
     directory: string
-    status: ParentStatus
+    parent: Parent
     item: ParentItem
-    plan: ParentPlan
-    /** The plan file holding the Task list: epic.md or plan.md. */
-    planPath: string
     tracker: TrackerConfig
     tools: McpToolCatalog
 }
-type Context = EpicContext
+type Context = ParentContext
 
-function parentItem(status: ParentStatus): ParentItem {
-    const tracker = requireTrackerItem(status.tracker, "Task issue processing")
-    switch (tracker.provider) {
-        case "github":
-            return { provider: "github", issueNumber: tracker.external.issueNumber }
-        case "linear":
-            switch (tracker.resource) {
-                case "project":
-                    return { provider: "linear", resource: "project", projectId: tracker.external.projectId }
-                case "issue":
-                    return {
-                        provider: "linear",
-                        resource: "issue",
-                        issueId: tracker.external.issueId,
-                        identifier: tracker.external.identifier,
-                    }
-            }
-    }
-}
-
-/** A parent (an Epic or a parent Task) whose accepted Task list matches its plan, on the configured tracker. */
-export function epicContext(cwd: string, entityDir: string, tools: McpToolCatalog): EpicContext {
+export function parentContext(cwd: string, entityDir: string, tools: McpToolCatalog): ParentContext {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "Task issue processing")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const read = readEntityStatus(directory)
-    const status = (() => {
-        switch (read.entity) {
-            case "epic":
-            case "parentTask":
-                return read
-            case "task":
-                throw new Error(
-                    "Task issue processing needs a parent: an Epic, or a Task whose subtasks were accepted with accept_plan_tasks",
-                )
-        }
-    })()
-    assertEntityTracker(status, tracker)
-    const plan = parentPlan(status)
-    const planPath = path.join(directory, plan.file)
-    if (!fs.existsSync(planPath)) throw new Error(`the parent has no ${plan.file}`)
+    const parent = readParent(root, directory)
+    assertEntityTracker(parent.status, tracker)
+    if (!fs.existsSync(parent.planPath)) throw new Error(`the parent has no ${parent.plan.file}`)
     // Only an accepted Task list creates, links, or cancels issues.
-    assertAcceptedTaskList(status, fs.readFileSync(planPath, "utf-8"))
-    return { root, directory, status, item: parentItem(status), plan, planPath, tracker, tools }
+    assertAcceptedTaskList(parent.status, fs.readFileSync(parent.planPath, "utf-8"))
+    return { root, directory, parent, item: parentItem(parent.status), tracker, tools }
 }
 
 /** The parent's planned Tasks, from its plan file. */
-export function readPlanTasks(ctx: EpicContext): EpicTask[] {
-    return readEpicTasks(ctx.planPath, ctx.plan.document)
+export function readPlanTasks(ctx: ParentContext): PlanTask[] {
+    return readParentTasks(ctx.parent)
 }
 
 // Reconciles the whole accepted plan against fresh tracker facts. It keeps no saved
@@ -243,8 +195,8 @@ export function reconcilePlanTaskIssues(
     cwd: string,
     input: ReconcilePlanTaskIssuesInput,
     tools: McpToolCatalog,
-): EpicTaskIssuePlan {
-    const ctx = epicContext(cwd, input.entityDir, tools)
+): PlanTaskIssuePlan {
+    const ctx = parentContext(cwd, input.entityDir, tools)
     assertConfiguredPriority(ctx.tracker, input.parentPriority)
     const tasks = readPlanTasks(ctx)
     const children = input.children
@@ -269,7 +221,7 @@ export function reconcilePlanTaskIssues(
  * A Linear parent's own children. An Epic's Project also holds its Tasks' subtasks, which Linear puts in the Project
  * with their parent Task, so an Epic keeps only the issues with no parent; a parent Task keeps its own sub-issues.
  */
-function linearChildren(item: ParentItem, issues: LinearEpicChild[]): LinearEpicChild[] {
+function linearChildren(item: ParentItem, issues: LinearPlanChild[]): LinearPlanChild[] {
     switch (item.provider) {
         case "github":
             throw new Error("Linear children need a Linear parent")
@@ -288,10 +240,10 @@ function linearChildren(item: ParentItem, issues: LinearEpicChild[]): LinearEpic
 
 function reconcile<C extends ChildFacts>(
     ctx: Context,
-    tasks: EpicTask[],
+    tasks: PlanTask[],
     issues: C[],
     native: NativeCalls<C>,
-): EpicTaskIssuePlan {
+): PlanTaskIssuePlan {
     const children = new Map<string, C>()
     for (const child of issues) {
         if (children.has(child.marker)) throw new Error(`children list repeats ${child.marker}`)
@@ -299,12 +251,12 @@ function reconcile<C extends ChildFacts>(
     }
     const r: Reconciliation<C> = {
         children,
-        planned: new Set(tasks.flatMap((task) => epicTaskMarker(task) ?? [])),
-        started: readEpicTaskDirectories(ctx.directory),
+        planned: new Set(tasks.flatMap((task) => planTaskMarker(task) ?? [])),
+        started: readPlanTaskDirectories(ctx.directory),
         native,
         lifecycle: lifecycleOf(ctx),
     }
-    const steps: EpicTaskIssueStep[] = []
+    const steps: PlanTaskIssueStep[] = []
     for (const task of tasks) {
         try {
             steps.push(...reconcileTask(task, r))
@@ -319,7 +271,7 @@ function reconcile<C extends ChildFacts>(
 }
 
 // Linear orders its Project's issues through its own tool; every tracker then syncs the graph.
-function nextSteps(ctx: Context): EpicTaskIssueNextStep[] {
+function nextSteps(ctx: Context): PlanTaskIssueNextStep[] {
     const entityDir = path.relative(ctx.root, ctx.directory)
     const sync = { tool: "sync_plan_task_blockers" as const, entityDir }
     switch (ctx.tracker.provider) {
@@ -338,7 +290,7 @@ interface Reconciliation<C extends ChildFacts> {
     lifecycle: (status: string | undefined) => LifecycleState | undefined
 }
 
-function reconcileTask<C extends ChildFacts>(task: EpicTask, r: Reconciliation<C>): EpicTaskIssueStep[] {
+function reconcileTask<C extends ChildFacts>(task: PlanTask, r: Reconciliation<C>): PlanTaskIssueStep[] {
     if (task.issue === "pending") {
         // A child whose marker the plan already carries belongs to another Task.
         const matches = [...r.children.values()].filter(
@@ -381,9 +333,9 @@ function reconcileTask<C extends ChildFacts>(task: EpicTask, r: Reconciliation<C
     return queuedChild(task.title, marker, r)
 }
 
-// A tagged Task that hasn't started: a child of this Epic, with its board setup
+// A tagged Task that hasn't started: a child of this parent, with its board setup
 // completed, still queued or already canceled.
-function queuedChild<C extends ChildFacts>(title: string, marker: string, r: Reconciliation<C>): EpicTaskIssueStep[] {
+function queuedChild<C extends ChildFacts>(title: string, marker: string, r: Reconciliation<C>): PlanTaskIssueStep[] {
     const child = requireChild(marker, r)
     const lifecycle = r.lifecycle(child.status)
     // Canceled on the tracker is a terminal outcome; never pull it back into Todo.
@@ -395,7 +347,7 @@ function queuedChild<C extends ChildFacts>(title: string, marker: string, r: Rec
 
 function requireChild<C extends ChildFacts>(marker: string, r: Reconciliation<C>): C {
     const child = r.children.get(marker)
-    if (!child) throw new Error(`${marker} is not a child issue of this Epic`)
+    if (!child) throw new Error(`${marker} is not a child issue of this parent`)
     return child
 }
 
@@ -408,11 +360,11 @@ function lifecycleOf(ctx: Context) {
 interface NativeCalls<C extends ChildFacts> {
     // The new issue's body is the Task's design; from then on the issue holds it.
     create(task: PendingTask): Mutation
-    repairBoard(title: string, child: C): EpicTaskIssueStep[]
-    cancel(title: string, marker: string): EpicTaskIssueStep[]
-    closeIfOpen(title: string, child: C): EpicTaskIssueStep[]
+    repairBoard(title: string, child: C): PlanTaskIssueStep[]
+    cancel(title: string, marker: string): PlanTaskIssueStep[]
+    closeIfOpen(title: string, child: C): PlanTaskIssueStep[]
     // Puts the children in plan order; runs only once every Task is settled.
-    order(tasks: readonly EpicTask[], children: readonly C[]): EpicTaskIssueStep[]
+    order(tasks: readonly PlanTask[], children: readonly C[]): PlanTaskIssueStep[]
 }
 
 /** One move toward the target order: put `marker` directly before or after another child. */
@@ -422,7 +374,7 @@ export type ChildMove = { marker: string } & ({ before: string } | { after: stri
  * The child order the plan asks for: its Tasks that aren't canceled, in section order, then every
  * other child (canceled Tasks and issues outside the plan) in its current relative order.
  */
-export function planChildOrder(tasks: readonly EpicTask[], current: readonly string[]): string[] {
+export function planChildOrder(tasks: readonly PlanTask[], current: readonly string[]): string[] {
     const present = new Set(current)
     const leading = tasks.flatMap((task) => {
         switch (task.issue) {
@@ -459,11 +411,11 @@ function mcpCall(ctx: Context, operation: string, args: Record<string, unknown>)
     return { tool: getMcpToolName(ctx.tracker.mcpServer, operation, ctx.tools), arguments: args }
 }
 
-function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string): NativeCalls<GitHubEpicChild> {
+function githubCalls(ctx: Context, tracker: GitHubTracker, parentPriority: string): NativeCalls<GitHubPlanChild> {
     const call = (operation: string, args: Record<string, unknown>) => mcpCall(ctx, operation, args)
     if (ctx.item.provider !== "github") throw new Error("the parent is not bound to a GitHub issue")
     // An Epic's or a parent Task's issue: its children are its sub-issues either way.
-    const epicNumber = ctx.item.issueNumber
+    const parentNumber = ctx.item.issueNumber
     const repository = tracker.repository
     const board = {
         owner: tracker.project.owner,
@@ -482,14 +434,14 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string)
     const priority = tracker.fields.priority
     const setPriority = (marker: string): Mutation =>
         priority.scope === "project"
-            ? setField(marker, priority.field, epicPriority)
+            ? setField(marker, priority.field, parentPriority)
             : call("issue_write", {
                   method: "update",
                   ...repository,
                   issue_number: issueNumber(marker),
-                  issue_fields: [{ field_name: priority.field, field_option_name: epicPriority }],
+                  issue_fields: [{ field_name: priority.field, field_option_name: parentPriority }],
               })
-    const close = (title: string, marker: string): EpicTaskIssueStep => ({
+    const close = (title: string, marker: string): PlanTaskIssueStep => ({
         title,
         marker,
         effect: "close",
@@ -510,11 +462,11 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string)
                 title: task.title,
                 body: task.design,
                 ...(labels.length > 0 ? { labels } : {}),
-                parent_issue_number: epicNumber,
+                parent_issue_number: parentNumber,
             })
         },
         repairBoard(title, child) {
-            const steps: EpicTaskIssueStep[] = []
+            const steps: PlanTaskIssueStep[] = []
             const marker = child.marker
             if (!child.onBoard)
                 steps.push({
@@ -538,7 +490,7 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string)
                     effect: "setStatus",
                     mutation: setField(marker, tracker.fields.status.field, tracker.fields.status.values.todo),
                 })
-            if (child.priority === undefined && epicPriority !== PRIORITY_NOT_SET)
+            if (child.priority === undefined && parentPriority !== PRIORITY_NOT_SET)
                 steps.push({ title, marker, effect: "setPriority", mutation: setPriority(marker) })
             return steps
         },
@@ -558,7 +510,7 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string)
         order(tasks, children) {
             const current = children.map((child) => child.marker)
             const byMarker = new Map(children.map((child) => [child.marker, child]))
-            const titles = new Map(tasks.flatMap((task) => [[epicTaskMarker(task), task.title] as const]))
+            const titles = new Map(tasks.flatMap((task) => [[planTaskMarker(task), task.title] as const]))
             const issueId = (marker: string) => byMarker.get(marker)!.issueId
             return childMoves(current, planChildOrder(tasks, current)).map((move) => ({
                 title: titles.get(move.marker) ?? byMarker.get(move.marker)!.title,
@@ -567,7 +519,7 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string)
                 mutation: call("sub_issue_write", {
                     method: "reprioritize",
                     ...repository,
-                    issue_number: epicNumber,
+                    issue_number: parentNumber,
                     sub_issue_id: issueId(move.marker),
                     ...("before" in move ? { before_id: issueId(move.before) } : { after_id: issueId(move.after) }),
                 }),
@@ -576,7 +528,7 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, epicPriority: string)
     }
 }
 
-function linearCalls(ctx: Context, tracker: LinearTracker, epicPriority: string): NativeCalls<LinearEpicChild> {
+function linearCalls(ctx: Context, tracker: LinearTracker, parentPriority: string): NativeCalls<LinearPlanChild> {
     const call = (operation: string, args: Record<string, unknown>) => mcpCall(ctx, operation, args)
     const item = ctx.item
     if (item.provider !== "linear") throw new Error("the parent is not bound to Linear")
@@ -593,13 +545,13 @@ function linearCalls(ctx: Context, tracker: LinearTracker, epicPriority: string)
                 description: task.design,
                 ...placement,
                 state: statuses.todo,
-                priority: linearPriorityNumber(epicPriority),
+                priority: linearPriorityNumber(parentPriority),
                 ...(labels.length > 0 ? { labels } : {}),
             })
         },
         repairBoard(title, child) {
             const backlog = child.status === undefined || child.status === statuses.backlog
-            const priority = child.priority === undefined && epicPriority !== PRIORITY_NOT_SET
+            const priority = child.priority === undefined && parentPriority !== PRIORITY_NOT_SET
             if (!backlog && !priority) return []
             return [
                 {
@@ -609,7 +561,7 @@ function linearCalls(ctx: Context, tracker: LinearTracker, epicPriority: string)
                     mutation: call("save_issue", {
                         id: child.marker,
                         ...(backlog ? { state: statuses.todo } : {}),
-                        ...(priority ? { priority: linearPriorityNumber(epicPriority) } : {}),
+                        ...(priority ? { priority: linearPriorityNumber(parentPriority) } : {}),
                     }),
                 },
             ]
@@ -624,7 +576,7 @@ function linearCalls(ctx: Context, tracker: LinearTracker, epicPriority: string)
 }
 
 /** A Task issue's labels: its `kind` label and its `**Labels:**` selection, checked against the configuration. */
-function taskLabels(tracker: TrackerConfig, task: EpicTask): string[] {
+function taskLabels(tracker: TrackerConfig, task: PlanTask): string[] {
     try {
         return selectedLabelNames(tracker.labels, "deliverable", task.kind, task.labels)
     } catch (error) {
@@ -641,9 +593,9 @@ export const OrderLinearPlanTaskIssuesSchema = Type.Object(
 export const OrderLinearPlanTaskIssuesValidator = compile(OrderLinearPlanTaskIssuesSchema)
 export type OrderLinearPlanTaskIssuesInput = Static<typeof OrderLinearPlanTaskIssuesSchema>
 
-export type LinearEpicOrder = { state: "unchanged" } | { state: "ordered"; moved: string[] }
+export type LinearPlanOrder = { state: "unchanged" } | { state: "ordered"; moved: string[] }
 
-export interface LinearEpicOrderOptions {
+export interface LinearPlanOrderOptions {
     projectTrusted: boolean
     fetch?: typeof fetch
     env?: NodeJS.ProcessEnv
@@ -670,9 +622,9 @@ export async function orderLinearPlanTaskIssues(
     cwd: string,
     input: OrderLinearPlanTaskIssuesInput,
     tools: McpToolCatalog,
-    options: LinearEpicOrderOptions,
-): Promise<LinearEpicOrder> {
-    const ctx = epicContext(cwd, input.entityDir, tools)
+    options: LinearPlanOrderOptions,
+): Promise<LinearPlanOrder> {
+    const ctx = parentContext(cwd, input.entityDir, tools)
     const item = ctx.item
     if (ctx.tracker.provider !== "linear" || item.provider !== "linear")
         throw new Error(
@@ -767,18 +719,18 @@ async function childIssues(client: LinearClient, scope: LinearOrderScope): Promi
 // Tags one untagged plan Task with its issue's marker: a clear-success create, or the
 // single matching existing child the plan reconciliation reported.
 export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput, tools: McpToolCatalog) {
-    const ctx = epicContext(cwd, input.entityDir, tools)
+    const ctx = parentContext(cwd, input.entityDir, tools)
     const task = readPlanTasks(ctx).find((candidate) => candidate.title === input.title)
-    if (!task) throw new Error(`the parent's ${ctx.plan.file} has no Task titled ${JSON.stringify(input.title)}`)
+    if (!task) throw new Error(`the parent's ${ctx.parent.plan.file} has no Task titled ${JSON.stringify(input.title)}`)
     if (input.evidence) {
         const created = createdMarker(ctx, task, input.evidence)
         if (created !== input.marker) throw new Error(`create evidence returned ${created}, not ${input.marker}`)
     }
-    const result = tagEpicTask(ctx.planPath, input.title, input.marker, ctx.plan.document)
+    const result = tagPlanTask(ctx.parent.planPath, input.title, input.marker, ctx.parent.plan.document)
     return { state: result, title: input.title, marker: input.marker }
 }
 
-function createdMarker(ctx: Context, task: EpicTask, evidence: Static<typeof EvidenceSchema>): string {
+function createdMarker(ctx: Context, task: PlanTask, evidence: Static<typeof EvidenceSchema>): string {
     const tracker = ctx.tracker
     const operation = tracker.provider === "github" ? "issue_write" : "save_issue"
     requireMcpTool(evidence.tool, tracker.mcpServer, operation, ctx.tools, "Task issue create evidence")

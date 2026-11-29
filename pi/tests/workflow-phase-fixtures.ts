@@ -1,11 +1,11 @@
 import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
-import { epicTaskList, parseEpicTasks } from "../workflows/extensions/__lib/plan-tasks.ts"
+import { planTaskList, parsePlanTasks } from "../workflows/extensions/__lib/plan-tasks.ts"
 
 /** Records an Epic's Task list in `source` as accepted, as accept_plan_tasks leaves it. */
 export function acceptTaskList(epicDirectory: string, source: string): void {
     const status = readEntityStatus(epicDirectory)
     if (status.entity !== "epic") throw new Error(`not an Epic: ${epicDirectory}`)
-    writeEntityStatus(epicDirectory, { ...status, acceptedTasks: epicTaskList(parseEpicTasks(source)) })
+    writeEntityStatus(epicDirectory, { ...status, acceptedTasks: planTaskList(parsePlanTasks(source, "epic")) })
 }
 
 export const phaseValues = {

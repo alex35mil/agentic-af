@@ -17,7 +17,8 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { epicTaskList, hasEpicTasksSection, parseEpicRouting, parseEpicTasks } from "../__lib/plan-tasks.js"
+import { listsParentTasks, parentPlan } from "../__lib/parent.js"
+import { planTaskList, parseEpicRouting, parsePlanTasks } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
@@ -116,8 +117,9 @@ function publishedPlan(
         throw new Error("found 0 published plans; restore needs exactly one, so investigate with the maintainer")
     const restored = { source: found.source, tracker: found.tracker }
     // The restored plan must be usable before anything relies on it.
-    if (!hasEpicTasksSection(restored.source)) throw new Error("published plan has no `## Tasks` section")
-    const tasks = epicTaskList(parseEpicTasks(restored.source))
+    const plan = parentPlan("epic")
+    if (!listsParentTasks(restored.source, "epic")) throw new Error(`published plan has no \`${plan.heading}\` section`)
+    const tasks = planTaskList(parsePlanTasks(restored.source, plan.document))
     const routing = parseEpicRouting(restored.source)
     return { ...restored, routing, tasks }
 }

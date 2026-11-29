@@ -1,4 +1,3 @@
-import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { type Static, Type } from "typebox"
@@ -8,7 +7,6 @@ import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { type DeliverableKind, type LifecycleState, trackerReferenceLabel } from "../__lib/domain.js"
 import {
-    findLocalEpic,
     findLocalEpicForIssue,
     findLocalTask,
     localParent,
@@ -16,8 +14,7 @@ import {
     resolveEntityDirectory,
     type TaskIssueIdentity,
 } from "../__lib/entity.js"
-import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/plan-tasks.js"
-import * as Git from "../__lib/git.js"
+import { findParent, type Parent, parentStart, plannedChild, type PlannedChild } from "../__lib/parent.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { lifecycleFromStatus, loadIntegrationRoles, type TrackerConfig } from "../integrations/config.js"
 import { type IssueFacts, issueParent, IssueReadsSchema, type ReadRequest } from "../integrations/issue-parent.js"
@@ -180,45 +177,52 @@ function routeIssue(root: string, tracker: TrackerConfig, target: IssueTarget, t
     switch (owner.kind) {
         case "none":
             return { route: "standalone" }
-        case "epic": {
-            const epicDir = findLocalEpic(root, owner.epic)
-            return epicDir ? routeEpicTask(root, epicDir, label) : { route: "restoreEpic", epic: owner.epic }
-        }
+        case "epic":
         case "task": {
-            const parentTask = findLocalTask(root, parentTaskLabel(owner.task))
-            return parentTask
-                ? routeSubtask(root, parentTask.directory, label)
-                : { route: "restoreParentTask", task: owner.task }
+            const lookup = findParent(root, owner)
+            switch (lookup.state) {
+                case "found":
+                    return routePlanTask(root, lookup.parent, label)
+                case "missing":
+                    switch (lookup.restore.kind) {
+                        case "epic":
+                            return { route: "restoreEpic", epic: lookup.restore.epic }
+                        case "parentTask":
+                            return { route: "restoreParentTask", task: lookup.restore.task }
+                    }
+            }
         }
     }
 }
 
-/** `#12` or `ENG-12`: a parent Task's tracker reference. */
-export function parentTaskLabel(task: ParentTaskItem): string {
-    switch (task.provider) {
-        case "github":
-            return `#${task.issueNumber}`
-        case "linear":
-            return task.identifier
+function blockedChild(child: Extract<PlannedChild, { state: "blocked" }>): TaskRoute {
+    switch (child.reason) {
+        case "untagged":
+        case "canceled":
+            return { route: "blocked", reason: child.reason, detail: child.detail }
+        case "started":
+            // startedTask finds a started child first; a directory under another reference is a mismatch.
+            throw new Error(child.detail)
     }
 }
 
-/** A queued subtask of a local parent Task: tagged in its plan, not canceled, started from the parent's base. */
-function routeSubtask(root: string, parentDir: string, marker: string): TaskRoute {
-    const directory = path.join(root, parentDir)
-    const parent = readEntityStatus(directory)
-    if (parent.entity !== "parentTask") throw new Error(`${parentDir} is not a parent Task`)
-    const task = readEpicTasks(path.join(directory, "plan.md"), "task").find(
-        (candidate) => epicTaskMarker(candidate) === marker,
-    )
-    if (!task || task.issue !== "tagged")
-        return {
-            route: "blocked",
-            reason: "untagged",
-            detail: `the parent Task's plan has no subtask tagged ${marker}; resume the parent Task to finish its issue processing`,
-        }
-    if (task.canceled) return { route: "blocked", reason: "canceled", detail: `subtask ${marker} is canceled` }
-    return { route: "planTask", parentDir, marker, kind: task.kind, start: parent.base }
+/** A queued planned Task of a local parent: tagged in its plan, not canceled, with a start the clone has. */
+function routePlanTask(root: string, parent: Parent, marker: string): TaskRoute {
+    const child = plannedChild(parent, marker)
+    if (child.state === "blocked") return blockedChild(child)
+    const start = parentStart(root, parent)
+    switch (start.state) {
+        case "blocked":
+            return { route: "blocked", reason: start.reason, detail: start.detail }
+        case "ready":
+            return {
+                route: "planTask",
+                parentDir: parent.directory,
+                marker,
+                kind: child.task.kind,
+                start: start.branch,
+            }
+    }
 }
 
 function lifecycleOf(tracker: TrackerConfig, status: string): LifecycleState {
@@ -249,47 +253,6 @@ export function epicIssue(root: string, tracker: TrackerConfig, facts: IssueFact
 /** The local Task directory (standalone, an Epic's, or a subtask; deliverable or parent) for `label`. */
 export function startedTask(root: string, label: string): string | undefined {
     return findLocalTask(root, label)?.directory
-}
-
-function routeEpicTask(root: string, epicDir: string, marker: string): TaskRoute {
-    const directory = path.join(root, epicDir)
-    const epic = readEntityStatus(directory)
-    if (epic.entity !== "epic") throw new Error(`${epicDir} is not an Epic`)
-    const epicPath = path.join(directory, "epic.md")
-    if (!fs.existsSync(epicPath))
-        return { route: "blocked", reason: "untagged", detail: `${epicDir} has no epic.md yet; resume the Epic first` }
-    const task = readEpicTasks(epicPath).find((candidate) => epicTaskMarker(candidate) === marker)
-    if (!task || task.issue !== "tagged")
-        return {
-            route: "blocked",
-            reason: "untagged",
-            detail: `the Epic's plan has no Task tagged ${marker}; resume the Epic to finish its issue processing`,
-        }
-    if (task.canceled) return { route: "blocked", reason: "canceled", detail: `Epic Task ${marker} is canceled` }
-    let routing: ReturnType<typeof readEpicRouting>
-    try {
-        routing = readEpicRouting(epicPath)
-    } catch (error) {
-        return { route: "blocked", reason: "routing", detail: error instanceof Error ? error.message : String(error) }
-    }
-    if (routing.epicBranch !== epic.branch.name)
-        return {
-            route: "blocked",
-            reason: "routing",
-            detail: `epic.md names the Epic branch ${routing.epicBranch}, but the Epic's branch is ${epic.branch.name}`,
-        }
-    if (
-        routing.taskTarget === "epic" &&
-        !Git.succeeds(root, ["show-ref", "--verify", `refs/heads/${routing.epicBranch}`])
-    )
-        return {
-            route: "blocked",
-            reason: "routing",
-            detail: `Epic-target Tasks start from ${routing.epicBranch}; fetch or create it locally first`,
-        }
-    // A default-target Task needs nothing from the Epic branch; an Epic-target Task starts from it.
-    const start = routing.taskTarget === "epic" ? epic.branch.name : epic.branch.target
-    return { route: "planTask", parentDir: epicDir, marker, kind: task.kind, start }
 }
 
 export const CheckTaskParentSchema = Type.Object(
