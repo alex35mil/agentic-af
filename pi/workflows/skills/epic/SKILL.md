@@ -143,6 +143,7 @@ Minimum shape:
 
 **Kind:** `<feature | bugfix | refactor | research | audit | chore>`
 **Labels:** `<group=value>`, … <only with label groups configured>
+**Blocked by:** `<sibling title>`, … <only when another Task must finish first>
 **Summary:** <one line on what the Task is for>
 
 <The Task's design: what it delivers and where it stops. Any Markdown. Becomes its issue body.>
@@ -150,7 +151,7 @@ Minimum shape:
 
 - **Goal first:** the Overview states the initiative's outcome and why it matters, so a fresh reader understands it without the conversation.
 - **A map, not a contract:** detail lives in Task plans, Task results, and shipped documentation. No implementation recipes, test plans, status tracking, or empty sections.
-- **Good Tasks:** each has a Kind, a summary, and a design that stands alone. The design becomes the Task issue's body, and then the section keeps only the summary. Put prerequisites first, named in `**Blocked by:**`, without avoidable overlap. Never add Tasks just to lengthen the list.
+- **Good Tasks:** each has a Kind, a summary, and a design that stands alone. The design becomes the Task issue's body, and then the section keeps only the summary. Put prerequisites first and name them in `**Blocked by:**` ([format](../../references/epic-tasks.md#dependency-graph)); a Task without it can run in parallel. Avoid overlap. Never add Tasks just to lengthen the list.
 
 ## Review and acceptance
 

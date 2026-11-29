@@ -209,12 +209,13 @@ describe("workflow guidance structure", () => {
         // Lower these as text shrinks; raising one is a deliberate change that needs a stated reason.
         // task and epic: raised for the blocker steps (#440); fitting them in meant dropping the step and tool names.
         // Raised again for Epic conversion (#452): the cuts that fit dropped when and in which order to read its
-        // reference. #448 replaces this budget rule.
+        // reference. epic raised for the Blocked by guidance (#457): fitting it in (#442) dropped the template line,
+        // the format link, and what a missing line means. #448 replaces this budget rule.
         const budgets: Record<string, number> = {
             backlog: 12_200,
             todo: 12_500,
             task: 38_700,
-            epic: 40_000,
+            epic: 40_200,
             pr: 29_700,
             "project-setup": 46_300,
         }

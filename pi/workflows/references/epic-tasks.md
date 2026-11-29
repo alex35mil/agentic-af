@@ -31,7 +31,7 @@ The Task's full design: its outcome and where it stops. Any Markdown: paragraphs
 - **Blocked by:** an optional ``**Blocked by:** `<title>`, …`` line after Labels, naming the sibling Tasks that must finish first, one title per code span. A Task without it can run in parallel with the others.
 - **Status:** an optional ``**Status:** `canceled` `` line after Kind, Labels, and Blocked by, only on a tagged Task. It removes the Task from the plan.
 - **Summary:** a required `**Summary:**` line after the other fields: one line of plain text on what the Task is for.
-- **Design:** the rest of the section, only before the Task's issue exists. It must not be empty, and becomes the issue's body. Once tagged, a section has no design: the issue holds it ([Task designs](#task-designs)).
+- **Design:** the rest of the section, only before the Task's issue exists. It must not be empty or start with a field line, and becomes the issue's body. Once tagged, a section has no design: the issue holds it ([Task designs](#task-designs)).
 
 Code rejects anything else, including a Task section outside `## Tasks`.
 

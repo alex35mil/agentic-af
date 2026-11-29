@@ -25,3 +25,4 @@ This guide is for people and agents editing `workflows/skills/` and `workflows/r
 
 - An instruction-only change needs no new test. Tests only check structure (see `.agents/rules/testing.md`).
 - Run `mise run pi:test` from the repository root. When the size-budget test fails, cut or move text before raising a budget. Raising a budget is a deliberate change that needs a reason in the commit or PR.
+- Never meet a budget by cutting what makes a step happen: when it applies, which tool to call, and what to do with the result. Cut or move other text, or raise the budget and give the reason. Reduce what workflows load into context (#448) replaces the budget rule; carry this protection into what replaces it.

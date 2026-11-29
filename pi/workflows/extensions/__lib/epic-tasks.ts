@@ -284,6 +284,14 @@ function parseTask(section: Line[], endIndex: number): ParsedTask {
         fail(
             "needs a one-line `**Summary:** <what the Task is for>` after `**Kind:**`, `**Labels:**`, `**Blocked by:**`, and `**Status:**`",
         )
+    // A field line right after the summary is a misplaced field, not the start of a design: without this
+    // check, a `**Blocked by:**` written there would silently drop out of the graph and into the issue body.
+    const firstAfterSummary = fields[nextField + 1]
+    const misplaced = TASK_FIELDS.find((name) => fieldValue(firstAfterSummary, name) !== undefined)
+    if (misplaced)
+        fail(
+            `\`**${misplaced}:**\` is a field line after \`**Summary:**\`; fields come first, in the order Kind, Labels, Blocked by, Status, Summary`,
+        )
     const design = body
         .filter((line) => line.index > summaryLine!.index)
         .map((line) => line.text)

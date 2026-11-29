@@ -314,6 +314,23 @@ describe("Epic Task format", () => {
             /cycle: "A" → "C" → "B" → "A"/,
         )
         rejects([section("B", undefined, by("A")), section("A")], /"B" comes before its blocker "A"/)
+        // A field line after `**Summary:**` would otherwise become the start of the design, silently.
+        for (const field of [
+            "**Blocked by:** `A`",
+            "**Labels:** `area=fe`",
+            "**Status:** `canceled`",
+            "**Kind:** `chore`",
+        ])
+            rejects(
+                [section("A"), `### B\n\n**Kind:** \`feature\`\n**Summary:** B.\n${field}\n\nB outcome.\n`],
+                /field line after `\*\*Summary:\*\*`.*Kind, Labels, Blocked by, Status, Summary/,
+            )
+        // Later in the design, a bold field name is ordinary text.
+        assert.doesNotThrow(() =>
+            parseEpicTasks(
+                plan(section("A"), "### B\n\n**Kind:** `feature`\n**Summary:** B.\n\nIntro.\n\n**Status:** a note.\n"),
+            ),
+        )
     })
 
     it("names a blocker change in the Task list difference", () => {
