@@ -58,6 +58,14 @@ them. All notifications use `vim.notify` with title `Piton`.
   protected files (`.piton/`, `.pi/`), which the daemon's sandboxed Git can't write, it asks first whether to apply
   them (Piton writes those files; the rest still runs in the sandbox); no creates nothing and leaves the source as it
   was.
+  - A Todo or Backlog item with an open blocker (a blocked-by relation on the tracker: GitHub issue dependencies, a
+    Linear `blocks` relation, or a Linear Project dependency from the blocker's end to the item's start) is not ready:
+    its row ends in `· blocked by #440, #442`, and its preview lists each open blocker with its title, Status, and URL.
+    A blocker is open unless its tracker Status is the configured Done or Canceled, or, off the board, the provider
+    reports it completed or canceled, the same rule the workflows' blocker check uses. Within Todo and within
+    Backlog, ready items come first, each group in its usual order. A blocked item stays selectable with its usual
+    prompt; the workflow asks whether to continue once it starts. Up to 20 blockers per item are read (10 per side of
+    a Linear Project).
   - With a GitHub forge, the pull-request section lists every open PR of `forge.repository` that the authenticated
     user didn't author, whatever the tracker is. Selecting one creates a worker with `/pr #NN Title` pre-filled.
     `/pr` reviews it in that worker.
@@ -166,6 +174,6 @@ mise run nvim:test
 ```
 
 This starts clean headless Neovim, loads every module without the user's configuration or installed plugin
-dependencies, and tests the configuration/API, tab and file handling, picker integration, notifications, and deletion
-confirmations. pi.nvim, Snacks, daemon calls, and tracker and forge requests are mocked. Tests never contact the installed
+dependencies, and tests the configuration/API, tab and file handling, picker integration, the queue's provider reads
+and blocked items, notifications, and deletion confirmations. pi.nvim, Snacks, daemon calls, and tracker and forge requests are mocked. Tests never contact the installed
 daemon or real providers. The task is also included in `mise run test`.

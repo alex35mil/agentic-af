@@ -1,6 +1,8 @@
 -- Todo and Backlog work of a Linear team: Todo first, and within each status
 -- Projects (Epics) first, then issues (Epic Tasks in a Project, standalone Tasks without one),
--- each ordered by priority, then by Linear's manual order within a priority.
+-- each ordered by priority, then by Linear's manual order within a priority,
+-- with each one's blockers: `blocks` issue relations, and Project dependencies
+-- from the blocker's end to the item's start.
 
 local util = require("piton.util")
 local queue = require("piton.queue")
@@ -9,14 +11,24 @@ local M = {}
 
 local URL = "https://api.linear.app/graphql"
 
+-- 50 Projects a page: with their relations, 100 is over Linear's query
+-- complexity limit (10,000).
 local PROJECTS = [[
 query($team: String!, $status: String!, $cursor: String) {
-  projects(first: 100, after: $cursor, filter: {
+  projects(first: 50, after: $cursor, filter: {
     status: { name: { eq: $status } },
     accessibleTeams: { some: { name: { eq: $team } } }
   }) {
     pageInfo { hasNextPage endCursor }
-    nodes { id name url priority prioritySortOrder }
+    nodes {
+      id name url priority prioritySortOrder
+      relations(first: 10) {
+        nodes { type anchorType relatedAnchorType relatedProject { id name url status { name type } } }
+      }
+      inverseRelations(first: 10) {
+        nodes { type anchorType relatedAnchorType project { id name url status { name type } } }
+      }
+    }
   }
 }]]
 
@@ -27,7 +39,10 @@ query($team: String!, $state: String!, $cursor: String) {
     state: { name: { eq: $state } }
   }) {
     pageInfo { hasNextPage endCursor }
-    nodes { id identifier title url priority prioritySortOrder project { id name url } }
+    nodes {
+      id identifier title url priority prioritySortOrder project { id name url }
+      inverseRelations(first: 20) { nodes { type issue { identifier title url state { name type } } } }
+    }
   }
 }]]
 
@@ -81,6 +96,7 @@ function M.projects(fetch, config, status)
             title = project.name,
             url = project.url,
             kind = { kind = "epic" },
+            readiness = queue.readiness(M.project_blockers(project, config)),
         }
         table.insert(result, item)
     end
@@ -109,8 +125,83 @@ function M.issues(fetch, config, status)
                         parent = { kind = "epic", epic = { mention = project.url, title = project.name } },
                     }
                 or { kind = "task", parent = { kind = "none" } },
+            readiness = queue.readiness(M.issue_blockers(issue, config)),
         }
         table.insert(result, item)
+    end
+    return result
+end
+
+--- Where a blocker stands: a configured lifecycle value, or Linear's own
+--- state type. Mirrors `progress` in the pi package's
+--- `workflows/extensions/integrations/blockers-linear.ts`.
+---@param values table<QueueLifecycle, string> Configured status names.
+---@param state {name: string, type: string}
+---@return QueueProgress
+function M.progress(values, state)
+    local lifecycle = queue.lifecycle_of(state.name, values)
+    if lifecycle then
+        return { kind = "board", lifecycle = lifecycle }
+    elseif state.type == "completed" then
+        return { kind = "native", resolution = "completed" }
+    elseif state.type == "canceled" then
+        return { kind = "native", resolution = "canceled" }
+    end
+    -- backlog, unstarted, started, triage, planned, paused, and any type Linear adds later.
+    return { kind = "native", resolution = "open" }
+end
+
+--- An issue's blockers: its inverse `blocks` relations, whose `issue` blocks it.
+---@param issue table
+---@param config table
+---@return QueueRelated[]
+function M.issue_blockers(issue, config)
+    local result = {} ---@type QueueRelated[]
+    for _, relation in ipairs(vim.tbl_get(issue, "inverseRelations", "nodes") or {}) do
+        local blocker = relation.issue
+        if relation.type == "blocks" and type(blocker) == "table" then
+            table.insert(result, {
+                blocker = {
+                    reference = blocker.identifier,
+                    title = blocker.title,
+                    url = blocker.url,
+                    status = blocker.state.name,
+                },
+                progress = M.progress(config.statuses.issues, blocker.state),
+            })
+        end
+    end
+    return result
+end
+
+--- A Project's blockers: `dependency` relations where the other Project's
+--- end anchors this one's start, whichever Project stores the relation.
+--- Other anchor pairs only schedule.
+---@param project table
+---@param config table
+---@return QueueRelated[]
+function M.project_blockers(project, config)
+    local others = {} ---@type table[]
+    -- Stored on this Project: it's `project`, the other is `relatedProject`.
+    for _, relation in ipairs(vim.tbl_get(project, "relations", "nodes") or {}) do
+        if relation.type == "dependency" and relation.anchorType == "start" and relation.relatedAnchorType == "end" then
+            table.insert(others, relation.relatedProject)
+        end
+    end
+    -- Stored on the other Project: it's `project`, this one is `relatedProject`.
+    for _, relation in ipairs(vim.tbl_get(project, "inverseRelations", "nodes") or {}) do
+        if relation.type == "dependency" and relation.anchorType == "end" and relation.relatedAnchorType == "start" then
+            table.insert(others, relation.project)
+        end
+    end
+    local result = {} ---@type QueueRelated[]
+    for _, other in ipairs(others) do
+        if type(other) == "table" then
+            table.insert(result, {
+                blocker = { reference = other.name, title = other.name, url = other.url, status = other.status.name },
+                progress = M.progress(config.statuses.projects, other.status),
+            })
+        end
     end
     return result
 end
