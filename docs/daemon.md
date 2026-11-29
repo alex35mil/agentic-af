@@ -838,6 +838,16 @@ A matching command runs where its entry says from the start, matched as `[tools.
 of a compound command must match the same entry; a command that writes a file with `>` gets none). Your
 `[tools.permissions]` rules still decide first whether it runs at all.
 
+One exception: the matching command keeps its entry when it's piped into safe filters, so
+`mise run pi:test:sockets 2>&1 | rg 'fail'` runs with the `mise run pi:test:sockets` entry. The whole call runs
+widened, so a filter counts only when it can't use that: `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `grep`, or
+`rg`, reading only the pipe (no file or folder operand, `grep -r`, `rg --files`, or input redirect), with literal
+arguments (no `$x`, `$(…)`, or glob) and only common options for that filter: an option that runs a program or opens a
+file (`rg --pre`, `grep -f`, `sort -o`) is refused, as is any option not on its list. Output may go to another
+descriptor or `/dev/null` (`2>&1`, `2>/dev/null`). The filters must come after the command in its pipe:
+`rg x | <command>`, `<command> && rg x`, and `<command> | sh` get no entry. `awk`, `sed`, `jq`, and `xargs` aren't
+filters.
+
 When something other than a command is blocked (an MCP server, an extension, pi), you're asked once per process and
 path, in its turn. These questions never time out: nothing waits on your answer. On macOS, pi's running sandbox is widened on your answer, with no restart: the daemon
 writes a small addon for this to `<state>/native/lift.node` when it starts, and pi loads it from there.

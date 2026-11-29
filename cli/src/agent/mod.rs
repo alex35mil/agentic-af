@@ -2,6 +2,7 @@
 //! has to ask anyway, and how that request is answered.
 //!
 //! - [`command`]: which per-command entry a bash call gets, matched as the permissions extension matches.
+//! - [`filter`]: the safe filters a granted command may be piped into and keep its grant.
 //! - [`question`]: the block question for a command, typed, rendered per client protocol.
 //! - [`run`]: where an approved command runs (a sandbox or the host), and running it.
 //! - [`protected`]: which files are protected, and the Seatbelt rules every sandboxed launch carries for them.
@@ -23,6 +24,7 @@ mod channel;
 pub mod client;
 mod command;
 pub mod facts;
+mod filter;
 mod git;
 pub mod lift;
 pub mod open;
