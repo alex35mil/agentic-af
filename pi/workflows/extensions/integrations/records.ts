@@ -138,10 +138,23 @@ export const TrackerRecordSchema = Type.Union([
 ])
 export const TrackerRecordValidator = compile(TrackerRecordSchema)
 
+/** A parent Task's issue: a GitHub issue number, or a Linear issue's UUID and identifier. */
+export const ParentTaskItemSchema = Type.Union([
+    Type.Object(
+        { provider: Type.Literal("github"), issueNumber: Type.Integer({ minimum: 1 }) },
+        { additionalProperties: false },
+    ),
+    Type.Object(
+        { provider: Type.Literal("linear"), issueId: OneLineSchema, identifier: LinearIdentifierSchema },
+        { additionalProperties: false },
+    ),
+])
+export type ParentTaskItem = Static<typeof ParentTaskItemSchema>
+
 /**
- * A Task's parent as the tracker records it: an Epic, by its tracker item, or none. The tracker decides it
- * (a GitHub sub-issue of an Epic-labelled issue, a Linear issue in a Project); the local directory mirrors it.
- * Sub-tasks would add a Task parent here.
+ * A Task's parent as the tracker records it: an Epic, by its tracker item, a parent Task, by its issue, or none.
+ * The tracker decides it (a GitHub sub-issue of an Epic-labelled issue or of a parent Task's issue; a Linear
+ * sub-issue of a parent Task, or a top-level issue in a Project); the local directory mirrors it.
  */
 export const TaskTrackerParentSchema = Type.Union([
     Type.Object(
@@ -160,10 +173,38 @@ export const TaskTrackerParentSchema = Type.Union([
         },
         { additionalProperties: false },
     ),
+    Type.Object({ kind: Type.Literal("task"), task: ParentTaskItemSchema }, { additionalProperties: false }),
     Type.Object({ kind: Type.Literal("none") }, { additionalProperties: false }),
 ])
 export type TaskTrackerParent = Static<typeof TaskTrackerParentSchema>
 export type EpicTrackerItem = Extract<TaskTrackerParent, { kind: "epic" }>["epic"]
+
+/** A parent Task's own parent: an Epic or none. Subtasks are leaves, so a Task parent never nests. */
+export const ParentTaskParentSchema = Type.Union([TaskTrackerParentSchema.anyOf[0], TaskTrackerParentSchema.anyOf[2]])
+export type ParentTaskParent = Exclude<TaskTrackerParent, { kind: "task" }>
+
+/** Whether `record` is the parent Task issue `task` names. */
+export function isParentTaskItem(record: EntityTracker, task: ParentTaskItem): boolean {
+    switch (task.provider) {
+        case "github":
+            return record.provider === "github" && record.external.issueNumber === task.issueNumber
+        case "linear":
+            return (
+                record.provider === "linear" && record.resource === "issue" && record.external.issueId === task.issueId
+            )
+    }
+}
+
+/** The parent Task item a Task's tracker record names, for its subtasks' `parent`. */
+export function parentTaskItem(record: TrackerRecord): ParentTaskItem {
+    switch (record.provider) {
+        case "github":
+            return { provider: "github", issueNumber: record.external.issueNumber }
+        case "linear":
+            if (record.resource !== "issue") throw new Error("a parent Task is a Linear issue, not a Project")
+            return { provider: "linear", issueId: record.external.issueId, identifier: record.external.identifier }
+    }
+}
 
 /** Whether `record` is the Epic tracker item `epic` names. */
 export function isEpicTrackerItem(record: EntityTracker, epic: EpicTrackerItem): boolean {
@@ -194,6 +235,16 @@ export function sameTaskParent(left: TaskTrackerParent, right: TaskTrackerParent
                     return b.provider === "linear" && a.projectId === b.projectId
             }
         }
+        case "task": {
+            if (right.kind !== "task") return false
+            const [a, b] = [left.task, right.task]
+            switch (a.provider) {
+                case "github":
+                    return b.provider === "github" && a.issueNumber === b.issueNumber
+                case "linear":
+                    return b.provider === "linear" && a.issueId === b.issueId
+            }
+        }
     }
 }
 
@@ -207,6 +258,13 @@ export function describeTaskParent(parent: TaskTrackerParent): string {
                     return `the Epic #${parent.epic.issueNumber}`
                 case "linear":
                     return `the Epic Project ${parent.epic.projectId}`
+            }
+        case "task":
+            switch (parent.task.provider) {
+                case "github":
+                    return `the parent Task #${parent.task.issueNumber}`
+                case "linear":
+                    return `the parent Task ${parent.task.identifier}`
             }
     }
 }
@@ -323,6 +381,8 @@ export function assertTrackerRecordInvariants(
         switch (entity) {
             case "epic":
                 return fail("an Epic can't be local; it needs a tracker item")
+            case "parentTask":
+                return fail("a parent Task can't be local; its subtasks are tracker issues")
             case "task":
                 return
         }
@@ -340,12 +400,13 @@ export function assertTrackerRecordInvariants(
     assertPlanAnnouncementState(tracker.planAnnouncement, tracker.planDocument.state, fail)
 }
 
-/** The Linear resource an entity is: an Epic is a Project, a Task an issue. */
+/** The Linear resource an entity is: an Epic is a Project, a Task (deliverable or parent) an issue. */
 export function linearResourceFor(entity: EntityType): "project" | "issue" {
     switch (entity) {
         case "epic":
             return "project"
         case "task":
+        case "parentTask":
             return "issue"
     }
 }

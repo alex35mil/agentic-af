@@ -10,8 +10,8 @@ export function withPlanAnnouncement(record: TrackerRecord, state: PlanAnnouncem
     return (state ? { ...rest, planAnnouncement: state } : rest) as TrackerRecord
 }
 
-// The heading's Task marker for an Epic update made from one of its Tasks. Only an Epic update can
-// come from a Task, and the Task must be one of its own.
+// The heading's Task marker for a parent's plan update made from one of its Tasks: an Epic's from one of its Tasks, a
+// parent Task's from one of its subtasks. A deliverable Task's own plan update has no origin.
 export function resolveAnnouncementOrigin(
     root: string,
     cwd: string,
@@ -21,10 +21,13 @@ export function resolveAnnouncementOrigin(
 ): string | undefined {
     if (origin === undefined) return undefined
     switch (status.entity) {
-        case "epic": {
+        case "epic":
+        case "parentTask": {
             const task = resolveEntityDirectory(root, cwd, origin.entityDir)
             if (path.dirname(task) !== path.join(directory, "tasks"))
-                throw new Error("the announcing Task must be a Task of this Epic")
+                throw new Error(
+                    `the announcing Task must be one of this ${status.entity === "epic" ? "Epic" : "parent Task"}'s Tasks`,
+                )
             return taskMarker(readEntityStatus(task))
         }
         case "task":

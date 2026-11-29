@@ -90,7 +90,7 @@ Use concise lowercase kebab-case, with a soft cap around 48 characters; shorten 
 
 Entity files sit directly in the entity directory.
 
-- **`brief.md`:** only `# Brief`, a blank line, and the Request. Change the Request only with explicit user approval or a Task's [design change](./epic-tasks.md#task-designs). Never add decisions, findings, questions, paths, provider data, checkpoints, or history.
+- **`brief.md`:** only `# Brief`, a blank line, and the Request. Change the Request only with explicit user approval or a Task's [design change](./plan-tasks.md#task-designs). Never add decisions, findings, questions, paths, provider data, checkpoints, or history.
 - **`notes.md`:** free-form agent notes for transient context that doesn't belong in metadata, the plan, or a review round. Keep resume context here, and refresh it before compaction when possible. No lifecycle or completion gate.
 - **`pending.md`** (Task): Markdown task-list entries for current-scope work found during execution.
   - An unchecked entry is active; checked entries may stay.
@@ -144,7 +144,7 @@ Precedence is in [core approvals](./core.md#approvals).
 ```
 
 - `epic.md` and review rounds appear only when their steps create them.
-- Each Task is a `### ` section in `epic.md`. Metadata keeps the Task list the user last accepted ([Epic Tasks](./epic-tasks.md#accepted-task-list)). Task issue processing tags it with its issue's stable marker, `[#N]` or `[ENG-N]`; starting the Task adds its child directory ([Epic Tasks](./epic-tasks.md)).
+- Each Task is a `### ` section in `epic.md`. Metadata keeps the Task list the user last accepted ([accepted Task list](./plan-tasks.md#accepted-task-list)). Task issue processing tags it with its issue's stable marker, `[#N]` or `[ENG-N]`; starting the Task adds its child directory ([parents and their Tasks](./plan-tasks.md)).
 - Metadata holds the immutable branch identity. Routing lives in `epic.md` as `**Task target:**` and `**Epic branch:**` lines, published with the plan ([Epic routing](./epic.md#routing)).
 - An Epic converted from a Task ([Epic conversion](./deliverable/epic-conversion.md)) keeps the Task's brief, notes, and scratch; the Task's plan, pending list, and designs sit in `scratch/` as `task-*` files. A Linear one records the issue its Project replaced as `convertedFrom`.
 - Every Epic file here is a per-checkout copy, shared only when a worker links `.piton/.local` to its source checkout. A checkout without it [restores](./epic.md#restore-an-epic) the Epic from the tracker.
@@ -167,7 +167,7 @@ Precedence is in [core approvals](./core.md#approvals).
   reviews/<phase>-NNN/ # Review round files, below.
 ```
 
-- Every Task shares the Deliverable lifecycle and these meanings. The tracker decides its parent (an Epic, or none); metadata records it, the directory mirrors it (an Epic's `tasks/`, or the `tasks/` root), and resume re-checks it. Only an Epic Task may update its Epic's artifacts; its parent identity is the containing Epic directory plus its exact marker.
+- Every Task shares the Deliverable lifecycle and these meanings. The tracker decides its parent (an Epic, a parent Task, or none); metadata records it, the directory mirrors it (the parent's `tasks/`, or the `tasks/` root), and resume re-checks it. Only a planned Task may update its parent's artifacts; its parent identity is the containing directory plus its exact marker.
 - `metadata.branch` records the branch name, start, target, and whether the name was generated or tracker-provided.
 - An Epic Task's stored start and target never change when its Epic's routing later changes.
 - `metadata.json` is authoritative for kind.

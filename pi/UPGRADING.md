@@ -1,5 +1,32 @@
 # Upgrading
 
+## Parent Tasks with subtasks
+
+A Task's `plan.md` can list subtasks under `## Subtasks`, in the Epic Task format. Accepting the list with `accept_plan_tasks` makes it a parent Task (`entity: "parentTask"` in its metadata): it has no branch or PR, and its subtasks are sub-issues that start from its `base`. See `workflows/references/deliverable/parent-task.md`.
+
+- **Routing:** `route_task`'s `epicTask` route is now `planTask`, with `parentDir` and `start` in place of `epicDir` and `taskTarget`. New routes: `restoreParentTask`, and the `depth` block for a sub-issue of a subtask.
+- **Issue reads:** a sub-issue of an issue that isn't an Epic or a local Task now needs that issue's published-plan reads, which `route_task`, `init_task`, `check_task_parent`, and `restore_task` take as `parentPlan`; they ask for them as `readRequired` with `as: "parentPlan"`. A Linear issue's `parentId` now decides before its `projectId`, and a Linear sub-issue takes its parent's `get_issue` read as `parent`.
+- **Issue processing:** `reconcile_plan_task_issues` takes `parentPriority` instead of `epicPriority`. Linear children carry `parent` (the issue's `parentId`) when they have one; an Epic ignores children with a parent, which Linear puts in the Project with their parent Task.
+- **Resource IDs:** a Linear subtask's scope records `relationship: { kind: "parent", parentId }`.
+
+No `.piton/.local` migration is needed: existing Epics and Tasks keep their metadata.
+
+## Epic Task tools are renamed for every parent plan
+
+The tools that turn a parent's planned Tasks into tracker issues take neutral names, since a Task's plan can hold subtasks too:
+
+| Before | After |
+| --- | --- |
+| `accept_epic_tasks` | `accept_plan_tasks` |
+| `plan_epic_task_issues` | `reconcile_plan_task_issues` |
+| `record_epic_task_issue` | `record_plan_task_issue` |
+| `sync_epic_task_blockers` | `sync_plan_task_blockers` |
+| `order_linear_epic_issues` | `order_linear_plan_task_issues` |
+
+Inputs and results are unchanged. The `workflows/references/epic-tasks.md` reference is now `plan-tasks.md`.
+
+- **Permissions:** rules that name an old tool no longer match anything; rename them to the new one.
+
 ## Epic Tasks name their blockers
 
 An Epic Task section can carry ``**Blocked by:** `<sibling title>`, …`` after its Labels line. The accepted Task list records each Task's blockers, and Task issue processing writes them as blocked-by relations between the Epic's Tasks with the new `sync_epic_task_blockers` tool, which `plan_epic_task_issues` names in its `complete` result's `next`.

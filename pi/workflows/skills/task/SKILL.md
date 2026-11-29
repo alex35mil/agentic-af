@@ -18,11 +18,11 @@ allowed-tools:
     - "review_task"
     - "review_epic"
     - "record_review_response"
-    - "accept_epic_tasks"
-    - "plan_epic_task_issues"
-    - "record_epic_task_issue"
-    - "order_linear_epic_issues"
-    - "sync_epic_task_blockers"
+    - "accept_plan_tasks"
+    - "reconcile_plan_task_issues"
+    - "record_plan_task_issue"
+    - "order_linear_plan_task_issues"
+    - "sync_plan_task_blockers"
     - "read_blockers"
     - "read_blocked_items"
     - "add_blocker"
@@ -67,7 +67,7 @@ allowed-tools:
 
 # Task
 
-A Task is a Deliverable whose parent is an Epic or nothing (standalone).
+A Task is a Deliverable whose parent is an Epic, a parent Task, or nothing. A planned Task is an Epic's Task or a subtask. When a plan lists `## Subtasks`, or a parent Task resumes, read [parent Tasks](../../references/deliverable/parent-task.md).
 
 ## Read first
 
@@ -83,10 +83,10 @@ Follow the Deliverable resume steps. The tracker decides the parent; the Task re
 
 - **Parent check:** with a tracker item, call `check_task_parent` with the issue's fresh reads. On `changed`, stop and tell the user what moved; never move the Task.
 
-For an Epic Task, also:
+For a planned Task, also:
 
-1. **Read the parent:** its `brief.md`, `metadata.json`, `notes.md` when present, and `epic.md`. The Task's stored start and target never change.
-2. **Design:** read the Task's issue fresh and follow [a started Task follows its issue](../../references/epic-tasks.md#task-designs).
+1. **Read the parent:** its `brief.md`, `metadata.json`, `notes.md` when present, and its plan (`epic.md` or `plan.md`). The Task's stored start and target never change.
+2. **Design:** read the Task's issue fresh and follow [a started Task follows its issue](../../references/plan-tasks.md#task-designs).
 
 Then continue through the Deliverable lifecycle.
 
@@ -97,8 +97,9 @@ Call `route_task` with the Task path, the issue's reads and native Status, or `n
 | Route | Start |
 | --- | --- |
 | `resume` | [Resume](#resume) |
-| `epicTask` | [Epic Task](#epic-task), with its parent and Kind |
+| `planTask` | [Planned Task](#planned-task), with its parent and Kind |
 | `restoreEpic` | [Restore the Epic](../../references/epic.md#restore-an-epic), then route again |
+| `restoreParentTask` | Restore the parent's issue with `restore_task`, then route again |
 | `restoreTask` | Call `restore_task` with the reads and the [recovery](../../references/integrations/recovery.md#pending-plan-publication) plan reads, running the fetch it asks for, then [resume](#resume). When In Review, record its PR with `find_pull_request` first |
 | `standalone`, `new` | [Standalone Task](#standalone-task) |
 | `blocked` | Stop and tell the user the reason; ask on `unclassified`. On `epic`, the issue is an Epic now: offer `/epic` |
@@ -116,31 +117,31 @@ Follow the intake in [artifacts](../../references/artifacts.md#initialization-in
 
 With the tracker off, or to keep a Task off it, call `init_local_task` instead. Every tracker step is skipped ([when a role is off](../../references/integrations/shared.md#when-a-role-is-off)); submission and shipping still use the forge.
 
-### Epic Task
+### Planned Task
 
-It starts from the queued issue its Epic's [Task issue processing](../../references/epic-tasks.md#task-issue-processing) created or linked, never a new one. `route_task` has checked the plan Task and the Epic's [routing](../../references/epic.md#routing).
+It starts from the queued issue its parent's [Task issue processing](../../references/plan-tasks.md#task-issue-processing) created or linked, never a new one. `route_task` has checked the plan Task and its start ([routing](../../references/epic.md#routing)).
 
 1. **Adopt the issue:** read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Task adoption preflight, including the parent check, then follow the adopted intake in [artifacts](../../references/artifacts.md#initialization-inputs). The Kind is the route's plan Kind; a conflicting `kind` label stops for a user choice.
-2. **Initialize:** call `init_task` with the route's Kind, the title, Request, and slug, and the issue's reads. It copies the routing into the Task's immutable `start` and `target` and never rewrites the plan.
+2. **Initialize:** call `init_task` with the route's Kind, the title, Request, and slug, and the issue's reads. It copies the start into the Task's immutable `start` and `target` and never rewrites the plan.
 3. **Design:** call `record_task_design` with the adopted issue read: the issue body is the design the Task follows.
 
 Finish board setup before planning.
 
 ## Parent synchronization
 
-Only an Epic Task has this step. The parent's `epic.md` is the current state of the initiative, so its Task keeps it true. Stay on the Task's stored branch; Epic files live outside Git, so no branch switch is needed.
+Only a planned Task has this step. Its [parent](../../references/plan-tasks.md)'s plan is the current state of the parent's work, so its Task keeps it true. Stay on the Task's stored branch; parent files live outside Git.
 
 | Situation | Action |
 | --- | --- |
-| The Epic is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
-| A Task decision makes part of `epic.md` wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the Epic plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
-| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/epic-tasks.md#task-designs) describes, never the Epic section. Don't ask. |
-| A mismatch the user hasn't decided on | Explain it and ask before touching the Epic. |
-| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the Epic's [Task list acceptance](../../references/epic-tasks.md#accepted-task-list). |
+| The parent's plan is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
+| A Task decision makes part of the parent's plan wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the parent's plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
+| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the parent's section. Don't ask. |
+| A mismatch the user hasn't decided on | Explain it and ask before touching the parent's plan. |
+| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the parent's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list). |
 
-- Name each Epic edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
+- Name each parent plan edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
 - A change to the Task's own published `plan.md` posts its note on the Task's issue, with no origin.
-- Keep every Task marker (`[#N]` or `[ENG-N]`) through Epic edits.
+- Keep every Task marker (`[#N]` or `[ENG-N]`) through parent plan edits.
 - Follow the shared delivery and cleanup. The Task's `done` lifecycle completes its plan Task without another commit.
 
-A Task never changes its parent: a standalone Task never joins an Epic, and an Epic Task never leaves it. When the user asks to turn an unimplemented standalone Task into an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).
+A Task never changes its parent: a standalone Task never joins one, and a planned Task never leaves it. When the user asks to turn an unimplemented standalone Task into an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).

@@ -1,5 +1,6 @@
 import * as fs from "node:fs"
 
+import type { ParentPlan } from "../__lib/parent.js"
 import { PROJECT_POLICY_PRECEDENCE } from "../__lib/project-config.js"
 
 export const MAX_EMBEDDED_FILE_BYTES = 80 * 1024
@@ -22,6 +23,21 @@ export const REVIEW_CREDIBLE_CASE_INSTRUCTIONS = [
     "Handling in the change or plan that has no credible case, or costs more than the harm it prevents, is a blocking finding; its fix is removing the handling.",
     "Security, data loss, and corrupted persisted data need only a reachable trigger; low likelihood does not dismiss them, including a case listed under ## Unhandled cases.",
 ].join(" ")
+
+/**
+ * The checks every reviewer of a parent's Task list applies: an Epic's `## Tasks` in epic.md, or a parent Task's
+ * `## Subtasks` in plan.md. Accepting the list creates one issue per Task.
+ */
+export function parentTaskListChecks(plan: ParentPlan): string[] {
+    return [
+        `- major gaps, overlap, or bad ordering among the Task sections under \`${plan.heading}\``,
+        "- a `**Blocked by:**` line that misses a real prerequisite, or names a sibling the Task doesn't need, so Tasks that could run in parallel wait",
+        "- Task sections that do not identify their owned outcome, or whose `**Kind:**` line doesn't fit the work",
+        "- Task sections that are too broad, too granular, or implementation-level",
+        "- removal or alteration of any existing Task marker ([#N] or [ENG-N]); Task identity must survive title or ordering changes",
+        "- a tagged Task deleted instead of kept with ``**Status:** `canceled` ``",
+    ]
+}
 
 export async function readOptional(filePath: string): Promise<string> {
     try {

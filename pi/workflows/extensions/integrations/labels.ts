@@ -11,6 +11,7 @@ export function labelItemType(entity: EntityType): LabelItemType {
         case "epic":
             return "epic"
         case "task":
+        case "parentTask":
             return "deliverable"
     }
 }

@@ -24,7 +24,7 @@ import {
     LOCAL_PENDING_FILE,
     LOCAL_REVIEWS_DIR,
     LOCAL_SCRATCH_DIR,
-    findLocalEpic,
+    localParent,
     readEntityStatus,
     resolveEntityDirectory,
     writeEntityStatus,
@@ -156,11 +156,22 @@ function convertible(cwd: string, entityDir: string): Convertible {
     assertArtifactPersistencePrepared(root)
     assertWorkerArtifactsLinked(root)
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const status = readEntityStatus(directory)
-    if (status.entity !== "task") throw new Error(`${entityDir} is an Epic already`)
+    const read = readEntityStatus(directory)
+    const status = (() => {
+        switch (read.entity) {
+            case "epic":
+                throw new Error(`${entityDir} is an Epic already`)
+            case "parentTask":
+                throw new Error(`${entityDir} is a parent Task: its subtasks already split the work`)
+            case "task":
+                return read
+        }
+    })()
     switch (status.parent.kind) {
         case "epic":
             throw new Error("an Epic's Task can't become an Epic: an Epic can't sit inside an Epic")
+        case "task":
+            throw new Error("a subtask can't become an Epic: an Epic can't sit inside a Task")
         case "none":
             break
     }
@@ -409,7 +420,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 export type IssueConversionPreflight =
     | { state: "ready"; provider: TrackerConfig["provider"]; next: string }
-    | { state: "readRequired"; as: "hierarchy" | "parent"; call: ReadRequest }
+    | { state: "readRequired"; as: "hierarchy" | "parent" | "parentPlan"; call: ReadRequest }
 
 const ISSUE_NEXT: Record<TrackerConfig["provider"], string> = {
     github: "Confirm once, then adopt the issue as an Epic with init_github_epic; board setup's prepare_label_mutation replaces its Kind label.",
@@ -430,7 +441,7 @@ export function preflightIssueConversion(
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "issue conversion")
     const { status, ...reads } = input
-    const result = issueParent(tracker, reads, tools, (epic) => findLocalEpic(root, epic) !== undefined)
+    const result = issueParent(tracker, reads, tools, (reference) => localParent(root, reference))
     switch (result.state) {
         case "readRequired":
             return { state: "readRequired", as: result.as, call: result.read }
@@ -438,6 +449,8 @@ export function preflightIssueConversion(
             throw new Error(
                 `${result.facts.label} is a sub-issue of #${result.parentNumber}, and no Epic Kind label is configured to tell whether #${result.parentNumber} is an Epic`,
             )
+        case "tooDeep":
+            throw new Error(`${result.facts.label} is a sub-issue of the subtask ${result.parentLabel}`)
         case "resolved":
             break
     }
@@ -445,6 +458,8 @@ export function preflightIssueConversion(
     switch (result.parent.kind) {
         case "epic":
             throw new Error(`${label} is an Epic's Task: an Epic can't sit inside an Epic`)
+        case "task":
+            throw new Error(`${label} is a subtask: an Epic can't sit inside a Task`)
         case "none":
             break
     }
@@ -485,7 +500,7 @@ export async function convertLinearIssue(
     }
     const root = project.resolveRootDir(options.cwd)
     const tracker = requireTracker(loadIntegrationRoles(root), "issue conversion")
-    const facts = issueParent(tracker, input.reads, tools, () => false).facts
+    const facts = issueParent(tracker, input.reads, tools, () => ({ kind: "none" })).facts
     if (facts.object.provider !== "linear") throw new Error("convert_linear_issue_to_epic needs a Linear issue")
     return initializeEntity(
         { entity: "epic", title: input.title, slug: slugify(input.slug), request: input.request, object: input.object },

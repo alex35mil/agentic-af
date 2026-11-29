@@ -1,53 +1,50 @@
-import * as path from "node:path"
-
 import { type Static, Type } from "typebox"
 
 import { compile } from "../../../extensions/__lib/schema.js"
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { readEpicTasks } from "../__lib/epic-tasks.js"
 import { type BlockerOptions, blockerProvider, workItem } from "./blockers.js"
-import { epicContext } from "./epic-task-issues.js"
+import { parentContext, readPlanTasks } from "./plan-task-issues.js"
 
-export const SyncEpicTaskBlockersSchema = Type.Object(
-    { entityDir: Type.String({ minLength: 1, description: "The Epic directory" }) },
+export const SyncPlanTaskBlockersSchema = Type.Object(
+    { entityDir: Type.String({ minLength: 1, description: "The parent's directory: an Epic or a parent Task" }) },
     { additionalProperties: false },
 )
-export const SyncEpicTaskBlockersValidator = compile(SyncEpicTaskBlockersSchema)
-export type SyncEpicTaskBlockersInput = Static<typeof SyncEpicTaskBlockersSchema>
+export const SyncPlanTaskBlockersValidator = compile(SyncPlanTaskBlockersSchema)
+export type SyncPlanTaskBlockersInput = Static<typeof SyncPlanTaskBlockersSchema>
 
-/** One blocked-by relation between two of the Epic's Tasks, by marker. */
+/** One blocked-by relation between two of the parent's Tasks, by marker. */
 export interface TaskRelation {
     item: string
     blocker: string
 }
 
-export type EpicTaskBlockersSync =
+export type PlanTaskBlockersSync =
     | { state: "unchanged" }
     | { state: "synced"; removed: TaskRelation[]; added: TaskRelation[] }
 
 const key = (relation: TaskRelation) => `${relation.blocker}→${relation.item}`
 
 /**
- * Makes the blocked-by relations among an Epic's Tasks equal its accepted `**Blocked by:**` graph.
+ * Makes the blocked-by relations among a parent's Tasks equal its accepted `**Blocked by:**` graph.
  * The siblings are every tagged Task, canceled ones included; the plan gives a canceled Task no
  * relations, so any it has to a sibling are removed. Relations to anything else stay as they are.
  * Removals run before adds, so a reversed relation is replaced without a cycle or a Linear conflict.
  * It keeps no state: every provider write reads first, so a rerun finishes an interrupted one.
  */
-export async function syncEpicTaskBlockers(
+export async function syncPlanTaskBlockers(
     cwd: string,
-    input: SyncEpicTaskBlockersInput,
+    input: SyncPlanTaskBlockersInput,
     tools: McpToolCatalog,
     options: BlockerOptions,
-): Promise<EpicTaskBlockersSync> {
-    const ctx = epicContext(cwd, input.entityDir, tools)
-    const tasks = readEpicTasks(path.join(ctx.directory, "epic.md"))
+): Promise<PlanTaskBlockersSync> {
+    const ctx = parentContext(cwd, input.entityDir, tools)
+    const tasks = readPlanTasks(ctx)
     const markers = new Map<string, string>()
     for (const task of tasks) {
         switch (task.issue) {
             case "pending":
                 throw new Error(
-                    `Epic Task ${JSON.stringify(task.title)} has no issue yet; run plan_epic_task_issues until it returns \`complete\` first`,
+                    `Planned Task ${JSON.stringify(task.title)} has no issue yet; run reconcile_plan_task_issues until it returns \`complete\` first`,
                 )
             case "tagged":
                 markers.set(task.title, task.marker)

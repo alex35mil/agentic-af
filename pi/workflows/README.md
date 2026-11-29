@@ -21,9 +21,11 @@ Reusable Epic and Task planning and delivery for pi.
 /pr <GitHub PR URL or #NN>
 ```
 
-New work creates the tracker object first; the local entity is named after it (`12-<slug>`, `ENG-12-<slug>`, or `<YYYYMMDD>-<slug>` for a Linear Epic, dated by the Project's creation). Planned Tasks and queued Backlog/Todo objects get a local entity only when explicitly started. `/todo` and `/backlog` queue only Epics and standalone Tasks; a new Epic Task comes from replanning its Epic. `/task` decides through `route_task` whether an issue is an Epic's Task or standalone; you never say which.
+New work creates the tracker object first; the local entity is named after it (`12-<slug>`, `ENG-12-<slug>`, or `<YYYYMMDD>-<slug>` for a Linear Epic, dated by the Project's creation). Planned Tasks and queued Backlog/Todo objects get a local entity only when explicitly started. `/todo` and `/backlog` queue only Epics and standalone Tasks; a new Epic Task comes from replanning its Epic. `/task` decides through `route_task` whether an issue is an Epic's Task, a parent Task's subtask, or standalone; you never say which.
 
 A local Task, started without a tracker or kept off it, is named from its creation date (`<YYYYMMDD>-<slug>`) and skips every tracker step.
+
+A Task whose plan splits the work into a `## Subtasks` list becomes a parent Task once you accept the list, the same way an Epic's Task list is accepted. The subtasks become sub-issues with their blocked-by graph, and each starts as its own Task from the parent's base. A parent Task has no branch or PR; complete it once every subtask is done. Subtasks can't have subtasks. See [parent Tasks](references/deliverable/parent-task.md).
 
 A standalone Task that turns out too big can become an Epic before it's implemented (no commits, no PR). Ask for it and confirm once. On GitHub it keeps the issue, its discussion, board state, and plan comment. On Linear a new Project replaces the issue, which is canceled with a link to it. See [Epic conversion](references/deliverable/epic-conversion.md).
 

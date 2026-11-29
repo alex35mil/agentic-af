@@ -80,7 +80,7 @@ These tools read local configuration, authority, and entity state. They never ca
 
 The tracker object comes first; the local entity is named from it. New work and adoption end in the same initialization call.
 
-1. **Preflight new work.** Call `preflight_epic` or `preflight_task` with the approved values, the label selection included. It returns the labels to create the object with. New Task work is always standalone; an Epic Task never creates its object, it adopts the issue its Epic's [Task issue processing](../epic-tasks.md#task-issue-processing) created. It runs every local check that doesn't need the tracker object and changes nothing. A failure stops before anything is created on the tracker.
+1. **Preflight new work.** Call `preflight_epic` or `preflight_task` with the approved values, the label selection included. It returns the labels to create the object with. New Task work is always standalone; an Epic Task never creates its object, it adopts the issue its Epic's [Task issue processing](../plan-tasks.md#task-issue-processing) created. It runs every local check that doesn't need the tracker object and changes nothing. A failure stops before anything is created on the tracker.
 2. **Get the object.**
    - New work: create only the tracker object, with the approved title and Request, as the provider reference describes. No search first.
    - Adoption: use the explicitly selected object after its provider preflight.
@@ -184,7 +184,7 @@ Any work item (Epic, Task, or queued item) can be blocked by others. The relatio
 - **Recording:** when planning or work finds that an item needs other work first, call `add_blocker` on the blocked item and report it in one line. No separate approval is needed.
 - **Start and resume:** `initialize_integration` and `resume_integration` return a `blockers` step. Run it before planning or continuing: when `read_blockers` returns `blocked`, name each open blocker and ask whether to continue anyway. The answer holds for this run only; never record it.
 - **Unblocking:** `prepare_integration_shipping`, and `prepare_tracker_mutation` for an Epic's lifecycle, return an `afterDone` step. Run it once Done is set, before cleanup, and list the `unblocked` items in the report.
-- **Removing:** call `remove_blocker` only when the user asks. An Epic's own Task relations follow its accepted graph instead ([Task issue processing](../epic-tasks.md#task-issue-processing)). When other work is canceled, call `read_blocked_items` for it, list what it blocks, and remove those relations only if the user confirms.
+- **Removing:** call `remove_blocker` only when the user asks. An Epic's own Task relations follow its accepted graph instead ([Task issue processing](../plan-tasks.md#task-issue-processing)). When other work is canceled, call `read_blocked_items` for it, list what it blocks, and remove those relations only if the user confirms.
 - **Linear:** issues relate only to issues and Projects only to Projects, so a Task and an Epic can't block each other there.
 - **Off:** a local Task, or a tracker that's off, has no relations; skip these steps.
 

@@ -10,7 +10,7 @@ Adoption applies only to an explicitly selected existing issue, before initializ
 2. Read the configured repository and issue number to get:
    - title, description, URL, and labels;
    - issue-scoped Priority, when Priority is issue-scoped;
-   - for a Task, its parent: it must be a sub-issue of the parent Epic's issue.
+   - for a planned Task, its parent: it must be a sub-issue of the parent Epic's or parent Task's issue.
 
    Reuse facts already returned together.
 3. Read every discussion page. Treat contributor messages as proposals and evidence, and resolve material requirements with the maintainer before changing scope.
@@ -24,7 +24,7 @@ Adoption applies only to an explicitly selected existing issue, before initializ
    - Status is Backlog or Todo;
    - Priority is a configured value, or `not set` when empty.
 5. Under the explicit-selection approval in [artifacts](../../artifacts.md#initialization-inputs), reuse the title, description, copied Priority, and any configured Kind without another confirmation. A Task's Kind comes from its plan section. Ask only for missing or conflicting information.
-6. For an Epic, call `init_github_epic` with the issue number, URL, and Project-item ID as `object`. A GitHub issue is its repository and number; no numeric issue ID is needed. For a Task, call `init_task` with the issue's `get` and `get_parent` reads (plus the parent's `get` when `route_task` asked for it) and the Project-item ID.
+6. For an Epic, call `init_github_epic` with the issue number, URL, and Project-item ID as `object`. A GitHub issue is its repository and number; no numeric issue ID is needed. For a Task, call `init_task` with the issue's `get` and `get_parent` reads (plus the parent's reads when `route_task` asked for them) and the Project-item ID.
 
 **Stops adoption:** the wrong repository, Project, or parent, a non-queue Status, ambiguity, denied access, or an unconfigured Priority.
 
@@ -37,7 +37,7 @@ Follow [initialize from the tracker object](../shared.md#initialize-from-the-tra
 **Create new work** (after preflight):
 
 - Call registered `get_me` once and use its `login` as the authenticated user for this operation.
-- One registered `issue_write` create with the intake title and Request, the labels preflight returned, issue-scoped Priority, and that login as the only assignee. Task issues come only from [Task issue processing](../../epic-tasks.md#task-issue-processing), with no assignee.
+- One registered `issue_write` create with the intake title and Request, the labels preflight returned, issue-scoped Priority, and that login as the only assignee. Task issues come only from [Task issue processing](../../plan-tasks.md#task-issue-processing), with no assignee.
 - No duplicate, label, or option preflight. The create returns the issue's URL, which ends in its number. For an Epic, pass that number and URL to `init_github_epic` as `object`. For a Task, read the new issue with `get` and `get_parent`, and pass them to `init_task`. A minimal URL-only success isn't automatically uncertain.
 
 **Board setup** (after initialization, for new and adopted work):
@@ -86,7 +86,7 @@ When a create result is uncertain, read [recovery](../recovery.md#uncertain-trac
 
 **Plan publication:**
 
-- The issue keeps its original title and description. New work creates them from the Request; adopted work keeps the existing text. A Task issue's body is its design instead, and changes as [Task designs](../../epic-tasks.md#task-designs) describes.
+- The issue keeps its original title and description. New work creates them from the Request; adopted work keeps the existing text. A Task issue's body is its design instead, and changes as [Task designs](../../plan-tasks.md#task-designs) describes.
 - For `epic.md` or `plan.md`, call `prepare_integration_projection`, then `prepare_tracker_publication` with `entityDir` and the full source ([provider bodies](../shared.md#provider-bodies)).
 - Run the returned comment call, never an issue body or title update.
 - The first publication saves `planComment: pending`, then returns one `add_issue_comment`. Run it immediately, then record it with `record_tracker_publication`.

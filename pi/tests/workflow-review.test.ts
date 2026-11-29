@@ -430,7 +430,7 @@ describe("workflow reviewer isolation", () => {
                 [
                     "review_task",
                     entity(
-                        ".piton/.local/tasks/orphan/tasks/7-example",
+                        ".piton/.local/tasks/orphan/work/7-example",
                         { entity: "task", kind: "feature", parent: { kind: "none" } },
                         { "plan.md": "# Plan\n" },
                     ),
@@ -446,6 +446,32 @@ describe("workflow reviewer isolation", () => {
             assert.deepEqual(await run("review_task", fixed, "final", /requires a non-empty result\.md/), [])
             fs.writeFileSync(path.join(fixed, "result.md"), result["result.md"])
             assert.deepEqual(await run("review_task", fixed, "final", stopBeforeRunner), ["final-001"])
+
+            // A parent Task has no branch: review_task reviews its plan, and refuses a final review.
+            const parent = path.join(repository, ".piton/.local/tasks/7-parent")
+            fs.mkdirSync(parent, { recursive: true })
+            fs.writeFileSync(
+                path.join(parent, "metadata.json"),
+                JSON.stringify({
+                    title: "Example",
+                    slug: "parent",
+                    entity: "parentTask",
+                    kind: "feature",
+                    parent: { kind: "none" },
+                    tracker: {
+                        provider: "github",
+                        repository: { owner: "example", repo: "project" },
+                        external: { issueNumber: 7 },
+                        planComment: { state: "unpublished" },
+                    },
+                    base: "main",
+                    acceptedTasks: [],
+                }),
+            )
+            fs.writeFileSync(path.join(parent, "brief.md"), "# Brief\n\nSplit.\n")
+            fs.writeFileSync(path.join(parent, "plan.md"), "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n")
+            assert.deepEqual(await run("review_task", parent, "final", /a parent Task has only plan reviews/), [])
+            assert.deepEqual(await run("review_task", parent, "plan", stopBeforeRunner), ["plan-001"])
         } finally {
             fs.rmSync(repository, { recursive: true, force: true })
         }

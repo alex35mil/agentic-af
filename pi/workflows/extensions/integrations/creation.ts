@@ -13,6 +13,7 @@ import {
     type EntityStatus,
     ENTITY_METADATA_FILE,
     readEntityStatus,
+    requireDeliverable,
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
@@ -89,8 +90,7 @@ export async function beginPullRequestCreation(
     const forge = requireForge(roles, "PR creation")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
     return withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), async () => {
-        const status = readEntityStatus(directory)
-        if (status.entity === "epic") throw new Error("Epics never create pull requests")
+        const status = requireDeliverable(readEntityStatus(directory), "PR creation")
         if (status.forge) throw new Error("PR intent already exists; reconcile it instead of creating a replacement")
         const cycle = readReviewCycle(directory, "final")
         switch (cycle.state) {

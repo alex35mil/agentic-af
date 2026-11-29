@@ -55,7 +55,7 @@ Apply this bar when planning, implementing, and handling review findings. Review
 The plan informs the user. It waits for approval only when the item is marked (below). Without a tracker, or for a local Task, skip the Phase, publication, and gate steps ([when a role is off](./integrations/shared.md#when-a-role-is-off)).
 
 1. Set Planning with the Phase tool for the configured tracker when Phase is configured, then call `review_task` with `phase: "plan"`. Handle the cycle as described in [review](./review.md).
-2. Publish the plan, as described in [provider bodies](./integrations/shared.md#provider-bodies).
+2. Publish the plan, as described in [provider bodies](./integrations/shared.md#provider-bodies). A plan listing `## Subtasks` waits for acceptance first ([parent Tasks](./deliverable/parent-task.md)).
 3. Check [plan approval](#plan-approval). When the plan waits, keep Planning and stop with about five highlights, any [unhandled cases](#credible-cases), any open concerns from the review, any questions, and a request to approve.
 4. Otherwise set Execution (when Phase is configured) and send one message: about five highlights, any unhandled cases, any open concerns, and any questions. With no question, continue into implementation in the same turn. The user can interrupt at any time.
 
@@ -74,11 +74,11 @@ Accepting an Epic plan creates tracker issues, so it waits for the user.
 
 1. Set Planning when Phase is configured, then call `review_epic` with `phase: "plan"` and handle the cycle as described in [review](./review.md).
 2. Summarize the plan and its Task list in chat, with any open concerns, and wait for the user's acceptance.
-3. On acceptance, call `accept_epic_tasks`, then continue as the Epic skill describes.
+3. On acceptance, call `accept_plan_tasks`, then continue as the Epic skill describes.
 
 ## Changing a plan
 
 - **A decision the user makes in chat is final.** Edit the plan, republish it with a one-line [plan-update note](./integrations/shared.md#plan-update-notes), and continue. Phase stays where it is until implementation resumes, and nothing is re-reviewed.
 - **When behavior or scope must differ from the plan,** ask. The answer is a chat decision. Implementation detail never changes the plan.
 - **Done work** refuses changes; separately initialized work owns them. Submitted work returns to In Progress for corrections.
-- **An Epic's Task list** changes only through review and acceptance: adding, removing, canceling, retitling, or reordering Tasks needs `review_epic` with `newReview`, the user's acceptance, and `accept_epic_tasks`. Any other `epic.md` edit needs neither.
+- **A parent's Task list** changes only through review and acceptance: adding, removing, canceling, retitling, or reordering Tasks needs its plan review with `newReview`, the user's acceptance, and `accept_plan_tasks`. Any other plan edit needs neither.

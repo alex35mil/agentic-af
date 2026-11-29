@@ -14,7 +14,7 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { assertAcceptedTaskList } from "../__lib/epic-acceptance.js"
+import { assertAcceptedTaskList } from "../__lib/plan-task-acceptance.js"
 import { resolveAnnouncementOrigin, withPlanAnnouncement } from "./announcement-state.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker } from "./config.js"

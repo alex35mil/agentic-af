@@ -210,12 +210,15 @@ describe("workflow guidance structure", () => {
         // task and epic: raised for the blocker steps (#440); fitting them in meant dropping the step and tool names.
         // Raised again for Epic conversion (#452): the cuts that fit dropped when and in which order to read its
         // reference. epic raised for the Blocked by guidance (#457): fitting it in (#442) dropped the template line,
-        // the format link, and what a missing line means. #448 replaces this budget rule.
+        // the format link, and what a missing line means. task and epic raised for parent Tasks (#443): the planTask and
+        // restoreParentTask routes, when to read the parent Task reference, and, in the shared planning and artifacts
+        // references, that a subtask plan always waits and that a parent Task is a parent; the procedure loads on demand.
+        // #448 replaces this budget rule.
         const budgets: Record<string, number> = {
             backlog: 12_200,
             todo: 12_500,
-            task: 38_700,
-            epic: 40_200,
+            task: 39_100,
+            epic: 40_400,
             pr: 29_700,
             "project-setup": 46_300,
         }

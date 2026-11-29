@@ -2,7 +2,7 @@ import * as path from "node:path"
 
 import { isMcpTool, mcpResponsePayload, resolveMcpTool, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import { readEntityStatus, resolveEntityDirectory, type EntityStatus } from "../__lib/entity.js"
+import { readEntityStatus, requireDeliverable, resolveEntityDirectory, type EntityStatus } from "../__lib/entity.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireForge, requireTracker } from "./config.js"
 import {
@@ -76,7 +76,7 @@ export function resolveResourceIdsContext(cwd: string, entityDir: string, resour
                 configured.provider !== "linear" ||
                 tracker.provider !== "linear" ||
                 tracker.resource === "project" ||
-                status.entity !== "task"
+                status.entity === "epic"
             )
                 throw new Error("resource IDs require a Linear issue")
             const parent = status.parent
@@ -92,6 +92,10 @@ export function resolveResourceIdsContext(cwd: string, entityDir: string, resour
                             if (parent.epic.provider !== "linear")
                                 throw new Error("a Linear Task's parent Epic must be a Linear Project")
                             return { kind: "project" as const, projectId: parent.epic.projectId }
+                        case "task":
+                            if (parent.task.provider !== "linear")
+                                throw new Error("a Linear subtask's parent Task must be a Linear issue")
+                            return { kind: "parent" as const, parentId: parent.task.identifier }
                         case "none":
                             return { kind: "projectless" as const }
                     }
@@ -101,7 +105,7 @@ export function resolveResourceIdsContext(cwd: string, entityDir: string, resour
         }
         case "github-pull-request": {
             const configured = requireForge(roles, "PR resource IDs")
-            const forge = status.forge
+            const forge = requireDeliverable(status, "PR resource IDs").forge
             if (!forge) throw new Error("PR resource IDs require immutable forge intent prepared before submission")
             if (!sameRepository(forge.repository, configured.repository))
                 throw new Error("forge repository differs from the configured repository")
@@ -263,11 +267,21 @@ export function resourceIdsFromRead(
         case "linear-issue": {
             requireCall(evidence, scope, "get_issue", { id: scope.issueId }, tools)
             if (response.uuid !== scope.issueId) throw new Error("Linear issue does not match durable identity")
-            if (scope.relationship.kind === "project") {
-                if (response.projectId !== scope.relationship.projectId)
-                    throw new Error("Linear issue does not match the durable Task Project")
-            } else if (response.projectId !== undefined && response.projectId !== null)
-                throw new Error("Linear standalone Task issue is not projectless")
+            const relationship = scope.relationship
+            switch (relationship.kind) {
+                case "project":
+                    if (response.projectId !== relationship.projectId)
+                        throw new Error("Linear issue does not match the durable Task Project")
+                    break
+                case "projectless":
+                    if (response.projectId !== undefined && response.projectId !== null)
+                        throw new Error("Linear standalone Task issue is not projectless")
+                    break
+                case "parent":
+                    if (response.parentId !== relationship.parentId)
+                        throw new Error("Linear issue does not match the durable parent Task")
+                    break
+            }
             return parseResourceIds({
                 scope,
                 value: { identifier: text(response.id, "issue identifier"), url: text(response.url, "issue URL") },

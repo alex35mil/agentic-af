@@ -3,10 +3,12 @@ import * as path from "node:path"
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
+import { parentPlan } from "../__lib/parent.js"
 import { readProjectPolicies } from "../__lib/project-config.js"
 import {
     fence,
     MAX_EMBEDDED_FILE_BYTES,
+    parentTaskListChecks,
     REVIEW_AUTHORITY_INSTRUCTIONS,
     REVIEW_DOCUMENT_INSTRUCTIONS,
     REVIEW_GIT_INSTRUCTIONS,
@@ -52,14 +54,9 @@ export async function buildEpicReviewPrompt(
         "",
         "Check only for meaningful problems:",
         "- a goal that mismatches the established brief or user decisions",
-        "- major gaps, overlap, or bad ordering among the Task sections under `## Tasks`",
-        "- a `**Blocked by:**` line that misses a real prerequisite, or names a sibling the Task doesn't need, so Tasks that could run in parallel wait",
-        "- Task sections that do not identify their owned outcome, or whose `**Kind:**` line doesn't fit the work",
-        "- Task sections that are too broad, too granular, or implementation-level",
+        ...parentTaskListChecks(parentPlan("epic")),
         "- hidden initiative/domain decisions that must be resolved before Tasks can start",
         "- a `## Task delivery strategy` section without ``**Task target:** `default|epic` `` and ``**Epic branch:** `<name>` `` lines, or a target that disagrees with the strategy rationale or highlights",
-        "- removal or alteration of any existing Task marker ([#N] or [ENG-N]); Task identity must survive title or ordering changes",
-        "- a tagged Task deleted instead of kept with ``**Status:** `canceled` ``",
         ...pass.instructions,
         instructions ? `\nExtra instructions:\n${instructions}` : "",
         "",

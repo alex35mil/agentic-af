@@ -17,12 +17,13 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { epicTaskList, hasEpicTasksSection, parseEpicRouting, parseEpicTasks } from "../__lib/epic-tasks.js"
+import { listsParentTasks, parentPlan } from "../__lib/parent.js"
+import { planTaskList, parseEpicRouting, parsePlanTasks } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
 import { stripPublicationSignature } from "../integrations/publication.js"
-import type { RecoveryReads } from "../integrations/plan-publication.js"
+import { restorePublishedPlan } from "../integrations/published-plan.js"
 import {
     type EpicTrackerItem,
     requireTrackerItem,
@@ -32,8 +33,6 @@ import {
 } from "../integrations/records.js"
 import type { ProviderEvidence } from "../integrations/resource-id-operations.js"
 import { EvidenceSchema } from "../integrations/resource-id-tool.js"
-import { githubPublication } from "../integrations/tracker-publication-github.js"
-import { linearPublication } from "../integrations/tracker-publication-linear.js"
 import { resolveDefaultBranch } from "./entity.js"
 
 const planPages = Type.Array(EvidenceSchema, {
@@ -106,58 +105,6 @@ function epicFacts(tracker: TrackerConfig, evidence: ProviderEvidence, tools: Mc
     }
 }
 
-/**
- * The entity's published plan from the recovery reads, as source with the record marked published, or
- * `none` when there's no plan. Several plans, or reads that need more pages, refuse.
- */
-export function restorePublishedPlan(
-    tracker: TrackerConfig,
-    record: TrackerRecord,
-    title: string,
-    pages: ProviderEvidence[],
-    tools: McpToolCatalog,
-): { state: "none" } | { state: "found"; source: string; tracker: TrackerRecord } {
-    const server = tracker.mcpServer
-    const noop = () => {
-        throw new Error("plan restore never saves publication state")
-    }
-    // The tracker record with its plan published as found, and the restored source.
-    const restore = <Q>(
-        candidates: { published: Q; body: string }[] | RecoveryReads,
-        source: (body: string) => string,
-        published: (state: Q) => TrackerRecord,
-    ) => {
-        if (!Array.isArray(candidates))
-            throw new Error(
-                `read the remaining candidate documents first: ${candidates.lookups.map((call) => JSON.stringify(call.arguments)).join(", ")}`,
-            )
-        if (candidates.length > 1)
-            throw new Error(
-                `found ${candidates.length} published plans; restore needs at most one, so investigate with the maintainer`,
-            )
-        if (candidates.length === 0) return { state: "none" as const }
-        return {
-            state: "found" as const,
-            source: source(candidates[0].body),
-            tracker: published(candidates[0].published),
-        }
-    }
-    if (record.provider === "github") {
-        const adapter = githubPublication(record, server, tools, noop)
-        return restore(
-            adapter.restoreCandidates(pages),
-            (body) => adapter.restore(body, title),
-            (planComment) => ({ ...record, planComment }),
-        )
-    }
-    const adapter = linearPublication(record, server, tools, noop)
-    return restore(
-        adapter.restoreCandidates(pages),
-        (body) => adapter.restore(body, title),
-        (planDocument) => ({ ...record, planDocument }),
-    )
-}
-
 function publishedPlan(
     tracker: TrackerConfig,
     record: TrackerRecord,
@@ -170,8 +117,9 @@ function publishedPlan(
         throw new Error("found 0 published plans; restore needs exactly one, so investigate with the maintainer")
     const restored = { source: found.source, tracker: found.tracker }
     // The restored plan must be usable before anything relies on it.
-    if (!hasEpicTasksSection(restored.source)) throw new Error("published plan has no `## Tasks` section")
-    const tasks = epicTaskList(parseEpicTasks(restored.source))
+    const plan = parentPlan("epic")
+    if (!listsParentTasks(restored.source, "epic")) throw new Error(`published plan has no \`${plan.heading}\` section`)
+    const tasks = planTaskList(parsePlanTasks(restored.source, plan.document))
     const routing = parseEpicRouting(restored.source)
     return { ...restored, routing, tasks }
 }

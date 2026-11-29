@@ -19,7 +19,7 @@ Both hold work that hasn't started. Adding work creates no `.piton` entity, arti
 2. **Read the guides.** Read [communication](./communication.md) and the provider guide: [GitHub tracker](./integrations/tracker/github.md) or [Linear tracker](./integrations/tracker/linear.md). When it refers to shared rules, read [integration roles](./integrations/shared.md).
 3. **Draft the intake:** the title, the description, the tracker destination, Backlog or Todo, and a configured Priority or `not set`.
 4. **Entity type.** Require `epic` or `task` (standalone) before checking mutation capability.
-   - Never queue an Epic's Task. Change the Epic's Task list; acceptance creates its issue ([Epic Tasks](./epic-tasks.md#progress-and-replanning)).
+   - Never queue an Epic's Task. Change the Epic's Task list; acceptance creates its issue ([replanning](./plan-tasks.md#progress-and-replanning)).
    - Default to a Task, even for multi-step work; use an Epic only when asked.
 5. **Kind and labels** (when `inspect_integrations` shows `labels.groups`):
    - Reuse the Kind the request states (Epic, or a Deliverable kind); otherwise recommend the best fit, or `not set`.

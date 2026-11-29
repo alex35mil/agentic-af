@@ -17,7 +17,16 @@ export function assertEntityTracker(status: EntityStatus, configured: TrackerCon
 
 /** The entity's saved PR intent, when it has one, belongs to the configured forge. */
 export function assertEntityForge(status: EntityStatus, forge: GitHubForge): void {
-    if (status.forge && !sameRepository(status.forge.repository, forge.repository))
+    const saved = (() => {
+        switch (status.entity) {
+            case "epic":
+            case "task":
+                return status.forge
+            case "parentTask":
+                return undefined
+        }
+    })()
+    if (saved && !sameRepository(saved.repository, forge.repository))
         throw new Error(`${status.slug} forge repository differs from the configured repository`)
 }
 

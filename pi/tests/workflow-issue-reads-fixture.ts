@@ -5,6 +5,9 @@
 // reactions, state, status, title, updated_at, and user. Keep it that way here.
 // Task initialization, routing, restore, and the resume parent check take these as `reads`.
 
+import { planPublicationMarker } from "../workflows/extensions/integrations/plan-publication.ts"
+import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
+
 const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 
 export interface GitHubIssueFixture {
@@ -16,6 +19,11 @@ export interface GitHubIssueFixture {
     parent?: number | null
     /** The parent issue's labels; given only when the parent isn't a local Epic. */
     parentLabels?: string[]
+    /**
+     * The parent issue's published-plan comment pages, as `parentPlan`: `none` for no plan comment, or the plan source
+     * a comment publishes. Given only for a parent that isn't an Epic or a local Task.
+     */
+    parentPlan?: "none" | string
     repository?: { owner: string; repo: string }
     server?: string
 }
@@ -93,6 +101,33 @@ export function githubReads(fixture: GitHubIssueFixture) {
                   ),
               }
             : {}),
+        ...(fixture.parentPlan !== undefined && parent !== null
+            ? { parentPlan: [githubCommentPage(parent, fixture.parentPlan, repository, server)] }
+            : {}),
+    }
+}
+
+/** One complete `get_comments` page for an issue: empty, or the one plan comment publishing `source`. */
+export function githubCommentPage(
+    issueNumber: number,
+    plan: "none" | string,
+    repository = { owner: "example", repo: "project" },
+    server = "github",
+) {
+    const comments =
+        plan === "none"
+            ? []
+            : [
+                  {
+                      id: 7000 + issueNumber,
+                      html_url: `https://github.com/${repository.owner}/${repository.repo}/issues/${issueNumber}#issuecomment-${7000 + issueNumber}`,
+                      body: `${renderProviderBody(plan, { kind: "github-plan-comment" })}\n\n${planPublicationMarker("00000000-0000-4000-8000-000000000000")}`,
+                  },
+              ]
+    return {
+        tool: `mcp__${server}__issue_read`,
+        arguments: { method: "get_comments", ...repository, issue_number: issueNumber, page: 1, perPage: 100 },
+        response: text(comments),
     }
 }
 
@@ -102,6 +137,8 @@ export interface LinearIssueFixture {
     uuid?: string
     title?: string
     projectId?: string
+    /** The parent issue's identifier, for a sub-issue. */
+    parentId?: string
     gitBranchName?: string
     labels?: string[]
     server?: string
@@ -122,6 +159,7 @@ export function linearReads(fixture: LinearIssueFixture) {
                 url: `https://linear.app/example/issue/${fixture.identifier}/work`,
                 labels: (fixture.labels ?? []).map((name) => ({ name })),
                 ...(fixture.projectId ? { projectId: fixture.projectId } : {}),
+                ...(fixture.parentId ? { parentId: fixture.parentId } : {}),
                 ...(fixture.gitBranchName ? { gitBranchName: fixture.gitBranchName } : {}),
             }),
         },

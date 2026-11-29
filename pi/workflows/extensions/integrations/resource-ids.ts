@@ -34,9 +34,12 @@ export const LinearIssueResourceIdsScopeSchema = Type.Object(
         kind: Type.Literal("linear-issue"),
         team: OneLine,
         issueId: OneLine,
+        // What the issue hangs from: nothing (a standalone Task), its Epic's Project, or its parent Task's issue (a
+        // subtask, by the parent's identifier; Linear also puts it in that issue's Project, if any).
         relationship: Type.Union([
             Type.Object({ kind: Type.Literal("projectless") }, { additionalProperties: false }),
             Type.Object({ kind: Type.Literal("project"), projectId: OneLine }, { additionalProperties: false }),
+            Type.Object({ kind: Type.Literal("parent"), parentId: OneLine }, { additionalProperties: false }),
         ]),
     },
     { additionalProperties: false },
