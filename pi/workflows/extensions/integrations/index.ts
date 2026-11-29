@@ -60,7 +60,8 @@ import {
     loadSessionAnalysis,
 } from "../__lib/project-config.js"
 import * as Git from "../__lib/git.js"
-import { assertEntityForge, assertEntityTracker, sameRepository } from "./policy.js"
+import { assertEntityForge, assertEntityTracker } from "./policy.js"
+import { pullRequestIssueReference } from "./forge/github/issue-link.js"
 import { renderProviderBody, verifyMarkdownProjection } from "./projection.js"
 import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids.js"
 import { shippingReadDecision, resolveResourceIdsContext } from "./resource-id-operations.js"
@@ -1015,7 +1016,8 @@ function planLabelMutation(
 
 /**
  * Renders a provider body. A tracker body is an entity's plan, so it needs the entity and the tracker. A PR body needs
- * only the forge; with an entity, it's checked against the entity and closes the entity's same-repository issue.
+ * only the forge; with an entity, it's checked against the entity and ends in its issue line: `Closes #N` for the
+ * entity's same-repository issue, or `Part of <issue>` for a part of a Task that ships in parts.
  */
 export function renderEntityProviderBody(
     ctx: ExtensionContext,
@@ -1039,18 +1041,14 @@ export function renderEntityProviderBody(
     }
     const forge = requireForge(roles, "PR body rendering")
     assertEntityForge(entity.status, forge)
-    const tracker = entity.status.tracker
-    const configured = roles.tracker.state === "on" ? roles.tracker.config : undefined
-    const closes =
-        tracker.provider === "github" &&
-        configured?.provider === "github" &&
-        sameRepository(configured.repository, forge.repository)
-            ? tracker.external.issueNumber
-            : undefined
-    return renderProviderBody(input.source, {
-        kind: "github-pull-request",
-        ...(closes ? { githubIssueNumber: closes } : {}),
-    })
+    const reference = pullRequestIssueReference(roles, entity.status)
+    switch (reference.kind) {
+        case "none":
+            return renderProviderBody(input.source, { kind: "github-pull-request" })
+        case "closes":
+        case "partOf":
+            return renderProviderBody(input.source, { kind: "github-pull-request", issueReference: reference })
+    }
 }
 
 function readWorkflowEntity(cwd: string, raw: string) {

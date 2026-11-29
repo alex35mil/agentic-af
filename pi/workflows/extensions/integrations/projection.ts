@@ -1,7 +1,19 @@
 export type ProviderBodyPresentation =
     | { kind: "github-plan-comment" }
     | { kind: "linear-plan-document" }
-    | { kind: "github-pull-request"; githubIssueNumber?: number }
+    | { kind: "github-pull-request"; issueReference?: PullRequestIssueLine }
+
+/** The issue line under a PR body: `Closes #N`, or `Part of <reference>` for a part of a Task that ships in parts. */
+export type PullRequestIssueLine = { kind: "closes"; issueNumber: number } | { kind: "partOf"; reference: string }
+
+function issueLine(line: PullRequestIssueLine): string {
+    switch (line.kind) {
+        case "closes":
+            return `Closes #${line.issueNumber}`
+        case "partOf":
+            return `Part of ${line.reference}`
+    }
+}
 
 export const LINEAR_PLAN_DOCUMENT_TITLE = "Plan"
 
@@ -33,8 +45,8 @@ export function renderProviderBody(source: string, presentation: ProviderBodyPre
                 : renderGitHubDetails("Full plan", details, newline)
         body = `${visible}${separation}${folded}`
     }
-    return presentation.kind === "github-pull-request" && presentation.githubIssueNumber !== undefined
-        ? `${body}${separation}---${separation}Closes #${presentation.githubIssueNumber}`
+    return presentation.kind === "github-pull-request" && presentation.issueReference !== undefined
+        ? `${body}${separation}---${separation}${issueLine(presentation.issueReference)}`
         : body
 }
 

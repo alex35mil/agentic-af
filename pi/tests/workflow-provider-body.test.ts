@@ -59,9 +59,21 @@ describe("workflow provider body renderer", () => {
     it("places the eligible closing reference after the closed PR fold", () => {
         const expected = `${overview}\n\n<hr />\n\n<details>\n<summary>Behavior</summary>\n\n${details.slice("## Behavior\n\n".length)}\n\n</details>`
         assert.equal(
-            renderProviderBody(source, { kind: "github-pull-request", githubIssueNumber: 21 }),
+            renderProviderBody(source, {
+                kind: "github-pull-request",
+                issueReference: { kind: "closes", issueNumber: 21 },
+            }),
             `${expected}\n\n---\n\nCloses #21`,
         )
+        // A part of a Task that ships in parts never closes the issue.
+        for (const reference of ["#21", "octo/other#21", "ENG-21"])
+            assert.equal(
+                renderProviderBody(source, {
+                    kind: "github-pull-request",
+                    issueReference: { kind: "partOf", reference },
+                }),
+                `${expected}\n\n---\n\nPart of ${reference}`,
+            )
         assert.equal(renderProviderBody(source, { kind: "github-pull-request" }), expected)
     })
 

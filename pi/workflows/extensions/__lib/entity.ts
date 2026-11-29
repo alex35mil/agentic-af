@@ -18,6 +18,14 @@ import {
 import { AcceptedPlanSchema } from "./plan-tasks.js"
 import { writeTextAtomically } from "./files.js"
 import {
+    nextParts,
+    type PartIntent,
+    partBranchPrefix,
+    partsProblems,
+    type TaskParts,
+    TaskPartsSchema,
+} from "./parts.js"
+import {
     assertTrackerRecordInvariants,
     describeTaskParent,
     type EpicTrackerItem,
@@ -126,12 +134,15 @@ const baseMetadataProperties = {
     slug: OneLineSchema,
     title: OneLineSchema,
 }
-// A deliverable Task owns one branch and, once submitted, one PR.
+// A deliverable Task owns one branch and, once submitted, one PR. A Task that ships in parts keeps `branch` as its
+// contract (the first part's branch, and the base every part starts from and targets) and records its parts and the
+// current part's PR intent in `parts`; it never has a top-level `forge`.
 const branchProperties = {
     // The tracker item, or `local` for a standalone Task kept off the tracker.
     tracker: EntityTrackerSchema,
     branch: ReadyBranchContractSchema,
     forge: Type.Optional(ForgeRecordSchema),
+    parts: Type.Optional(TaskPartsSchema),
 }
 // A parent (an Epic or a parent Task) has a base: the branch it starts from, and its children's start under the
 // `none` relation. Under `umbrella`, acceptance creates its umbrella branch from the base, and its children start
@@ -200,24 +211,48 @@ export type DeliverableStatus = Extract<EntityStatus, { entity: "task" }>
 export type ParentEntityStatus = Extract<EntityStatus, { entity: "epic" | "parentTask" }>
 
 /**
- * A branch being delivered through a PR: a Task's branch into its target, or a parent's umbrella branch into its
- * base. Every PR, shipping, cleanup, and user-review operation works on one.
+ * A branch being delivered through a PR: a whole Task's branch into its target, the current part of a Task that ships
+ * in parts, or a parent's umbrella branch into its base. Every PR, shipping, cleanup, and user-review operation works
+ * on one.
  */
 export type Delivery =
     | { kind: "task"; status: DeliverableStatus; branch: string; target: string; forge?: ForgeRecord }
+    | { kind: "part"; status: DeliverableStatus; parts: TaskParts; branch: string; target: string; forge?: PartIntent }
     | { kind: "umbrella"; status: ParentEntityStatus; branch: string; target: string; forge?: ForgeRecord }
 
-/** The delivery an entity has: a Task's branch, or a parent's umbrella branch. A parent without one has none. */
+/**
+ * The delivery an entity has: a Task's branch, the current part's, or a parent's umbrella branch. A parent without
+ * one, and a Task between parts, have none.
+ */
 export function requireDelivery(status: EntityStatus, operation: string): Delivery {
     switch (status.entity) {
-        case "task":
-            return {
-                kind: "task",
-                status,
-                branch: status.branch.name,
-                target: status.branch.target,
-                ...(status.forge ? { forge: status.forge } : {}),
+        case "task": {
+            const parts = status.parts
+            if (!parts)
+                return {
+                    kind: "task",
+                    status,
+                    branch: status.branch.name,
+                    target: status.branch.target,
+                    ...(status.forge ? { forge: status.forge } : {}),
+                }
+            const current = parts.current
+            switch (current.state) {
+                case "working":
+                    return {
+                        kind: "part",
+                        status,
+                        parts,
+                        branch: current.branch,
+                        target: status.branch.target,
+                        ...(current.forge ? { forge: current.forge } : {}),
+                    }
+                case "between":
+                    throw new Error(
+                        `${operation} needs a part branch, and this Task is between parts: start the next part with start_next_task_part, or set it Done`,
+                    )
             }
+        }
         case "epic":
         case "parentTask": {
             const umbrella = status.umbrella
@@ -236,13 +271,47 @@ export function requireDelivery(status: EntityStatus, operation: string): Delive
     }
 }
 
-/** The entity's metadata with the delivery's PR intent saved where its kind keeps it. */
-export function withForgeIntent(delivery: Delivery, forge: ForgeRecord): EntityStatus {
+/**
+ * The entity's metadata with the delivery's PR intent and PR title saved where its kind keeps them: a whole Task's and
+ * an umbrella's title is the entity's, which follows its tracker item; a part's is its own.
+ */
+export function withForgeIntent(delivery: Delivery, forge: ForgeRecord, title: string): EntityStatus {
     switch (delivery.kind) {
         case "task":
-            return { ...delivery.status, forge }
+            return { ...delivery.status, forge, title }
+        case "part":
+            return {
+                ...delivery.status,
+                parts: nextParts(delivery.parts, { kind: "intentSaved", intent: { ...forge, title } }),
+            }
         case "umbrella":
-            return { ...delivery.status, umbrella: { name: delivery.branch, forge } }
+            return { ...delivery.status, umbrella: { name: delivery.branch, forge }, title }
+    }
+}
+
+/**
+ * What an entity's PRs deliver: the `whole` entity (a Task's one PR, or a parent's umbrella branch), or one `part` of a
+ * Task that ships in parts. It decides how a PR refers to the issue, and holds between parts too.
+ */
+export function prDelivery(status: EntityStatus): "whole" | "part" {
+    switch (status.entity) {
+        case "task":
+            return status.parts ? "part" : "whole"
+        case "epic":
+        case "parentTask":
+            return "whole"
+    }
+}
+
+/** The PR title a delivery's saved intent was created with. */
+export function deliveryTitle(delivery: Delivery): string {
+    switch (delivery.kind) {
+        case "task":
+        case "umbrella":
+            return delivery.status.title
+        case "part":
+            if (!delivery.forge) throw new Error("the current part has no PR intent, so no PR title")
+            return delivery.forge.title
     }
 }
 
@@ -335,6 +404,17 @@ function assertBranchInvariants(status: DeliverableStatus, fail: (message: strin
     // Every branch entity starts from and delivers to one branch.
     if (status.branch.start !== status.branch.target)
         fail("branch start/target do not match the entity branch contract: both name the same branch")
+    const parts = status.parts
+    if (!parts) return
+    // A Task in parts keeps each part's PR intent in `parts`, never a whole-Task intent.
+    if (status.forge) fail("a Task that ships in parts keeps its PR intent in parts, not in forge")
+    let prefix: string
+    try {
+        prefix = partBranchPrefix(status.branch.name, trackerReference(status.tracker))
+    } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error))
+    }
+    for (const problem of partsProblems(parts, status.branch.name, status.branch.target, prefix)) fail(problem)
 }
 
 type TaskStatus = Extract<EntityStatus, { entity: "task" | "parentTask" }>

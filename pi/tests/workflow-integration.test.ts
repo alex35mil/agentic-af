@@ -990,6 +990,36 @@ describe("workflow integration configuration", () => {
                 }),
                 `${prBody}\n\n---\n\nCloses #42`,
             )
+            // A part of a Task that ships in parts refers to the issue without closing it, working or between parts.
+            const metadataPath = path.join(cwd, entityDir, "metadata.json")
+            const whole = fs.readFileSync(metadataPath, "utf8")
+            for (const current of [{ state: "working", branch: "42-github-provider" }, { state: "between" }]) {
+                fs.writeFileSync(
+                    metadataPath,
+                    JSON.stringify({
+                        ...JSON.parse(whole),
+                        parts: {
+                            shipped:
+                                current.state === "between"
+                                    ? [
+                                          {
+                                              branch: "42-github-provider",
+                                              title: "Low-risk part",
+                                              pullRequest: { number: 5, url: "https://github.com/alex/example/pull/5" },
+                                              outcome: "merged",
+                                          },
+                                      ]
+                                    : [],
+                            current,
+                        },
+                    }),
+                )
+                assert.equal(
+                    renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                    `${prBody}\n\n---\n\nPart of #42`,
+                )
+            }
+            fs.writeFileSync(metadataPath, whole)
 
             writeProjectConfig(cwd, {
                 tracker: config("project"),
@@ -1002,6 +1032,18 @@ describe("workflow integration configuration", () => {
                     source,
                 }),
                 prBody,
+            )
+            // From another repository, a part names the issue's repository: GitHub can't close it from there anyway.
+            fs.writeFileSync(
+                metadataPath,
+                JSON.stringify({
+                    ...JSON.parse(whole),
+                    parts: { shipped: [], current: { state: "working", branch: "42-github-provider" } },
+                }),
+            )
+            assert.equal(
+                renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                `${prBody}\n\n---\n\nPart of alex/example#42`,
             )
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
