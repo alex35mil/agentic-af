@@ -52,7 +52,31 @@ export function epicTaskMarker(task: EpicTask): string | undefined {
     }
 }
 
-const TASKS_HEADING = "## Tasks"
+/**
+ * The plan that lists a parent's Tasks: an Epic's `epic.md` under `## Tasks`, or a parent Task's `plan.md` under
+ * `## Subtasks`. Both use the same section format, graph, and accepted list.
+ */
+export type PlanDocument = "epic" | "task"
+
+function tasksHeading(document: PlanDocument): string {
+    switch (document) {
+        case "epic":
+            return "## Tasks"
+        case "task":
+            return "## Subtasks"
+    }
+}
+
+/** What a plan's error messages call the plan and one of its Tasks. */
+function nouns(document: PlanDocument): { plan: string; task: string } {
+    switch (document) {
+        case "epic":
+            return { plan: "Epic", task: "Epic Task" }
+        case "task":
+            return { plan: "Task plan", task: "Subtask" }
+    }
+}
+
 const MARKER = `#[1-9][0-9]*|${LINEAR_IDENTIFIER_PATTERN.slice(1, -1)}`
 const TASK_HEADING = /^###\s+(.*\S)\s*$/
 const TAGGED_TITLE = new RegExp(`^\\[(${MARKER})\\]\\s+(\\S.*)$`)
@@ -119,10 +143,12 @@ type ParsedTask = EpicTask & {
     endIndex: number
 }
 
-function parse(content: string): ParsedTask[] {
+function parse(content: string, document: PlanDocument = "epic"): ParsedTask[] {
+    const heading = tasksHeading(document)
+    const noun = nouns(document)
     const lines = scanLines(content)
-    const starts = lines.filter((line) => !line.fenced && line.text.trim() === TASKS_HEADING)
-    if (starts.length > 1) throw new Error("Epic contains more than one `## Tasks` section")
+    const starts = lines.filter((line) => !line.fenced && line.text.trim() === heading)
+    if (starts.length > 1) throw new Error(`${noun.plan} contains more than one \`${heading}\` section`)
 
     const tasks: ParsedTask[] = []
     const inTasks = new Set<number>()
@@ -133,28 +159,28 @@ function parse(content: string): ParsedTask[] {
         const headings = lines.filter(
             (line) => line.index > start && line.index < end && !line.fenced && /^###\s/.test(line.text),
         )
-        for (const heading of headings) {
+        for (const section of headings) {
             const sectionEnd =
-                lines.find((line) => line.index > heading.index && isSectionEnd(line))?.index ?? lines.length
-            const sectionLines = lines.slice(heading.index, Math.min(sectionEnd, end))
-            tasks.push(parseTask(sectionLines, Math.min(sectionEnd, end)))
+                lines.find((line) => line.index > section.index && isSectionEnd(line))?.index ?? lines.length
+            const sectionLines = lines.slice(section.index, Math.min(sectionEnd, end))
+            tasks.push(parseTask(sectionLines, Math.min(sectionEnd, end), noun.task))
         }
     }
-    // A Kind-bearing level-three section outside `## Tasks` is a misplaced Task.
+    // A Kind-bearing level-three section outside the Tasks section is a misplaced Task.
     for (const line of lines) {
         if (line.fenced || inTasks.has(line.index) || !/^###\s/.test(line.text)) continue
         const next = lines.slice(line.index + 1).find((candidate) => candidate.text.trim())
         if (fieldValue(next, "Kind") !== undefined)
-            throw new Error(`Epic Task section is outside \`## Tasks\`: ${JSON.stringify(line.text.trim())}`)
+            throw new Error(`${noun.task} section is outside \`${heading}\`: ${JSON.stringify(line.text.trim())}`)
     }
 
     const titles = tasks.map((task) => task.title)
     const duplicateTitle = titles.find((title, index) => titles.indexOf(title) !== index)
-    if (duplicateTitle) throw new Error(`Epic contains duplicate Task title ${JSON.stringify(duplicateTitle)}`)
+    if (duplicateTitle) throw new Error(`${noun.plan} contains duplicate Task title ${JSON.stringify(duplicateTitle)}`)
     const markers = tasks.flatMap((task) => epicTaskMarker(task) ?? [])
     const duplicateMarker = markers.find((marker, index) => markers.indexOf(marker) !== index)
-    if (duplicateMarker) throw new Error(`Epic contains duplicate Task marker ${duplicateMarker}`)
-    assertTaskGraph(tasks)
+    if (duplicateMarker) throw new Error(`${noun.plan} contains duplicate Task marker ${duplicateMarker}`)
+    assertTaskGraph(tasks, noun)
     return tasks
 }
 
@@ -165,31 +191,32 @@ const isCanceled = (task: EpicTask) => task.issue === "tagged" && task.canceled
  * part in the plan, the graph has no cycle, and every Task comes after its blockers. Cycles are
  * checked first, since any cycle also breaks the order rule and its message names the real problem.
  */
-function assertTaskGraph(tasks: readonly EpicTask[]): void {
+function assertTaskGraph(tasks: readonly EpicTask[], noun: { plan: string; task: string }): void {
     const byTitle = new Map(tasks.map((task) => [task.title, task]))
     for (const task of tasks) {
         const fail = (message: string): never => {
-            throw new Error(`Epic Task ${JSON.stringify(task.title)}: ${message}`)
+            throw new Error(`${noun.task} ${JSON.stringify(task.title)}: ${message}`)
         }
         if (task.blockedBy.length > 0 && isCanceled(task))
             fail("a canceled Task takes no part in the graph; remove its `**Blocked by:**` line")
         for (const title of task.blockedBy) {
             if (title === task.title) fail("a Task can't block itself")
             const blocker = byTitle.get(title)
-            if (!blocker) fail(`\`**Blocked by:**\` names ${JSON.stringify(title)}, which isn't a Task in this Epic`)
+            if (!blocker)
+                fail(`\`**Blocked by:**\` names ${JSON.stringify(title)}, which isn't a Task in this ${noun.plan}`)
             if (isCanceled(blocker!))
                 fail(`\`**Blocked by:**\` names ${JSON.stringify(title)}, which is canceled; remove it from the line`)
         }
     }
     const cycle = findCycle(tasks)
     if (cycle)
-        throw new Error(`Epic Tasks block each other in a cycle: ${cycle.map((t) => JSON.stringify(t)).join(" → ")}`)
+        throw new Error(`${noun.task}s block each other in a cycle: ${cycle.map((t) => JSON.stringify(t)).join(" → ")}`)
     const position = new Map(tasks.map((task, index) => [task.title, index]))
     for (const [index, task] of tasks.entries()) {
         const later = task.blockedBy.find((title) => position.get(title)! > index)
         if (later)
             throw new Error(
-                `Epic Task ${JSON.stringify(task.title)} comes before its blocker ${JSON.stringify(later)}; move it after its blockers`,
+                `${noun.task} ${JSON.stringify(task.title)} comes before its blocker ${JSON.stringify(later)}; move it after its blockers`,
             )
     }
 }
@@ -225,16 +252,16 @@ function findCycle(tasks: readonly EpicTask[]): string[] | undefined {
     return undefined
 }
 
-function parseTask(section: Line[], endIndex: number): ParsedTask {
+function parseTask(section: Line[], endIndex: number, noun: string): ParsedTask {
     const [heading, ...body] = section
     const headingText = TASK_HEADING.exec(heading.text)?.[1]
-    if (!headingText) throw new Error(`Epic Task heading has no title: ${JSON.stringify(heading.text)}`)
+    if (!headingText) throw new Error(`${noun} heading has no title: ${JSON.stringify(heading.text)}`)
     const tagged = TAGGED_TITLE.exec(headingText)
     if (!tagged && headingText.startsWith("["))
-        throw new Error(`Epic contains an invalid Task marker: ${JSON.stringify(heading.text)}`)
+        throw new Error(`${noun} heading has an invalid Task marker: ${JSON.stringify(heading.text)}`)
     const title = tagged ? tagged[2] : headingText
     const fail = (message: string): never => {
-        throw new Error(`Epic Task ${JSON.stringify(title)}: ${message}`)
+        throw new Error(`${noun} ${JSON.stringify(title)}: ${message}`)
     }
 
     const fields = body.filter((line) => line.text.trim())
@@ -310,7 +337,7 @@ function parseTask(section: Line[], endIndex: number): ParsedTask {
     if (tagged) {
         if (design)
             fail(
-                "a Task with an issue keeps only its fields and `**Summary:**` in the Epic; its design belongs in the Task issue's body",
+                "a Task with an issue keeps only its fields and `**Summary:**` in the plan; its design belongs in the Task issue's body",
             )
         return { ...common, issue: "tagged", marker: tagged[1], canceled }
     }
@@ -355,16 +382,17 @@ function parseBlockedBy(text: string, fail: (message: string) => never): string[
     return titles
 }
 
-export function hasEpicTasksSection(content: string): boolean {
-    return scanLines(content).some((line) => !line.fenced && line.text.trim() === TASKS_HEADING)
+export function hasEpicTasksSection(content: string, document: PlanDocument = "epic"): boolean {
+    const heading = tasksHeading(document)
+    return scanLines(content).some((line) => !line.fenced && line.text.trim() === heading)
 }
 
-export function parseEpicTasks(content: string): EpicTask[] {
-    return parse(content).map(({ headingIndex: _, summaryIndex: __, endIndex: ___, ...task }) => task)
+export function parseEpicTasks(content: string, document: PlanDocument = "epic"): EpicTask[] {
+    return parse(content, document).map(({ headingIndex: _, summaryIndex: __, endIndex: ___, ...task }) => task)
 }
 
-export function readEpicTasks(epicPath: string): EpicTask[] {
-    return parseEpicTasks(fs.readFileSync(epicPath, "utf-8"))
+export function readEpicTasks(epicPath: string, document: PlanDocument = "epic"): EpicTask[] {
+    return parseEpicTasks(fs.readFileSync(epicPath, "utf-8"), document)
 }
 
 // The Task list the user accepted: each Task's title, Kind, labels, blockers, and status, in order.
@@ -479,21 +507,27 @@ export function readEpicRouting(epicPath: string): EpicRouting {
 // Tags an untagged Task's heading with its new issue's marker and drops its design, which now
 // lives in the issue body, leaving the heading, fields, and summary. Re-tagging the same Task
 // with the same marker is a no-op, so an interrupted record can be repeated safely.
-export function tagEpicTask(epicPath: string, title: string, marker: string): "tagged" | "unchanged" {
+export function tagEpicTask(
+    epicPath: string,
+    title: string,
+    marker: string,
+    document: PlanDocument = "epic",
+): "tagged" | "unchanged" {
     if (!new RegExp(`^(?:${MARKER})$`).test(marker)) throw new Error(`invalid Task marker ${JSON.stringify(marker)}`)
+    const noun = nouns(document)
     const content = fs.readFileSync(epicPath, "utf-8")
-    const tasks = parse(content)
+    const tasks = parse(content, document)
     const task = tasks.find((candidate) => candidate.title === title)
-    if (!task) throw new Error(`Epic has no Task titled ${JSON.stringify(title)}`)
+    if (!task) throw new Error(`${noun.plan} has no Task titled ${JSON.stringify(title)}`)
     switch (task.issue) {
         case "tagged":
             if (task.marker === marker) return "unchanged"
-            throw new Error(`Epic Task ${JSON.stringify(title)} is already tagged ${task.marker}`)
+            throw new Error(`${noun.task} ${JSON.stringify(title)} is already tagged ${task.marker}`)
         case "pending":
             break
     }
     if (tasks.some((candidate) => epicTaskMarker(candidate) === marker))
-        throw new Error(`Epic already contains Task marker ${marker}`)
+        throw new Error(`${noun.plan} already contains Task marker ${marker}`)
     const newline = content.includes("\r\n") ? "\r\n" : "\n"
     const lines = content.split(/\r?\n/)
     lines[task.headingIndex] = lines[task.headingIndex].replace(/^(###\s+)/, `$1[${marker}] `)

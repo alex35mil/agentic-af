@@ -11,11 +11,14 @@ import {
     DeliverableKindValidator,
     formatBranchName,
     readyBranch,
+    slugify,
     TASK_ROOT,
 } from "../__lib/domain.js"
 import {
     EntityStatusValidator,
     findLocalEpic,
+    findLocalTask,
+    localParent,
     LOCAL_DESIGNS_DIR,
     LOCAL_NOTES_FILE,
     LOCAL_PENDING_FILE,
@@ -24,19 +27,32 @@ import {
     readEntityStatus,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/plan-tasks.js"
+import {
+    epicTaskList,
+    epicTaskMarker,
+    hasEpicTasksSection,
+    parseEpicTasks,
+    readEpicRouting,
+    readEpicTasks,
+} from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
-import { loadIntegrationRoles, requireTracker } from "../integrations/config.js"
-import { issueParent, IssueReadsSchema } from "../integrations/issue-parent.js"
+import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
+import { type IssueFacts, issueParent, IssueReadsSchema } from "../integrations/issue-parent.js"
 import { stripPublicationSignature } from "../integrations/publication.js"
-import { describeTaskParent, type TaskTrackerParent, trackerRecordFromObject } from "../integrations/records.js"
+import {
+    describeTaskParent,
+    type ParentTaskParent,
+    type TaskTrackerParent,
+    trackerRecordFromObject,
+    type TrackerRecord,
+} from "../integrations/records.js"
 import { EvidenceSchema } from "../integrations/resource-id-tool.js"
 import { resolveDefaultBranch } from "./entity.js"
-import { restorePublishedPlan } from "./restore.js"
+import { restorePublishedPlan } from "../integrations/published-plan.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
-import { epicIssue, startedTask } from "./route.js"
+import { epicIssue, parentTaskLabel, startedTask } from "./route.js"
 
 // Rebuilds a Task started in another clone from what's shared: the tracker issue decides identity, parent,
 // and Kind; the published plan becomes plan.md; the pushed branch is the work. Review rounds and notes stay
@@ -61,6 +77,8 @@ export type RestoreTaskInput = Static<typeof RestoreTaskSchema>
 
 export type RestoreTaskResult =
     | { state: "restored"; directory: string; branch: string; plan: "restored" | "none" }
+    /** A parent Task: rebuilt from its published plan alone, with its accepted subtasks and no branch. */
+    | { state: "restoredParent"; directory: string; base: string; subtasks: number }
     /** The remote branch isn't known locally yet: run the fetch, then restore again. */
     | { state: "fetchRequired"; command: string[] }
 
@@ -75,7 +93,7 @@ export async function restoreTask(
     assertWorkerArtifactsLinked(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "Task restore")
 
-    const resolved = issueParent(tracker, input.reads, tools, (epic) => findLocalEpic(root, epic) !== undefined)
+    const resolved = issueParent(tracker, input.reads, tools, (reference) => localParent(root, reference))
     switch (resolved.state) {
         case "readRequired":
             throw new Error(
@@ -84,6 +102,10 @@ export async function restoreTask(
         case "unclassified":
             throw new Error(
                 `${resolved.facts.label} is a sub-issue of #${resolved.parentNumber}, and no Epic Kind label is configured to tell whether #${resolved.parentNumber} is an Epic`,
+            )
+        case "tooDeep":
+            throw new Error(
+                `${resolved.facts.label} is a sub-issue of the subtask ${resolved.parentLabel}; subtasks are leaves`,
             )
         case "resolved":
             break
@@ -97,6 +119,22 @@ export async function restoreTask(
     // The parent decides where the Task lives, its Kind's source, and where its branch starts.
     const owner = ownerFor(root, parent, facts.label)
     const kind = owner.kind ?? kindFromLabels(tracker.labels?.groups?.kind?.values, facts.labels, facts.label)
+
+    // A published plan that lists subtasks is a parent Task: it has no branch to find, so it restores from the tracker.
+    const record = trackerRecordFromObject(facts.object, tracker.provider === "github" ? tracker.repository : undefined)
+    const plan = restorePublishedPlan(tracker, record, facts.title, input.pages, tools)
+    if (plan.state === "found" && hasEpicTasksSection(plan.source, "task")) {
+        const ownParent = (() => {
+            switch (parent.kind) {
+                case "task":
+                    throw new Error(`${facts.label} is a subtask whose plan lists subtasks; subtasks are leaves`)
+                case "epic":
+                case "none":
+                    return parent
+            }
+        })()
+        return restoreParentTask(root, { facts, kind, owner, parent: ownParent, plan, tracker, tools })
+    }
 
     // The branch is a shared fact: find it on the remote, never by a guessed slug.
     if (!Git.succeeds(root, ["remote", "get-url", "origin"]))
@@ -112,8 +150,6 @@ export async function restoreTask(
     const name = branch.name
     const slug = slugFromBranch(name, projectConfig.branches, facts.label)
 
-    const record = trackerRecordFromObject(facts.object, tracker.provider === "github" ? tracker.repository : undefined)
-    const plan = restorePublishedPlan(tracker, record, facts.title, input.pages, tools)
     const directoryName = `${facts.label.replace(/^#/, "")}-${slug}`
     const relativeDirectory = path.join(owner.directory, directoryName)
     const directory = path.join(root, relativeDirectory)
@@ -167,14 +203,90 @@ export async function restoreTask(
 interface Owner {
     directory: string
     start: string
-    /** An Epic Task's Kind comes from its plan section. */
+    /** A planned Task's Kind comes from its plan section. */
     kind?: DeliverableKind
+}
+
+interface ParentTaskRestore {
+    facts: IssueFacts
+    kind: DeliverableKind
+    owner: Owner
+    parent: ParentTaskParent
+    plan: { source: string; tracker: TrackerRecord }
+    tracker: TrackerConfig
+    tools: McpToolCatalog
+}
+
+/**
+ * Rebuilds a parent Task started in another clone from its issue and published plan alone: the plan's subtask list
+ * is the accepted one, its base is where it would have started, and it has no branch, so nothing is fetched. Its
+ * slug comes from its title, as the clone that started it had no branch name to keep.
+ */
+function restoreParentTask(
+    root: string,
+    input: ParentTaskRestore,
+): RestoreTaskResult & { resourceIds: ReturnType<typeof resourceIdsFromTrackerObject> } {
+    const { facts, kind, owner, parent, plan, tracker } = input
+    const subtasks = epicTaskList(parseEpicTasks(plan.source, "task"))
+    const slug = slugify(facts.title)
+    const directoryName = `${facts.label.replace(/^#/, "")}-${slug}`
+    const relativeDirectory = path.join(owner.directory, directoryName)
+    const directory = path.join(root, relativeDirectory)
+    if (fs.existsSync(directory)) throw new Error(`target directory already exists: ${relativeDirectory}`)
+    const status = parse(EntityStatusValidator, {
+        entity: "parentTask",
+        slug,
+        title: facts.title.trim(),
+        kind,
+        parent,
+        tracker: plan.tracker,
+        base: owner.start,
+        acceptedTasks: subtasks,
+    })
+    fs.mkdirSync(path.dirname(directory), { recursive: true })
+    fs.mkdirSync(directory)
+    try {
+        for (const entry of [LOCAL_REVIEWS_DIR, LOCAL_SCRATCH_DIR, "tasks"]) fs.mkdirSync(path.join(directory, entry))
+        const request = stripPublicationSignature(facts.body).trim() || facts.title
+        fs.writeFileSync(path.join(directory, "brief.md"), `# Brief\n\n${request}\n`)
+        fs.writeFileSync(
+            path.join(directory, LOCAL_NOTES_FILE),
+            "# Notes\n\nRestored from the tracker and its published plan. Review rounds and earlier notes stay in the clone that wrote them.\n",
+        )
+        writeTextAtomically(path.join(directory, "plan.md"), plan.source)
+        writeEntityStatus(directory, status)
+        readEntityStatus(directory)
+    } catch (error) {
+        fs.rmSync(directory, { recursive: true, force: true })
+        throw error
+    }
+    return {
+        state: "restoredParent",
+        directory: relativeDirectory,
+        base: owner.start,
+        subtasks: subtasks.length,
+        resourceIds: resourceIdsFromTrackerObject(facts.object, tracker, directoryName),
+    }
 }
 
 function ownerFor(root: string, parent: TaskTrackerParent, label: string): Owner {
     switch (parent.kind) {
         case "none":
             return { directory: TASK_ROOT, start: resolveDefaultBranch(root) }
+        case "task": {
+            const found = findLocalTask(root, parentTaskLabel(parent.task))
+            if (!found)
+                throw new Error(
+                    `${label} belongs to ${describeTaskParent(parent)}, which this clone doesn't have; restore the parent Task first`,
+                )
+            const owner = found.status
+            if (owner.entity !== "parentTask") throw new Error(`${found.directory} is not a parent Task`)
+            const task = readEpicTasks(path.join(root, found.directory, "plan.md"), "task").find(
+                (candidate) => epicTaskMarker(candidate) === label,
+            )
+            if (!task) throw new Error(`the parent Task's plan has no subtask tagged ${label}`)
+            return { directory: path.join(found.directory, "tasks"), start: owner.base, kind: task.kind }
+        }
         case "epic": {
             const epicDir = findLocalEpic(root, parent.epic)
             if (!epicDir)

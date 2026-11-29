@@ -1,6 +1,6 @@
-# Epic Tasks
+# Plan Tasks
 
-An accepted Epic owns one tracker issue for every planned Task, so the tracker's Epic progress reflects the whole plan. This file owns the Task format, the dependency graph, the accepted Task list, Task issue processing, Task designs, progress, and removing Tasks.
+An accepted parent owns one tracker issue for every planned Task, so the tracker's progress reflects the whole plan. A parent is an Epic, whose `epic.md` lists Tasks under `## Tasks`, or a [parent Task](./deliverable/parent-task.md), whose `plan.md` lists subtasks under `## Subtasks`. Both use everything below; this file says "Epic" for the parent and "`epic.md`" for its plan. It owns the Task format, the dependency graph, the accepted Task list, Task issue processing, Task designs, progress, and removing Tasks.
 
 ## Epic Task format
 
@@ -53,7 +53,7 @@ The Task list is each Task's title, Kind, labels, blockers, and status, in order
 
 Run it after `accept_plan_tasks` and on every Epic resume, before any publication of the Epic:
 
-1. Read the Epic's Priority fresh, and every child issue with complete pagination: GitHub sub-issues in their listed order, with their configured Project Status and Priority, or Linear issues in the Epic's Project.
+1. Read the parent's Priority fresh, and every child issue with complete pagination: GitHub sub-issues in their listed order, with their configured Project Status and Priority; Linear issues in the Epic's Project, or a parent Task's sub-issues (`list_issues` with `parentId`), each with its `parentId`.
 2. Call `reconcile_plan_task_issues`. It reconciles the whole plan against those facts and keeps no saved progress.
 3. Apply its steps in order:
    - Run each `create`, then call `record_plan_task_issue` with that create as `evidence`. The create sends the design as the issue body, and recording trims the section to its fields and summary.
@@ -65,7 +65,7 @@ Run it after `accept_plan_tasks` and on every Epic resume, before any publicatio
 **Rules:**
 
 - Accepting the Task list approves these creates, cancellations, board updates, and relation changes, with no second confirmation. Rerunning after an interruption needs no new approval.
-- Created issues are sub-issues on GitHub, or Project issues on Linear, with the Task's `kind` label and its Labels values.
+- Created issues are sub-issues on GitHub; on Linear, Project issues for an Epic and sub-issues for a parent Task. Each has the Task's `kind` label and its Labels values.
 - A tagged Task whose issue is In Progress, In Review, or Done has started, with or without a local Task directory; it may have started in another clone.
 - A tagged Task that hasn't started must be a child of this Epic in Backlog, Todo, or Canceled. A local Task directory on a queued issue is an error.
 - Processing ensures every queued Task's board state itself, whatever Project automations did first: on the Project, Status Todo (Backlog or empty becomes Todo), and the Epic's Priority when the Task has none. A Priority already set on the Task is kept, and a Canceled issue is left alone. To defer a Task, mark it canceled or replan; a manual Backlog move is reverted.

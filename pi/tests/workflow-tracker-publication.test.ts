@@ -582,7 +582,7 @@ describe("managed GitHub plan comments", () => {
                     reads: [comments([planComment])],
                     announcement: { ...announcement, origin: { kind: "task", entityDir: epicDir } },
                 }),
-                /Task of this Epic/,
+                /one of this Epic's Tasks/,
             )
 
             const announce = await run({

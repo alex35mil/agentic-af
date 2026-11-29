@@ -580,7 +580,7 @@ describe("resource ID operations", () => {
             )
             await assert.rejects(
                 beginPullRequestCreation(f.root, epicDir, undefined, mcpTools),
-                /Epics never create pull requests/,
+                /an Epic has no Task branch/,
             )
         } finally {
             f.cleanup()
@@ -824,6 +824,7 @@ describe("resource ID operations", () => {
                 }),
             )
             const status = readEntityStatus(f.directory)
+            assert.ok(status.entity === "task")
             // A fake GitHub: whether the PR references issue #23, and whether a link request applies or fails.
             const github = (linked: boolean, link: "applies" | "ignored" | "fails") => {
                 const calls: string[] = []
@@ -896,6 +897,7 @@ describe("resource ID operations", () => {
             f.git(["branch", prScope.head])
             const sha = f.git(["rev-parse", prScope.head])
             const status = readEntityStatus(f.directory)
+            assert.ok(status.entity === "task")
             const node = (number: number, overrides: Record<string, unknown> = {}) => ({
                 number,
                 url: `https://github.com/alex/example/pull/${number}`,

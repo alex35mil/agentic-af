@@ -10,7 +10,7 @@ Adoption applies only to an explicitly selected existing issue, before initializ
 2. Read the configured repository and issue number to get:
    - title, description, URL, and labels;
    - issue-scoped Priority, when Priority is issue-scoped;
-   - for a Task, its parent: it must be a sub-issue of the parent Epic's issue.
+   - for a planned Task, its parent: it must be a sub-issue of the parent Epic's or parent Task's issue.
 
    Reuse facts already returned together.
 3. Read every discussion page. Treat contributor messages as proposals and evidence, and resolve material requirements with the maintainer before changing scope.
@@ -24,7 +24,7 @@ Adoption applies only to an explicitly selected existing issue, before initializ
    - Status is Backlog or Todo;
    - Priority is a configured value, or `not set` when empty.
 5. Under the explicit-selection approval in [artifacts](../../artifacts.md#initialization-inputs), reuse the title, description, copied Priority, and any configured Kind without another confirmation. A Task's Kind comes from its plan section. Ask only for missing or conflicting information.
-6. For an Epic, call `init_github_epic` with the issue number, URL, and Project-item ID as `object`. A GitHub issue is its repository and number; no numeric issue ID is needed. For a Task, call `init_task` with the issue's `get` and `get_parent` reads (plus the parent's `get` when `route_task` asked for it) and the Project-item ID.
+6. For an Epic, call `init_github_epic` with the issue number, URL, and Project-item ID as `object`. A GitHub issue is its repository and number; no numeric issue ID is needed. For a Task, call `init_task` with the issue's `get` and `get_parent` reads (plus the parent's reads when `route_task` asked for them) and the Project-item ID.
 
 **Stops adoption:** the wrong repository, Project, or parent, a non-queue Status, ambiguity, denied access, or an unconfigured Priority.
 

@@ -452,7 +452,7 @@ describe("Deliverable branch cleanup", () => {
                         },
                         { cwd: root },
                     ),
-                /Epic branches are permanent/,
+                /an Epic has no Task branch/,
             )
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })

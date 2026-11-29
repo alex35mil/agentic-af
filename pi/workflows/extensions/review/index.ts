@@ -14,9 +14,11 @@ import {
     LOCAL_REVIEWS_DIR,
     readEntityStatus,
     readPendingEntries,
+    requireDeliverable,
     resolveEntityPath,
     taskParent,
 } from "../__lib/entity.js"
+import { hasEpicTasksSection } from "../__lib/plan-tasks.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared, readProjectPolicies as readPolicies } from "../__lib/project-config.js"
 import {
@@ -210,6 +212,9 @@ type RecordReviewResponseParams = Static<typeof RecordReviewResponseSchema>
 
 interface ParentEpicContext {
     relDir: string
+    /** `Epic` or `Task`: what the parent is. */
+    noun: string
+    file: "epic.md" | "plan.md"
     content: string
 }
 
@@ -338,6 +343,10 @@ export default function (pi: ExtensionAPI) {
                 case "epic":
                     if (input.phase !== "plan") throw new Error("Epic reviews have only the plan category")
                     break
+                case "parentTask":
+                    if (input.phase !== "plan")
+                        throw new Error("a parent Task has only plan reviews: its subtasks deliver the work")
+                    break
                 case "task":
                     break
             }
@@ -383,6 +392,9 @@ export function assertReviewPreconditions(directory: string, phase: ReviewPhase)
             if (!fs.existsSync(path.join(directory, "epic.md")))
                 throw new Error(`${entityLabel(status)} review requires epic.md`)
             return
+        case "parentTask":
+            if (phase !== "plan") throw new Error("a parent Task has only plan reviews: its subtasks deliver the work")
+            break
         case "task":
             break
     }
@@ -413,7 +425,17 @@ export function assertReviewPreconditions(directory: string, phase: ReviewPhase)
 
 function assertReviewEntity(directory: string, expected: ReviewEntity): void {
     const status = readEntityStatus(directory)
-    if (status.entity !== expected) {
+    // A parent Task is a Task: review_task reviews its plan, and its phase checks refuse the rest.
+    const actual: ReviewEntity = (() => {
+        switch (status.entity) {
+            case "epic":
+                return "epic"
+            case "task":
+            case "parentTask":
+                return "task"
+        }
+    })()
+    if (actual !== expected) {
         throw new Error(`directory contains ${status.entity}, not requested ${expected}: ${directory}`)
     }
 }
@@ -432,12 +454,23 @@ export async function createReviewRoundDirectory(
 
 export type ReviewedDocument = "epic.md" | "plan.md" | "report.md" | "result.md"
 
+function parentTaskDocument(phase: SnapshotPhase): ReviewedDocument {
+    switch (phase) {
+        case "plan":
+            return "plan.md"
+        case "final":
+            throw new Error("a parent Task has no final review: its subtasks deliver the work")
+    }
+}
+
 /** The document a snapshot category reviews: the plan, or the kind's completion artifact. */
 function reviewedDocument(entityDir: string, phase: SnapshotPhase): ReviewedDocument {
     const status = readEntityStatus(entityDir)
     switch (status.entity) {
         case "epic":
             return "epic.md"
+        case "parentTask":
+            return parentTaskDocument(phase)
         case "task":
             switch (phase) {
                 case "plan":
@@ -518,14 +551,21 @@ export function completionArtifact(kind: DeliverableKind): "report.md" | "result
     }
 }
 
-function deliverableStatus(entityDir: string) {
+/** The Task under a Task review: a deliverable Task, or a parent Task (plan rounds only). */
+function reviewedTaskStatus(entityDir: string) {
     const status = readEntityStatus(entityDir)
     switch (status.entity) {
         case "epic":
-            throw new Error(`expected Deliverable status in ${entityDir}`)
+            throw new Error(`expected Task status in ${entityDir}`)
         case "task":
+        case "parentTask":
             return status
     }
+}
+
+/** The Task branch a branch round reviews; a parent Task has none. */
+function deliverableStatus(entityDir: string) {
+    return requireDeliverable(readEntityStatus(entityDir), "A branch review")
 }
 
 /** A Deliverable round's checked inputs, resolved before its directory exists so a refusal consumes no round. */
@@ -787,7 +827,7 @@ export async function buildDeliverableReviewPrompt(
     const plan = await readOptional(planPath)
     const brief = await readOptional(path.join(deliverableDir, "brief.md"))
     const metadata = await readOptional(path.join(deliverableDir, "metadata.json"))
-    const entityStatus = deliverableStatus(deliverableDir)
+    const entityStatus = reviewedTaskStatus(deliverableDir)
     const artifact = completionArtifact(entityStatus.kind)
     const completion = completionSnapshot ? await readOptional(completionSnapshot) : ""
     if (completionSnapshot && !completion.trim())
@@ -807,8 +847,21 @@ export async function buildDeliverableReviewPrompt(
     }
     const parentEpic = await readParentEpicContext(ctx.cwd, deliverableDir)
     const projectPolicies = await readProjectPolicies(ctx.cwd)
-    const { branch } = entityStatus
-    const diff = phase === "final" ? await branchDiff(ctx.cwd, branch.target) : ""
+    const branchLine = (() => {
+        switch (entityStatus.entity) {
+            case "task": {
+                const { branch } = entityStatus
+                return `The Deliverable branch is ${branch.name}; its target is ${branch.target}. For example, git_read log with ["--oneline", "${branch.target}..${branch.name}"] lists the branch's commits.`
+            }
+            case "parentTask":
+                return `This is a parent Task: it has no branch of its own. Its subtasks start from and target ${entityStatus.base}.`
+        }
+    })()
+    const diff = phase === "final" ? await branchDiff(ctx.cwd, deliverableStatus(deliverableDir).branch.target) : ""
+    // A plan that lists subtasks gets the parent checks an Epic plan gets, with the last reviewed copy as the
+    // reference for markers that must survive.
+    const listsSubtasks = phase === "plan" && hasEpicTasksSection(plan, "task")
+    const previousPlan = listsSubtasks ? previousPlanCandidate(deliverableDir, planPath) : ""
 
     return [
         "# Review Agent Request",
@@ -817,7 +870,7 @@ export async function buildDeliverableReviewPrompt(
         `Phase: ${phase}`,
         plan ? `Reviewed plan: ${relPlanPath}` : "Reviewed plan: none (direct path); brief.md is the requirement",
         relCompletionSnapshot ? `Reviewed completion artifact: ${relCompletionSnapshot}` : "",
-        parentEpic ? `Parent epic: ${parentEpic.relDir}` : "",
+        parentEpic ? `Parent ${parentEpic.noun.toLowerCase()}: ${parentEpic.relDir}` : "",
         subject ? `Subject: ${subject}` : "",
         "",
         "You are an independent senior code review agent running in a fresh context.",
@@ -827,10 +880,11 @@ export async function buildDeliverableReviewPrompt(
         REVIEW_DOCUMENT_INSTRUCTIONS,
         "Review the artifacts and repository state. Be specific, terse, and actionable.",
         REVIEW_GIT_INSTRUCTIONS,
-        `The Deliverable branch is ${branch.name}; its target is ${branch.target}. For example, git_read log with ["--oneline", "${branch.target}..${branch.name}"] lists the branch's commits.`,
+        branchLine,
         parentEpic
-            ? "The parent Epic is context: the initiative's goal and this Task's outcome. Tasks update epic.md in place, so a difference between the Task and the Epic text is not a finding by itself. Report one only when the Task breaks the Epic's goal or a user decision."
+            ? `The parent ${parentEpic.noun} is context: its goal and this Task's outcome. Tasks update the parent's ${parentEpic.file} in place, so a difference between the Task and that text is not a finding by itself. Report one only when the Task breaks the parent's goal or a user decision.`
             : "",
+        ...(listsSubtasks ? SUBTASK_PLAN_CHECKS : []),
         "It is valid to report no findings. Do not invent a finding to justify the review.",
         REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
         ...pass.instructions,
@@ -868,6 +922,16 @@ export async function buildDeliverableReviewPrompt(
               ].join("\n")
             : "",
         ...context,
+        previousPlan
+            ? [
+                  "# Previously reviewed plan.md",
+                  "",
+                  "Shown only as the reference for existing subtask markers.",
+                  "",
+                  fence(truncate(previousPlan, MAX_EMBEDDED_FILE_BYTES), "markdown"),
+                  "",
+              ].join("\n")
+            : "",
         parentEpic?.content ?? "",
         pass.sections,
         diff ? ["# Branch changes", "", diff].join("\n") : "",
@@ -876,42 +940,68 @@ export async function buildDeliverableReviewPrompt(
         .join("\n")
 }
 
+/** The parent a Task's review sees as context: its Epic's epic.md, or its parent Task's plan.md. */
 async function readParentEpicContext(cwd: string, deliverableDir: string): Promise<ParentEpicContext | undefined> {
     const status = readEntityStatus(deliverableDir)
-    if (status.entity !== "task") return undefined
-    const parent = taskParent(deliverableDir)
-    switch (parent.kind) {
-        case "none":
-            return undefined
+    switch (status.entity) {
         case "epic":
+            return undefined
+        case "task":
+        case "parentTask":
             break
     }
+    const parent = taskParent(deliverableDir)
+    const shape = (() => {
+        switch (parent.kind) {
+            case "none":
+                return undefined
+            case "epic":
+                return { noun: "Epic", file: "epic.md" as const, directory: parent.directory }
+            case "task":
+                return { noun: "Task", file: "plan.md" as const, directory: parent.directory }
+        }
+    })()
+    if (!shape) return undefined
 
     const root = project.resolveRootDir(cwd)
-    const epicsRoot = path.join(root, EPIC_ROOT)
-    const epicDir = parent.directory
-    const raw = path.relative(root, epicDir)
-    if (!epicDir.startsWith(epicsRoot + path.sep) || !fs.existsSync(epicDir)) {
-        throw new Error(`Parent Epic does not exist inside ${EPIC_ROOT}: ${raw}`)
-    }
+    const raw = path.relative(root, shape.directory)
+    if (!fs.existsSync(shape.directory)) throw new Error(`Parent ${shape.noun} does not exist: ${raw}`)
 
-    const epic = await readOptional(path.join(epicDir, "epic.md"))
-    const brief = await readOptional(path.join(epicDir, "brief.md"))
+    const plan = await readOptional(path.join(shape.directory, shape.file))
+    const brief = await readOptional(path.join(shape.directory, "brief.md"))
     const content = [
-        "# Parent Epic context",
+        `# Parent ${shape.noun} context`,
         "",
         `Directory: ${raw}`,
         "",
-        "## epic.md",
+        `## ${shape.file}`,
         "",
-        fence(truncate(epic || "(missing)", MAX_EMBEDDED_FILE_BYTES), "markdown"),
+        fence(truncate(plan || "(missing)", MAX_EMBEDDED_FILE_BYTES), "markdown"),
         "",
         "## brief.md",
         "",
         fence(truncate(brief || "(missing)", MAX_EMBEDDED_FILE_BYTES), "markdown"),
     ].join("\n")
 
-    return { relDir: raw, content }
+    return { relDir: raw, noun: shape.noun, file: shape.file, content }
+}
+
+// Checks a Task plan that lists subtasks gets, as an Epic plan gets them for its Tasks.
+const SUBTASK_PLAN_CHECKS = [
+    "This plan lists `## Subtasks`: accepting it makes the Task a parent Task with no branch of its own, and creates one issue per subtask. Also check only for:",
+    "- major gaps, overlap, or bad ordering among the subtask sections",
+    "- a `**Blocked by:**` line that misses a real prerequisite, or names a sibling the subtask doesn't need, so subtasks that could run in parallel wait",
+    "- subtask sections whose outcome is unclear, whose `**Kind:**` line doesn't fit the work, or that are too broad, too granular, or implementation-level",
+    "- removal or alteration of any existing subtask marker ([#N] or [ENG-N]), or a tagged subtask deleted instead of kept with ``**Status:** `canceled` ``",
+]
+
+/** The plan the last valid plan round reviewed, when it isn't this round's own snapshot. */
+function previousPlanCandidate(entityDir: string, current: string): string {
+    const previous = lastValidReviewRound(entityDir, "plan")
+    if (!previous) return ""
+    const candidate = path.join(previous.directory, CANDIDATE_FILE)
+    if (path.resolve(candidate) === path.resolve(current) || !fs.existsSync(candidate)) return ""
+    return fs.readFileSync(candidate, "utf-8")
 }
 
 async function readProjectPolicies(cwd: string): Promise<string> {

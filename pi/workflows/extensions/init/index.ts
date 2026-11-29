@@ -125,7 +125,7 @@ export default function (pi: ExtensionAPI): void {
             name: "init_task",
             parameters: TaskInitializationPropertiesSchema,
             description:
-                "Start a Task from its tracker issue's reads, newly created or selected: the issue read (GitHub issue_read get, Linear get_issue) and, on GitHub, its get_parent read, plus the parent's get when route_task asked for it. The reads decide the parent; nothing else can. An Epic Task adopts its Epic's queued issue: the marker selects the plan Task, whose Kind must match, and the Epic's routing sets the branch base. A standalone Task starts from and targets the repository default. A parent Epic this clone doesn't have refuses. Names the directory and branch from the issue and records its Resource IDs.",
+                "Start a Task from its tracker issue's reads, newly created or selected: the issue read (GitHub issue_read get, Linear get_issue) and, on GitHub, its get_parent read, plus the parent and parentPlan reads when route_task asked for them. The reads decide the parent; nothing else can. A planned Task (an Epic's Task or a parent Task's subtask) adopts its parent's queued issue: the marker selects the plan Task, whose Kind must match; an Epic's routing, or a parent Task's base, sets the branch base. A standalone Task starts from and targets the repository default. A parent this clone doesn't have refuses. Names the directory and branch from the issue and records its Resource IDs.",
         },
     ]
     for (const { entity, name, parameters, description } of initialization) {
@@ -151,7 +151,7 @@ export default function (pi: ExtensionAPI): void {
         name: "route_task",
         label: "route_task",
         description:
-            "Decide how a /task request starts: resume an existing Task, start an Epic's Task (with its parent, marker, plan Kind, and routing), restore a missing Epic first, start a standalone Task, start new standalone work, ask for one more read, or stop with a reason. Takes a Task path, a tracker issue's reads, or new work. Reads local artifacts and the given evidence only; never calls providers or writes.",
+            "Decide how a /task request starts: resume an existing Task, start a planned Task (an Epic's Task or a parent Task's subtask, with its parent, marker, plan Kind, and start), restore a missing Epic or parent Task first, start a standalone Task, start new standalone work, ask for one more read, or stop with a reason. Takes a Task path, a tracker issue's reads, or new work. Reads local artifacts and the given evidence only; never calls providers or writes.",
         parameters: RouteTaskSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = routeTask(ctx.cwd, parse(RouteTaskValidator, params), mcpTools)
@@ -175,11 +175,11 @@ export default function (pi: ExtensionAPI): void {
         name: "restore_task",
         label: "restore_task",
         description:
-            "Recreate a Task that started in another clone, when route_task returns restoreTask: from the issue's reads (they decide its parent and Kind), its published plan as plan.md when it has one, and its pushed branch on origin, found by its reference, not a guessed slug. Returns `fetchRequired` with the git fetch to run first. Never runs over an existing Task, folder, or local branch; writes no review rounds.",
+            "Recreate a Task that started in another clone, when route_task returns restoreTask or restoreParentTask: from the issue's reads (they decide its parent and Kind), its published plan as plan.md when it has one, and its pushed branch on origin, found by its reference, not a guessed slug. A published plan that lists `## Subtasks` restores a parent Task from the tracker alone, with no branch (`restoredParent`). Returns `fetchRequired` with the git fetch to run first. Never runs over an existing Task, folder, or local branch; writes no review rounds.",
         parameters: RestoreTaskSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = await restoreTask(ctx.cwd, parse(RestoreTaskValidator, params), mcpTools)
-            if (result.state === "restored" && result.resourceIds)
+            if ((result.state === "restored" || result.state === "restoredParent") && result.resourceIds)
                 await recordResourceIds(
                     path.join(project.resolveRootDir(ctx.cwd), result.directory),
                     result.resourceIds,

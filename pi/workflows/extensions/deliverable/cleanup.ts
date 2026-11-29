@@ -4,7 +4,7 @@ import { type Static, Type } from "typebox"
 
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import * as project from "../../../extensions/__lib/project.js"
-import { readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
+import { readEntityStatus, requireDeliverable, resolveEntityDirectory } from "../__lib/entity.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
@@ -58,8 +58,8 @@ export async function runDeliveryCleanup(
     const root = project.resolveRootDir(options.cwd)
     assertArtifactPersistencePrepared(root)
     const entityDirectory = resolveEntityDirectory(root, root, input.entityDir)
-    const status = readEntityStatus(entityDirectory)
-    if (status.entity === "epic") throw new Error("Epic branches are permanent and are not cleanup candidates")
+    // An Epic branch is permanent, and a parent Task has none: only a Task branch is cleaned up.
+    const status = requireDeliverable(readEntityStatus(entityDirectory), "Branch cleanup")
 
     const branch = status.branch.name
     const target = status.branch.target

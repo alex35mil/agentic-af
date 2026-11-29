@@ -17,10 +17,14 @@ import { compile, parse, SchemaValidationError } from "../extensions/__lib/schem
 import { entityName, formatBranchName, readyBranch, slugify } from "../workflows/extensions/__lib/domain.ts"
 import {
     readEntityStatus,
+    readEpicTaskDirectories,
     readEpicTaskProgress,
     taskParent,
     writeEntityStatus,
 } from "../workflows/extensions/__lib/entity.ts"
+import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
+import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
+import { resolveAnnouncementOrigin } from "../workflows/extensions/integrations/announcement-state.ts"
 import type { ProgramRunner } from "../workflows/extensions/__lib/git.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import {
@@ -50,7 +54,7 @@ import { resourceIdsFromTrackerObject } from "../workflows/extensions/init/resou
 import { planPublicationMarker } from "../workflows/extensions/integrations/plan-publication.ts"
 import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
-import { githubReads, linearReads } from "./workflow-issue-reads-fixture.ts"
+import { githubCommentPage, githubReads, linearReads } from "./workflow-issue-reads-fixture.ts"
 
 const repository = { owner: "example", repo: "project" }
 const forge = { provider: "github", mcpServer: "github", repository }
@@ -444,7 +448,9 @@ describe("workflow domain", () => {
             git(cwd, ["branch", "-D", epicBranch])
             const second = await init(cwd, task("Second Task", created.directory, issue(22)))
             assert.equal(second.status.branch.start, "main")
-            assert.equal(readEntityStatus(path.join(cwd, first.directory)).branch.target, epicBranch)
+            const firstStatus = readEntityStatus(path.join(cwd, first.directory))
+            assert.ok(firstStatus.entity === "task")
+            assert.equal(firstStatus.branch.target, epicBranch)
 
             // An Epic-target Task starts from the Epic branch, so it must exist locally.
             fs.writeFileSync(epicPath, epicPlan(epicBranch, "epic", ...tasks))
@@ -768,7 +774,23 @@ describe("workflow domain", () => {
                 kind: "epic",
                 directory: path.join(cwd, ".piton/.local/epics/20261002-e"),
             })
-            for (const misplaced of [".piton/.local/epics/ENG-1-work", ".piton/.local/tasks/a/tasks/ENG-1-work"])
+            // A parent Task's subtasks sit in its `tasks/`, one level only: subtasks are leaves.
+            assert.deepEqual(taskParent(path.join(cwd, ".piton/.local/tasks/ENG-0-p/tasks/ENG-1-work")), {
+                kind: "task",
+                directory: path.join(cwd, ".piton/.local/tasks/ENG-0-p"),
+            })
+            assert.deepEqual(
+                taskParent(path.join(cwd, ".piton/.local/epics/20261002-e/tasks/ENG-0-p/tasks/ENG-1-work")),
+                {
+                    kind: "task",
+                    directory: path.join(cwd, ".piton/.local/epics/20261002-e/tasks/ENG-0-p"),
+                },
+            )
+            for (const misplaced of [
+                ".piton/.local/epics/ENG-1-work",
+                ".piton/.local/tasks/a/tasks/b/tasks/ENG-1-work",
+                ".piton/.local/tasks/a/work/ENG-1-work",
+            ])
                 assert.throws(() => taskParent(path.join(cwd, misplaced)), /a Task lives under/)
 
             // The tracker decides: an issue in a Project is that Epic's Task, so with no local Epic it refuses.
@@ -900,9 +922,39 @@ describe("Task routing, parent checks, and restore", () => {
                 route(cwd, { kind: "issue", issue: sub.issue, hierarchy: sub.hierarchy, ...queued }).route,
                 "readRequired",
             )
+            // Not an Epic: its published plan decides. Without one the sub-issue is standalone.
+            assert.deepEqual(
+                strip(
+                    route(cwd, {
+                        kind: "issue",
+                        ...githubReads({ number: 5, parent: 9, parentLabels: [] }),
+                        ...queued,
+                    }),
+                ),
+                {
+                    route: "readRequired",
+                    as: "parentPlan",
+                    call: {
+                        server: "github",
+                        operation: "issue_read",
+                        arguments: {
+                            method: "get_comments",
+                            owner: "example",
+                            repo: "project",
+                            issue_number: 9,
+                            page: 1,
+                            perPage: 100,
+                        },
+                    },
+                    next: undefined,
+                },
+            )
             assert.equal(
-                route(cwd, { kind: "issue", ...githubReads({ number: 5, parent: 9, parentLabels: [] }), ...queued })
-                    .route,
+                route(cwd, {
+                    kind: "issue",
+                    ...githubReads({ number: 5, parent: 9, parentLabels: [], parentPlan: "none" }),
+                    ...queued,
+                }).route,
                 "standalone",
             )
             assert.deepEqual(
@@ -953,11 +1005,11 @@ describe("Task routing, parent checks, and restore", () => {
             fs.writeFileSync(epicPath, plan(created.status.branch.name))
             const child = (number: number) => ({ kind: "issue", ...githubReads({ number, parent: 9 }), ...queued })
             assert.deepEqual(strip(route(cwd, child(5))), {
-                route: "epicTask",
-                epicDir: created.directory,
+                route: "planTask",
+                parentDir: created.directory,
                 marker: "#5",
                 kind: "bugfix",
-                taskTarget: "default",
+                start: "main",
                 next: undefined,
             })
             assert.equal(reason(route(cwd, child(6))), "canceled")
@@ -970,7 +1022,7 @@ describe("Task routing, parent checks, and restore", () => {
             const other = await init(cwd, epic("Other", issue(3)))
             const otherStatus = readEntityStatus(path.join(cwd, other.directory))
             writeMetadata(cwd, other.directory, { ...otherStatus, phase: "execution" })
-            assert.equal(route(cwd, child(5)).route, "epicTask")
+            assert.equal(route(cwd, child(5)).route, "planTask")
             const parentStatus = readEntityStatus(path.join(cwd, created.directory))
             writeMetadata(cwd, created.directory, { ...parentStatus, phase: "execution" })
             assert.throws(() => route(cwd, child(5)), /invalid entity metadata.*unknown field/)
@@ -1042,8 +1094,8 @@ describe("Task routing, parent checks, and restore", () => {
                 epicPlan(created.status.branch.name, "epic", planTask("Wire", "ENG-2")),
             )
             const routed = route(cwd, inProject)
-            assert.equal(routed.route, "epicTask")
-            assert.equal((routed as { taskTarget?: string }).taskTarget, "epic")
+            assert.equal(routed.route, "planTask")
+            assert.equal((routed as { start?: string }).start, created.status.branch.name)
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
@@ -1270,6 +1322,7 @@ describe("Task to Epic conversion", () => {
             const started = await init(cwd, standalone("Sessions", issue(8)))
             const taskDir = path.join(cwd, started.directory)
             const status = readEntityStatus(taskDir)
+            assert.ok(status.entity === "task")
             const comment = {
                 state: "published" as const,
                 token: "e3a42a1c-d263-464d-b07f-e7ebe062d12b",
@@ -1302,7 +1355,7 @@ describe("Task to Epic conversion", () => {
             const converted = await convertGitHubTask(started.directory, { cwd })
             const epicDir = path.join(cwd, converted.directory)
             const epic = readEntityStatus(epicDir)
-            assert.equal(epic.entity, "epic")
+            assert.ok(epic.entity === "epic")
             assert.deepEqual(epic.branch, status.branch)
             assert.ok(epic.tracker.provider === "github")
             assert.deepEqual(epic.tracker.planComment, comment)
@@ -1625,6 +1678,301 @@ describe("Task to Epic conversion", () => {
             const status = readEntityStatus(directory)
             writeMetadata(cwd, created.directory, { ...status, convertedFrom: { issueId: "x", identifier: "ENG-1" } })
             assert.throws(() => readEntityStatus(directory), /only a Linear Epic/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+})
+
+describe("Parent Tasks", () => {
+    const route = (cwd: string, target: unknown) => routeTask(cwd, parse(RouteTaskValidator, { target }), catalog)
+    const queued = { status: "Todo" }
+    const strip = <T extends { next?: string }>(result: T) => ({ ...result, next: undefined })
+    // A Task plan whose `## Subtasks` lists the given sections.
+    const subtaskPlan = (...sections: string[]) =>
+        `# Plan\n\n## Overview\n\nSplit the work.\n\n## Subtasks\n\n${sections.join("\n")}`
+    // A saved plan round as review_task leaves it: finished, with the text it reviewed.
+    const reviewed = (taskDir: string, round: number, candidate: string) => {
+        const roundDir = path.join(taskDir, "reviews", `plan-${round.toString().padStart(3, "0")}`)
+        fs.mkdirSync(roundDir, { recursive: true })
+        fs.writeFileSync(path.join(roundDir, "pass.json"), JSON.stringify({ kind: "verification", of: 1 }))
+        fs.writeFileSync(path.join(roundDir, "outcome.json"), JSON.stringify({ exitCode: 0, signoff: "approved" }))
+        fs.writeFileSync(path.join(roundDir, "candidate.md"), candidate)
+    }
+    // A standalone Task that accepted a reviewed subtask list and became a parent Task.
+    async function parentTask(cwd: string, object: TaskObject, plan: string) {
+        const started = await init(cwd, standalone("Split", object))
+        const taskDir = path.join(cwd, started.directory)
+        fs.writeFileSync(path.join(taskDir, "plan.md"), plan)
+        reviewed(taskDir, 1, plan)
+        const accepted = await acceptPlanTasks(taskDir, { root: cwd })
+        return { started, taskDir, accepted }
+    }
+
+    it("turns a Task whose reviewed plan lists subtasks into a parent Task with no branch", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const plan = subtaskPlan(
+                planTask("Parse"),
+                planTask("Wire", undefined, "chore", "**Blocked by:** `Parse`\n"),
+            )
+            const started = await init(cwd, standalone("Split", issue(30)))
+            const taskDir = path.join(cwd, started.directory)
+            const branch = started.status.branch.name
+            git(cwd, ["switch", branch])
+            fs.writeFileSync(path.join(taskDir, "plan.md"), plan)
+            await assert.rejects(acceptPlanTasks(taskDir, { root: cwd }), /no plan review has run/)
+            reviewed(taskDir, 1, plan)
+
+            // Work of its own stays: a parent Task has no branch to keep it on.
+            fs.writeFileSync(path.join(cwd, "work.txt"), "work\n")
+            git(cwd, ["add", "work.txt"])
+            git(cwd, ["commit", "-qm", "work"])
+            await assert.rejects(acceptPlanTasks(taskDir, { root: cwd }), /has 1 commit\(s\) of its own/)
+            git(cwd, ["reset", "-q", "--hard", "main"])
+
+            const accepted = await acceptPlanTasks(taskDir, { root: cwd })
+            assert.equal(accepted.state, "becameParent")
+            // The checked-out branch was switched off and deleted; its start is the subtasks' base.
+            assert.equal(git(cwd, ["branch", "--show-current"]), "main")
+            assert.equal(git(cwd, ["branch", "--list", branch]), "")
+            const status = readEntityStatus(taskDir)
+            assert.ok(status.entity === "parentTask")
+            assert.equal(status.base, "main")
+            assert.deepEqual(
+                status.acceptedTasks.map((task) => [task.title, task.blockedBy]),
+                [
+                    ["Parse", []],
+                    ["Wire", ["Parse"]],
+                ],
+            )
+            assert.equal("branch" in status, false)
+
+            // A changed list needs another review; a reviewed one is accepted without touching the entity type.
+            const changed = subtaskPlan(planTask("Parse"), planTask("Wire"), planTask("Docs"))
+            fs.writeFileSync(path.join(taskDir, "plan.md"), changed)
+            await assert.rejects(acceptPlanTasks(taskDir, { root: cwd }), /changed after plan-001[\s\S]*added "Docs"/)
+            reviewed(taskDir, 2, changed)
+            assert.equal((await acceptPlanTasks(taskDir, { root: cwd })).state, "accepted")
+
+            // A parent Task has no branch to deliver: branch operations refuse it by type.
+            await assert.rejects(
+                runDeliveryCleanup(
+                    {
+                        entityDir: started.directory,
+                        merge: {
+                            kind: "github-pr",
+                            source: "pull_request_read:get",
+                            repository,
+                            pullRequestNumber: 1,
+                            merged: true,
+                            mergedAt: "2026-10-01T00:00:00Z",
+                            head: branch,
+                            headCommitSha: "0".repeat(40),
+                            base: "main",
+                        },
+                    },
+                    { cwd },
+                ),
+                /a parent Task has none/,
+            )
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /is a parent Task/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("refuses subtasks from a subtask, a local Task, or a submitted Task", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const plan = subtaskPlan(planTask("Parse"))
+            const local = await initializeLocalTask(
+                { title: "Local", slug: "local", request: "Local work.", kind: "chore" },
+                { cwd },
+            )
+            const localDir = path.join(cwd, local.directory)
+            fs.writeFileSync(path.join(localDir, "plan.md"), plan)
+            reviewed(localDir, 1, plan)
+            await assert.rejects(acceptPlanTasks(localDir, { root: cwd }), /a local Task can't list subtasks/)
+
+            const started = await init(cwd, standalone("Split", issue(31)))
+            const taskDir = path.join(cwd, started.directory)
+            const status = readEntityStatus(taskDir)
+            assert.ok(status.entity === "task")
+            writeEntityStatus(taskDir, {
+                ...status,
+                forge: { provider: "github", repository, head: status.branch.name, target: "main" },
+            })
+            fs.writeFileSync(path.join(taskDir, "plan.md"), plan)
+            reviewed(taskDir, 1, plan)
+            await assert.rejects(acceptPlanTasks(taskDir, { root: cwd }), /it's submitted/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("routes, starts, and restores subtasks under a parent Task, one level only", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const { started, taskDir } = await parentTask(
+                cwd,
+                issue(40),
+                subtaskPlan(
+                    planTask("Parse", "#41", "bugfix"),
+                    planTask("Drop", "#42", "chore", "**Status:** `canceled`\n"),
+                ),
+            )
+            const sub = (number: number) => ({ kind: "issue", ...githubReads({ number, parent: 40 }), ...queued })
+            // The local parent Task decides: no parent read is needed.
+            assert.deepEqual(strip(route(cwd, sub(41))), {
+                route: "planTask",
+                parentDir: started.directory,
+                marker: "#41",
+                kind: "bugfix",
+                start: "main",
+                next: undefined,
+            })
+            assert.equal((route(cwd, sub(42)) as { reason?: string }).reason, "canceled")
+            assert.equal((route(cwd, sub(43)) as { reason?: string }).reason, "untagged")
+
+            const subtask = await initializeEntity(
+                parse(EntityInitializationValidator, {
+                    entity: "task",
+                    title: "Parse",
+                    slug: "parse",
+                    request: "Parse.",
+                    kind: "bugfix",
+                    reads: githubReads({ number: 41, parent: 40 }),
+                }),
+                { cwd, tools: catalog },
+            )
+            assert.equal(subtask.directory, `${started.directory}/tasks/41-parse`)
+            assert.equal(subtask.status.branch.start, "main")
+            assert.deepEqual(subtask.status.entity === "task" && subtask.status.parent, {
+                kind: "task",
+                task: { provider: "github", issueNumber: 40 },
+            })
+            assert.equal(route(cwd, sub(41)).route, "resume")
+            // The parent Task's subtask directory reads through the plan Task scan, like an Epic's.
+            assert.deepEqual([...readEpicTaskDirectories(taskDir)], [["#41", subtask.directory]])
+            // A subtask's plan.md update to its parent's plan names it as the origin; another Task can't.
+            const parentStatus = readEntityStatus(taskDir)
+            assert.equal(
+                resolveAnnouncementOrigin(cwd, cwd, taskDir, parentStatus, {
+                    kind: "task",
+                    entityDir: subtask.directory,
+                }),
+                "#41",
+            )
+            const other = await init(cwd, standalone("Other", issue(44)))
+            assert.throws(
+                () =>
+                    resolveAnnouncementOrigin(cwd, cwd, taskDir, parentStatus, {
+                        kind: "task",
+                        entityDir: other.directory,
+                    }),
+                /one of this parent Task's Tasks/,
+            )
+
+            // A sub-issue of a subtask has no place: subtasks are leaves.
+            const deep = route(cwd, { kind: "issue", ...githubReads({ number: 50, parent: 41 }), ...queued })
+            assert.equal((deep as { reason?: string }).reason, "depth")
+            // A subtask's plan can't list subtasks of its own.
+            const leafDir = path.join(cwd, subtask.directory)
+            const leafPlan = subtaskPlan(planTask("Deeper"))
+            fs.writeFileSync(path.join(leafDir, "plan.md"), leafPlan)
+            reviewed(leafDir, 1, leafPlan)
+            await assert.rejects(acceptPlanTasks(leafDir, { root: cwd }), /subtasks are leaves/)
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("tells a parent Task this clone doesn't have from an ordinary issue by its published plan", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const tracker = requireTracker(loadIntegrationRoles(cwd), "test")
+            writeProjectConfig(cwd, { tracker: { ...tracker, labels: kindLabels() } })
+            const plan = subtaskPlan(planTask("Parse", "#61"))
+            const reads = (parentPlan: "none" | string) =>
+                githubReads({ number: 61, parent: 60, parentLabels: ["Kind: Feature"], parentPlan })
+            assert.equal(route(cwd, { kind: "issue", ...reads("none"), ...queued }).route, "standalone")
+            // A plan without `## Subtasks` leaves the parent an ordinary issue too.
+            assert.equal(
+                route(cwd, {
+                    kind: "issue",
+                    ...reads("# Plan\n\n## Overview\n\nJust work.\n\n## Steps\n\nDo it.\n"),
+                    ...queued,
+                }).route,
+                "standalone",
+            )
+            assert.deepEqual(strip(route(cwd, { kind: "issue", ...reads(plan), ...queued })), {
+                route: "restoreParentTask",
+                task: { provider: "github", issueNumber: 60 },
+                next: undefined,
+            })
+
+            // Restore the parent Task from its own issue and plan alone: no branch, nothing to fetch.
+            const restored = await restoreTask(
+                cwd,
+                parse(RestoreTaskValidator, {
+                    reads: githubReads({ number: 60, title: "Split work", labels: ["Kind: Feature"] }),
+                    fetched: false,
+                    pages: [githubCommentPage(60, plan)],
+                }),
+                catalog,
+            )
+            assert.equal(restored.state, "restoredParent")
+            const status = readEntityStatus(
+                path.join(cwd, restored.state === "restoredParent" ? restored.directory : ""),
+            )
+            assert.ok(status.entity === "parentTask")
+            assert.equal(status.base, "main")
+            assert.deepEqual(
+                status.acceptedTasks.map((task) => task.title),
+                ["Parse"],
+            )
+            // Now local, the parent Task routes its subtask without another read.
+            assert.equal(
+                route(cwd, { kind: "issue", ...githubReads({ number: 61, parent: 60 }), ...queued }).route,
+                "planTask",
+            )
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
+    it("routes a Linear sub-issue by its parentId before the Project it inherits", async () => {
+        const cwd = temporaryRepository("linear")
+        try {
+            // A sub-issue in a Project: Linear put it there with its parent, so parentId decides.
+            const subtask = linearReads({ identifier: "ENG-2", projectId: "project-uuid", parentId: "ENG-1" })
+            assert.deepEqual(strip(route(cwd, { kind: "issue", ...subtask, ...queued })), {
+                route: "readRequired",
+                as: "parent",
+                call: { server: "linear", operation: "get_issue", arguments: { id: "ENG-1" } },
+                next: undefined,
+            })
+            const parentRead = {
+                tool: "mcp__linear__get_issue",
+                arguments: { id: "ENG-1" },
+                response: {
+                    content: [
+                        {
+                            type: "text",
+                            text: JSON.stringify({
+                                id: "ENG-1",
+                                uuid: "eng-1-uuid",
+                                title: "Split",
+                                url: "https://linear.app/example/issue/ENG-1/split",
+                            }),
+                        },
+                    ],
+                },
+            }
+            const withParent = route(cwd, { kind: "issue", ...subtask, parent: parentRead, ...queued })
+            assert.equal(withParent.route, "readRequired")
+            assert.equal((withParent as { as?: string }).as, "parentPlan")
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }

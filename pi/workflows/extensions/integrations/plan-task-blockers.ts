@@ -1,12 +1,9 @@
-import * as path from "node:path"
-
 import { type Static, Type } from "typebox"
 
 import { compile } from "../../../extensions/__lib/schema.js"
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { readEpicTasks } from "../__lib/plan-tasks.js"
 import { type BlockerOptions, blockerProvider, workItem } from "./blockers.js"
-import { epicContext } from "./plan-task-issues.js"
+import { epicContext, readPlanTasks } from "./plan-task-issues.js"
 
 export const SyncPlanTaskBlockersSchema = Type.Object(
     { entityDir: Type.String({ minLength: 1, description: "The Epic directory" }) },
@@ -41,13 +38,13 @@ export async function syncPlanTaskBlockers(
     options: BlockerOptions,
 ): Promise<EpicTaskBlockersSync> {
     const ctx = epicContext(cwd, input.entityDir, tools)
-    const tasks = readEpicTasks(path.join(ctx.directory, "epic.md"))
+    const tasks = readPlanTasks(ctx)
     const markers = new Map<string, string>()
     for (const task of tasks) {
         switch (task.issue) {
             case "pending":
                 throw new Error(
-                    `Epic Task ${JSON.stringify(task.title)} has no issue yet; run reconcile_plan_task_issues until it returns \`complete\` first`,
+                    `Planned Task ${JSON.stringify(task.title)} has no issue yet; run reconcile_plan_task_issues until it returns \`complete\` first`,
                 )
             case "tagged":
                 markers.set(task.title, task.marker)

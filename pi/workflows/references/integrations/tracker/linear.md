@@ -5,7 +5,8 @@ This procedure extends [integration roles](../shared.md).
 | Workflow entity | Linear object | Relationship | Branch |
 | --- | --- | --- | --- |
 | Epic | Project | configured team | static format; with `tracker`, the Epic's dated name |
-| Epic Task | issue | `project` equals the parent Epic's Project; never `parentId` | static format, or the issue's exact `gitBranchName` for `tracker` |
+| Epic Task | issue | `project` equals the parent Epic's Project; no `parentId` | static format, or the issue's exact `gitBranchName` for `tracker` |
+| Subtask | issue | `parentId` names the parent Task's issue; Linear also puts it in that issue's Project | static format, or the issue's exact `gitBranchName` for `tracker` |
 | standalone Task | issue | no Project | static format, or the issue's exact `gitBranchName` for `tracker` |
 
 - With a configured `kind` group, Tasks carry a `kind` issue label ([labels](../shared.md#labels)). Epics carry none: a Project is always an Epic.
@@ -46,7 +47,7 @@ New queue work needs the entity type and destination (`backlog` or `todo`). Crea
    - Ask only for missing or conflicting information. An Epic Task's Kind comes from its plan section. For a standalone Task, a single `kind` label on the issue becomes the initialized Kind unless the user changes it; a missing or conflicting one needs a user choice.
 3. **Identity.** Responses expose the immutable identity as `uuid`; an issue's `id` is its display identifier.
    - For an Epic, pass the Project UUID, URL, and creation time, which dates the Epic's name, as `object`.
-   - For a Task, pass the issue's `get_issue` read to `init_task`. Its Project, or none, decides the parent, and its `gitBranchName` names the branch with tracker naming.
+   - For a Task, pass the issue's `get_issue` read to `init_task`. Its `parentId` decides first, then its Project, or none; its `gitBranchName` names the branch with tracker naming.
 
 ## Initialize
 

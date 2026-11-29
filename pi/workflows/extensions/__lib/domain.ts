@@ -5,10 +5,13 @@ import { PITON_DIR } from "../../../extensions/__lib/settings.js"
 // Everything under the local root is machine-local and never committed.
 export const PROJECT_LOCAL_ROOT = `${PITON_DIR}/.local`
 export const EPIC_ROOT = `${PROJECT_LOCAL_ROOT}/epics`
-// Standalone Tasks: those with no parent Epic. An Epic's Tasks live under its own `tasks/`.
+// Standalone Tasks: those with no parent Epic. An Epic's Tasks, and a parent Task's subtasks, live under its own
+// `tasks/`.
 export const TASK_ROOT = `${PROJECT_LOCAL_ROOT}/tasks`
 
-export const EntityTypeSchema = Type.Enum(["epic", "task"], {
+// `task` is a Deliverable with its own branch; `parentTask` is a Task whose accepted plan lists subtasks, a
+// container with no branch of its own.
+export const EntityTypeSchema = Type.Enum(["epic", "task", "parentTask"], {
     type: "string",
 })
 export type EntityType = Static<typeof EntityTypeSchema>

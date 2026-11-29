@@ -167,7 +167,7 @@ Precedence is in [core approvals](./core.md#approvals).
   reviews/<phase>-NNN/ # Review round files, below.
 ```
 
-- Every Task shares the Deliverable lifecycle and these meanings. The tracker decides its parent (an Epic, or none); metadata records it, the directory mirrors it (an Epic's `tasks/`, or the `tasks/` root), and resume re-checks it. Only an Epic Task may update its Epic's artifacts; its parent identity is the containing Epic directory plus its exact marker.
+- Every Task shares the Deliverable lifecycle and these meanings. The tracker decides its parent (an Epic, a parent Task, or none); metadata records it, the directory mirrors it (the parent's `tasks/`, or the `tasks/` root), and resume re-checks it. Only a planned Task may update its parent's artifacts; its parent identity is the containing directory plus its exact marker.
 - `metadata.branch` records the branch name, start, target, and whether the name was generated or tracker-provided.
 - An Epic Task's stored start and target never change when its Epic's routing later changes.
 - `metadata.json` is authoritative for kind.

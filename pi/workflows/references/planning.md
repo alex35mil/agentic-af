@@ -56,7 +56,7 @@ The plan informs the user. It waits for approval only when the item is marked (b
 
 1. Set Planning with the Phase tool for the configured tracker when Phase is configured, then call `review_task` with `phase: "plan"`. Handle the cycle as described in [review](./review.md).
 2. Publish the plan, as described in [provider bodies](./integrations/shared.md#provider-bodies).
-3. Check [plan approval](#plan-approval). When the plan waits, keep Planning and stop with about five highlights, any [unhandled cases](#credible-cases), any open concerns from the review, any questions, and a request to approve.
+3. Check [plan approval](#plan-approval). When the plan waits, keep Planning and stop with about five highlights, any [unhandled cases](#credible-cases), any open concerns from the review, any questions, and a request to approve. A plan listing `## Subtasks` always waits ([parent Tasks](./deliverable/parent-task.md)).
 4. Otherwise set Execution (when Phase is configured) and send one message: about five highlights, any unhandled cases, any open concerns, and any questions. With no question, continue into implementation in the same turn. The user can interrupt at any time.
 
 ### Plan approval
@@ -81,4 +81,4 @@ Accepting an Epic plan creates tracker issues, so it waits for the user.
 - **A decision the user makes in chat is final.** Edit the plan, republish it with a one-line [plan-update note](./integrations/shared.md#plan-update-notes), and continue. Phase stays where it is until implementation resumes, and nothing is re-reviewed.
 - **When behavior or scope must differ from the plan,** ask. The answer is a chat decision. Implementation detail never changes the plan.
 - **Done work** refuses changes; separately initialized work owns them. Submitted work returns to In Progress for corrections.
-- **An Epic's Task list** changes only through review and acceptance: adding, removing, canceling, retitling, or reordering Tasks needs `review_epic` with `newReview`, the user's acceptance, and `accept_plan_tasks`. Any other `epic.md` edit needs neither.
+- **A parent's Task list** changes only through review and acceptance: adding, removing, canceling, retitling, or reordering Tasks needs its plan review with `newReview`, the user's acceptance, and `accept_plan_tasks`. Any other plan edit needs neither.

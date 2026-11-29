@@ -70,11 +70,20 @@ function context(cwd: string, entityDir: string) {
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "a Task design check")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const status = readEntityStatus(directory)
-    if (status.entity !== "task") throw new Error("a design check needs a Task")
-    // Only an Epic's Task issue holds a design; a standalone Task's issue body is its Request.
+    const read = readEntityStatus(directory)
+    const status = (() => {
+        switch (read.entity) {
+            case "epic":
+                throw new Error("a design check needs a Task")
+            case "task":
+            case "parentTask":
+                return read
+        }
+    })()
+    // Only a planned Task's issue holds a design (an Epic's Task, or a subtask); a standalone Task's is its Request.
     switch (taskParent(directory).kind) {
         case "epic":
+        case "task":
             break
         case "none":
             throw new Error("a standalone Task has no design: its issue body is the Request")
@@ -86,7 +95,6 @@ function context(cwd: string, entityDir: string) {
 /** Whether the Task issue's design differs from the one the Task last synced from. */
 export function inspectTaskDesign(cwd: string, input: TaskDesignInput, tools: McpToolCatalog): TaskDesignCheck {
     const { status, tracker } = context(cwd, input.entityDir)
-    if (status.entity !== "task") throw new Error("a design check needs a Task")
     const design = taskIssueDesign(status, tracker, input.evidence, tools)
     if (status.design === undefined) return { state: "unrecorded" }
     return taskDesignFingerprint(design) === status.design ? { state: "unchanged" } : { state: "changed", design }
@@ -95,7 +103,6 @@ export function inspectTaskDesign(cwd: string, input: TaskDesignInput, tools: Mc
 /** Records the Task issue's current design as the one the Task follows. */
 export function recordTaskDesign(cwd: string, input: TaskDesignInput, tools: McpToolCatalog) {
     const { directory, status, tracker } = context(cwd, input.entityDir)
-    if (status.entity !== "task") throw new Error("a design record needs a Task")
     const design = taskDesignFingerprint(taskIssueDesign(status, tracker, input.evidence, tools))
     if (design === status.design) return { state: "unchanged" as const, entity: path.basename(directory) }
     writeEntityStatus(directory, { ...status, design })
