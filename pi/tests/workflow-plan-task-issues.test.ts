@@ -915,6 +915,58 @@ describe("Epic Task issue processing", () => {
         }
     })
 
+    it("orders a Linear parent Task's sub-issues through subIssueSortOrder", async () => {
+        const { root } = await repo("linear")
+        fs.writeFileSync(
+            path.join(root, ".piton/mcp.json"),
+            JSON.stringify({
+                mcpServers: {
+                    linear: { url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${ORDER_KEY}" } },
+                },
+            }),
+        )
+        // A fake Linear GraphQL API over one issue's sub-issues.
+        const positions = new Map<string, number>([
+            ["uuid-ENG-22", 1],
+            ["uuid-ENG-21", 2],
+        ])
+        const writes: Array<{ id: string; sortOrder: number }> = []
+        const options = {
+            projectTrusted: true,
+            env: { ORDER_KEY: "linear-key" } as NodeJS.ProcessEnv,
+            fetch: (async (_url: string, init: RequestInit) => {
+                const { query, variables } = JSON.parse(String(init.body))
+                if (query.includes("issueUpdate")) {
+                    assert.match(query, /subIssueSortOrder: \$sortOrder/)
+                    writes.push(variables)
+                    positions.set(variables.id, variables.sortOrder)
+                    return Response.json({ data: { issueUpdate: { success: true } } })
+                }
+                assert.match(query, /issue\(id: \$id\)[\s\S]*children\(/)
+                assert.equal(variables.id, "eng-20-uuid")
+                const nodes = [...positions].map(([id, subIssueSortOrder]) => ({
+                    id,
+                    identifier: id.replace("uuid-", ""),
+                    subIssueSortOrder,
+                    parent: { id: "eng-20-uuid" },
+                }))
+                return Response.json({
+                    data: { parent: { children: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } },
+                })
+            }) as unknown as typeof fetch,
+        }
+        try {
+            const parent = await parentTask(root, "linear")
+            await parent.write(subtasks(section("Parse", "ENG-21"), section("Wire", "ENG-22")))
+            const order = () => orderLinearPlanTaskIssues(root, { entityDir: parent.directory }, tools, options)
+            assert.deepEqual(await order(), { state: "ordered", moved: ["ENG-21"] })
+            assert.deepEqual(writes, [{ id: "uuid-ENG-21", sortOrder: 0 }])
+            assert.deepEqual(await order(), { state: "unchanged" })
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it("creates a parent Task's subtasks as its own sub-issues on both trackers", async () => {
         for (const provider of ["github", "linear"] as const) {
             const { root } = await repo(provider)

@@ -582,6 +582,31 @@ describe("resource ID operations", () => {
                 beginPullRequestCreation(f.root, epicDir, undefined, mcpTools),
                 /an Epic has no Task branch/,
             )
+            // A parent Task has no branch either: its subtasks deliver.
+            const parentDir = path.join(f.root, ".piton/.local/tasks/8-split")
+            fs.mkdirSync(parentDir, { recursive: true })
+            fs.writeFileSync(
+                path.join(parentDir, "metadata.json"),
+                JSON.stringify({
+                    slug: "split",
+                    title: "Split",
+                    entity: "parentTask",
+                    kind: "feature",
+                    parent: { kind: "none" },
+                    tracker: {
+                        provider: "github",
+                        repository: repo,
+                        external: { issueNumber: 8 },
+                        planComment: { state: "unpublished" },
+                    },
+                    base: "main",
+                    acceptedTasks: [],
+                }),
+            )
+            await assert.rejects(
+                beginPullRequestCreation(f.root, parentDir, undefined, mcpTools),
+                /a parent Task has none/,
+            )
         } finally {
             f.cleanup()
         }
