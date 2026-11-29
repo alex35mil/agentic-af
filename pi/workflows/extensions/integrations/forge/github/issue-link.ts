@@ -1,4 +1,5 @@
 import { type EntityStatus, prDelivery } from "../../../__lib/entity.js"
+import type { EntityTracker } from "../../records.js"
 import { loadIntegrationRoles, type IntegrationRoles } from "../../config.js"
 import { githubApi, type GitHubApiOptions } from "../../github-api.js"
 import { sameRepository } from "../../policy.js"
@@ -37,36 +38,43 @@ export function pullRequestIssueReference(roles: IntegrationRoles, status: Entit
     const tracker = status.tracker
     if (roles.forge.state !== "on" || roles.tracker.state !== "on") return { kind: "none" }
     const forgeRepository = roles.forge.config.repository
-    const delivery = { kind: prDelivery(status) }
-    switch (tracker.provider) {
-        case "local":
-            return { kind: "none" }
-        case "github": {
-            if (roles.tracker.config.provider !== "github") return { kind: "none" }
-            const same = sameRepository(tracker.repository, forgeRepository)
-            switch (delivery.kind) {
-                case "whole":
-                    return same ? { kind: "closes", issueNumber: tracker.external.issueNumber } : { kind: "none" }
-                case "part":
-                    return {
-                        kind: "partOf",
-                        reference: same
-                            ? `#${tracker.external.issueNumber}`
-                            : `${tracker.repository.owner}/${tracker.repository.repo}#${tracker.external.issueNumber}`,
-                    }
-            }
+    switch (prDelivery(status)) {
+        case "part": {
+            const reference = partOfReference(tracker, forgeRepository)
+            return reference === undefined ? { kind: "none" } : { kind: "partOf", reference }
         }
-        // A Linear Epic's Project has no PR wording; only an issue does.
-        case "linear":
-            if (roles.tracker.config.provider !== "linear") return { kind: "none" }
-            switch (delivery.kind) {
-                case "whole":
-                    return { kind: "none" }
-                case "part":
-                    return tracker.resource === "issue"
-                        ? { kind: "partOf", reference: tracker.external.identifier }
+        case "whole":
+            switch (tracker.provider) {
+                case "github":
+                    return roles.tracker.config.provider === "github" &&
+                        sameRepository(tracker.repository, forgeRepository)
+                        ? { kind: "closes", issueNumber: tracker.external.issueNumber }
                         : { kind: "none" }
+                case "linear":
+                case "local":
+                    return { kind: "none" }
             }
+    }
+}
+
+/**
+ * What a part's PR names after `Part of`: `#N` for a same-repository GitHub issue, `owner/repo#N` from another
+ * repository, a Linear issue's identifier; nothing for a Linear Project or a local Task. Restore finds a Task's parts
+ * by this same line.
+ */
+export function partOfReference(
+    tracker: EntityTracker,
+    forgeRepository: { owner: string; repo: string },
+): string | undefined {
+    switch (tracker.provider) {
+        case "github":
+            return sameRepository(tracker.repository, forgeRepository)
+                ? `#${tracker.external.issueNumber}`
+                : `${tracker.repository.owner}/${tracker.repository.repo}#${tracker.external.issueNumber}`
+        case "linear":
+            return tracker.resource === "issue" ? tracker.external.identifier : undefined
+        case "local":
+            return undefined
     }
 }
 

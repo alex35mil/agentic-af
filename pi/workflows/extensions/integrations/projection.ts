@@ -11,8 +11,17 @@ function issueLine(line: PullRequestIssueLine): string {
         case "closes":
             return `Closes #${line.issueNumber}`
         case "partOf":
-            return `Part of ${line.reference}`
+            return partOfLine(line.reference)
     }
+}
+
+function partOfLine(reference: string): string {
+    return `Part of ${reference}`
+}
+
+/** Whether a PR body carries the rendered `Part of <reference>` line: how restore tells a Task's parts. */
+export function hasPartOfLine(body: string, reference: string): boolean {
+    return body.split(/\r?\n/).some((line) => line.trim() === partOfLine(reference))
 }
 
 export const LINEAR_PLAN_DOCUMENT_TITLE = "Plan"

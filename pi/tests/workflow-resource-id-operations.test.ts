@@ -26,6 +26,7 @@ import {
 } from "../workflows/extensions/integrations/issue-read.ts"
 import { linkPullRequestIssue } from "../workflows/extensions/integrations/forge/github/issue-link.ts"
 import { findPullRequest } from "../workflows/extensions/integrations/forge/github/find-pull-request.ts"
+import { readTaskPartPullRequests } from "../workflows/extensions/integrations/forge/github/task-parts.ts"
 import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import {
     evidenceResourceKind,
@@ -1053,6 +1054,164 @@ describe("resource ID operations", () => {
             }
         })
     }
+
+    it("finds a Task's part PRs by the tracker's native link, never by title", async () => {
+        const f = fixture()
+        try {
+            fs.writeFileSync(
+                path.join(f.root, ".piton/mcp.json"),
+                JSON.stringify({
+                    mcpServers: {
+                        github: {
+                            url: "https://api.githubcopilot.com/mcp/",
+                            headers: { Authorization: "Bearer ${LINK_TOKEN}" },
+                        },
+                        linear: {
+                            url: "https://mcp.linear.app/mcp",
+                            headers: { Authorization: "Bearer ${LINEAR_KEY}" },
+                        },
+                    },
+                }),
+            )
+            const forge = { provider: "github" as const, mcpServer: "github", repository: repo }
+            const env = { LINK_TOKEN: "secret", LINEAR_KEY: "key" }
+            const github = { provider: "github", mcpServer: "github", repository: repo } as never
+            const record = {
+                provider: "github" as const,
+                repository: repo,
+                external: { issueNumber: 23 },
+                planComment: { state: "unpublished" as const },
+            }
+            const source = (number: number, body: string, overrides: Record<string, unknown> = {}) => ({
+                source: {
+                    __typename: "PullRequest",
+                    number,
+                    url: `https://github.com/alex/example/pull/${number}`,
+                    title: `PR ${number}`,
+                    body,
+                    state: "MERGED",
+                    headRefName: `23-part-${number}`,
+                    baseRefName: "main",
+                    mergedAt: `2026-11-2${number % 10}T10:00:00Z`,
+                    closedAt: null,
+                    repository: { nameWithOwner: "alex/example" },
+                    ...overrides,
+                },
+            })
+            // Two timeline pages: the parts, a mention that isn't the line, another repository, an issue, and a repeat.
+            const pages = [
+                [
+                    source(1, "Summary.\n\n---\n\nPart of #23"),
+                    source(2, "Related to Part of #23 in prose"),
+                    source(3, "---\n\nPart of #23", { repository: { nameWithOwner: "alex/fork" } }),
+                ],
+                [
+                    { source: { __typename: "Issue" } },
+                    source(4, "Part of #23", { state: "OPEN", mergedAt: null }),
+                    source(1, "Part of #23"),
+                ],
+            ]
+            const requests: unknown[] = []
+            const fetchImpl = (async (url: string, init: RequestInit) => {
+                const { query, variables } = JSON.parse(String(init.body))
+                if (String(url).includes("linear")) {
+                    requests.push(["linear", variables])
+                    const node = (number: number, linkKind: string, status: string) => ({
+                        url: `https://github.com/alex/example/pull/${number}`,
+                        sourceType: "github",
+                        metadata: {
+                            number,
+                            title: `PR ${number}`,
+                            branch: `alex/eng-5-part-${number}`,
+                            targetBranch: "main",
+                            status,
+                            linkKind,
+                            mergedAt: status === "merged" ? "2026-11-29T10:00:00Z" : null,
+                        },
+                    })
+                    return Response.json({
+                        data: {
+                            issue: {
+                                attachments: {
+                                    nodes: [
+                                        node(7, "contributes", "merged"),
+                                        node(8, "closes", "open"),
+                                        {
+                                            url: "https://github.com/someone/else/pull/9",
+                                            metadata: { linkKind: "contributes" },
+                                        },
+                                        node(10, "contributes", "open"),
+                                    ],
+                                    pageInfo: { hasNextPage: false, endCursor: null },
+                                },
+                            },
+                        },
+                    })
+                }
+                assert.ok(query.includes("CROSS_REFERENCED_EVENT"))
+                requests.push(["github", variables])
+                const index = variables.after === null ? 0 : 1
+                return Response.json({
+                    data: {
+                        repository: {
+                            issue: {
+                                timelineItems: {
+                                    nodes: pages[index],
+                                    pageInfo: { hasNextPage: index === 0, endCursor: index === 0 ? "page-2" : null },
+                                },
+                            },
+                        },
+                    },
+                })
+            }) as unknown as typeof fetch
+            const options = { projectTrusted: true, fetch: fetchImpl, env }
+
+            const githubParts = await readTaskPartPullRequests(f.root, github, record, forge, options)
+            assert.deepEqual(
+                githubParts.map((part) => [part.number, part.state, part.head]),
+                [
+                    [1, "merged", "23-part-1"],
+                    [4, "open", "23-part-4"],
+                ],
+            )
+            assert.deepEqual(requests, [
+                ["github", { ...repo, issue: 23, after: null }],
+                ["github", { ...repo, issue: 23, after: "page-2" }],
+            ])
+
+            // Linear: only contributes links from the forge repository; a branch-name link closes, so it isn't a part.
+            const linear = { provider: "linear", mcpServer: "linear" } as never
+            const linearRecord = {
+                provider: "linear" as const,
+                resource: "issue" as const,
+                external: { issueId: "issue-uuid", identifier: "ENG-5" },
+                parent: { kind: "none" as const },
+                planDocument: { state: "unpublished" as const },
+            }
+            const linearParts = await readTaskPartPullRequests(f.root, linear, linearRecord, forge, options)
+            assert.deepEqual(
+                linearParts.map((part) => [part.number, part.state, part.head, part.base]),
+                [
+                    [7, "merged", "alex/eng-5-part-7", "main"],
+                    [10, "open", "alex/eng-5-part-10", "main"],
+                ],
+            )
+            assert.deepEqual(requests.at(-1), ["linear", { id: "issue-uuid", after: null }])
+            // A local Task has no issue to be part of.
+            assert.deepEqual(
+                await readTaskPartPullRequests(
+                    f.root,
+                    github,
+                    { provider: "local", createdAt: "2026-11-29T00:00:00Z" } as never,
+                    forge,
+                    options,
+                ),
+                [],
+            )
+        } finally {
+            f.cleanup()
+        }
+    })
 
     it("links the recorded PR to its issue and confirms it from GitHub's closing references", async () => {
         const f = fixture()
