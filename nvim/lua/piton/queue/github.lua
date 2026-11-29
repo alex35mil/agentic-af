@@ -1,6 +1,7 @@
 -- GitHub as a tracker: Todo and Backlog items of a GitHub Project, Todo first,
 -- each ordered by the configured Priority, then by the Project's manual
--- order, and the pull requests on the board. GitHub as a forge: the open pull
+-- order, with each issue's blockers (issue dependencies), and the pull
+-- requests on the board. GitHub as a forge: the open pull
 -- requests of its repository. `incoming` merges the two into the listed pull
 -- requests: the forge's open ones not authored by the viewer, each once.
 
@@ -15,10 +16,10 @@ local URL = "https://api.github.com/graphql"
 ---@return string
 local function items_query(owner_type)
     return ([[
-query($owner: String!, $number: Int!, $status: String!, $priority: String!, $cursor: String) {
+query($owner: String!, $number: Int!, $status: String!, $priority: String!, $queued: String!, $cursor: String) {
   owner: %s(login: $owner) {
     projectV2(number: $number) {
-      items(first: 100, after: $cursor, orderBy: {field: POSITION, direction: ASC}) {
+      items(first: 100, after: $cursor, query: $queued, orderBy: {field: POSITION, direction: ASC}) {
         pageInfo { hasNextPage endCursor }
         nodes {
           status: fieldValueByName(name: $status) {
@@ -41,6 +42,20 @@ query($owner: String!, $number: Int!, $status: String!, $priority: String!, $cur
               repository { nameWithOwner }
               labels(first: 50) { nodes { name } }
               parent { number title labels(first: 50) { nodes { name } } }
+              blockedBy(first: 20) {
+                nodes {
+                  number title url state stateReason
+                  repository { nameWithOwner }
+                  projectItems(first: 20) {
+                    nodes {
+                      project { number owner { ... on User { login } ... on Organization { login } } }
+                      status: fieldValueByName(name: $status) {
+                        ... on ProjectV2ItemFieldSingleSelectValue { name }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -130,6 +145,7 @@ function M.incoming(repository, board, open, viewer)
                 title = pr.title,
                 url = pr.url,
                 kind = { kind = "pr" },
+                readiness = { kind = "ready" },
             }
             table.insert(incoming, item)
             by_id[item.id] = item
@@ -178,6 +194,7 @@ function M.load(tracker)
             number = project.number,
             status = status.field,
             priority = priority.field,
+            queued = M.queued_filter(status),
             cursor = cursor,
         })
         local items = vim.tbl_get(queue.data(URL, response), "owner", "projectV2", "items")
@@ -214,6 +231,8 @@ function M.load(tracker)
                 title = content.title,
                 url = content.url,
                 kind = pull_request and { kind = "pr", board = queue_status } or M.kind(content, epic_label),
+                readiness = pull_request and { kind = "ready" }
+                    or queue.readiness(M.blockers(content, config)),
             }
             table.insert(result, item)
             orders[item] = { rank = M.priority_rank(node.priority, priority.values), position = position }
@@ -227,6 +246,91 @@ function M.load(tracker)
         table.insert(item.section == "pull_requests" and work.board or work.issues, item)
     end
     return work
+end
+
+--- The Project items filter for queued work, `"Status":"Todo","Backlog"`
+--- with the configured names, so blocker reads don't multiply over finished
+--- items. GitHub's filter syntax has no escape for a double quote.
+---@param status table The configured `fields.status`.
+---@return string
+function M.queued_filter(status)
+    local values = {}
+    for _, queued in ipairs(queue.STATUSES) do
+        table.insert(values, '"' .. status.values[queued] .. '"')
+    end
+    return ('"%s":%s'):format(status.field, table.concat(values, ","))
+end
+
+--- An issue's blockers, each with where it stands: its Status in the
+--- configured Project when it's on the board under a configured lifecycle
+--- value, otherwise the issue's own state. Mirrors `progress` in the pi
+--- package's `workflows/extensions/integrations/blockers-github.ts`.
+---@param issue table The issue's `content`.
+---@param config table The tracker's configuration.
+---@return QueueRelated[]
+function M.blockers(issue, config)
+    local repository = (config.repository.owner .. "/" .. config.repository.repo):lower()
+    local result = {} ---@type QueueRelated[]
+    for _, node in ipairs(vim.tbl_get(issue, "blockedBy", "nodes") or {}) do
+        local board ---@type string?
+        for _, entry in ipairs(vim.tbl_get(node, "projectItems", "nodes") or {}) do
+            local login = vim.tbl_get(entry, "project", "owner", "login")
+            if
+                vim.tbl_get(entry, "project", "number") == config.project.number
+                and type(login) == "string"
+                and login:lower() == config.project.owner:lower()
+            then
+                board = vim.tbl_get(entry, "status", "name")
+            end
+        end
+        local lifecycle = queue.lifecycle_of(board, config.fields.status.values)
+        local progress ---@type QueueProgress
+        if lifecycle then
+            progress = { kind = "board", lifecycle = lifecycle }
+        else
+            progress = { kind = "native", resolution = M.resolution(node.state, node.stateReason) }
+        end
+        local owner_repo = vim.tbl_get(node, "repository", "nameWithOwner") or ""
+        table.insert(result, {
+            blocker = {
+                reference = (owner_repo:lower() == repository and "" or owner_repo) .. "#" .. node.number,
+                title = node.title,
+                url = node.url,
+                status = board or M.state_text(node.state, node.stateReason),
+            },
+            progress = progress,
+        })
+    end
+    return result
+end
+
+--- An issue's own state, off the board: open, or closed as completed or
+--- canceled (not planned, duplicate).
+---@param state string
+---@param reason string?
+---@return "open"|"completed"|"canceled"
+function M.resolution(state, reason)
+    if state == "OPEN" then
+        return "open"
+    elseif reason == "NOT_PLANNED" or reason == "DUPLICATE" then
+        return "canceled"
+    end
+    return "completed"
+end
+
+--- An issue's own state as text, for a blocker off the board.
+---@param state string
+---@param reason string?
+---@return string
+function M.state_text(state, reason)
+    if state == "OPEN" then
+        return "open"
+    elseif reason == "NOT_PLANNED" then
+        return "closed as not planned"
+    elseif reason == "DUPLICATE" then
+        return "closed as duplicate"
+    end
+    return "closed"
 end
 
 --- Rank of an item's Priority value in the configured order, whether the

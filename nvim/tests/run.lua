@@ -368,7 +368,17 @@ local GITHUB_TRACKER = {
     repository = { owner = "o", repo = "r" },
     project = { owner = "o", owner_type = "user", number = 1 },
     fields = {
-        status = { field = "Status", values = { todo = "Todo", backlog = "Backlog" } },
+        status = {
+            field = "Status",
+            values = {
+                backlog = "Backlog",
+                todo = "Todo",
+                in_progress = "In Progress",
+                in_review = "In Review",
+                done = "Done",
+                canceled = "Canceled",
+            },
+        },
         priority = { field = "Priority", values = {} },
     },
     labels = { groups = { kind = { values = { epic = { name = "Kind: Epic" } } } } },
@@ -378,8 +388,22 @@ local LINEAR_TRACKER = {
     mcp_server = "linear",
     team = "ENG",
     statuses = {
-        projects = { todo = "Planned", backlog = "Backlog" },
-        issues = { todo = "Todo", backlog = "Backlog" },
+        projects = {
+            backlog = "Backlog",
+            todo = "Planned",
+            in_progress = "In Progress",
+            in_review = "In Review",
+            done = "Completed",
+            canceled = "Canceled",
+        },
+        issues = {
+            backlog = "Backlog",
+            todo = "Todo",
+            in_progress = "In Progress",
+            in_review = "In Review",
+            done = "Done",
+            canceled = "Canceled",
+        },
     },
 }
 local GITHUB_FORGE = { provider = "github", mcp_server = "github", repository = { owner = "o", repo = "r" } }
@@ -439,11 +463,13 @@ local function pull_request(number, title, author)
     return { number = number, title = title, url = "https://github.com/o/r/" .. number, author = author }
 end
 
--- Answers each provider query and records which ones ran: { query, credential, detail }.
+-- Answers each provider query and records which ones ran: { query, credential, detail }, and the variables of
+-- each, in the same order.
 local function fake_providers(responses)
     local queue = require("piton.queue")
-    local requests = {}
+    local requests, sent = {}, {}
     replace(queue, "post", function(connection, _, _, query, variables)
+        table.insert(sent, { query = query, variables = variables })
         local function ok(data)
             return { status = 200, body = { data = data } }
         end
@@ -459,14 +485,14 @@ local function fake_providers(responses)
         elseif query:find("viewer { id }", 1, true) then
             return ok({ viewer = { id = "u" } })
         elseif query:find("projects(", 1, true) then
-            return ok({ projects = page({}) })
+            return ok({ projects = page(variables.status == "Planned" and responses.linear_projects or {}) })
         elseif query:find("issues(", 1, true) then
             table.insert(requests, { "linear", connection.credential, variables.state })
             return ok({ issues = page(variables.state == "Todo" and responses.linear or {}) })
         end
         error("unexpected query: " .. query)
     end)
-    return requests
+    return requests, sent
 end
 
 local function summary(items)
@@ -652,6 +678,249 @@ test("queue tells Epic Tasks from standalone Tasks and starts both with /task", 
     equal("/task #5 Build ", queue.command(item(child)))
     equal("/task #5 Build ", queue.command(item({ kind = "task", parent = { kind = "none" } })))
     equal(nil, queue.command(item({ kind = "unclassified" })))
+end)
+
+test("an open blocker is anything not Done or Canceled, on the board or off it", function()
+    local queue = require("piton.queue")
+    for lifecycle, open in pairs({
+        backlog = true,
+        todo = true,
+        in_progress = true,
+        in_review = true,
+        done = false,
+        canceled = false,
+    }) do
+        equal(open, queue.is_open({ kind = "board", lifecycle = lifecycle }))
+    end
+    equal(true, queue.is_open({ kind = "native", resolution = "open" }))
+    equal(false, queue.is_open({ kind = "native", resolution = "completed" }))
+    equal(false, queue.is_open({ kind = "native", resolution = "canceled" }))
+    local function related(reference, progress)
+        return { blocker = { reference = reference, title = reference, url = "u", status = "s" }, progress = progress }
+    end
+    equal({ kind = "ready" }, queue.readiness({}))
+    equal(
+        { kind = "blocked", blockers = { { reference = "#2", title = "#2", url = "u", status = "s" } } },
+        queue.readiness({
+            related("#1", { kind = "board", lifecycle = "done" }),
+            related("#2", { kind = "native", resolution = "open" }),
+        })
+    )
+end)
+
+-- A GitHub blocker node: on the configured Project with `board` as its Status, or off it when nil.
+local function github_blocker(number, board, state, reason, repository)
+    local items = {}
+    if board then
+        table.insert(items, { project = { number = 9, owner = { login = "o" } }, status = { name = "Todo" } })
+        table.insert(items, { project = { number = 1, owner = { login = "O" } }, status = { name = board } })
+    end
+    return {
+        number = number,
+        title = "Blocker " .. number,
+        url = "https://github.com/o/r/" .. number,
+        state = state or "OPEN",
+        stateReason = reason,
+        repository = { nameWithOwner = repository or "o/r" },
+        projectItems = { nodes = items },
+    }
+end
+
+local function readiness_summary(items)
+    return vim.tbl_map(function(item)
+        local readiness = item.readiness
+        if readiness.kind == "ready" then
+            return { item.id, "ready" }
+        end
+        return {
+            item.id,
+            vim.tbl_map(function(blocker)
+                return blocker.reference .. " " .. blocker.status
+            end, readiness.blockers),
+        }
+    end, items)
+end
+
+test("GitHub queue reads only queued items and marks issues with open blockers, ready ones first", function()
+    local source = directory("github blockers")
+    local queue = require("piton.queue")
+    fake_roles(source, GITHUB_TRACKER, GITHUB_FORGE)
+    local function blocked_issue(status, number, blockers)
+        local node = board_item(status, "Issue", number, "Issue " .. number)
+        node.content.blockedBy = { nodes = blockers }
+        return node
+    end
+    local _, sent = fake_providers({
+        board = {
+            blocked_issue("Todo", 1, {
+                github_blocker(10, "In Progress"),
+                github_blocker(11, "Done"),
+                -- Off the board: the issue's own state decides.
+                github_blocker(12, nil),
+                github_blocker(13, nil, "CLOSED", "COMPLETED"),
+                github_blocker(14, nil, "CLOSED", "NOT_PLANNED"),
+                -- On the board under a Status the configuration doesn't name.
+                github_blocker(15, "Triage", "CLOSED", "DUPLICATE"),
+                github_blocker(16, "Triage"),
+                github_blocker(3, nil, nil, nil, "o/other"),
+            }),
+            blocked_issue("Todo", 2, { github_blocker(20, "Canceled", "CLOSED", "NOT_PLANNED") }),
+            blocked_issue("Todo", 3, {}),
+            blocked_issue("Backlog", 4, { github_blocker(40, "Backlog") }),
+            blocked_issue("Backlog", 6, {}),
+            board_item("Todo", "PullRequest", 7, "Board PR"),
+        },
+        open = OPEN,
+    })
+    local items = queue.load(source)
+    equal({
+        { "github:o/r#2", "ready" },
+        { "github:o/r#3", "ready" },
+        { "github:o/r#1", { "#10 In Progress", "#12 open", "#16 Triage", "o/other#3 open" } },
+        { "github:o/r#6", "ready" },
+        { "github:o/r#4", { "#40 Backlog" } },
+        { "github:o/r#7", "ready" },
+        { "github:o/r#5", "ready" },
+        { "github:o/r#10", "ready" },
+    }, readiness_summary(items))
+    -- The board query asks only for queued items, with the configured names.
+    equal('"Status":"Todo","Backlog"', sent[1].variables.queued)
+    assert(sent[1].query:find("query: $queued", 1, true))
+    -- A blocked item still starts with its usual prompt.
+    equal("/task #1 Issue 1 ", queue.command(items[3]))
+end)
+
+test("Linear queue marks issues and Projects with open blockers, ready ones first", function()
+    local source = directory("linear blockers")
+    local queue = require("piton.queue")
+    fake_roles(source, LINEAR_TRACKER, nil)
+    local function issue(id, relations)
+        return {
+            id = id,
+            identifier = "ENG-" .. id,
+            title = "Issue " .. id,
+            url = "https://linear.app/" .. id,
+            priority = 0,
+            prioritySortOrder = tonumber(id),
+            inverseRelations = { nodes = relations },
+        }
+    end
+    local function relation(kind, identifier, name, type)
+        return {
+            type = kind,
+            issue = { identifier = identifier, title = identifier, url = "u", state = { name = name, type = type } },
+        }
+    end
+    local function other(name, status, type)
+        return { id = name, name = name, url = "https://linear.app/p/" .. name, status = { name = status, type = type } }
+    end
+    local function dependency(anchor, related_anchor, project)
+        return {
+            type = "dependency",
+            anchorType = anchor,
+            relatedAnchorType = related_anchor,
+            relatedProject = project,
+            project = project,
+        }
+    end
+    local function project(id, relations, inverse)
+        return {
+            id = id,
+            name = "Project " .. id,
+            url = "https://linear.app/p/" .. id,
+            priority = 0,
+            prioritySortOrder = tonumber(id),
+            relations = { nodes = relations },
+            inverseRelations = { nodes = inverse },
+        }
+    end
+    local _, sent = fake_providers({
+        linear = {
+            issue("1", {
+                relation("blocks", "ENG-10", "In Progress", "started"),
+                relation("blocks", "ENG-11", "Done", "completed"),
+                relation("blocks", "ENG-12", "Triage", "triage"),
+                relation("blocks", "ENG-13", "Won't do", "canceled"),
+                -- Not a blocked-by relation.
+                relation("related", "ENG-14", "Todo", "unstarted"),
+                relation("duplicate", "ENG-15", "Todo", "unstarted"),
+            }),
+            issue("2", {}),
+        },
+        linear_projects = {
+            -- Stored on this Project (its start waits on the other's end), and on the other Project.
+            project("3", { dependency("start", "end", other("A", "In Progress", "started")) }, {
+                dependency("end", "start", other("B", "Completed", "completed")),
+                dependency("end", "start", other("C", "Paused", "paused")),
+            }),
+            -- Schedule-only anchors, and this Project blocking another: none block it.
+            project("4", {
+                dependency("end", "start", other("D", "Planned", "planned")),
+                dependency("start", "start", other("E", "Planned", "planned")),
+            }, { dependency("start", "end", other("F", "Planned", "planned")) }),
+        },
+    })
+    equal({
+        { "linear:project:4", "ready" },
+        { "linear:issue:2", "ready" },
+        -- A Project blocker is named by its name.
+        { "linear:project:3", { "A In Progress", "C Paused" } },
+        { "linear:issue:1", { "ENG-10 In Progress", "ENG-12 Triage" } },
+    }, readiness_summary(queue.load(source)))
+    -- Projects page at 50, under Linear's complexity limit.
+    for _, request in ipairs(sent) do
+        if request.query:find("projects(", 1, true) then
+            assert(request.query:find("projects(first: 50,", 1, true), request.query)
+        end
+    end
+end)
+
+test("the new-agent picker names a blocked item's open blockers in its row, preview, and search text", function()
+    local new = require("piton.new")
+    local queue = require("piton.queue")
+    local item = {
+        id = "github:o/r#1",
+        section = "todo",
+        mention = "#1",
+        marker = "#1",
+        title = "Build",
+        url = "https://github.com/o/r/1",
+        kind = { kind = "task", parent = { kind = "none" } },
+        readiness = {
+            kind = "blocked",
+            blockers = {
+                { reference = "#440", title = "Relations", url = "https://github.com/o/r/440", status = "In Progress" },
+                { reference = "#442", title = "Graph", url = "https://github.com/o/r/442", status = "Todo" },
+            },
+        },
+    }
+    equal("blocked by #440, #442", new.blocked_text(item))
+    assert(new.search_text(item):find("blocked by #440, #442", 1, true))
+    local lines = new.preview_lines(item, "/src")
+    equal("Blocked by:", lines[5])
+    equal("  #440 Relations (In Progress) https://github.com/o/r/440", lines[6])
+    equal("  #442 Graph (Todo) https://github.com/o/r/442", lines[7])
+    equal("Prompt: /task #1 Build ", lines[#lines])
+
+    local ready = vim.tbl_extend("force", item, { readiness = { kind = "ready" } })
+    equal(nil, new.blocked_text(ready))
+    equal("URL: https://github.com/o/r/1", new.preview_lines(ready, "/src")[5])
+
+    -- The row ends with the marker, highlighted as a warning.
+    local source = directory("blocked picker")
+    replace(lookup, "current_source", function() return source, source end)
+    replace(lookup, "list", function() return {} end)
+    replace(queue, "load", function() return { item } end)
+    local opts
+    local picker = { closed = false, update_titles = function() end, find = function() end }
+    fake_picker(function(o)
+        opts = o
+        return picker
+    end)
+    replace(util, "async", function(run) run() end)
+    piton.new()
+    local row = opts.format(opts.finder()[1])
+    equal({ " · blocked by #440, #442", "DiagnosticWarn" }, row[#row])
 end)
 
 test("queue requests run curl in the source through the configured credential hook", function()

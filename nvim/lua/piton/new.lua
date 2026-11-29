@@ -111,6 +111,72 @@ local function kind_text(item)
     error("unknown queue kind: " .. vim.inspect(kind))
 end
 
+--- The open blockers of `item`; empty when it's ready.
+---@param item QueueItem
+---@return QueueBlocker[]
+local function open_blockers(item)
+    local readiness = item.readiness
+    if readiness.kind == "ready" then
+        return {}
+    elseif readiness.kind == "blocked" then
+        return readiness.blockers
+    end
+    error("unknown readiness: " .. vim.inspect(readiness))
+end
+
+--- `blocked by #440, #442`, or nil when `item` is ready.
+---@param item QueueItem
+---@return string?
+function M.blocked_text(item)
+    local references = vim.tbl_map(function(blocker)
+        return blocker.reference
+    end, open_blockers(item))
+    return #references > 0 and ("blocked by " .. table.concat(references, ", ")) or nil
+end
+
+--- The preview's lines for `item`.
+---@param item QueueItem
+---@param source string
+---@return string[]
+function M.preview_lines(item, source)
+    local lines = {
+        item.title,
+        "",
+        "Kind: " .. kind_text(item),
+        "Status: " .. (position_text(item) or "not on the board"),
+    }
+    local blockers = open_blockers(item)
+    if #blockers > 0 then
+        table.insert(lines, "Blocked by:")
+        for _, blocker in ipairs(blockers) do
+            table.insert(
+                lines,
+                ("  %s %s (%s) %s"):format(blocker.reference, blocker.title, blocker.status, blocker.url)
+            )
+        end
+    end
+    vim.list_extend(lines, {
+        "URL: " .. item.url,
+        "Agent: " .. (queue.agent_name(item) ~= "" and queue.agent_name(item) or "(no name)"),
+        "Source: " .. source,
+        "Prompt: " .. (queue.command(item) or "(empty)"),
+    })
+    return lines
+end
+
+--- The text the picker matches typed input against.
+---@param item QueueItem
+---@return string
+function M.search_text(item)
+    return table.concat({
+        item.marker or "",
+        item.title,
+        kind_text(item),
+        position_text(item) or "",
+        M.blocked_text(item) or "",
+    }, " ")
+end
+
 ---@param item QueueItem
 ---@return string
 function M.icon(item)
@@ -184,6 +250,10 @@ function M.pick()
             elseif position then
                 table.insert(parts, { " · " .. position, "Comment" })
             end
+            local blocked = M.blocked_text(queued)
+            if blocked then
+                table.insert(parts, { " · " .. blocked, "DiagnosticWarn" })
+            end
             return parts
         end,
         preview = function(ctx)
@@ -197,17 +267,7 @@ function M.pick()
                 })
                 return
             end
-            local queued = entry.item
-            ctx.preview:set_lines({
-                queued.title,
-                "",
-                "Kind: " .. kind_text(queued),
-                "Status: " .. (position_text(queued) or "not on the board"),
-                "URL: " .. queued.url,
-                "Agent: " .. (queue.agent_name(queued) ~= "" and queue.agent_name(queued) or "(no name)"),
-                "Source: " .. source,
-                "Prompt: " .. (queue.command(queued) or "(empty)"),
-            })
+            ctx.preview:set_lines(M.preview_lines(entry.item, source))
         end,
         confirm = function(p, item)
             if not item then
@@ -256,12 +316,8 @@ function M.pick()
                 ipairs(result.value.items --[[@as QueueItem[] ]])
             do
                 if not started[queued.id] then
-                    local text = table.concat(
-                        { queued.marker or "", queued.title, kind_text(queued), position_text(queued) or "" },
-                        " "
-                    )
                     table.insert(queued_items, {
-                        text = text,
+                        text = M.search_text(queued),
                         group = section_group(queued.section),
                         entry = { kind = "queued", item = queued },
                     })

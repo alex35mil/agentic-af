@@ -40,6 +40,40 @@
 ---@field title string
 ---@field url string
 ---@field kind QueueKind
+---@field readiness QueueReadiness
+
+--- Whether an item waits on other work: its open blockers, as blocked-by
+--- relations on the tracker record them. A pull request is always ready.
+---@alias QueueReadiness
+---| { kind: "ready" }
+---| { kind: "blocked", blockers: QueueBlocker[] } Only the open blockers, in the tracker's order.
+
+---@class QueueBlocker
+---@field reference string `#12`, `owner/repo#12` outside the tracker's repository, `ENG-12`, or a Linear Project's name.
+---@field title string
+---@field url string
+---@field status string The Status to show: the board's, or the provider's own state off the board.
+
+--- A configured lifecycle value, as the tracker's status table names it.
+---@alias QueueLifecycle
+---| "backlog"
+---| "todo"
+---| "in_progress"
+---| "in_review"
+---| "done"
+---| "canceled"
+
+--- Where a blocker stands, read fresh. `board`: its tracker Status is a
+--- configured lifecycle value. `native`: it's off the board (or its Status
+--- isn't configured), so the provider's own state decides.
+---@alias QueueProgress
+---| { kind: "board", lifecycle: QueueLifecycle }
+---| { kind: "native", resolution: "open"|"completed"|"canceled" }
+
+--- A related item as a provider reads it: what to show, and where it stands.
+---@class QueueRelated
+---@field blocker QueueBlocker
+---@field progress QueueProgress
 
 --- One configured role (`[tracker]` or `[forge]`) and how to reach it.
 ---@class QueueConnection
@@ -339,16 +373,87 @@ function M.status_of(name, values)
     return nil
 end
 
---- `items` regrouped by section in `SECTIONS` order, keeping their order
---- within a section.
+-- Configured lifecycle values, as the tracker's status tables name them.
+---@type QueueLifecycle[]
+M.LIFECYCLES = { "backlog", "todo", "in_progress", "in_review", "done", "canceled" }
+
+--- The configured lifecycle value a Status name maps to; nil for any other.
+---@param name string?
+---@param values table<QueueLifecycle, string> Configured status names.
+---@return QueueLifecycle?
+function M.lifecycle_of(name, values)
+    for _, lifecycle in ipairs(M.LIFECYCLES) do
+        if name ~= nil and name == values[lifecycle] then
+            return lifecycle
+        end
+    end
+    return nil
+end
+
+--- The one definition of an open blocker: anything not Done or Canceled.
+--- Mirrors `blockerState` in the pi package's
+--- `workflows/extensions/integrations/blockers.ts`; change both together.
+---@param progress QueueProgress
+---@return boolean
+function M.is_open(progress)
+    if progress.kind == "board" then
+        local lifecycle = progress.lifecycle
+        if lifecycle == "done" or lifecycle == "canceled" then
+            return false
+        elseif lifecycle == "backlog" or lifecycle == "todo" or lifecycle == "in_progress" or lifecycle == "in_review" then
+            return true
+        end
+        error("unknown lifecycle: " .. vim.inspect(lifecycle))
+    elseif progress.kind == "native" then
+        local resolution = progress.resolution
+        if resolution == "completed" or resolution == "canceled" then
+            return false
+        elseif resolution == "open" then
+            return true
+        end
+        error("unknown resolution: " .. vim.inspect(resolution))
+    end
+    error("unknown progress: " .. vim.inspect(progress))
+end
+
+--- An item's readiness from its blockers, as a provider read them.
+---@param related QueueRelated[]
+---@return QueueReadiness
+function M.readiness(related)
+    local open = {} ---@type QueueBlocker[]
+    for _, entry in ipairs(related) do
+        if M.is_open(entry.progress) then
+            table.insert(open, entry.blocker)
+        end
+    end
+    return #open > 0 and { kind = "blocked", blockers = open } or { kind = "ready" }
+end
+
+--- Whether `item` waits on open blockers.
+---@param item QueueItem
+---@return boolean
+local function blocked(item)
+    local readiness = item.readiness
+    if readiness.kind == "ready" then
+        return false
+    elseif readiness.kind == "blocked" then
+        return true
+    end
+    error("unknown readiness: " .. vim.inspect(readiness))
+end
+
+--- `items` regrouped by section in `SECTIONS` order, ready items before
+--- blocked ones within a section, keeping their order otherwise.
 ---@param items QueueItem[]
 ---@return QueueItem[]
 function M.group_by_section(items)
     local result = {}
     for _, section in ipairs(M.SECTIONS) do
-        for _, item in ipairs(items) do
-            if item.section == section then
-                table.insert(result, item)
+        for _, want_blocked in ipairs({ false, true }) do
+            for _, item in ipairs(items) do
+                if item.section == section and blocked(item) == want_blocked then
+                    table.insert(result, item)
+                end
             end
         end
     end
