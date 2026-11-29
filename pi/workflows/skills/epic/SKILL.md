@@ -85,7 +85,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
 
 ## Initialize
 
-1. **Adoption preflight:** when adopting Backlog or Todo work, first read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. For queued Task work, read [Epic conversion](../../references/deliverable/epic-conversion.md).
+1. **Adoption preflight:** when adopting Backlog or Todo work, first read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. An adopted Epic is a GitHub Backlog or Todo issue, or a Linear Backlog or Todo Project. When the selected item is queued Task work (a Linear issue, or a GitHub issue with a Deliverable Kind), read [Epic conversion](../../references/deliverable/epic-conversion.md) first.
 2. **Create the entity:** follow the intake in [artifacts](../../references/artifacts.md#initialization-inputs), then [initialize from the tracker object](../../references/integrations/shared.md#initialize-from-the-tracker-object).
    - New work: call `preflight_epic`, then create the GitHub issue or Linear Project as the tracker reference describes.
    - Call `init_github_epic` or `init_linear_epic` with the intake values, the Request as `request`, the slug, and the issue or Project as `object`.
