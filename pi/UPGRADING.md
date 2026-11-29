@@ -1,5 +1,21 @@
 # Upgrading
 
+## Epic Task tools are renamed for every parent plan
+
+The tools that turn a parent's planned Tasks into tracker issues take neutral names, since a Task's plan can hold subtasks too:
+
+| Before | After |
+| --- | --- |
+| `accept_epic_tasks` | `accept_plan_tasks` |
+| `plan_epic_task_issues` | `reconcile_plan_task_issues` |
+| `record_epic_task_issue` | `record_plan_task_issue` |
+| `sync_epic_task_blockers` | `sync_plan_task_blockers` |
+| `order_linear_epic_issues` | `order_linear_plan_task_issues` |
+
+Inputs and results are unchanged. The `workflows/references/epic-tasks.md` reference is now `plan-tasks.md`.
+
+- **Permissions:** rules that name an old tool no longer match anything; rename them to the new one.
+
 ## Epic Tasks name their blockers
 
 An Epic Task section can carry ``**Blocked by:** `<sibling title>`, …`` after its Labels line. The accepted Task list records each Task's blockers, and Task issue processing writes them as blocked-by relations between the Epic's Tasks with the new `sync_epic_task_blockers` tool, which `plan_epic_task_issues` names in its `complete` result's `next`.

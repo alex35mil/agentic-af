@@ -24,7 +24,7 @@ import {
     readEntityStatus,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/epic-tasks.js"
+import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"

@@ -34,7 +34,7 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import { type EpicTask, epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/epic-tasks.js"
+import { type EpicTask, epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/plan-tasks.js"
 import type { ResourceIds } from "../integrations/resource-ids.js"
 import { stripPublicationSignature } from "../integrations/publication.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"

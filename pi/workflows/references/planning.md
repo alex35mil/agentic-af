@@ -74,11 +74,11 @@ Accepting an Epic plan creates tracker issues, so it waits for the user.
 
 1. Set Planning when Phase is configured, then call `review_epic` with `phase: "plan"` and handle the cycle as described in [review](./review.md).
 2. Summarize the plan and its Task list in chat, with any open concerns, and wait for the user's acceptance.
-3. On acceptance, call `accept_epic_tasks`, then continue as the Epic skill describes.
+3. On acceptance, call `accept_plan_tasks`, then continue as the Epic skill describes.
 
 ## Changing a plan
 
 - **A decision the user makes in chat is final.** Edit the plan, republish it with a one-line [plan-update note](./integrations/shared.md#plan-update-notes), and continue. Phase stays where it is until implementation resumes, and nothing is re-reviewed.
 - **When behavior or scope must differ from the plan,** ask. The answer is a chat decision. Implementation detail never changes the plan.
 - **Done work** refuses changes; separately initialized work owns them. Submitted work returns to In Progress for corrections.
-- **An Epic's Task list** changes only through review and acceptance: adding, removing, canceling, retitling, or reordering Tasks needs `review_epic` with `newReview`, the user's acceptance, and `accept_epic_tasks`. Any other `epic.md` edit needs neither.
+- **An Epic's Task list** changes only through review and acceptance: adding, removing, canceling, retitling, or reordering Tasks needs `review_epic` with `newReview`, the user's acceptance, and `accept_plan_tasks`. Any other `epic.md` edit needs neither.

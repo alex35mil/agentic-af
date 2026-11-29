@@ -43,24 +43,24 @@ The `**Blocked by:**` lines form the Epic's dependency graph: A blocks B; B bloc
 
 The Task list is each Task's title, Kind, labels, blockers, and status, in order. Markers, summaries, and designs aren't part of it.
 
-- `accept_epic_tasks` saves it in the Epic's metadata after the user accepts. It refuses unless the newest plan review cycle finished and reviewed this exact list.
+- `accept_plan_tasks` saves it in the Epic's metadata after the user accepts. It refuses unless the newest plan review cycle finished and reviewed this exact list.
 - Task issue processing and Epic plan publication refuse while `epic.md`'s list differs from the accepted one, and say what differs.
-- So adding, removing, canceling, retitling, or reordering a Task, or changing its blockers, needs `review_epic` with `newReview`, the user's acceptance, then `accept_epic_tasks`.
+- So adding, removing, canceling, retitling, or reordering a Task, or changing its blockers, needs `review_epic` with `newReview`, the user's acceptance, then `accept_plan_tasks`.
 - Any other `epic.md` edit, such as rewording a summary, a design, or the Overview, needs neither.
 - [Restoring](./epic.md#restore-an-epic) an Epic records the published plan's list as accepted.
 
 ## Task issue processing
 
-Run it after `accept_epic_tasks` and on every Epic resume, before any publication of the Epic:
+Run it after `accept_plan_tasks` and on every Epic resume, before any publication of the Epic:
 
 1. Read the Epic's Priority fresh, and every child issue with complete pagination: GitHub sub-issues in their listed order, with their configured Project Status and Priority, or Linear issues in the Epic's Project.
-2. Call `plan_epic_task_issues`. It reconciles the whole plan against those facts and keeps no saved progress.
+2. Call `reconcile_plan_task_issues`. It reconciles the whole plan against those facts and keeps no saved progress.
 3. Apply its steps in order:
-   - Run each `create`, then call `record_epic_task_issue` with that create as `evidence`. The create sends the design as the issue body, and recording trims the section to its fields and summary.
-   - For a `tag`, call `record_epic_task_issue` without evidence. A tag links an existing queued child with the same title, such as one created before an interruption.
+   - Run each `create`, then call `record_plan_task_issue` with that create as `evidence`. The create sends the design as the issue body, and recording trims the section to its fields and summary.
+   - For a `tag`, call `record_plan_task_issue` without evidence. A tag links an existing queued child with the same title, such as one created before an interruption.
    - Run each board repair, cancellation, close, and reorder as returned.
 4. Repeat from step 1 until it returns `complete`. On `blocked`, stop and report the Task and reason.
-5. Run the `next` tools that `complete` names, in order: `order_linear_epic_issues` on Linear, then `sync_epic_task_blockers`. On failure, report it and rerun it later; both read fresh state.
+5. Run the `next` tools that `complete` names, in order: `order_linear_plan_task_issues` on Linear, then `sync_plan_task_blockers`. On failure, report it and rerun it later; both read fresh state.
 
 **Rules:**
 
@@ -70,7 +70,7 @@ Run it after `accept_epic_tasks` and on every Epic resume, before any publicatio
 - A tagged Task that hasn't started must be a child of this Epic in Backlog, Todo, or Canceled. A local Task directory on a queued issue is an error.
 - Processing ensures every queued Task's board state itself, whatever Project automations did first: on the Project, Status Todo (Backlog or empty becomes Todo), and the Epic's Priority when the Task has none. A Priority already set on the Task is kept, and a Canceled issue is left alone. To defer a Task, mark it canceled or replan; a manual Backlog move is reverted.
 - A started Task (In Progress or In Review) marked canceled is set to Canceled and closed. Its branch, PR, and local directory stay as they are. A Done Task can't be canceled.
-- `sync_epic_task_blockers` makes the relations between the Epic's tagged Tasks equal the graph: it removes the ones the plan doesn't have, then adds the missing ones. Relations to other issues stay.
+- `sync_plan_task_blockers` makes the relations between the Epic's tagged Tasks equal the graph: it removes the ones the plan doesn't have, then adds the missing ones. Relations to other issues stay.
 - A canceled Task's relations to sibling Tasks go with that sync: accepting the list that cancels it, with its title removed from every `**Blocked by:**` line, is the user's confirmation. Its relations to other issues stay until the user confirms removing them ([removing](./integrations/shared.md#blocked-by-relations)).
 - Once every Task is settled, the Epic's children are ordered to the plan: its Tasks first, in section order, then canceled Tasks and other children in their current order. GitHub gets reorder steps; Linear uses step 5.
 - An uncertain create needs no separate recovery: the next run's title lookup finds the issue or confirms it's absent.

@@ -32,10 +32,10 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 - Preflight runs the local checks and changes nothing.
 - `init_local_task` starts a standalone Task with no tracker item ([local Task](../skills/task/SKILL.md#local-task)). It needs no tracker.
 - `restore_epic` recreates a missing local Epic from its tracker read and published plan; `restore_epic_plan_source` returns an existing Epic's published plan as source without writing ([Epic restore](./epic.md#restore-an-epic)).
-- `accept_epic_tasks` saves an Epic's reviewed Task list as accepted after the user accepts it ([accepted Task list](./epic-tasks.md#accepted-task-list)).
-- `plan_epic_task_issues` reconciles an Epic's accepted Tasks with fresh child-issue facts into native steps, `record_epic_task_issue` tags a Task with its issue's marker, `order_linear_epic_issues` puts a Linear Epic's issues in plan order, and `sync_epic_task_blockers` writes the plan's `**Blocked by:**` graph as relations between its Tasks ([Epic Tasks](./epic-tasks.md#task-issue-processing)).
+- `accept_plan_tasks` saves an Epic's reviewed Task list as accepted after the user accepts it ([accepted Task list](./plan-tasks.md#accepted-task-list)).
+- `reconcile_plan_task_issues` reconciles an Epic's accepted Tasks with fresh child-issue facts into native steps, `record_plan_task_issue` tags a Task with its issue's marker, `order_linear_plan_task_issues` puts a Linear Epic's issues in plan order, and `sync_plan_task_blockers` writes the plan's `**Blocked by:**` graph as relations between its Tasks ([Epic Tasks](./plan-tasks.md#task-issue-processing)).
 - `preflight_task_conversion`, `convert_github_task_to_epic`, and `convert_linear_task_to_epic` turn a started standalone Task that hasn't been implemented into an Epic; `preflight_issue_conversion` and `convert_linear_issue_to_epic` do the same for a queued issue. `prepare_linear_issue_retirement` returns the calls that cancel the Linear issue a Project replaced ([Epic conversion](./deliverable/epic-conversion.md)).
-- `inspect_task_design` compares a started Task's issue body with the design it last synced from, and `record_task_design` records the current one ([Task designs](./epic-tasks.md#task-designs)).
+- `inspect_task_design` compares a started Task's issue body with the design it last synced from, and `record_task_design` records the current one ([Task designs](./plan-tasks.md#task-designs)).
 
 ## Integration context and state
 

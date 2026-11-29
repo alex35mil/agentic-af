@@ -10,7 +10,7 @@ import {
     planLinearLabelUpdate,
     selectedLabelNames,
 } from "../workflows/extensions/integrations/label-selection.ts"
-import { parseEpicTasks } from "../workflows/extensions/__lib/epic-tasks.ts"
+import { parseEpicTasks } from "../workflows/extensions/__lib/plan-tasks.ts"
 import type { TrackerConfig } from "../workflows/extensions/integrations/config.ts"
 import { gateOutcome } from "../workflows/extensions/integrations/gate.ts"
 import { kindLabels, linearKindGroup, linearPhaseGroup } from "./workflow-phase-fixtures.ts"

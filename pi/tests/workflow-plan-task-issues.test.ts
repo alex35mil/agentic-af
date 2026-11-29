@@ -11,14 +11,14 @@ import { describe, it } from "node:test"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { githubReads, linearReads } from "./workflow-issue-reads-fixture.ts"
 import { kindLabels, linearKindGroup, linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"
-import { acceptEpicTasks } from "../workflows/extensions/__lib/epic-acceptance.ts"
+import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
 import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import {
     epicTaskList,
     parseEpicRouting,
     parseEpicTasks,
     taskListDifference,
-} from "../workflows/extensions/__lib/epic-tasks.ts"
+} from "../workflows/extensions/__lib/plan-tasks.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
 import { restoreEpic, restoreEpicPlanSource } from "../workflows/extensions/init/restore.ts"
@@ -28,13 +28,13 @@ import {
     type EpicTaskIssueStep,
     type GitHubEpicChild,
     type LinearEpicChild,
-    orderLinearEpicIssues,
+    orderLinearPlanTaskIssues,
     planChildOrder,
-    planEpicTaskIssues,
-    recordEpicTaskIssue,
-} from "../workflows/extensions/integrations/epic-task-issues.ts"
+    reconcilePlanTaskIssues,
+    recordPlanTaskIssue,
+} from "../workflows/extensions/integrations/plan-task-issues.ts"
 import { inspectTaskDesign, recordTaskDesign } from "../workflows/extensions/integrations/task-design.ts"
-import { syncEpicTaskBlockers } from "../workflows/extensions/integrations/epic-task-blockers.ts"
+import { syncPlanTaskBlockers } from "../workflows/extensions/integrations/plan-task-blockers.ts"
 
 const repository = { owner: "example", repo: "app" }
 const statuses = {
@@ -52,7 +52,7 @@ function git(cwd: string, ...args: string[]) {
 }
 
 async function repo(tracker: "github" | "linear", labels?: unknown) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "epic-task-issues-"))
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "plan-task-issues-"))
     git(root, "init", "-qb", "main")
     git(root, "config", "user.email", "test@example.com")
     git(root, "config", "user.name", "Test")
@@ -105,7 +105,7 @@ async function repo(tracker: "github" | "linear", labels?: unknown) {
         { cwd: root },
     )
     const epicPath = path.join(root, epic.directory, "epic.md")
-    // Writes epic.md with its Task list accepted, as accept_epic_tasks leaves it.
+    // Writes epic.md with its Task list accepted, as accept_plan_tasks leaves it.
     const write = (content: string) => {
         fs.writeFileSync(epicPath, content)
         const status = readEntityStatus(path.join(root, epic.directory))
@@ -145,13 +145,13 @@ const linear = (...issues: LinearEpicChild[]) => ({ provider: "linear" as const,
 // `complete` names the follow-up tools: Linear ordering first, then the graph sync.
 const githubComplete = (entityDir: string) => ({
     state: "complete",
-    next: [{ tool: "sync_epic_task_blockers", entityDir }],
+    next: [{ tool: "sync_plan_task_blockers", entityDir }],
 })
 const linearComplete = (entityDir: string) => ({
     state: "complete",
     next: [
-        { tool: "order_linear_epic_issues", entityDir },
-        { tool: "sync_epic_task_blockers", entityDir },
+        { tool: "order_linear_plan_task_issues", entityDir },
+        { tool: "sync_plan_task_blockers", entityDir },
     ],
 })
 
@@ -351,7 +351,7 @@ describe("Epic Task issue processing", () => {
         const { root, directory, epicPath, write } = await repo("github")
         try {
             write(plan(section("Parser"), section("CLI")))
-            const first = planEpicTaskIssues(
+            const first = reconcilePlanTaskIssues(
                 root,
                 { entityDir: directory, epicPriority: "High", children: github() },
                 tools,
@@ -380,7 +380,7 @@ describe("Epic Task issue processing", () => {
                 response: { id: "5", url: "https://github.com/example/app/issues/11" },
             }
             assert.deepEqual(
-                recordEpicTaskIssue(root, { entityDir: directory, title: "Parser", marker: "#11", evidence }, tools),
+                recordPlanTaskIssue(root, { entityDir: directory, title: "Parser", marker: "#11", evidence }, tools),
                 {
                     state: "tagged",
                     title: "Parser",
@@ -388,15 +388,15 @@ describe("Epic Task issue processing", () => {
                 },
             )
             assert.throws(
-                () => recordEpicTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#12", evidence }, tools),
+                () => recordPlanTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#12", evidence }, tools),
                 /another Task title/,
             )
             assert.throws(
-                () => recordEpicTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#11" }, tools),
+                () => recordPlanTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#11" }, tools),
                 /already contains Task marker #11/,
             )
             assert.equal(
-                recordEpicTaskIssue(root, { entityDir: directory, title: "Parser", marker: "#11" }, tools).state,
+                recordPlanTaskIssue(root, { entityDir: directory, title: "Parser", marker: "#11" }, tools).state,
                 "unchanged",
             )
             // Tagging drops the design, now in the issue body, and keeps the fields and summary.
@@ -404,7 +404,7 @@ describe("Epic Task issue processing", () => {
 
             // The session stopped after #12 was created but before its tag; the rerun's
             // title lookup tags it instead of creating a duplicate.
-            const retry = planEpicTaskIssues(
+            const retry = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -414,8 +414,8 @@ describe("Epic Task issue processing", () => {
                 tools,
             )
             assert.deepEqual(retry, { state: "steps-needed", steps: [{ title: "CLI", marker: "#12", effect: "tag" }] })
-            recordEpicTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#12" }, tools)
-            const done = planEpicTaskIssues(
+            recordPlanTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#12" }, tools)
+            const done = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -435,13 +435,13 @@ describe("Epic Task issue processing", () => {
         try {
             // #11 was renamed in the plan but kept its original issue title.
             write(plan(section("Parser core", "#11"), section("Parser")))
-            const result = planEpicTaskIssues(
+            const result = reconcilePlanTaskIssues(
                 root,
                 { entityDir: directory, epicPriority: "High", children: github(child("#11", "Parser")) },
                 tools,
             )
             assert.equal(result.state === "steps-needed" && result.steps[0].effect, "create")
-            const ambiguous = planEpicTaskIssues(
+            const ambiguous = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -461,7 +461,7 @@ describe("Epic Task issue processing", () => {
         const { root, directory, write } = await repo("github")
         try {
             write(plan(section("Parser", "#11"), section("CLI")))
-            const repair = planEpicTaskIssues(
+            const repair = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -480,7 +480,7 @@ describe("Epic Task issue processing", () => {
                 "create",
             ])
             // Auto-added as Backlog with no Priority (Project automation): moved to Todo with the Epic's Priority.
-            const automated = planEpicTaskIssues(
+            const automated = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -499,7 +499,7 @@ describe("Epic Task issue processing", () => {
                 { name: "Status", value: "Todo" },
             )
             // A Priority already set on the Task is kept, and Todo needs no change.
-            const kept = planEpicTaskIssues(
+            const kept = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -510,7 +510,7 @@ describe("Epic Task issue processing", () => {
             )
             assert.deepEqual(kept.state === "steps-needed" ? kept.steps.map((step) => step.effect) : [], ["create"])
             // A Task canceled on the tracker is never pulled back into Todo.
-            const canceled = planEpicTaskIssues(
+            const canceled = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -523,7 +523,7 @@ describe("Epic Task issue processing", () => {
                 "create",
             ])
 
-            const started = planEpicTaskIssues(
+            const started = reconcilePlanTaskIssues(
                 root,
                 {
                     entityDir: directory,
@@ -536,7 +536,7 @@ describe("Epic Task issue processing", () => {
             assert.equal(started.state === "blocked" && started.task, "CLI")
             // A started title match is never tagged.
             assert.deepEqual(started.state === "blocked" ? started.steps : undefined, [])
-            const missing = planEpicTaskIssues(
+            const missing = reconcilePlanTaskIssues(
                 root,
                 { entityDir: directory, epicPriority: "High", children: github() },
                 tools,
@@ -552,7 +552,7 @@ describe("Epic Task issue processing", () => {
         try {
             write(plan(section("Dropped", "#14", "**Status:** `canceled`\n")))
             const run = (facts: Partial<GitHubEpicChild>) =>
-                planEpicTaskIssues(
+                reconcilePlanTaskIssues(
                     root,
                     { entityDir: directory, epicPriority: "High", children: github(child("#14", "Dropped", facts)) },
                     tools,
@@ -587,7 +587,7 @@ describe("Epic Task issue processing", () => {
         try {
             write(plan(section("Parser", "ENG-4")))
             const run = (facts: Partial<LinearEpicChild>) =>
-                planEpicTaskIssues(
+                reconcilePlanTaskIssues(
                     root,
                     {
                         entityDir: directory,
@@ -628,13 +628,17 @@ describe("Epic Task issue processing", () => {
             try {
                 write(plan(section("Parser", undefined, "**Labels:** `area=fe`\n")))
                 const children = provider === "github" ? github() : linear()
-                const result = planEpicTaskIssues(root, { entityDir: directory, epicPriority: "High", children }, tools)
+                const result = reconcilePlanTaskIssues(
+                    root,
+                    { entityDir: directory, epicPriority: "High", children },
+                    tools,
+                )
                 const create =
                     result.state === "steps-needed" && result.steps[0].effect === "create" ? result.steps[0] : undefined
                 assert.deepEqual(create?.mutation.arguments.labels, ["Area: FE", "Kind: Feature"], provider)
 
                 write(plan(section("Parser")))
-                const blocked = planEpicTaskIssues(
+                const blocked = reconcilePlanTaskIssues(
                     root,
                     { entityDir: directory, epicPriority: "High", children },
                     tools,
@@ -651,7 +655,7 @@ describe("Epic Task issue processing", () => {
         const { root, directory, epicPath, write } = await repo("linear")
         try {
             write(plan(section("Parser"), section("Dropped", "ENG-3", "**Status:** `canceled`\n")))
-            const result = planEpicTaskIssues(
+            const result = reconcilePlanTaskIssues(
                 root,
                 { entityDir: directory, epicPriority: "High", children: linear(linearChild("ENG-3", "Dropped")) },
                 tools,
@@ -672,7 +676,7 @@ describe("Epic Task issue processing", () => {
             })
             const create = steps[0].effect === "create" ? steps[0].mutation : undefined
             assert.equal(
-                recordEpicTaskIssue(
+                recordPlanTaskIssue(
                     root,
                     {
                         entityDir: directory,
@@ -714,7 +718,7 @@ describe("Epic Task issue processing", () => {
             const existing = ["W", "X", "Y", "Z"].map((title, index) => child(`#${11 + index}`, title))
             write(plan(...[...fresh, ...existing].map((issue) => section(issue.title, issue.marker))))
             const run = (issues: GitHubEpicChild[]) =>
-                planEpicTaskIssues(
+                reconcilePlanTaskIssues(
                     root,
                     { entityDir: directory, epicPriority: "High", children: github(...issues) },
                     tools,
@@ -772,7 +776,7 @@ describe("Epic Task issue processing", () => {
         try {
             write(plan(section("A", "ENG-2"), section("B", "ENG-1")))
             const run = (children: ReturnType<typeof linear> | ReturnType<typeof github>) =>
-                planEpicTaskIssues(root, { entityDir: directory, epicPriority: "High", children }, tools)
+                reconcilePlanTaskIssues(root, { entityDir: directory, epicPriority: "High", children }, tools)
             assert.deepEqual(
                 run(linear(linearChild("ENG-1", "B"), linearChild("ENG-2", "A"))),
                 linearComplete(directory),
@@ -829,7 +833,7 @@ describe("Epic Task issue processing", () => {
                 })
             }) as unknown as typeof fetch,
         }
-        const order = () => orderLinearEpicIssues(root, { entityDir: directory }, tools, options)
+        const order = () => orderLinearPlanTaskIssues(root, { entityDir: directory }, tools, options)
         const sorted = () =>
             [...issues.entries()].sort((left, right) => left[1] - right[1]).map(([id]) => id.replace("uuid-", ""))
         try {
@@ -866,7 +870,7 @@ describe("Epic Task issue processing", () => {
         try {
             other.write(plan(section("A", "#1")))
             await assert.rejects(
-                orderLinearEpicIssues(other.root, { entityDir: other.directory }, tools, options),
+                orderLinearPlanTaskIssues(other.root, { entityDir: other.directory }, tools, options),
                 /orders only Linear Epics/,
             )
         } finally {
@@ -892,24 +896,24 @@ describe("Epic Task issue processing", () => {
             fs.writeFileSync(path.join(roundDir, "candidate.md"), candidate)
         }
         const processIssues = () =>
-            planEpicTaskIssues(root, { entityDir: directory, epicPriority: "High", children: github() }, tools)
+            reconcilePlanTaskIssues(root, { entityDir: directory, epicPriority: "High", children: github() }, tools)
         try {
             fs.writeFileSync(epicPath, reviewed)
-            assert.throws(() => acceptEpicTasks(epicDir), /no plan review has run/)
+            assert.throws(() => acceptPlanTasks(epicDir), /no plan review has run/)
             // An Epic never accepted can't create issues.
             assert.throws(processIssues, /isn't accepted yet/)
             planRound(1, "blocked", reviewed)
-            assert.throws(() => acceptEpicTasks(epicDir), /plan-001 blocked/)
+            assert.throws(() => acceptPlanTasks(epicDir), /plan-001 blocked/)
             planRound(2, "approved", reviewed, { kind: "verification", of: 1 })
             // A Task added after the review isn't accepted.
             fs.writeFileSync(epicPath, plan(section("Parser"), section("CLI"), section("Docs")))
-            assert.throws(() => acceptEpicTasks(epicDir), /changed after plan-002[\s\S]*Task 3: added "Docs"/)
+            assert.throws(() => acceptPlanTasks(epicDir), /changed after plan-002[\s\S]*Task 3: added "Docs"/)
             // Rewording a design or summary keeps the reviewed list.
             fs.writeFileSync(
                 epicPath,
                 reviewed.replace("CLI outcome.", "CLI outcome, reworded.").replace("CLI summary.", "CLI, reworded."),
             )
-            assert.equal(acceptEpicTasks(epicDir).state, "accepted")
+            assert.equal(acceptPlanTasks(epicDir).state, "accepted")
             assert.equal(processIssues().state, "steps-needed")
 
             // After acceptance, a reorder or a Kind change refuses until it is reviewed and accepted.
@@ -923,7 +927,7 @@ describe("Epic Task issue processing", () => {
             // Tagging a Task with its issue marker and editing design text need no acceptance.
             fs.writeFileSync(epicPath, plan(section("Parser", "#11"), `${section("CLI")}\nMore detail.\n`))
             assert.equal(
-                planEpicTaskIssues(
+                reconcilePlanTaskIssues(
                     root,
                     { entityDir: directory, epicPriority: "High", children: github(child("#11", "Parser")) },
                     tools,
@@ -1110,11 +1114,11 @@ describe("Epic routing and restore", () => {
                 child("#11", "Parser", { status: "In Progress" }),
                 child("#12", "CLI", { status: "Done" }),
             )
-            // Tagging drops CLI's design, as record_epic_task_issue does.
+            // Tagging drops CLI's design, as record_plan_task_issue does.
             const tagged = `${source.slice(0, source.indexOf("### CLI"))}### [#12] CLI\n\n**Kind:** \`chore\`\n**Blocked by:** \`Parser\`\n**Summary:** Wire it.\n`
             fs.writeFileSync(path.join(root, restored.directory, "epic.md"), tagged)
             assert.deepEqual(
-                planEpicTaskIssues(root, { entityDir: restored.directory, epicPriority: "High", children }, tools),
+                reconcilePlanTaskIssues(root, { entityDir: restored.directory, epicPriority: "High", children }, tools),
                 githubComplete(restored.directory),
             )
         } finally {
@@ -1428,7 +1432,7 @@ describe("Epic Task blocker sync", () => {
                     [m(4), outside],
                 ]
                 const fake = relationApi(provider, edges)
-                const sync = () => syncEpicTaskBlockers(root, { entityDir: directory }, tools, fake.options)
+                const sync = () => syncPlanTaskBlockers(root, { entityDir: directory }, tools, fake.options)
                 const result = await sync()
                 assert.deepEqual(result, {
                     state: "synced",
@@ -1464,7 +1468,7 @@ describe("Epic Task blocker sync", () => {
 
                 // A Task without its issue yet stops the sync before any provider call.
                 write(plan(section("A", m(1)), section("New", undefined, "**Blocked by:** `A`\n")))
-                await assert.rejects(sync(), /"New" has no issue yet; run plan_epic_task_issues/)
+                await assert.rejects(sync(), /"New" has no issue yet; run reconcile_plan_task_issues/)
             } finally {
                 fs.rmSync(root, { recursive: true, force: true })
             }
@@ -1477,7 +1481,7 @@ describe("Epic Task blocker sync", () => {
             write(plan(section("A", "#1"), section("B", "#2")))
             fs.writeFileSync(epicPath, plan(section("A", "#1"), section("B", "#2", "**Blocked by:** `A`\n")))
             await assert.rejects(
-                syncEpicTaskBlockers(root, { entityDir: directory }, tools, relationApi("github", []).options),
+                syncPlanTaskBlockers(root, { entityDir: directory }, tools, relationApi("github", []).options),
                 /differs from the accepted one[\s\S]*blocked by "A"/,
             )
         } finally {

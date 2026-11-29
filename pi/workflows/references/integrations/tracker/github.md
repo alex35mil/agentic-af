@@ -37,7 +37,7 @@ Follow [initialize from the tracker object](../shared.md#initialize-from-the-tra
 **Create new work** (after preflight):
 
 - Call registered `get_me` once and use its `login` as the authenticated user for this operation.
-- One registered `issue_write` create with the intake title and Request, the labels preflight returned, issue-scoped Priority, and that login as the only assignee. Task issues come only from [Task issue processing](../../epic-tasks.md#task-issue-processing), with no assignee.
+- One registered `issue_write` create with the intake title and Request, the labels preflight returned, issue-scoped Priority, and that login as the only assignee. Task issues come only from [Task issue processing](../../plan-tasks.md#task-issue-processing), with no assignee.
 - No duplicate, label, or option preflight. The create returns the issue's URL, which ends in its number. For an Epic, pass that number and URL to `init_github_epic` as `object`. For a Task, read the new issue with `get` and `get_parent`, and pass them to `init_task`. A minimal URL-only success isn't automatically uncertain.
 
 **Board setup** (after initialization, for new and adopted work):
@@ -86,7 +86,7 @@ When a create result is uncertain, read [recovery](../recovery.md#uncertain-trac
 
 **Plan publication:**
 
-- The issue keeps its original title and description. New work creates them from the Request; adopted work keeps the existing text. A Task issue's body is its design instead, and changes as [Task designs](../../epic-tasks.md#task-designs) describes.
+- The issue keeps its original title and description. New work creates them from the Request; adopted work keeps the existing text. A Task issue's body is its design instead, and changes as [Task designs](../../plan-tasks.md#task-designs) describes.
 - For `epic.md` or `plan.md`, call `prepare_integration_projection`, then `prepare_tracker_publication` with `entityDir` and the full source ([provider bodies](../shared.md#provider-bodies)).
 - Run the returned comment call, never an issue body or title update.
 - The first publication saves `planComment: pending`, then returns one `add_issue_comment`. Run it immediately, then record it with `record_tracker_publication`.

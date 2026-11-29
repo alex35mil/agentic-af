@@ -18,11 +18,11 @@ allowed-tools:
     - "review_task"
     - "review_epic"
     - "record_review_response"
-    - "accept_epic_tasks"
-    - "plan_epic_task_issues"
-    - "record_epic_task_issue"
-    - "order_linear_epic_issues"
-    - "sync_epic_task_blockers"
+    - "accept_plan_tasks"
+    - "reconcile_plan_task_issues"
+    - "record_plan_task_issue"
+    - "order_linear_plan_task_issues"
+    - "sync_plan_task_blockers"
     - "read_blockers"
     - "read_blocked_items"
     - "add_blocker"
@@ -86,7 +86,7 @@ Follow the Deliverable resume steps. The tracker decides the parent; the Task re
 For an Epic Task, also:
 
 1. **Read the parent:** its `brief.md`, `metadata.json`, `notes.md` when present, and `epic.md`. The Task's stored start and target never change.
-2. **Design:** read the Task's issue fresh and follow [a started Task follows its issue](../../references/epic-tasks.md#task-designs).
+2. **Design:** read the Task's issue fresh and follow [a started Task follows its issue](../../references/plan-tasks.md#task-designs).
 
 Then continue through the Deliverable lifecycle.
 
@@ -118,7 +118,7 @@ With the tracker off, or to keep a Task off it, call `init_local_task` instead. 
 
 ### Epic Task
 
-It starts from the queued issue its Epic's [Task issue processing](../../references/epic-tasks.md#task-issue-processing) created or linked, never a new one. `route_task` has checked the plan Task and the Epic's [routing](../../references/epic.md#routing).
+It starts from the queued issue its Epic's [Task issue processing](../../references/plan-tasks.md#task-issue-processing) created or linked, never a new one. `route_task` has checked the plan Task and the Epic's [routing](../../references/epic.md#routing).
 
 1. **Adopt the issue:** read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Task adoption preflight, including the parent check, then follow the adopted intake in [artifacts](../../references/artifacts.md#initialization-inputs). The Kind is the route's plan Kind; a conflicting `kind` label stops for a user choice.
 2. **Initialize:** call `init_task` with the route's Kind, the title, Request, and slug, and the issue's reads. It copies the routing into the Task's immutable `start` and `target` and never rewrites the plan.
@@ -134,9 +134,9 @@ Only an Epic Task has this step. The parent's `epic.md` is the current state of 
 | --- | --- |
 | The Epic is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
 | A Task decision makes part of `epic.md` wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the Epic plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
-| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/epic-tasks.md#task-designs) describes, never the Epic section. Don't ask. |
+| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the Epic section. Don't ask. |
 | A mismatch the user hasn't decided on | Explain it and ask before touching the Epic. |
-| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the Epic's [Task list acceptance](../../references/epic-tasks.md#accepted-task-list). |
+| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the Epic's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list). |
 
 - Name each Epic edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
 - A change to the Task's own published `plan.md` posts its note on the Task's issue, with no origin.

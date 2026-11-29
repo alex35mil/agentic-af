@@ -4,16 +4,16 @@ import { type Static, Type } from "typebox"
 
 import { compile } from "../../../extensions/__lib/schema.js"
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { readEpicTasks } from "../__lib/epic-tasks.js"
+import { readEpicTasks } from "../__lib/plan-tasks.js"
 import { type BlockerOptions, blockerProvider, workItem } from "./blockers.js"
-import { epicContext } from "./epic-task-issues.js"
+import { epicContext } from "./plan-task-issues.js"
 
-export const SyncEpicTaskBlockersSchema = Type.Object(
+export const SyncPlanTaskBlockersSchema = Type.Object(
     { entityDir: Type.String({ minLength: 1, description: "The Epic directory" }) },
     { additionalProperties: false },
 )
-export const SyncEpicTaskBlockersValidator = compile(SyncEpicTaskBlockersSchema)
-export type SyncEpicTaskBlockersInput = Static<typeof SyncEpicTaskBlockersSchema>
+export const SyncPlanTaskBlockersValidator = compile(SyncPlanTaskBlockersSchema)
+export type SyncPlanTaskBlockersInput = Static<typeof SyncPlanTaskBlockersSchema>
 
 /** One blocked-by relation between two of the Epic's Tasks, by marker. */
 export interface TaskRelation {
@@ -34,9 +34,9 @@ const key = (relation: TaskRelation) => `${relation.blocker}→${relation.item}`
  * Removals run before adds, so a reversed relation is replaced without a cycle or a Linear conflict.
  * It keeps no state: every provider write reads first, so a rerun finishes an interrupted one.
  */
-export async function syncEpicTaskBlockers(
+export async function syncPlanTaskBlockers(
     cwd: string,
-    input: SyncEpicTaskBlockersInput,
+    input: SyncPlanTaskBlockersInput,
     tools: McpToolCatalog,
     options: BlockerOptions,
 ): Promise<EpicTaskBlockersSync> {
@@ -47,7 +47,7 @@ export async function syncEpicTaskBlockers(
         switch (task.issue) {
             case "pending":
                 throw new Error(
-                    `Epic Task ${JSON.stringify(task.title)} has no issue yet; run plan_epic_task_issues until it returns \`complete\` first`,
+                    `Epic Task ${JSON.stringify(task.title)} has no issue yet; run reconcile_plan_task_issues until it returns \`complete\` first`,
                 )
             case "tagged":
                 markers.set(task.title, task.marker)

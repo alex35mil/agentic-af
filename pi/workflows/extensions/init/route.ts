@@ -20,7 +20,7 @@ import {
     resolveEntityDirectory,
     type TaskIssueIdentity,
 } from "../__lib/entity.js"
-import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/epic-tasks.js"
+import { epicTaskMarker, readEpicRouting, readEpicTasks } from "../__lib/plan-tasks.js"
 import * as Git from "../__lib/git.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { lifecycleFromStatus, loadIntegrationRoles, type TrackerConfig } from "../integrations/config.js"

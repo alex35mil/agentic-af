@@ -7,7 +7,7 @@ import { workflowTools } from "../__lib/tools.js"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { getMcpToolName, observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { acceptEpicTasks } from "../__lib/epic-acceptance.js"
+import { acceptPlanTasks } from "../__lib/plan-task-acceptance.js"
 import { readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
 import { type EntityTracker, requireTrackerItem } from "./records.js"
 import {
@@ -84,21 +84,21 @@ import {
     removeBlocker,
 } from "./blockers.js"
 import {
-    orderLinearEpicIssues,
-    OrderLinearEpicIssuesSchema,
-    OrderLinearEpicIssuesValidator,
-    planEpicTaskIssues,
-    PlanEpicTaskIssuesSchema,
-    PlanEpicTaskIssuesValidator,
-    recordEpicTaskIssue,
-    RecordEpicTaskIssueSchema,
-    RecordEpicTaskIssueValidator,
-} from "./epic-task-issues.js"
+    orderLinearPlanTaskIssues,
+    OrderLinearPlanTaskIssuesSchema,
+    OrderLinearPlanTaskIssuesValidator,
+    reconcilePlanTaskIssues,
+    ReconcilePlanTaskIssuesSchema,
+    ReconcilePlanTaskIssuesValidator,
+    recordPlanTaskIssue,
+    RecordPlanTaskIssueSchema,
+    RecordPlanTaskIssueValidator,
+} from "./plan-task-issues.js"
 import {
-    syncEpicTaskBlockers,
-    SyncEpicTaskBlockersSchema,
-    SyncEpicTaskBlockersValidator,
-} from "./epic-task-blockers.js"
+    syncPlanTaskBlockers,
+    SyncPlanTaskBlockersSchema,
+    SyncPlanTaskBlockersValidator,
+} from "./plan-task-blockers.js"
 import { incomingPullRequestContext } from "./forge/github/incoming-pr-context.js"
 import {
     IncomingMergeContextSchema,
@@ -285,8 +285,8 @@ export default function (pi: ExtensionAPI): void {
     }
 
     toolsApi.registerTool({
-        name: "accept_epic_tasks",
-        label: "accept_epic_tasks",
+        name: "accept_plan_tasks",
+        label: "accept_plan_tasks",
         description:
             "Call after the user accepts the Epic plan or a change to its Task list. Saves epic.md's Task list (titles, Kind, labels, status, order) as accepted. Refuses unless the newest plan review cycle finished and reviewed this exact list. Task issue processing and Epic plan publication refuse while the list differs from the accepted one. Never calls providers.",
         parameters: AcceptEpicTasksSchema,
@@ -294,46 +294,46 @@ export default function (pi: ExtensionAPI): void {
             const input = parse(AcceptEpicTasksValidator, params)
             const root = project.resolveRootDir(ctx.cwd)
             assertArtifactPersistencePrepared(root)
-            const result = acceptEpicTasks(resolveEntityDirectory(root, ctx.cwd, input.entityDir))
+            const result = acceptPlanTasks(resolveEntityDirectory(root, ctx.cwd, input.entityDir))
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
 
     toolsApi.registerTool({
-        name: "plan_epic_task_issues",
-        label: "plan_epic_task_issues",
+        name: "reconcile_plan_task_issues",
+        label: "reconcile_plan_task_issues",
         description:
-            "Reconcile an Epic's accepted Tasks with fresh child-issue facts. Returns the next native creates, tags, board repairs, and cancellations in plan order, then, once every Task is settled, GitHub sub-issue reorders to the plan's Task order (Linear: order_linear_epic_issues); `complete`, or `blocked` with the failing Task. Keeps no saved progress; rerun after applying steps. Never calls providers.",
-        parameters: PlanEpicTaskIssuesSchema,
+            "Reconcile an Epic's accepted Tasks with fresh child-issue facts. Returns the next native creates, tags, board repairs, and cancellations in plan order, then, once every Task is settled, GitHub sub-issue reorders to the plan's Task order (Linear: order_linear_plan_task_issues); `complete`, or `blocked` with the failing Task. Keeps no saved progress; rerun after applying steps. Never calls providers.",
+        parameters: ReconcilePlanTaskIssuesSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const input = parse(PlanEpicTaskIssuesValidator, params)
-            const result = planEpicTaskIssues(ctx.cwd, input, tools)
+            const input = parse(ReconcilePlanTaskIssuesValidator, params)
+            const result = reconcilePlanTaskIssues(ctx.cwd, input, tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
 
     toolsApi.registerTool({
-        name: "record_epic_task_issue",
-        label: "record_epic_task_issue",
+        name: "record_plan_task_issue",
+        label: "record_plan_task_issue",
         description:
             "Tag one untagged Epic plan Task with its issue's marker, from clear-success create evidence or a matched existing child, and drop the section's design, which now lives in the issue body. Refuses a marker the plan already carries; repeating the same tag is a no-op.",
-        parameters: RecordEpicTaskIssueSchema,
+        parameters: RecordPlanTaskIssueSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const input = parse(RecordEpicTaskIssueValidator, params)
-            const result = recordEpicTaskIssue(ctx.cwd, input, tools)
+            const input = parse(RecordPlanTaskIssueValidator, params)
+            const result = recordPlanTaskIssue(ctx.cwd, input, tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
 
     toolsApi.registerTool({
-        name: "order_linear_epic_issues",
-        label: "order_linear_epic_issues",
+        name: "order_linear_plan_task_issues",
+        label: "order_linear_plan_task_issues",
         description:
-            "Put a Linear Epic's Project issues in the plan's Task order (Manual ordering), after plan_epic_task_issues returns `complete`. Linear's MCP tools can't order issues, so this reads and sets each issue's sortOrder through Linear's GraphQL API with the registered Linear MCP server's credential. Returns `unchanged` or `ordered` with the moved markers; rerun after a failure. Linear only.",
-        parameters: OrderLinearEpicIssuesSchema,
+            "Put a Linear Epic's Project issues in the plan's Task order (Manual ordering), after reconcile_plan_task_issues returns `complete`. Linear's MCP tools can't order issues, so this reads and sets each issue's sortOrder through Linear's GraphQL API with the registered Linear MCP server's credential. Returns `unchanged` or `ordered` with the moved markers; rerun after a failure. Linear only.",
+        parameters: OrderLinearPlanTaskIssuesSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const input = parse(OrderLinearEpicIssuesValidator, params)
-            const result = await orderLinearEpicIssues(ctx.cwd, input, tools, {
+            const input = parse(OrderLinearPlanTaskIssuesValidator, params)
+            const result = await orderLinearPlanTaskIssues(ctx.cwd, input, tools, {
                 projectTrusted: ctx.isProjectTrusted(),
             })
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
@@ -377,13 +377,13 @@ export default function (pi: ExtensionAPI): void {
         },
     })
     toolsApi.registerTool({
-        name: "sync_epic_task_blockers",
-        label: "sync_epic_task_blockers",
-        description: `Make the blocked-by relations among an Epic's Tasks equal its accepted \`**Blocked by:**\` graph, once plan_epic_task_issues returns \`complete\` and names it. Removes relations between its Tasks the plan doesn't have (a canceled Task's included), then adds the missing ones; relations to other issues stay. Returns \`unchanged\`, or \`synced\` with the \`removed\` and \`added\` relations by marker. Refuses while a Task has no issue. ${BLOCKER_API} Keeps no state; rerun after a failure.`,
-        parameters: SyncEpicTaskBlockersSchema,
+        name: "sync_plan_task_blockers",
+        label: "sync_plan_task_blockers",
+        description: `Make the blocked-by relations among an Epic's Tasks equal its accepted \`**Blocked by:**\` graph, once reconcile_plan_task_issues returns \`complete\` and names it. Removes relations between its Tasks the plan doesn't have (a canceled Task's included), then adds the missing ones; relations to other issues stay. Returns \`unchanged\`, or \`synced\` with the \`removed\` and \`added\` relations by marker. Refuses while a Task has no issue. ${BLOCKER_API} Keeps no state; rerun after a failure.`,
+        parameters: SyncPlanTaskBlockersSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const input = parse(SyncEpicTaskBlockersValidator, params)
-            const result = await syncEpicTaskBlockers(ctx.cwd, input, tools, blockerOptions(ctx))
+            const input = parse(SyncPlanTaskBlockersValidator, params)
+            const result = await syncPlanTaskBlockers(ctx.cwd, input, tools, blockerOptions(ctx))
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })

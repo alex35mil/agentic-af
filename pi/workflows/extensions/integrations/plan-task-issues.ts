@@ -18,8 +18,8 @@ import {
     resolveEntityDirectory,
     type EntityStatus,
 } from "../__lib/entity.js"
-import { assertAcceptedTaskList } from "../__lib/epic-acceptance.js"
-import { type EpicTask, epicTaskMarker, readEpicTasks, tagEpicTask } from "../__lib/epic-tasks.js"
+import { assertAcceptedTaskList } from "../__lib/plan-task-acceptance.js"
+import { type EpicTask, epicTaskMarker, readEpicTasks, tagEpicTask } from "../__lib/plan-tasks.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import {
     assertConfiguredPriority,
@@ -107,7 +107,7 @@ export type EpicChildren = Static<typeof EpicChildrenSchema>
 
 type ChildFacts = GitHubEpicChild | LinearEpicChild
 
-export const PlanEpicTaskIssuesSchema = Type.Object(
+export const ReconcilePlanTaskIssuesSchema = Type.Object(
     {
         entityDir: Type.String({ minLength: 1 }),
         epicPriority: Type.String({
@@ -118,10 +118,10 @@ export const PlanEpicTaskIssuesSchema = Type.Object(
     },
     { additionalProperties: false },
 )
-export const PlanEpicTaskIssuesValidator = compile(PlanEpicTaskIssuesSchema)
-export type PlanEpicTaskIssuesInput = Static<typeof PlanEpicTaskIssuesSchema>
+export const ReconcilePlanTaskIssuesValidator = compile(ReconcilePlanTaskIssuesSchema)
+export type ReconcilePlanTaskIssuesInput = Static<typeof ReconcilePlanTaskIssuesSchema>
 
-export const RecordEpicTaskIssueSchema = Type.Object(
+export const RecordPlanTaskIssueSchema = Type.Object(
     {
         entityDir: Type.String({ minLength: 1 }),
         title: OneLineSchema,
@@ -131,8 +131,8 @@ export const RecordEpicTaskIssueSchema = Type.Object(
     },
     { additionalProperties: false },
 )
-export const RecordEpicTaskIssueValidator = compile(RecordEpicTaskIssueSchema)
-export type RecordEpicTaskIssueInput = Static<typeof RecordEpicTaskIssueSchema>
+export const RecordPlanTaskIssueValidator = compile(RecordPlanTaskIssueSchema)
+export type RecordPlanTaskIssueInput = Static<typeof RecordPlanTaskIssueSchema>
 
 type Mutation = { tool: string; arguments: Record<string, unknown> }
 type PendingTask = Extract<EpicTask, { issue: "pending" }>
@@ -147,7 +147,7 @@ export type EpicTaskIssueStep =
       }
 /** A tool to run once every Task has its issue, in order. */
 export interface EpicTaskIssueNextStep {
-    tool: "order_linear_epic_issues" | "sync_epic_task_blockers"
+    tool: "order_linear_plan_task_issues" | "sync_plan_task_blockers"
     entityDir: string
 }
 export type EpicTaskIssuePlan =
@@ -182,9 +182,9 @@ export function epicContext(cwd: string, entityDir: string, tools: McpToolCatalo
 
 // Reconciles the whole accepted plan against fresh tracker facts. It keeps no saved
 // progress, so a first run and every retry apply the same rules to each Task in order.
-export function planEpicTaskIssues(
+export function reconcilePlanTaskIssues(
     cwd: string,
-    input: PlanEpicTaskIssuesInput,
+    input: ReconcilePlanTaskIssuesInput,
     tools: McpToolCatalog,
 ): EpicTaskIssuePlan {
     const ctx = epicContext(cwd, input.entityDir, tools)
@@ -238,12 +238,12 @@ function reconcile<C extends ChildFacts>(
 // Linear orders its Project's issues through its own tool; every tracker then syncs the graph.
 function nextSteps(ctx: Context): EpicTaskIssueNextStep[] {
     const entityDir = path.relative(ctx.root, ctx.directory)
-    const sync = { tool: "sync_epic_task_blockers" as const, entityDir }
+    const sync = { tool: "sync_plan_task_blockers" as const, entityDir }
     switch (ctx.tracker.provider) {
         case "github":
             return [sync]
         case "linear":
-            return [{ tool: "order_linear_epic_issues", entityDir }, sync]
+            return [{ tool: "order_linear_plan_task_issues", entityDir }, sync]
     }
 }
 
@@ -548,12 +548,12 @@ function taskLabels(tracker: TrackerConfig, task: EpicTask): string[] {
     }
 }
 
-export const OrderLinearEpicIssuesSchema = Type.Object(
+export const OrderLinearPlanTaskIssuesSchema = Type.Object(
     { entityDir: Type.String({ minLength: 1 }) },
     { additionalProperties: false },
 )
-export const OrderLinearEpicIssuesValidator = compile(OrderLinearEpicIssuesSchema)
-export type OrderLinearEpicIssuesInput = Static<typeof OrderLinearEpicIssuesSchema>
+export const OrderLinearPlanTaskIssuesValidator = compile(OrderLinearPlanTaskIssuesSchema)
+export type OrderLinearPlanTaskIssuesInput = Static<typeof OrderLinearPlanTaskIssuesSchema>
 
 export type LinearEpicOrder = { state: "unchanged" } | { state: "ordered"; moved: string[] }
 
@@ -574,16 +574,16 @@ interface LinearProjectIssue {
  * tools can't read or set an issue's position, so this uses Linear's GraphQL API with the registered
  * Linear MCP server's credential. It keeps no state: a rerun reads fresh positions and finishes.
  */
-export async function orderLinearEpicIssues(
+export async function orderLinearPlanTaskIssues(
     cwd: string,
-    input: OrderLinearEpicIssuesInput,
+    input: OrderLinearPlanTaskIssuesInput,
     tools: McpToolCatalog,
     options: LinearEpicOrderOptions,
 ): Promise<LinearEpicOrder> {
     const ctx = epicContext(cwd, input.entityDir, tools)
     if (ctx.tracker.provider !== "linear" || ctx.status.tracker.provider !== "linear")
         throw new Error(
-            "order_linear_epic_issues orders only Linear Epics; GitHub Epics reorder through plan_epic_task_issues",
+            "order_linear_plan_task_issues orders only Linear Epics; GitHub Epics reorder through reconcile_plan_task_issues",
         )
     if (ctx.status.tracker.resource !== "project") throw new Error("Epic is not bound to a Linear Project")
     const tasks = readEpicTasks(path.join(ctx.directory, "epic.md"))
@@ -651,7 +651,7 @@ async function projectIssues(client: LinearClient, projectId: string): Promise<L
 
 // Tags one untagged plan Task with its issue's marker: a clear-success create, or the
 // single matching existing child the plan reconciliation reported.
-export function recordEpicTaskIssue(cwd: string, input: RecordEpicTaskIssueInput, tools: McpToolCatalog) {
+export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput, tools: McpToolCatalog) {
     const ctx = epicContext(cwd, input.entityDir, tools)
     const epicPath = path.join(ctx.directory, "epic.md")
     const task = readEpicTasks(epicPath).find((candidate) => candidate.title === input.title)

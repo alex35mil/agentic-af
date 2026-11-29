@@ -16,7 +16,7 @@ import {
     slugify,
     trackerReferenceLabel,
 } from "./domain.js"
-import { AcceptedTaskSchema, readEpicTasks } from "./epic-tasks.js"
+import { AcceptedTaskSchema, readEpicTasks } from "./plan-tasks.js"
 import { writeTextAtomically } from "./files.js"
 import {
     assertTrackerRecordInvariants,

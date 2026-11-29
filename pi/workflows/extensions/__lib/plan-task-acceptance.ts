@@ -2,7 +2,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { type EntityStatus, readEntityStatus, writeEntityStatus } from "./entity.js"
-import { type AcceptedTask, epicTaskList, parseEpicTasks, taskListDifference } from "./epic-tasks.js"
+import { type AcceptedTask, epicTaskList, parseEpicTasks, taskListDifference } from "./plan-tasks.js"
 import { CANDIDATE_FILE, readReviewCycle, unfinishedCycleReason } from "./review-rounds.js"
 
 // The Epic's accepted Task list. Only a list the user accepted, after a reviewer saw it, can create
@@ -28,7 +28,7 @@ function readTaskList(file: string): AcceptedTask[] {
  * Saves epic.md's Task list as accepted. The newest plan review cycle must be finished and its last
  * valid round must have reviewed this exact list, so a list no reviewer saw can't be accepted.
  */
-export function acceptEpicTasks(directory: string): { state: "accepted"; tasks: AcceptedTask[] } {
+export function acceptPlanTasks(directory: string): { state: "accepted"; tasks: AcceptedTask[] } {
     const status = epicStatus(directory)
     const cycle = readReviewCycle(directory, "plan")
     switch (cycle.state) {
@@ -61,11 +61,11 @@ export function assertAcceptedTaskList(status: EntityStatus, source: string): vo
     }
     if (!status.acceptedTasks)
         throw new Error(
-            "the Epic's Task list isn't accepted yet; get the user's acceptance, then call accept_epic_tasks",
+            "the Epic's Task list isn't accepted yet; get the user's acceptance, then call accept_plan_tasks",
         )
     const difference = taskListDifference(status.acceptedTasks, epicTaskList(parseEpicTasks(source)))
     if (difference)
         throw new Error(
-            `the Epic's Task list differs from the accepted one; review it with review_epic (newReview), get the user's acceptance, and call accept_epic_tasks:\n${difference}`,
+            `the Epic's Task list differs from the accepted one; review it with review_epic (newReview), get the user's acceptance, and call accept_plan_tasks:\n${difference}`,
         )
 }
