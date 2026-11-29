@@ -38,7 +38,7 @@ import { verifyMarkdownProjection } from "../workflows/extensions/integrations/p
 import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"
 import { linearPriorityNumber } from "../workflows/extensions/integrations/records.ts"
 
-import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
+import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { githubReads } from "./workflow-issue-reads-fixture.ts"
 
 const mcpTools = workflowMcpCatalog("github", "linear", "workflow-github", "workflow-linear")
@@ -938,6 +938,53 @@ describe("workflow integration configuration", () => {
                 [["read_blocked_items", { issue: "#41" }]],
             )
             assert.equal(step({ ...lifecycle, change: "priority" }, "afterDone"), undefined)
+
+            // A Task in parts: shipping a part leads to record_task_part, never Done; Done is a lifecycle change that
+            // needs the Task between parts with a merged part, and closes the GitHub issue.
+            const metadataPath = path.join(cwd, entityDir, "metadata.json")
+            const whole = JSON.parse(fs.readFileSync(metadataPath, "utf8"))
+            const writeParts = (parts: unknown) => fs.writeFileSync(metadataPath, JSON.stringify({ ...whole, parts }))
+            const merged = {
+                branch: whole.branch.name,
+                title: "Low-risk part",
+                pullRequest: { number: 5, url: "https://github.com/alex/example/pull/5" },
+                outcome: "merged",
+            }
+            writeParts({ shipped: [], current: { state: "working", branch: whole.branch.name } })
+            const partShipping = buildIntegrationContext(
+                ctx,
+                { operation: "shippingRead", entityDir },
+                mcpTools,
+            ) as Record<string, unknown>
+            assert.equal("afterDone" in partShipping, false)
+            assert.equal((partShipping.afterMerge as { tool: string }).tool, "record_task_part")
+            const taskLifecycle = { operation: "trackerMutation", entityDir, change: "lifecycle" } as const
+            const completion = () =>
+                (buildIntegrationContext(ctx, taskLifecycle, mcpTools) as Record<string, unknown>).partsCompletion as {
+                    state: string
+                    reason?: string
+                    closeIssue?: { tool: string; arguments: Record<string, unknown> }
+                }
+            assert.match(completion().reason ?? "", /isn't finished/)
+            writeParts({ shipped: [{ ...merged, outcome: "dropped" }], current: { state: "between" } })
+            assert.match(completion().reason ?? "", /no part has merged/)
+            writeParts({ shipped: [merged], current: { state: "between" } })
+            assert.deepEqual(completion().closeIssue, {
+                tool: fixtureToolName("github", "issue_write"),
+                arguments: {
+                    method: "update",
+                    owner: "alex",
+                    repo: "example",
+                    issue_number: 42,
+                    state: "closed",
+                    state_reason: "completed",
+                },
+            })
+            assert.deepEqual(
+                [step(taskLifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
+                [["read_blocked_items", { issue: "#42" }]],
+            )
+            fs.writeFileSync(metadataPath, JSON.stringify(whole))
 
             // Adoption lists each group for the item type by label name, without setup-only fields.
             const { epic: _epic, ...deliverableKinds } = kindLabelNames

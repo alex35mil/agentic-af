@@ -28,6 +28,20 @@ export const DeliverableKindSchema = Type.Enum(["feature", "bugfix", "research",
 export const DeliverableKindValidator = compile(DeliverableKindSchema)
 export type DeliverableKind = Static<typeof DeliverableKindSchema>
 
+/** The kind's completion artifact, written directly and copied into each final round's `candidate.md`. */
+export function completionArtifact(kind: DeliverableKind): "report.md" | "result.md" {
+    switch (kind) {
+        case "research":
+        case "audit":
+            return "report.md"
+        case "feature":
+        case "bugfix":
+        case "refactor":
+        case "chore":
+            return "result.md"
+    }
+}
+
 export const QueueStateSchema = Type.Enum(["backlog", "todo"], {
     type: "string",
 })

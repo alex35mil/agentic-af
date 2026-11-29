@@ -8,7 +8,7 @@ import { workflowTools } from "../__lib/tools.js"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { PITON_DIR } from "../../../extensions/__lib/settings.js"
-import { EPIC_ROOT, TASK_ROOT, type DeliverableKind } from "../__lib/domain.js"
+import { completionArtifact, EPIC_ROOT, TASK_ROOT, type DeliverableKind } from "../__lib/domain.js"
 import {
     entityLabel,
     LOCAL_REVIEWS_DIR,
@@ -645,20 +645,6 @@ export function formatFailedReviewPause(failedRounds: readonly number[]): string
         "Tell the user which rounds failed and why, and show any unvalidated reviewer output as evidence only, never as a review or signoff.",
         "Then ask the user how to proceed, and wait for their answer.",
     ].join("\n")
-}
-
-/** The kind's completion artifact, written directly and copied into each final round's `candidate.md`. */
-export function completionArtifact(kind: DeliverableKind): "report.md" | "result.md" {
-    switch (kind) {
-        case "research":
-        case "audit":
-            return "report.md"
-        case "feature":
-        case "bugfix":
-        case "refactor":
-        case "chore":
-            return "result.md"
-    }
 }
 
 /** The Task under a Task review: a deliverable Task, or a parent Task (plan rounds only). */

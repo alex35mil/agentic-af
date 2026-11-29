@@ -6,7 +6,11 @@ import { observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/
 import * as project from "../../../extensions/__lib/project.js"
 import * as Git from "../__lib/git.js"
 import { workflowTools } from "../__lib/tools.js"
-import { shippingReadDecision, resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
+import {
+    pullRequestState,
+    shippingReadDecision,
+    resolveResourceIdsContext,
+} from "../integrations/resource-id-operations.js"
 import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids.js"
 import { DeliveryCleanupInputSchema, DeliveryCleanupInputValidator, runDeliveryCleanup } from "./cleanup.js"
 import {
@@ -14,6 +18,18 @@ import {
     parseMergeResolutionCommentInput,
     prepareMergeResolutionComment,
 } from "./merge-resolution.js"
+import {
+    discardPart,
+    markTaskInParts,
+    NextPartInputSchema,
+    NextPartInputValidator,
+    PartEvidenceInputSchema,
+    PartEvidenceInputValidator,
+    PartTaskInputSchema,
+    PartTaskInputValidator,
+    recordClosedPart,
+    startNextPart,
+} from "./parts.js"
 import { runUmbrellaPush, runUmbrellaSync, UmbrellaInputSchema, UmbrellaInputValidator } from "./umbrella.js"
 import { beginUserReview, endUserReview } from "./user-review.js"
 
@@ -26,6 +42,70 @@ const UserReviewInputValidator = compile(UserReviewInputSchema)
 export default function (pi: ExtensionAPI): void {
     const tools = workflowTools(pi, "delivery")
     const catalog = observeMcpTools(pi)
+    const text = (result: unknown) => ({
+        content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+        details: result,
+    })
+    const readPart = (
+        scope: Parameters<typeof pullRequestState>[0],
+        evidence: Parameters<typeof pullRequestState>[1],
+        number: number,
+    ) => pullRequestState(scope, evidence, number, catalog)
+    tools.registerTool({
+        name: "mark_task_in_parts",
+        label: "mark_task_in_parts",
+        description:
+            "Mark a Task as shipping in parts (several PRs from one issue, one after another), before its first PR intent exists: when the plan says so or the user asks. Its first part works on the Task's branch; each part's PR is titled for what it does and says Part of the issue, never Closes. Refuses a Task with PR intent for its whole work.",
+        parameters: PartTaskInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(PartTaskInputValidator, params)
+            return text(await markTaskInParts(ctx.cwd, input.entityDir))
+        },
+    })
+    tools.registerTool({
+        name: "record_task_part",
+        label: "record_task_part",
+        description:
+            "After a part's PR merged, in place of cleanup_delivery_branch: from the exact configured pull_request_read get of the current part's recorded PR, record the part as merged, archive its result and its final, interim, and conflict review rounds under parts/, return to the Task's base fast-forwarded from origin, and delete the local part branch. The Task is then between parts. Never deletes a remote branch.",
+        parameters: PartEvidenceInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(PartEvidenceInputValidator, params)
+            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "merged" }, readPart))
+        },
+    })
+    tools.registerTool({
+        name: "drop_task_part",
+        label: "drop_task_part",
+        description:
+            "After the user approved closing an unmerged part's PR and it was closed: from the exact configured pull_request_read get of that PR, record the part as dropped, archive its result and review rounds, return to the updated base, and delete the local part branch. The Task is then between parts. Refuses an open or merged PR.",
+        parameters: PartEvidenceInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(PartEvidenceInputValidator, params)
+            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "dropped" }, readPart))
+        },
+    })
+    tools.registerTool({
+        name: "discard_task_part",
+        label: "discard_task_part",
+        description:
+            "After the user approves, discard the current part's branch when it has no PR (a part the Task no longer needs), returning to the updated base. Reports any commits it drops. The Task is then between parts. Refuses a part with PR intent: drop that by closing its PR.",
+        parameters: PartTaskInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(PartTaskInputValidator, params)
+            return text(await discardPart(ctx.cwd, input.entityDir))
+        },
+    })
+    tools.registerTool({
+        name: "start_next_task_part",
+        label: "start_next_task_part",
+        description:
+            "When the user wants another part of a Task between parts: create and check out the branch <Task prefix><slug> from the Task's base, freshly fetched from origin. Refuses while a part is unfinished and a slug an earlier part used.",
+        parameters: NextPartInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(NextPartInputValidator, params)
+            return text(await startNextPart(ctx.cwd, input))
+        },
+    })
     tools.registerTool({
         name: "cleanup_delivery_branch",
         label: "cleanup_delivery_branch",

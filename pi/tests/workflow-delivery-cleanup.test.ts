@@ -21,6 +21,13 @@ import {
     renderMergeResolutionComment,
 } from "../workflows/extensions/deliverable/merge-resolution.ts"
 import { beginUserReview, endUserReview } from "../workflows/extensions/deliverable/user-review.ts"
+import {
+    discardPart,
+    markTaskInParts,
+    recordClosedPart,
+    startNextPart,
+} from "../workflows/extensions/deliverable/parts.ts"
+import { pullRequestState } from "../workflows/extensions/integrations/resource-id-operations.ts"
 import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
@@ -168,6 +175,50 @@ function squashMerge(root: string, work: { branch: string; target: string }): st
     return headCommitSha
 }
 
+// Saves a part's PR intent and its created PR #number the way begin_resource_creation and record_resource_creation do.
+function recordPartPullRequest(root: string, directory: string, number: number, title: string) {
+    const metadataPath = path.join(root, directory, "metadata.json")
+    const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
+    const branch = metadata.parts.current.branch as string
+    metadata.parts.current.forge = { provider: "github", repository: repo, head: branch, target: "main", title }
+    fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`)
+    const entity = path.basename(directory)
+    const scope = {
+        entity,
+        kind: "github-pull-request",
+        mcpServer: "github",
+        repository: repo,
+        head: branch,
+        target: "main",
+    }
+    fs.writeFileSync(
+        path.join(root, directory, "resource-ids.json"),
+        JSON.stringify({
+            entity,
+            resourceIds: [{ scope, value: { number, url: `https://github.com/example/project/pull/${number}` } }],
+        }),
+    )
+    return branch
+}
+
+// An exact pull_request_read get of a part's PR.
+function partRead(number: number, branch: string, sha: string, state: "open" | "merged" | "closed") {
+    return {
+        tool: fixtureToolName("github", "pull_request_read"),
+        arguments: { method: "get", owner: "example", repo: "project", pullNumber: number },
+        response: {
+            number,
+            html_url: `https://github.com/example/project/pull/${number}`,
+            state: state === "open" ? "open" : "closed",
+            draft: false,
+            merged: state === "merged",
+            ...(state === "merged" ? { merged_at: "2026-11-30T10:00:00Z" } : {}),
+            base: { ref: "main", repo: { full_name: "example/project" } },
+            head: { ref: branch, sha, repo: { full_name: "example/project" } },
+        },
+    }
+}
+
 function branchSettings(root: string, branch: string): string[] {
     const keys = cp.spawnSync("git", ["config", "--local", "--name-only", "--get-regexp", "^branch\\."], {
         cwd: root,
@@ -183,7 +234,7 @@ function cloneBranchExists(root: string, branch: string): boolean {
 }
 
 describe("Deliverable branch cleanup", () => {
-    it("registers the cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
+    it("registers the part, cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
         const tools: string[] = []
         registerDeliverable({
             on() {},
@@ -191,6 +242,11 @@ describe("Deliverable branch cleanup", () => {
             registerTool: (tool: { name: string }) => tools.push(tool.name),
         } as unknown as ExtensionAPI)
         assert.deepEqual(tools, [
+            "mark_task_in_parts",
+            "record_task_part",
+            "drop_task_part",
+            "discard_task_part",
+            "start_next_task_part",
             "cleanup_delivery_branch",
             "prepare_merge_resolution_comment",
             "sync_umbrella_branch",
@@ -346,6 +402,142 @@ describe("Deliverable branch cleanup", () => {
                 /stored PR intent/,
             )
             assert.equal(cloneBranchExists(root, work.branch), true)
+        } finally {
+            fs.rmSync(parent, { recursive: true, force: true })
+        }
+    })
+
+    it("ships a Task in parts: one part at a time, archived on merge, Done only between parts", async () => {
+        const { parent, root } = repository()
+        try {
+            const work = await submittedTask(root, false)
+            const directory = path.join(root, work.directory)
+            const read = () => JSON.parse(fs.readFileSync(path.join(directory, "metadata.json"), "utf-8"))
+            const tools = workflowMcpCatalog("github")
+            const reader: Parameters<typeof recordClosedPart>[2] = (scope, evidence, number) =>
+                pullRequestState(scope, evidence, number, tools)
+            const settings: string[][] = []
+            const runner: ProgramRunner = async (program: Program, options: RunOptions) => {
+                settings.push(program.kind === "exec" ? program.argv : [])
+                assert.deepEqual(options.where, { kind: "widened", grants: { allow_git_control_files: true } })
+                return { kind: "exited", code: 0, output: "" }
+            }
+
+            const marked = await markTaskInParts(root, work.directory)
+            assert.equal(marked.state, "marked")
+            assert.equal(marked.state === "marked" && marked.prefix, "5-")
+            assert.deepEqual((await markTaskInParts(root, work.directory)).state, "unchanged")
+
+            // Part 1 on the Task's branch: implemented, reviewed, submitted, and merged.
+            commitBranch(root, work.branch)
+            fs.writeFileSync(path.join(directory, "result.md"), "# Result\n\nPart one.\n")
+            for (const round of ["plan-001", "final-001", "interim-001"])
+                fs.mkdirSync(path.join(directory, "reviews", round), { recursive: true })
+            const first = recordPartPullRequest(root, work.directory, 7, "Low-risk changes")
+            const sha = squashMerge(root, work)
+            await assert.rejects(
+                recordClosedPart(
+                    root,
+                    { entityDir: work.directory, evidence: partRead(7, first, sha, "open"), outcome: "merged" },
+                    reader,
+                ),
+                /isn't merged/,
+            )
+            await assert.rejects(
+                runDeliveryCleanup({ entityDir: work.directory, merge: mergeProof(work, sha) }, { cwd: root }),
+                /record_task_part/,
+            )
+            const recorded = await recordClosedPart(
+                root,
+                { entityDir: work.directory, evidence: partRead(7, first, sha, "merged"), outcome: "merged" },
+                reader,
+                runner,
+            )
+            assert.equal(recorded.state, "between")
+            assert.equal(recorded.deletedBranch, first)
+            assert.equal(recorded.recorded.archive, path.join("parts", "01-cleanup"))
+            assert.equal(cloneBranchExists(root, first), false)
+            assert.equal(git(root, ["symbolic-ref", "--short", "HEAD"]), "main")
+            // The part's result and its own rounds moved; the Task's plan rounds stay.
+            assert.deepEqual(fs.readdirSync(path.join(directory, "parts", "01-cleanup")).sort(), [
+                "result.md",
+                "reviews",
+            ])
+            assert.deepEqual(fs.readdirSync(path.join(directory, "parts", "01-cleanup", "reviews")).sort(), [
+                "final-001",
+                "interim-001",
+            ])
+            assert.deepEqual(fs.readdirSync(path.join(directory, "reviews")), ["plan-001"])
+            assert.equal(fs.existsSync(path.join(directory, "result.md")), false)
+            assert.deepEqual(read().parts, {
+                shipped: [
+                    {
+                        branch: first,
+                        title: "Low-risk changes",
+                        pullRequest: { number: 7, url: "https://github.com/example/project/pull/7" },
+                        outcome: "merged",
+                    },
+                ],
+                current: { state: "between" },
+            })
+            // The recorded PR's IDs are gone: the next part records its own.
+            assert.deepEqual(
+                JSON.parse(fs.readFileSync(path.join(directory, "resource-ids.json"), "utf-8")).resourceIds,
+                [],
+            )
+
+            // Part 2 starts from the updated base, which another merge moved meanwhile.
+            fs.writeFileSync(path.join(root, "other.txt"), "other\n")
+            git(root, ["add", "other.txt"])
+            git(root, ["commit", "-m", "another PR"])
+            git(root, ["push", "origin", "main"])
+            git(root, ["reset", "--hard", "HEAD~1"])
+            await assert.rejects(startNextPart(root, { entityDir: work.directory, slug: "cleanup" }), /already used/)
+            const next = await startNextPart(root, { entityDir: work.directory, slug: "Risky change" })
+            assert.equal(next.branch, "5-risky-change")
+            assert.equal(git(root, ["symbolic-ref", "--short", "HEAD"]), "5-risky-change")
+            assert.equal(next.start, git(root, ["rev-parse", "origin/main"]))
+            await assert.rejects(startNextPart(root, { entityDir: work.directory, slug: "third" }), /isn't finished/)
+
+            // The user no longer wants it: the empty branch is discarded, and the Task is between parts again.
+            const discarded = await discardPart(root, work.directory, runner)
+            assert.deepEqual(discarded.droppedCommits, [])
+            assert.equal(cloneBranchExists(root, "5-risky-change"), false)
+            assert.deepEqual(read().parts.current, { state: "between" })
+
+            // A part with a PR is dropped by closing the PR, never discarded.
+            await startNextPart(root, { entityDir: work.directory, slug: "risky-change" })
+            fs.writeFileSync(path.join(root, "risky.txt"), "risky\n")
+            git(root, ["add", "risky.txt"])
+            git(root, ["commit", "-m", "risky change"])
+            git(root, ["push", "-u", "origin", "5-risky-change"])
+            const dropped = recordPartPullRequest(root, work.directory, 8, "Risky change")
+            await assert.rejects(discardPart(root, work.directory, runner), /drop it by closing the PR/)
+            const head = git(root, ["rev-parse", dropped])
+            await assert.rejects(
+                recordClosedPart(
+                    root,
+                    { entityDir: work.directory, evidence: partRead(8, dropped, head, "open"), outcome: "dropped" },
+                    reader,
+                ),
+                /close it unmerged first/,
+            )
+            await recordClosedPart(
+                root,
+                { entityDir: work.directory, evidence: partRead(8, dropped, head, "closed"), outcome: "dropped" },
+                reader,
+                runner,
+            )
+            assert.deepEqual(
+                read().parts.shipped.map((part: { branch: string; outcome: string }) => [part.branch, part.outcome]),
+                [
+                    [first, "merged"],
+                    ["5-risky-change", "dropped"],
+                ],
+            )
+            assert.ok(fs.existsSync(path.join(directory, "parts", "02-risky-change")))
+            // Only pushed part branches had settings to remove, each with the user's grant.
+            assert.ok(settings.every((argv) => argv.slice(0, 4).join(" ") === "git config --local --remove-section"))
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }

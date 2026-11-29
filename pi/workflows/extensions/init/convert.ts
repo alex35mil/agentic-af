@@ -169,6 +169,7 @@ function convertible(cwd: string, entityDir: string): Convertible {
         }
     })()
     if (status.forge) throw new Error("the Task has a PR intent: it's submitted, so it can't become an Epic")
+    if (status.parts) throw new Error("the Task ships in parts: it delivers its own PRs, so it can't become an Epic")
     const publication = trackerPlanPublication(tracker)
     if (publication.state === "pending" || tracker.planAnnouncement)
         throw new Error("the Task's plan publication is in flight; recover it before converting")

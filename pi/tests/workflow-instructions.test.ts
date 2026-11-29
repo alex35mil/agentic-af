@@ -213,11 +213,12 @@ describe("workflow guidance structure", () => {
         // the format link, and what a missing line means. task and epic raised for parent Tasks (#443): the planTask and
         // restoreParentTask routes, when to read the parent Task reference, and, in the shared planning and artifacts
         // references, that a subtask plan always waits and that a parent Task is a parent; the procedure loads on demand.
-        // #448 replaces this budget rule.
+        // task raised for Tasks that ship in parts (#465): the grants for its five part tools; the procedure loads on
+        // demand. #448 replaces this budget rule.
         const budgets: Record<string, number> = {
             backlog: 12_200,
             todo: 12_500,
-            task: 39_100,
+            task: 39_300,
             epic: 40_400,
             pr: 29_700,
             "project-setup": 46_300,
@@ -256,6 +257,11 @@ describe("workflow guidance structure", () => {
             ],
             task: [
                 ...umbrellaDelivery,
+                "mark_task_in_parts",
+                "record_task_part",
+                "drop_task_part",
+                "discard_task_part",
+                "start_next_task_part",
                 "review_task",
                 "prepare_tracker_publication",
                 "render_provider_body",

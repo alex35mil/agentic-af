@@ -867,6 +867,58 @@ describe("workflow domain", () => {
         }
     })
 
+    it("holds a Task that ships in parts to its parts invariants", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const created = await init(cwd, standalone("In parts", issue(52)))
+            const directory = path.join(cwd, created.directory)
+            const status = created.status
+            if (status.entity !== "task") assert.fail("expected Task")
+            const intent = { provider: "github", repository, head: status.branch.name, target: "main" }
+            const working = { state: "working", branch: status.branch.name }
+            writeMetadata(cwd, created.directory, { ...status, parts: { shipped: [], current: working } })
+            assert.equal(readEntityStatus(directory).entity, "task")
+            const cases: Array<[unknown, RegExp]> = [
+                // A Task in parts keeps each part's intent in parts, never a whole-Task intent.
+                [
+                    { ...status, forge: intent, parts: { shipped: [], current: working } },
+                    /keeps its PR intent in parts/,
+                ],
+                [
+                    { ...status, parts: { shipped: [], current: { state: "working", branch: "52-other" } } },
+                    /first part works on the Task's branch/,
+                ],
+                [
+                    {
+                        ...status,
+                        parts: {
+                            shipped: [
+                                {
+                                    branch: status.branch.name,
+                                    title: "First",
+                                    pullRequest: { number: 1, url: "https://github.com/example/project/pull/1" },
+                                    outcome: "merged",
+                                },
+                            ],
+                            current: { state: "working", branch: "53-elsewhere" },
+                        },
+                    },
+                    /doesn't start with the Task's prefix 52-/,
+                ],
+                [
+                    { ...status, parts: { shipped: [], current: { ...working, forge: { ...intent } } } },
+                    /invalid entity metadata/,
+                ],
+            ]
+            for (const [candidate, error] of cases) {
+                writeMetadata(cwd, created.directory, candidate)
+                assert.throws(() => readEntityStatus(directory), error)
+            }
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
     it("rejects metadata that disagrees with its directory, branch, or PR intent", async () => {
         const cwd = temporaryRepository()
         try {
@@ -1465,6 +1517,11 @@ describe("Task to Epic conversion", () => {
                 forge: { provider: "github", repository, head: status.branch.name, target: "main" },
             })
             assert.throws(() => preflightTaskConversion(cwd, started.directory), /PR intent/)
+            writeEntityStatus(taskDir, {
+                ...status,
+                parts: { shipped: [], current: { state: "working", branch: status.branch.name } },
+            })
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /ships in parts/)
             writeEntityStatus(taskDir, status)
 
             git(cwd, ["switch", status.branch.name])
@@ -1833,6 +1890,11 @@ describe("Parent Tasks", () => {
             fs.writeFileSync(path.join(taskDir, "plan.md"), plan)
             reviewed(taskDir, 1, plan)
             await assert.rejects(accept(cwd, taskDir), /it's submitted/)
+            writeEntityStatus(taskDir, {
+                ...status,
+                parts: { shipped: [], current: { state: "working", branch: status.branch.name } },
+            })
+            await assert.rejects(accept(cwd, taskDir), /ships in parts/)
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
