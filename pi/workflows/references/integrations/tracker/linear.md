@@ -47,7 +47,7 @@ New queue work needs the entity type and destination (`backlog` or `todo`). Crea
    - Ask only for missing or conflicting information. An Epic Task's Kind comes from its plan section. For a standalone Task, a single `kind` label on the issue becomes the initialized Kind unless the user changes it; a missing or conflicting one needs a user choice.
 3. **Identity.** Responses expose the immutable identity as `uuid`; an issue's `id` is its display identifier.
    - For an Epic, pass the Project UUID, URL, and creation time, which dates the Epic's name, as `object`.
-   - For a Task, pass the issue's `get_issue` read to `init_task`. Its `parentId` decides first, then its Project, or none; its `gitBranchName` names the branch with tracker naming.
+   - For a Task, pass the issue's `get_issue` read to `init_task`. With a `parentId`, it's a subtask of a parent Task or standalone, whatever Project it inherited; otherwise its Project, or none, decides; its `gitBranchName` names the branch with tracker naming.
 
 ## Initialize
 

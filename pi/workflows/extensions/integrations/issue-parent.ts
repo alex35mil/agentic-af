@@ -252,12 +252,13 @@ function linearParent(
         labels: labelNames(issue.labels),
     }
     const resolved = (found: TaskTrackerParent): IssueParentResult => ({ state: "resolved", facts, parent: found })
-    const inProject = (): TaskTrackerParent =>
-        projectId ? { kind: "epic", epic: { provider: "linear", projectId } } : { kind: "none" }
+    // A sub-issue that isn't a planned subtask is standalone: its Project came from its parent, and an Epic's Tasks are
+    // only its Project's top-level issues.
+    const standalone: TaskTrackerParent = { kind: "none" }
     if (!parentId) {
         if (reads.parent || reads.parentPlan) throw new Error("the issue has no parentId, so it takes no parent reads")
         // Every Linear Project is an Epic; a top-level issue in none is standalone.
-        return resolved(inProject())
+        return resolved(projectId ? { kind: "epic", epic: { provider: "linear", projectId } } : standalone)
     }
     const request: ReadRequest = {
         server: tracker.mcpServer,
@@ -284,7 +285,7 @@ function linearParent(
             return { state: "tooDeep", facts, parentLabel: parentId }
         case "task":
             // A local deliverable Task's sub-issues are ordinary issues until it accepts subtasks.
-            return resolved(inProject())
+            return resolved(standalone)
         case "none":
             break
     }
@@ -306,7 +307,7 @@ function linearParent(
     )
     if (typeof subtasks === "object") return { state: "readRequired", facts, read: subtasks, as: "parentPlan" }
     // Acceptance never lets a subtask list subtasks, so a parent Task's issue here is an Epic's Task or standalone.
-    return resolved(subtasks ? { kind: "task", task: item } : inProject())
+    return resolved(subtasks ? { kind: "task", task: item } : standalone)
 }
 
 function parentTaskItem(

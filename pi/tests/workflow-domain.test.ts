@@ -1971,6 +1971,36 @@ describe("Parent Tasks", () => {
             const withParent = route(cwd, { kind: "issue", ...subtask, parent: parentRead, ...queued })
             assert.equal(withParent.route, "readRequired")
             assert.equal((withParent as { as?: string }).as, "parentPlan")
+            // A parent with no published plan is an ordinary issue: the sub-issue is standalone, not an Epic Task of
+            // the Project it inherited.
+            const noPlan = {
+                tool: "mcp__linear__get_issue",
+                arguments: { id: "eng-1-uuid", fields: ["id", "uuid"] },
+                response: { content: [{ type: "text", text: JSON.stringify({ id: "ENG-1", uuid: "eng-1-uuid" }) }] },
+            }
+            assert.deepEqual((withParent as { call: { arguments: unknown } }).call.arguments, noPlan.arguments)
+            const listing = {
+                tool: "mcp__linear__list_documents",
+                arguments: {
+                    limit: 50,
+                    includeArchived: true,
+                    orderBy: "createdAt",
+                    fields: ["id", "title", "url", "issue", "project"],
+                },
+                response: { content: [{ type: "text", text: JSON.stringify({ documents: [], hasNextPage: false }) }] },
+            }
+            assert.deepEqual(
+                strip(
+                    route(cwd, {
+                        kind: "issue",
+                        ...subtask,
+                        parent: parentRead,
+                        parentPlan: [noPlan, listing],
+                        ...queued,
+                    }),
+                ),
+                { route: "standalone", next: undefined },
+            )
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
