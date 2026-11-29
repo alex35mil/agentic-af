@@ -20,6 +20,7 @@ import {
 import registerReviewTools, {
     assertReviewPreconditions,
     buildDeliverableReviewPrompt,
+    buildParentConflictPrompt,
     createReviewRoundDirectory,
     failedReviewGate,
     ReviewRequestValidator,
@@ -352,13 +353,18 @@ describe("workflow reviewer isolation", () => {
                         title: "Example",
                         // The directory is named `7-<slug>`.
                         slug: path.basename(directory).replace(/^7-/, ""),
-                        branch: {
-                            state: "ready",
-                            name: path.basename(directory),
-                            start: "main",
-                            target: "main",
-                            source: "generated",
-                        },
+                        // A Task records its branch; an Epic, its base.
+                        ...(fields.entity === "epic"
+                            ? { base: "main" }
+                            : {
+                                  branch: {
+                                      state: "ready",
+                                      name: path.basename(directory),
+                                      start: "main",
+                                      target: "main",
+                                      source: "generated",
+                                  },
+                              }),
                         tracker: {
                             provider: "github",
                             repository: { owner: "example", repo: "project" },
@@ -465,12 +471,12 @@ describe("workflow reviewer isolation", () => {
                         planComment: { state: "unpublished" },
                     },
                     base: "main",
-                    acceptedTasks: [],
+                    accepted: { relation: "none", tasks: [] },
                 }),
             )
             fs.writeFileSync(path.join(parent, "brief.md"), "# Brief\n\nSplit.\n")
             fs.writeFileSync(path.join(parent, "plan.md"), "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n")
-            assert.deepEqual(await run("review_task", parent, "final", /a parent Task has only plan reviews/), [])
+            assert.deepEqual(await run("review_task", parent, "final", /a parent Task has plan reviews/), [])
             assert.deepEqual(await run("review_task", parent, "plan", stopBeforeRunner), ["plan-001"])
         } finally {
             fs.rmSync(repository, { recursive: true, force: true })
@@ -758,15 +764,16 @@ describe("workflow reviewer isolation", () => {
         ]
         for (const [input, valid] of checks)
             assert.equal(ReviewRequestValidator.check({ ...standalone, ...input }), valid, JSON.stringify(input))
-        assert.equal(
-            ReviewRequestValidator.check({
-                entity: "epic",
-                entityDir: ".piton/.local/epics/example",
-                phase: "conflict-plan",
-                resolution: "Keep both lines.",
-            }),
-            false,
-        )
+        // An Epic has plan rounds and the conflict rounds of its umbrella branch, with the same inputs.
+        const epic = { entity: "epic", entityDir: ".piton/.local/epics/example" }
+        for (const [input, valid] of [
+            [{ phase: "conflict-plan", resolution: "Keep both lines." }, true],
+            [{ phase: "conflict-plan" }, false],
+            [{ phase: "conflict-merge" }, true],
+            [{ phase: "interim" }, false],
+            [{ phase: "plan", resolution: "Keep both lines." }, false],
+        ] as const)
+            assert.equal(ReviewRequestValidator.check({ ...epic, ...input }), valid, JSON.stringify(input))
     })
 
     it("loads active rules and the same permission extension used by every agent", () => {
@@ -854,6 +861,10 @@ describe("workflow reviewer isolation", () => {
             assert.doesNotMatch(prompt, /# log\.md/)
             assert.match(prompt, /Return only one JSON object/)
             assert.doesNotMatch(prompt, /## Findings/)
+            // Epic plan reviewers check the branch relation, never the removed routing lines.
+            assert.match(prompt, /\*\*Branch relation:\*\*/)
+            assert.match(prompt, /\*\*Umbrella branch:\*\*/)
+            assert.doesNotMatch(prompt, /Task target/)
 
             const taskDir = path.join(repository, ".piton", ".local", "tasks", "7-example")
             fs.mkdirSync(path.join(taskDir, "reviews"), { recursive: true })
@@ -1120,29 +1131,73 @@ describe("workflow reviewer isolation", () => {
             writeReviewRound(directory, "conflict-plan", 1, "approved")
             await assert.rejects(run({ phase: "conflict-merge" }), /end in a merge commit/)
 
-            // Conflict rounds record responses for Deliverables; Epic directories accept only plan.
+            // Conflict rounds record responses for Deliverables, and for parents, whose rounds merge the base
+            // into the umbrella branch; an Epic has no interim or final round.
             const respond = tools.find((tool) => tool.name === "record_review_response")!
             const response = { round: 1, responses: [] }
             await respond.execute("test", { entityDir, phase: "conflict-plan", ...response }, undefined, undefined, ctx)
             assert.ok(fs.existsSync(path.join(reviewRoundDir(directory, "conflict-plan", 1), "response.json")))
-            const epicDir = ".piton/.local/epics/7-example"
+            const epicDir = ".piton/.local/epics/8-umbrella"
+            const epicMetadata = {
+                title: "Umbrella",
+                slug: "umbrella",
+                entity: "epic",
+                base: "main",
+                tracker: {
+                    provider: "github",
+                    repository: { owner: "example", repo: "project" },
+                    external: { issueNumber: 8 },
+                    planComment: { state: "unpublished" },
+                },
+            }
             fs.mkdirSync(path.join(root, epicDir), { recursive: true })
+            fs.writeFileSync(path.join(root, epicDir, "metadata.json"), JSON.stringify(epicMetadata))
+            fs.writeFileSync(path.join(root, epicDir, "brief.md"), "# Brief\n\nUmbrella.\n")
+            await assert.rejects(
+                respond.execute("test", { entityDir: epicDir, phase: "final", ...response }, undefined, undefined, ctx),
+                /an Epic has plan reviews, and conflict reviews/,
+            )
+            const reviewEpic = tools.find((tool) => tool.name === "review_epic")!
+            const runEpic = (params: Record<string, unknown>) =>
+                reviewEpic.execute(
+                    "test",
+                    { entityDir: epicDir, ...params },
+                    undefined,
+                    () => {
+                        throw stop
+                    },
+                    ctx,
+                )
+            await assert.rejects(
+                runEpic({ phase: "conflict-plan", resolution: "Keep both lines." }),
+                /this parent has none/,
+            )
+            // With an umbrella branch, the round records it against the base, and the parent prompt reviews it.
             fs.writeFileSync(
                 path.join(root, epicDir, "metadata.json"),
-                fs
-                    .readFileSync(path.join(directory, "metadata.json"), "utf-8")
-                    .replace(/"entity":"task","kind":"feature","parent":\{"kind":"none"\}/, '"entity":"epic"'),
+                JSON.stringify({ ...epicMetadata, umbrella: { name: branch } }),
             )
             await assert.rejects(
-                respond.execute(
-                    "test",
-                    { entityDir: epicDir, phase: "conflict-merge", ...response },
-                    undefined,
-                    undefined,
-                    ctx,
-                ),
-                /Epic reviews have only the plan category/,
+                runEpic({ phase: "conflict-plan", resolution: "Keep both lines." }),
+                (error: unknown) => error === stop,
             )
+            const epicConflict = JSON.parse(
+                fs.readFileSync(
+                    path.join(reviewRoundDir(path.join(root, epicDir), "conflict-plan", 1), "conflict.json"),
+                    "utf-8",
+                ),
+            )
+            assert.deepEqual(epicConflict, firstConflict)
+            const epicPrompt = await buildParentConflictPrompt(ctx, path.join(root, epicDir), {
+                phase: "conflict-plan",
+                conflict: epicConflict,
+                record: "conflict.json",
+            })
+            assert.match(epicPrompt, /umbrella branch is 7-example/)
+            assert.ok(
+                epicPrompt.includes(`"--write-tree", "--name-only", "--messages", "${branchHead}", "${targetSha}"`),
+            )
+            assert.doesNotMatch(epicPrompt, /Feature focus/)
 
             const merge = mergeTarget("a\nbranch\ntarget\nc\n")
             await reachesReviewer({ phase: "conflict-merge" })

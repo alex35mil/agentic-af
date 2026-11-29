@@ -119,7 +119,7 @@ With the tracker off, or to keep a Task off it, call `init_local_task` instead. 
 
 ### Planned Task
 
-It starts from the queued issue its parent's [Task issue processing](../../references/plan-tasks.md#task-issue-processing) created or linked, never a new one. `route_task` has checked the plan Task and its start ([routing](../../references/epic.md#routing)).
+It starts from the queued issue its parent's [Task issue processing](../../references/plan-tasks.md#task-issue-processing) created or linked, never a new one. `route_task` has checked the plan Task and its start ([branch relation](../../references/plan-tasks.md#branch-relation)).
 
 1. **Adopt the issue:** read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Task adoption preflight, including the parent check, then follow the adopted intake in [artifacts](../../references/artifacts.md#initialization-inputs). The Kind is the route's plan Kind; a conflicting `kind` label stops for a user choice.
 2. **Initialize:** call `init_task` with the route's Kind, the title, Request, and slug, and the issue's reads. It copies the start into the Task's immutable `start` and `target` and never rewrites the plan.

@@ -310,15 +310,24 @@ export default function (pi: ExtensionAPI): void {
 }
 
 export function formatInitializedEntity(initialized: Pick<InitializedEntity, "directory" | "status">): string {
-    const branch = initialized.status.branch
+    const status = initialized.status
     const board =
-        initialized.status.tracker.provider === "local"
+        status.tracker.provider === "local"
             ? "This Task is local: skip board setup and every tracker step."
             : "Next: set up the board (Project membership, Status, Priority, Assignee, and Phase and labels when configured), then run the blocker check initialize_integration returns."
-    return [
-        `Initialized ${initialized.directory}.`,
-        `Branch: ${branch.name}`,
-        `Start/target: ${branch.start}`,
-        `${board} Switch to the stored branch before implementation. Do not push it automatically.`,
-    ].join("\n")
+    switch (status.entity) {
+        case "epic":
+            return [
+                `Initialized ${initialized.directory}.`,
+                `Base: ${status.base}. An Epic has no branch until a plan with the umbrella relation is accepted.`,
+                board,
+            ].join("\n")
+        case "task":
+            return [
+                `Initialized ${initialized.directory}.`,
+                `Branch: ${status.branch.name} (created; switch to it with \`git switch ${status.branch.name}\`, never \`-c\`)`,
+                `Start/target: ${status.branch.start}`,
+                `${board} Switch to the branch before implementation. Do not push it automatically.`,
+            ].join("\n")
+    }
 }

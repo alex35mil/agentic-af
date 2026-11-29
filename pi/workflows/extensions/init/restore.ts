@@ -6,7 +6,7 @@ import { type Static, Type } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import { mcpResponsePayload, requireMcpTool, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import { EPIC_ROOT, entityName, readyBranch, slugify } from "../__lib/domain.js"
+import { EPIC_ROOT, entityName, slugify } from "../__lib/domain.js"
 import {
     EntityStatusValidator,
     findLocalEpic,
@@ -18,7 +18,7 @@ import {
     writeEntityStatus,
 } from "../__lib/entity.js"
 import { listsParentTasks, parentPlan } from "../__lib/parent.js"
-import { planTaskList, parseEpicRouting, parsePlanTasks } from "../__lib/plan-tasks.js"
+import { parsePlanBranching, planAcceptance } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
@@ -119,9 +119,11 @@ function publishedPlan(
     // The restored plan must be usable before anything relies on it.
     const plan = parentPlan("epic")
     if (!listsParentTasks(restored.source, "epic")) throw new Error(`published plan has no \`${plan.heading}\` section`)
-    const tasks = planTaskList(parsePlanTasks(restored.source, plan.document))
-    const routing = parseEpicRouting(restored.source)
-    return { ...restored, routing, tasks }
+    return {
+        ...restored,
+        accepted: planAcceptance(restored.source, plan.document),
+        branching: parsePlanBranching(restored.source, plan.document),
+    }
 }
 
 function unpublishedRecord(object: TrackerObject, tracker: TrackerConfig): TrackerRecord {
@@ -177,15 +179,16 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
     if (existing) throw new Error(`a local Epic already exists for this tracker item: ${existing}`)
 
     const tracker = plan.tracker
-    const defaultBranch = resolveDefaultBranch(root)
+    // Restore creates no branch: sync_umbrella_branch brings an umbrella branch in from origin.
     const status = parse(EntityStatusValidator, {
         entity: "epic",
         slug,
         title: facts.title.trim(),
-        branch: readyBranch(plan.routing.epicBranch, defaultBranch, "generated"),
         tracker,
-        // The published plan's Task list was accepted before it was published.
-        acceptedTasks: plan.tasks,
+        base: resolveDefaultBranch(root),
+        ...(plan.branching.umbrella ? { umbrella: { name: plan.branching.umbrella } } : {}),
+        // The published plan's relation and Task list were accepted before it was published.
+        accepted: plan.accepted,
     })
     fs.mkdirSync(path.join(root, EPIC_ROOT), { recursive: true })
     // Non-recursive, so a directory created concurrently fails here instead of being reused.
@@ -223,5 +226,5 @@ export function restoreEpicPlanSource(cwd: string, input: RestoreEpicPlanSourceI
         input.pages,
         tools,
     )
-    return { source: plan.source, routing: plan.routing }
+    return { source: plan.source, branching: plan.branching }
 }

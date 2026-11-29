@@ -143,22 +143,21 @@ export interface InitializeEntityOptions {
     runner?: Git.ProgramRunner
 }
 
-export interface InitializedEntity {
-    directory: string
-    /** Initialization creates an entity with a branch; a Task becomes a parent Task only on accepting subtasks. */
-    status: Extract<EntityStatus, { entity: "epic" | "task" }>
-    resourceIds: ResourceIds[]
-}
+/**
+ * What initialization creates: an Epic, with its base and no branch, or a Task with its branch. A Task becomes a
+ * parent only on acceptance. `E` follows the input's entity, so a caller gets the status it initialized.
+ */
+export type InitializedEntity<E extends "epic" | "task" = "epic" | "task"> = E extends unknown
+    ? { directory: string; status: Extract<EntityStatus, { entity: E }>; resourceIds: ResourceIds[] }
+    : never
 
-function initializedStatus(directory: string): InitializedEntity["status"] {
+function initializedStatus<E extends "epic" | "task">(
+    directory: string,
+    entity: E,
+): Extract<EntityStatus, { entity: E }> {
     const status = readEntityStatus(directory)
-    switch (status.entity) {
-        case "epic":
-        case "task":
-            return status
-        case "parentTask":
-            throw new Error(`initialization wrote a parent Task: ${directory}`)
-    }
+    if (status.entity !== entity) throw new Error(`initialization wrote ${status.entity}, not ${entity}: ${directory}`)
+    return status as Extract<EntityStatus, { entity: E }>
 }
 
 /**
@@ -253,6 +252,10 @@ function resolveTaskIssue(
             switch (start.state) {
                 case "blocked":
                     throw new Error(start.detail)
+                case "syncRequired":
+                    throw new Error(
+                        `the ${local.plan.noun}'s children start from its umbrella branch ${start.branch}, which this clone doesn't have; call sync_umbrella_branch with ${local.directory} first`,
+                    )
                 case "ready":
                     return {
                         object: result.facts.object,
@@ -297,6 +300,21 @@ export interface EpicOrigin {
     convertedFrom?: ConvertedFrom
 }
 
+/** Initializes an Epic or a Task from its tracker object; the result's status is the entity the input names. */
+export function initializeEntity(
+    input: Extract<EntityInitialization, { entity: "epic" }>,
+    options: InitializeEntityOptions,
+    origin?: EpicOrigin,
+): Promise<InitializedEntity<"epic">>
+export function initializeEntity(
+    input: Extract<EntityInitialization, { entity: "task" }>,
+    options: InitializeEntityOptions,
+): Promise<InitializedEntity<"task">>
+export function initializeEntity(
+    input: EntityInitialization,
+    options: InitializeEntityOptions,
+    origin?: EpicOrigin,
+): Promise<InitializedEntity>
 export async function initializeEntity(
     input: EntityInitialization,
     options: InitializeEntityOptions,
@@ -306,34 +324,70 @@ export async function initializeEntity(
         const details = describeErrors(EntityInitializationValidator.errors(input)).join("; ")
         throw new Error(`invalid entity initialization: ${details}`)
     }
+    switch (input.entity) {
+        case "epic":
+            return initializeEpic(input, options, origin)
+        case "task":
+            return initializeTask(input, options)
+    }
+}
+
+/** An Epic gets no branch: accepting a plan with the umbrella relation creates one from its base. */
+function initializeEpic(
+    input: Extract<EntityInitialization, { entity: "epic" }>,
+    options: InitializeEntityOptions,
+    origin: EpicOrigin,
+): InitializedEntity<"epic"> {
+    const { root, tracker: configured, slug, start } = prepare(input, options)
+    const object = epicTrackerObject(input, configured)
+    const name = entityName(trackerReference(object), slug)
+    const relativeDirectory = path.join(EPIC_ROOT, name)
+    const absoluteDirectory = path.join(root, relativeDirectory)
+    if (fs.existsSync(absoluteDirectory)) throw new Error(`entity directory already exists: ${relativeDirectory}`)
+    const tracker = trackerRecordFromObject(
+        object,
+        configured.provider === "github" ? configured.repository : undefined,
+    )
+    try {
+        const status = parse(EntityStatusValidator, {
+            slug,
+            title: input.title.trim(),
+            entity: "epic",
+            tracker,
+            base: start,
+            ...origin,
+        })
+        createEntityArtifacts(absoluteDirectory, input, status)
+        return {
+            directory: relativeDirectory,
+            status: initializedStatus(absoluteDirectory, "epic"),
+            resourceIds: resourceIdsFromTrackerObject(object, configured, name),
+        }
+    } catch (error) {
+        fs.rmSync(absoluteDirectory, { recursive: true, force: true })
+        throw error
+    }
+}
+
+async function initializeTask(
+    input: Extract<EntityInitialization, { entity: "task" }>,
+    options: InitializeEntityOptions,
+): Promise<InitializedEntity<"task">> {
     let resolved: ResolvedTaskIssue | undefined
     const prepared = prepare(input, options, (root, tracker) => {
-        switch (input.entity) {
-            case "epic":
-                return { kind: "none" }
-            case "task":
-                resolved = resolveTaskIssue(root, tracker, input.reads, options.tools ?? new Map())
-                if (input.projectItemId !== undefined) {
-                    if (resolved.object.provider !== "github")
-                        throw new Error("projectItemId is a GitHub Project item; a Linear issue has none")
-                    resolved = { ...resolved, object: { ...resolved.object, projectItemId: input.projectItemId } }
-                }
-                return resolved.prepared
+        resolved = resolveTaskIssue(root, tracker, input.reads, options.tools ?? new Map())
+        if (input.projectItemId !== undefined) {
+            if (resolved.object.provider !== "github")
+                throw new Error("projectItemId is a GitHub Project item; a Linear issue has none")
+            resolved = { ...resolved, object: { ...resolved.object, projectItemId: input.projectItemId } }
         }
+        return resolved.prepared
     })
     const { root, tracker: configured, slug, start, parent } = prepared
-    const object = (() => {
-        switch (input.entity) {
-            case "epic":
-                return epicTrackerObject(input, configured)
-            case "task":
-                return resolved!.object
-        }
-    })()
+    const object = resolved!.object
     const reference = trackerReference(object)
     const name = entityName(reference, slug)
     const relativeDirectory = (() => {
-        if (input.entity === "epic") return path.join(EPIC_ROOT, name)
         switch (parent.kind) {
             case "parent": {
                 // The marker selects the plan Task. Issue processing verified that the issue is a
@@ -353,37 +407,34 @@ export async function initializeEntity(
     })()
     const absoluteDirectory = path.join(root, relativeDirectory)
     if (fs.existsSync(absoluteDirectory)) throw new Error(`entity directory already exists: ${relativeDirectory}`)
-    const branch = branchFor(prepared, name, object)
+    const tracker = trackerRecordFromObject(
+        object,
+        configured.provider === "github" ? configured.repository : undefined,
+    )
+    const branch = taskBranchName(prepared.projectConfig, name, object)
     assertBranchAvailable(root, branch, start)
     const contract = readyBranch(
         branch,
         start,
         prepared.projectConfig.branches.format === "tracker" ? "tracker" : "generated",
     )
-    const tracker = trackerRecordFromObject(
-        object,
-        configured.provider === "github" ? configured.repository : undefined,
-    )
 
     let createdBranch: CreatedBranch | undefined
     try {
         createdBranch = createBranch(root, contract)
-        const common = {
+        const status = parse(EntityStatusValidator, {
             slug,
             title: input.title.trim(),
             branch: contract,
             tracker,
-        }
-        const status = parse(
-            EntityStatusValidator,
-            input.entity === "epic"
-                ? { ...common, entity: "epic", ...origin }
-                : { ...common, entity: "task", kind: input.kind, parent: resolved!.parent },
-        )
+            entity: "task",
+            kind: input.kind,
+            parent: resolved!.parent,
+        })
         createEntityArtifacts(absoluteDirectory, input, status)
         return {
             directory: relativeDirectory,
-            status: initializedStatus(absoluteDirectory),
+            status: initializedStatus(absoluteDirectory, "task"),
             resourceIds: resourceIdsFromTrackerObject(object, configured, name),
         }
     } catch (error) {
@@ -407,7 +458,7 @@ export type LocalTaskInitialization = Static<typeof LocalTaskInitializationSchem
 export async function initializeLocalTask(
     input: LocalTaskInitialization,
     options: InitializeEntityOptions,
-): Promise<InitializedEntity> {
+): Promise<InitializedEntity<"task">> {
     parse(LocalTaskInitializationValidator, input)
     const { root, projectConfig } = prepareRepository(options.cwd)
     const slug = slugify(input.slug)
@@ -439,7 +490,7 @@ export async function initializeLocalTask(
             parent: { kind: "none" },
         })
         createEntityArtifacts(absoluteDirectory, { entity: "task", request: input.request }, status)
-        return { directory: relativeDirectory, status: initializedStatus(absoluteDirectory), resourceIds: [] }
+        return { directory: relativeDirectory, status: initializedStatus(absoluteDirectory, "task"), resourceIds: [] }
     } catch (error) {
         fs.rmSync(absoluteDirectory, { recursive: true, force: true })
         if (createdBranch) await deleteCreatedBranch(root, createdBranch, options.runner)
@@ -462,12 +513,11 @@ function epicTrackerObject(input: EpicInitialization, tracker: TrackerConfig): T
     return { provider, resource: "project", ...input.object }
 }
 
-function branchFor(prepared: Prepared, name: string, object: TrackerObject): string {
-    const format = prepared.projectConfig.branches.format
-    if (format !== "tracker") return formatBranchName(name, format, prepared.projectConfig.branches.username)
-    // Linear names issue branches; a Project has none, so an Epic uses its dated name.
-    if (object.provider === "linear" && object.resource === "project") return name
-    if (object.provider !== "linear" || !object.gitBranchName)
+function taskBranchName(projectConfig: ProjectConfig, name: string, object: TrackerObject): string {
+    const format = projectConfig.branches.format
+    if (format !== "tracker") return formatBranchName(name, format, projectConfig.branches.username)
+    // Linear names issue branches.
+    if (object.provider !== "linear" || object.resource !== "issue" || !object.gitBranchName)
         throw new Error("the tracker branch format requires the Linear issue's gitBranchName")
     return object.gitBranchName
 }
@@ -525,15 +575,9 @@ export function resolveDefaultBranch(root: string): string {
     )
 }
 
-interface RecordedBranchFacts {
-    name: string
-    start: string
-    target: string
-}
-
-// Reads only the branch facts default-branch discovery needs, without strict
-// validation; readEntityStatus owns that for the entity being operated on.
-function readRecordedBranchFacts(entityDirectory: string): RecordedBranchFacts | null {
+// Reads only the default branch an Epic or standalone Task records, without strict validation;
+// readEntityStatus owns that for the entity being operated on.
+function readRecordedDefaultBranch(entityDirectory: string): string | null {
     const metadataPath = path.join(entityDirectory, ENTITY_METADATA_FILE)
     if (!fs.existsSync(metadataPath)) return null
     let metadata: unknown
@@ -546,17 +590,24 @@ function readRecordedBranchFacts(entityDirectory: string): RecordedBranchFacts |
         throw new Error(`invalid entity metadata in ${metadataPath}`)
     }
     const record = metadata as Record<string, unknown>
-    // An Epic Task's base can be its Epic's branch, so only Epics and standalone Tasks record the default. A parent
-    // Task has no branch.
-    if (record.entity !== "epic" && record.entity !== "task") return null
-    const branch = (record.branch ?? {}) as Record<string, unknown>
-    if (typeof branch.start !== "string" || typeof branch.target !== "string") {
-        throw new Error(`cannot read recorded branch in ${metadataPath}`)
-    }
-    return {
-        name: path.basename(entityDirectory),
-        start: branch.start,
-        target: branch.target,
+    // Only top-level entities are read here, and each starts from the default: an Epic and a standalone parent Task
+    // record it as their base, a standalone Task as its branch's start and target.
+    switch (record.entity) {
+        case "epic":
+        case "parentTask":
+            if (typeof record.base !== "string") throw new Error(`cannot read the recorded base in ${metadataPath}`)
+            return record.base
+        case "task": {
+            const branch = (record.branch ?? {}) as Record<string, unknown>
+            if (typeof branch.start !== "string" || typeof branch.target !== "string")
+                throw new Error(`cannot read recorded branch in ${metadataPath}`)
+            if (branch.start !== branch.target)
+                throw new Error(`${path.basename(entityDirectory)} has inconsistent default-branch start and target`)
+            return branch.start
+        }
+        default:
+            // Unvalidated JSON: anything else is left to readEntityStatus.
+            return null
     }
 }
 
@@ -567,12 +618,8 @@ function recordedDefaultBranches(root: string): string[] {
         if (!fs.existsSync(entityRoot)) continue
         for (const entry of fs.readdirSync(entityRoot, { withFileTypes: true })) {
             if (!entry.isDirectory()) continue
-            const facts = readRecordedBranchFacts(path.join(entityRoot, entry.name))
-            if (!facts) continue
-            if (facts.start !== facts.target) {
-                throw new Error(`${facts.name} has inconsistent default-branch start and target`)
-            }
-            branches.add(facts.start)
+            const recorded = readRecordedDefaultBranch(path.join(entityRoot, entry.name))
+            if (recorded) branches.add(recorded)
         }
     }
     return [...branches]

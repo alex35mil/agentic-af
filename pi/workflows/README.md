@@ -106,14 +106,15 @@ See [Deliverable guidance](references/deliverable.md) for the full flow and [Epi
 
 An Epic's `epic.md` is the initiative's current state: its goal and its Task list, each Task with a one-paragraph outcome. Each Task can name the sibling Tasks that block it; Tasks with no relation can run in parallel. Accepting the Task list creates the Task issues and writes that graph as blocked-by relations; adding, removing, or reordering Tasks, or changing what blocks them, needs another review and your acceptance. When a Task's decision makes part of the Epic wrong, the Task rewrites it in place, republishes it with a note, and mentions the edit in its result.
 
-Epic planning recommends a Task delivery strategy and asks for approval before the first Task starts. Independently shippable Tasks can deliver directly to the repository default branch; intermediate work can integrate on the Epic branch. The accepted Epic records the choice and rationale.
+Every parent (an Epic, or a Task with subtasks) has one branch relation, and planning asks for approval of it before the first child starts. Under `none`, the default, each child starts from and ships to the parent's base, usually the default branch. Under `umbrella`, children integrate on the parent's own branch, which merges into its base at the end.
 
-- The plan records routing as public `**Task target:**` and `**Epic branch:**` lines, so every clone reads the same choice.
-- Default-target Tasks don't depend on the Epic branch at all. Epic-target Tasks start from it, so it must exist locally.
-- Changing the strategy affects future Tasks only.
+- The plan records the relation as a public `**Branch relation:**` line, and acceptance adds the `**Umbrella branch:**` name when it creates the branch, so every clone reads the same choice.
+- After acceptance creates the umbrella branch, the agent asks to push it. `sync_umbrella_branch` keeps each clone's copy current with `origin`, and creates it in a clone that lacks it, before a child starts and when the parent resumes.
+- With your approval, the parent merges its base into its branch, and may commit small fixes straight to it.
+- Changing the relation affects future children only.
 - A clone without the Epic's local files restores them from the tracker.
 
-See [Epic routing and restore](references/epic.md).
+See [branch relation](references/plan-tasks.md#branch-relation), [umbrella branches](references/umbrella.md), and [Epic restore](references/epic.md).
 
 ## Readable tracker and PR bodies
 

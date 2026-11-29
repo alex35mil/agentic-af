@@ -129,6 +129,8 @@ export const expectedWorkflowTools = [
     "cleanup_incoming_pr_checkout",
     "cleanup_delivery_branch",
     "prepare_merge_resolution_comment",
+    "sync_umbrella_branch",
+    "push_umbrella_branch",
     "begin_user_review",
     "end_user_review",
 ] as const

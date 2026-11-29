@@ -60,7 +60,7 @@ format = "identifier-title"
   - `identifier-title`: the entity's name in lowercase, the tracker's identifier then the slug, such as `12-fix-login`, `eng-12-fix-login`, or `20261026-billing-revamp` for a Linear Epic;
   - `username/identifier-title`: the same with a `<username>/` prefix;
   - `tracker`: Linear's own issue branch names.
-- `tracker` is allowed only with a Linear tracker. A Task then uses the exact issue branch name, and an Epic uses its dated name, `<YYYYMMDD>-<slug>`. GitHub-tracked projects need a static format.
+- `tracker` is allowed only with a Linear tracker. A Task then uses the exact issue branch name, and an umbrella branch its parent's directory name, such as an Epic's `<YYYYMMDD>-<slug>`. GitHub-tracked projects need a static format.
 
 ### Username
 

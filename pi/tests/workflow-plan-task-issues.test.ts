@@ -14,12 +14,14 @@ import { kindLabels, linearKindGroup, linearPhases, phaseValues } from "./workfl
 import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
 import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import {
+    planAcceptance,
     planTaskList,
-    parseEpicRouting,
+    parsePlanBranching,
     parsePlanTasks,
     taskListDifference,
+    writeUmbrellaBranch,
 } from "../workflows/extensions/__lib/plan-tasks.ts"
-import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
+import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
 import { restoreEpic, restoreEpicPlanSource } from "../workflows/extensions/init/restore.ts"
 import { renderProviderBody, restoreProviderSource } from "../workflows/extensions/integrations/projection.ts"
@@ -105,16 +107,17 @@ async function repo(tracker: "github" | "linear", labels?: unknown) {
         { cwd: root },
     )
     const epicPath = path.join(root, epic.directory, "epic.md")
-    // Writes epic.md with its Task list accepted, as accept_plan_tasks leaves it.
+    // Writes epic.md with its relation and Task list accepted, as accept_plan_tasks leaves it.
     const write = (content: string) => {
         fs.writeFileSync(epicPath, content)
         const status = readEntityStatus(path.join(root, epic.directory))
         writeEntityStatus(path.join(root, epic.directory), {
             ...status,
-            acceptedTasks: planTaskList(parsePlanTasks(content, "epic")),
+            accepted: planAcceptance(content, "epic"),
         } as typeof status)
     }
-    return { root, directory: epic.directory, epicPath, branch: epic.status.branch.name, write }
+    // The name an umbrella branch would take, for plans that name one.
+    return { root, directory: epic.directory, epicPath, branch: path.basename(epic.directory), write }
 }
 
 /**
@@ -145,7 +148,7 @@ async function parentTask(root: string, provider: "github" | "linear") {
         fs.writeFileSync(path.join(roundDir, "pass.json"), JSON.stringify({ kind: "verification", of: 1 }))
         fs.writeFileSync(path.join(roundDir, "outcome.json"), JSON.stringify({ exitCode: 0, signoff: "approved" }))
         fs.writeFileSync(path.join(roundDir, "candidate.md"), content)
-        await acceptPlanTasks(taskDir, { root })
+        await acceptPlanTasks(taskDir, { root, projectConfig: loadProjectConfig(root) })
     }
     return { directory: task.directory, planPath, write }
 }
@@ -1110,7 +1113,7 @@ describe("Epic Task issue processing", () => {
             reconcilePlanTaskIssues(root, { entityDir: directory, parentPriority: "High", children: github() }, tools)
         try {
             fs.writeFileSync(epicPath, reviewed)
-            const accept = () => acceptPlanTasks(epicDir, { root })
+            const accept = () => acceptPlanTasks(epicDir, { root, projectConfig: loadProjectConfig(root) })
             await assert.rejects(accept(), /no plan review has run/)
             // An Epic never accepted can't create issues.
             assert.throws(processIssues, /isn't accepted yet/)
@@ -1167,12 +1170,12 @@ const accepted = (branch: string) =>
         "",
         "## Task delivery strategy",
         "",
-        "**Task target:** `default`",
-        `**Epic branch:** \`${branch}\``,
-        "",
-        "Independent Tasks.",
+        "Integrate on one branch.",
         "",
         "## Tasks",
+        "",
+        "**Branch relation:** `umbrella`",
+        `**Umbrella branch:** \`${branch}\``,
         "",
         "### [#11] Parser",
         "",
@@ -1194,26 +1197,78 @@ const accepted = (branch: string) =>
         "",
     ].join("\n")
 
-describe("Epic routing and restore", () => {
-    it("parses routing lines and rejects missing or invalid ones", async () => {
-        assert.deepEqual(parseEpicRouting(accepted("10-rollout")), { taskTarget: "default", epicBranch: "10-rollout" })
-        assert.throws(() => parseEpicRouting("# E\n\n## Tasks\n"), /no `## Task delivery strategy`/)
+describe("Branch relations and restore", () => {
+    it("parses the branch relation lines and rejects invalid ones", async () => {
+        assert.deepEqual(parsePlanBranching(accepted("10-rollout"), "epic"), {
+            relation: "umbrella",
+            umbrella: "10-rollout",
+        })
+        // No line, or no Task list section, is the `none` relation.
+        assert.deepEqual(parsePlanBranching("# E\n\n## Tasks\n", "epic"), { relation: "none" })
+        assert.deepEqual(parsePlanBranching("# E\n", "epic"), { relation: "none" })
+        const subtasksPlan = "# P\n\n## Subtasks\n\n**Branch relation:** `none`\n"
+        assert.deepEqual(parsePlanBranching(subtasksPlan, "task"), { relation: "none" })
+        // A line under a Task, or in another section, isn't a branch line.
+        const below = accepted("x").replace(
+            "**Summary:** Parse the input.",
+            "**Summary:** Parse.\n\n**Branch relation:** `none`",
+        )
+        assert.equal(parsePlanBranching(below, "epic").relation, "umbrella")
         assert.throws(
-            () => parseEpicRouting(accepted("x").replace("`default`", "`main`")),
-            /needs ``\*\*Task target:\*\* `default` `` or/,
+            () => parsePlanBranching(accepted("x").replace("`umbrella`", "`stack`"), "epic"),
+            /needs ``\*\*Branch relation:\*\* `none` `` or/,
         )
         assert.throws(
-            () => parseEpicRouting(accepted("x").replace("`default`", "default")),
-            /needs ``\*\*Task target:\*\* `default` `` or/,
+            () => parsePlanBranching(accepted("x").replace("`umbrella`", "umbrella"), "epic"),
+            /needs ``\*\*Branch relation:\*\* `none` `` or/,
         )
         assert.throws(
-            () => parseEpicRouting(accepted("x").replace("**Epic branch:** `x`\n", "")),
-            /needs ``\*\*Epic branch:\*\*/,
+            () =>
+                parsePlanBranching(
+                    accepted("x").replace("**Branch relation:** `umbrella`", "Branch relation: umbrella"),
+                    "epic",
+                ),
+            /are written `\*\*Branch relation:\*\* <value>`/,
         )
         assert.throws(
-            () => parseEpicRouting(accepted("x").replace("**Task target:** `default`", "Task target: default")),
-            /are written `\*\*Task target:\*\* <value>`/,
+            () =>
+                parsePlanBranching(
+                    accepted("x").replace(
+                        "**Umbrella branch:** `x`",
+                        "**Umbrella branch:** `x`\n**Umbrella branch:** `y`",
+                    ),
+                    "epic",
+                ),
+            /repeats `\*\*Umbrella branch:\*\*`/,
         )
+        // The branch lines aren't Task fields: the Task list still parses.
+        assert.deepEqual(
+            parsePlanTasks(accepted("x"), "epic").map((task) => task.title),
+            ["Parser", "CLI"],
+        )
+    })
+
+    it("writes the umbrella branch line under the relation once", async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), "umbrella-line-"))
+        try {
+            const file = path.join(directory, "epic.md")
+            const withoutName = accepted("x").replace("**Umbrella branch:** `x`\n", "")
+            fs.writeFileSync(file, withoutName)
+            assert.equal(writeUmbrellaBranch(file, "epic", "10-rollout"), "written")
+            assert.equal(fs.readFileSync(file, "utf-8"), accepted("10-rollout"))
+            assert.equal(writeUmbrellaBranch(file, "epic", "10-rollout"), "unchanged")
+            assert.throws(
+                () => writeUmbrellaBranch(file, "epic", "other"),
+                /already names the umbrella branch 10-rollout/,
+            )
+            fs.writeFileSync(file, withoutName.replace("`umbrella`", "`none`"))
+            assert.throws(
+                () => writeUmbrellaBranch(file, "epic", "x"),
+                /no ``\*\*Branch relation:\*\* `umbrella` `` line/,
+            )
+        } finally {
+            fs.rmSync(directory, { recursive: true, force: true })
+        }
     })
 
     it("round-trips accepted epic.md through GitHub and Linear plan rendering", async () => {
@@ -1297,12 +1352,13 @@ describe("Epic routing and restore", () => {
             assert.equal(fs.readFileSync(path.join(local, "notes.md"), "utf-8"), "keep")
             fs.rmSync(local, { recursive: true })
 
-            // The slug only names the directory; the branch comes from the published plan.
+            // The slug only names the directory; the umbrella branch comes from the published plan, unfetched.
             const restored = restoreEpic(root, { slug: "renamed", epic, pages }, tools)
             assert.equal(restored.directory, ".piton/.local/epics/10-renamed")
             const status = readEntityStatus(path.join(root, restored.directory))
             assert.ok(status.entity === "epic")
-            assert.equal(status.branch.name, branch)
+            assert.deepEqual(status.umbrella, { name: branch })
+            assert.equal(status.base, "main")
             assert.equal("phase" in status, false)
             assert.deepEqual(status.tracker.provider === "github" && status.tracker.planComment, {
                 state: "published",
@@ -1316,11 +1372,14 @@ describe("Epic routing and restore", () => {
                 fs.readFileSync(path.join(root, restored.directory, "brief.md"), "utf-8"),
                 "# Brief\n\nRoll out\n",
             )
-            // The published plan's Task list was accepted before it was published.
-            assert.deepEqual(status.entity === "epic" && status.acceptedTasks, [
-                { title: "Parser", kind: "feature", labels: {}, blockedBy: [], status: "planned" },
-                { title: "CLI", kind: "chore", labels: {}, blockedBy: ["Parser"], status: "planned" },
-            ])
+            // The published plan's relation and Task list were accepted before it was published.
+            assert.deepEqual(status.entity === "epic" && status.accepted, {
+                relation: "umbrella",
+                tasks: [
+                    { title: "Parser", kind: "feature", labels: {}, blockedBy: [], status: "planned" },
+                    { title: "CLI", kind: "chore", labels: {}, blockedBy: ["Parser"], status: "planned" },
+                ],
+            })
 
             // A restored clone has no Task directories; started Tasks come from the tracker.
             const children = github(
@@ -1426,7 +1485,7 @@ describe("Linear Epic restore", () => {
             assert.equal(restored.directory, ".piton/.local/epics/20261001-rollout")
             const status = readEntityStatus(path.join(root, restored.directory))
             assert.ok(status.entity === "epic")
-            assert.equal(status.branch.name, branch)
+            assert.deepEqual(status.umbrella, { name: branch })
             assert.deepEqual(status.tracker.provider === "linear" && status.tracker.planDocument, {
                 state: "published",
                 id: "document-uuid",
@@ -1445,9 +1504,7 @@ describe("Task design", () => {
             const { root, directory, branch, write } = await repo(provider)
             try {
                 const marker = provider === "github" ? "#11" : "ENG-11"
-                write(
-                    `# Epic\n\n## Task delivery strategy\n\n**Task target:** \`default\`\n**Epic branch:** \`${branch}\`\n\n## Tasks\n\n${section("Parser", marker)}`,
-                )
+                write(`# Epic\n\n## Tasks\n\n${section("Parser", marker)}`)
                 const task = await initializeEntity(
                     {
                         entity: "task",

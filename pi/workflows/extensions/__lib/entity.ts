@@ -15,7 +15,7 @@ import {
     slugify,
     trackerReferenceLabel,
 } from "./domain.js"
-import { AcceptedTaskSchema } from "./plan-tasks.js"
+import { AcceptedPlanSchema } from "./plan-tasks.js"
 import { writeTextAtomically } from "./files.js"
 import {
     assertTrackerRecordInvariants,
@@ -125,19 +125,27 @@ const baseMetadataProperties = {
     slug: OneLineSchema,
     title: OneLineSchema,
 }
-// An Epic and a deliverable Task each own one branch; a parent Task owns none.
+// A deliverable Task owns one branch and, once submitted, one PR.
 const branchProperties = {
     // The tracker item, or `local` for a standalone Task kept off the tracker.
     tracker: EntityTrackerSchema,
     branch: ReadyBranchContractSchema,
     forge: Type.Optional(ForgeRecordSchema),
 }
-// Routing lives in the published plan (`**Task target:**` and `**Epic branch:**` in epic.md). The accepted
-// Task list is absent until the user first accepts the Epic plan.
+// A parent (an Epic or a parent Task) has a base: the branch it starts from, and its children's start under the
+// `none` relation. Under `umbrella`, acceptance creates its umbrella branch from the base, and its children start
+// from that; the branch stays recorded after the relation returns to `none`, until it ships.
+const UmbrellaBranchSchema = Type.Object({ name: OneLineSchema }, { additionalProperties: false })
+const parentProperties = {
+    base: OneLineSchema,
+    umbrella: Type.Optional(UmbrellaBranchSchema),
+}
+// The accepted plan (relation and Task list) is absent until the user first accepts the Epic plan.
 const epicProperties = {
-    ...branchProperties,
+    tracker: TrackerRecordSchema,
     entity: Type.Literal("epic"),
-    acceptedTasks: Type.Optional(Type.Array(AcceptedTaskSchema)),
+    ...parentProperties,
+    accepted: Type.Optional(AcceptedPlanSchema),
     // Linear only: the Task issue this Epic's Project replaced. A GitHub conversion keeps the same issue.
     convertedFrom: Type.Optional(ConvertedFromSchema),
 }
@@ -155,17 +163,17 @@ const taskProperties = {
     parent: TaskTrackerParentSchema,
     ...designProperty,
 }
-// A Task whose accepted plan lists subtasks. It has no branch or PR: `base` is the branch its subtasks start from
-// and target, the Task's own start before it became a parent. It always has a tracker item, since its subtasks
-// are issues, and its own parent is an Epic or none.
+// A Task whose accepted plan lists subtasks. It has no Task branch or PR: `base` is the Task's own start before it
+// became a parent, and an umbrella branch, when it has one, starts there. It always has a tracker item, since its
+// subtasks are issues, and its own parent is an Epic or none.
 const parentTaskProperties = {
     entity: Type.Literal("parentTask"),
     tracker: TrackerRecordSchema,
     kind: DeliverableKindSchema,
     parent: ParentTaskParentSchema,
     ...designProperty,
-    base: OneLineSchema,
-    acceptedTasks: Type.Array(AcceptedTaskSchema),
+    ...parentProperties,
+    accepted: AcceptedPlanSchema,
 }
 
 function entitySchema<P extends TProperties>(properties: P) {
@@ -242,7 +250,7 @@ function assertEntityStatusInvariants(status: EntityStatus, entityDirectory: str
     assertTrackerRecordInvariants(status.entity, status.tracker, fail)
     switch (status.entity) {
         case "epic":
-            assertBranchInvariants(status, fail)
+            assertUmbrellaInvariants(status, fail)
             if (status.convertedFrom && (status.tracker.provider !== "linear" || status.tracker.resource !== "project"))
                 fail("only a Linear Epic records the issue it was converted from")
             return
@@ -250,15 +258,26 @@ function assertEntityStatusInvariants(status: EntityStatus, entityDirectory: str
             assertBranchInvariants(status, fail)
             return assertTaskParentInvariants(status, status.branch.start, entityDirectory, fail)
         case "parentTask":
+            assertUmbrellaInvariants(status, fail)
             // The schema already keeps its parent to an Epic or none: subtasks are leaves.
             return assertTaskParentInvariants(status, status.base, entityDirectory, fail)
     }
 }
 
-function assertBranchInvariants(
-    status: Extract<EntityStatus, { entity: "epic" | "task" }>,
-    fail: (message: string) => never,
-): void {
+/** A parent's metadata: an Epic or a parent Task. */
+export type ParentEntityStatus = Extract<EntityStatus, { entity: "epic" | "parentTask" }>
+
+function assertUmbrellaInvariants(status: ParentEntityStatus, fail: (message: string) => never): void {
+    if (status.umbrella && status.umbrella.name === status.base)
+        fail(`the umbrella branch ${status.umbrella.name} can't be its own base`)
+}
+
+/** The branches a parent's children may start from: its base, and its umbrella branch once it exists. */
+export function childStarts(parent: ParentEntityStatus): string[] {
+    return [parent.base, ...(parent.umbrella ? [parent.umbrella.name] : [])]
+}
+
+function assertBranchInvariants(status: DeliverableStatus, fail: (message: string) => never): void {
     if (status.forge && (status.forge.head !== status.branch.name || status.forge.target !== status.branch.target))
         fail("forge association must match the branch contract")
     // Every branch entity starts from and delivers to one branch.
@@ -296,9 +315,9 @@ function assertTaskParentInvariants(
             if (tracker.provider !== epic.tracker.provider) fail("Task and parent Epic use different trackers")
             if (recorded.kind !== "epic" || !isEpicTrackerItem(epic.tracker, recorded.epic))
                 fail(`the Task's parent is ${describeTaskParent(recorded)}, not the Epic it lives under`)
-            // The tracker owns the Task's relationship; the local plan copy may lag.
-            if (start !== epic.branch.name && start !== epic.branch.target)
-                fail("Task base is neither the containing Epic branch nor its default target")
+            // The relation may change after a Task starts, so either start stays valid.
+            if (!childStarts(epic).includes(start))
+                fail(`Task start ${start} is neither the containing Epic's base nor its umbrella branch`)
             return
         }
         case "task": {
@@ -309,7 +328,8 @@ function assertTaskParentInvariants(
             if (tracker.provider !== owner.tracker.provider) fail("subtask and parent Task use different trackers")
             if (recorded.kind !== "task" || !isParentTaskItem(owner.tracker, recorded.task))
                 fail(`the Task's parent is ${describeTaskParent(recorded)}, not the parent Task it lives under`)
-            if (start !== owner.base) fail(`a subtask starts from its parent Task's base ${owner.base}`)
+            if (!childStarts(owner).includes(start))
+                fail(`subtask start ${start} is neither its parent Task's base nor its umbrella branch`)
             return
         }
     }

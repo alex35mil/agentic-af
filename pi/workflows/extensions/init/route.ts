@@ -69,8 +69,18 @@ export type TaskRouteBlock = "untagged" | "canceled" | "routing" | "unclassified
 
 export type TaskRoute =
     | { route: "resume"; entityDir: string }
-    /** One of a parent's planned Tasks: an Epic's Task or a parent Task's subtask, started from `start`. */
-    | { route: "planTask"; parentDir: string; marker: string; kind: DeliverableKind; start: string }
+    /**
+     * One of a parent's planned Tasks: an Epic's Task or a parent Task's subtask, started from `start`: the parent's
+     * base, or its umbrella branch, which `sync_umbrella_branch` brings up to date (or creates) first.
+     */
+    | {
+          route: "planTask"
+          parentDir: string
+          marker: string
+          kind: DeliverableKind
+          start: string
+          startsFrom: "base" | "umbrella"
+      }
     | { route: "restoreEpic"; epic: EpicTrackerItem }
     /** The issue's parent Task started in another clone: restore it first, from its own issue. */
     | { route: "restoreParentTask"; task: ParentTaskItem }
@@ -97,7 +107,30 @@ const NEXT: Record<TaskRoute["route"], string> = {
 
 export function routeTask(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): TaskRoute & { next: string } {
     const route = decide(cwd, input, tools)
-    return { ...route, next: NEXT[route.route] }
+    return { ...route, next: nextStep(route) }
+}
+
+function nextStep(route: TaskRoute): string {
+    switch (route.route) {
+        case "planTask":
+            switch (route.startsFrom) {
+                case "base":
+                    return NEXT.planTask
+                case "umbrella":
+                    return `Its parent uses an umbrella branch: call sync_umbrella_branch with parentDir first and report its result in one line (it fast-forwards the local ${route.start}, or creates it from origin). Then: ${NEXT.planTask}`
+            }
+            break
+        case "resume":
+        case "restoreEpic":
+        case "restoreParentTask":
+        case "restoreTask":
+        case "readRequired":
+        case "standalone":
+        case "new":
+        case "blocked":
+            return NEXT[route.route]
+    }
+    throw new Error("unreachable: every route has a next step")
 }
 
 function decide(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): TaskRoute {
@@ -211,17 +244,20 @@ function routePlanTask(root: string, parent: Parent, marker: string): TaskRoute 
     const child = plannedChild(parent, marker)
     if (child.state === "blocked") return blockedChild(child)
     const start = parentStart(root, parent)
+    const planTask = (branch: string) => ({
+        route: "planTask" as const,
+        parentDir: parent.directory,
+        marker,
+        kind: child.task.kind,
+        start: branch,
+    })
     switch (start.state) {
         case "blocked":
             return { route: "blocked", reason: start.reason, detail: start.detail }
         case "ready":
-            return {
-                route: "planTask",
-                parentDir: parent.directory,
-                marker,
-                kind: child.task.kind,
-                start: start.branch,
-            }
+            return { ...planTask(start.branch), startsFrom: start.startsFrom }
+        case "syncRequired":
+            return { ...planTask(start.branch), startsFrom: "umbrella" }
     }
 }
 

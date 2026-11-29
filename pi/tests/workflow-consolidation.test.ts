@@ -15,16 +15,16 @@ import { TrackerRecordValidator } from "../workflows/extensions/integrations/rec
 import { parseReviewReport } from "../workflows/extensions/review/findings.ts"
 import { RecordReviewResponseValidator } from "../workflows/extensions/review/index.ts"
 
+const branch = {
+    state: "ready",
+    name: "example",
+    start: "main",
+    target: "main",
+    source: "generated",
+}
 const commonMetadata = {
     slug: "example",
     title: "Example",
-    branch: {
-        state: "ready",
-        name: "example",
-        start: "main",
-        target: "main",
-        source: "generated",
-    },
     tracker: {
         provider: "github",
         repository: { owner: "example", repo: "project" },
@@ -46,10 +46,11 @@ const finding = {
 describe("workflow consolidation contracts", () => {
     it("keeps a strict metadata boundary with no local lifecycle, ID, or authority", () => {
         for (const entity of ["epic", "task"] as const) {
+            // An Epic has a base; a Task has its branch.
             const metadata = {
                 ...commonMetadata,
                 entity,
-                ...(entity === "epic" ? {} : { kind: "feature", parent: { kind: "none" } }),
+                ...(entity === "epic" ? { base: "main" } : { branch, kind: "feature", parent: { kind: "none" } }),
             }
             assert.equal(EntityStatusValidator.check(metadata), true)
             for (const extra of [
@@ -75,13 +76,15 @@ describe("workflow consolidation contracts", () => {
             assert.equal(EntityStatusValidator.check({ ...metadata, phase: "planning" }), false)
             assert.equal(EntityStatusValidator.check({ ...metadata, createdAt: "2026-01-01T00:00:00Z" }), false)
             assert.equal(
-                EntityStatusValidator.check({
-                    ...metadata,
-                    branch: { ...metadata.branch, state: "tracker-pending" },
-                }),
+                EntityStatusValidator.check({ ...metadata, branch: { ...branch, state: "tracker-pending" } }),
                 false,
             )
         }
+        // An Epic records no Task branch or PR intent, and its umbrella branch can't be its own base.
+        const epic = { ...commonMetadata, entity: "epic", base: "main" }
+        assert.equal(EntityStatusValidator.check({ ...epic, branch }), false)
+        assert.equal(EntityStatusValidator.check({ ...epic, umbrella: { name: "epic-branch" } }), true)
+        assert.equal(EntityStatusValidator.check({ ...epic, accepted: { relation: "stack", tasks: [] } }), false)
     })
 
     it("records each tracker object by its identity only", () => {

@@ -1,6 +1,6 @@
 # Parents and their Tasks
 
-A parent is an entity that owns a planned list of Tasks: an Epic, or a [parent Task](./deliverable/parent-task.md). An accepted parent owns one tracker issue for every planned Task, so the tracker's progress reflects the whole plan. This file owns the Task format, the dependency graph, the accepted Task list, Task issue processing, Task designs, progress, removing Tasks, and completing a parent.
+A parent is an entity that owns a planned list of Tasks: an Epic, or a [parent Task](./deliverable/parent-task.md). An accepted parent owns one tracker issue for every planned Task, so the tracker's progress reflects the whole plan. This file owns the Task format, the dependency graph, the branch relation, the accepted Task list, Task issue processing, Task designs, progress, removing Tasks, and completing a parent.
 
 | Parent | Plan | Task list | Plan review | Children on the tracker |
 | --- | --- | --- | --- | --- |
@@ -46,15 +46,36 @@ Code rejects anything else, including a Task section outside the Task list secti
 
 The `**Blocked by:**` lines form the parent's dependency graph: A blocks B; B blocks C, D, and E; C, D, and E block F. Code rejects a title that isn't a Task of the parent, a Task blocking itself, a cycle, and a Task placed before one of its blockers. A canceled Task takes no part: it has no `**Blocked by:**` line, and no line names it.
 
+## Branch relation
+
+Every delivery has a base branch: the branch of its nearest `umbrella` ancestor, or the default branch. A parent records how its children branch in one line between its Task list heading and its first Task:
+
+```markdown
+## Tasks
+
+**Branch relation:** `umbrella`
+**Umbrella branch:** `21-rollout`
+```
+
+| Relation | The parent | Its children |
+| --- | --- | --- |
+| `none`, or no line | has no branch | start from and target the parent's base, once their blockers ship |
+| `umbrella` | has a branch cut from its base, which merges into the base at the end | start from and target the umbrella branch |
+
+- A parent's base is where it started: the default branch for an Epic or a standalone parent Task, and its own start for an Epic's parent Task. So a container parent Task inside an umbrella Epic hands its subtasks the Epic's umbrella branch.
+- `accept_plan_tasks` writes the ``**Umbrella branch:** `<name>` `` line when it creates the branch. Never write or edit it by hand; it stays after the relation returns to `none`, until the branch ships.
+- Choose `umbrella` when children must integrate before anything reaches the base. Otherwise keep `none`: each child ships on its own.
+- When a plan uses `umbrella`, read [umbrella branches](./umbrella.md).
+
 ## Accepted Task list
 
-The Task list is each Task's title, Kind, labels, blockers, and status, in order. Markers, summaries, and designs aren't part of it.
+The accepted plan is its branch relation and its Task list: each Task's title, Kind, labels, blockers, and status, in order. Markers, summaries, and designs aren't part of it.
 
-- `accept_plan_tasks` saves it in the parent's metadata after the user accepts. It refuses unless the newest plan review cycle finished and reviewed this exact list.
-- Task issue processing and plan publication refuse while the plan's list differs from the accepted one, and say what differs.
-- So adding, removing, canceling, retitling, or reordering a Task, or changing its blockers, needs the parent's plan review with `newReview`, the user's acceptance, then `accept_plan_tasks`.
+- `accept_plan_tasks` saves it in the parent's metadata after the user accepts. It refuses unless the newest plan review cycle finished and reviewed this exact relation and list.
+- Task issue processing and plan publication refuse while the plan's relation or list differs from the accepted one, and say what differs.
+- So adding, removing, canceling, retitling, or reordering a Task, changing its blockers, or changing the relation needs the parent's plan review with `newReview`, the user's acceptance, then `accept_plan_tasks`. A relation change applies only to children started afterward.
 - Any other plan edit, such as rewording a summary, a design, or the Overview, needs neither.
-- Restoring a parent ([an Epic](./epic.md#restore-an-epic), or a parent Task with `restore_task`) records the published plan's list as accepted.
+- Restoring a parent ([an Epic](./epic.md#restore-an-epic), or a parent Task with `restore_task`) records the published plan's relation and list as accepted, and its umbrella branch line.
 
 ## Task issue processing
 

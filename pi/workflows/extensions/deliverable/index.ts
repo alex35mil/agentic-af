@@ -14,6 +14,7 @@ import {
     parseMergeResolutionCommentInput,
     prepareMergeResolutionComment,
 } from "./merge-resolution.js"
+import { runUmbrellaPush, runUmbrellaSync, UmbrellaInputSchema, UmbrellaInputValidator } from "./umbrella.js"
 import { beginUserReview, endUserReview } from "./user-review.js"
 
 const UserReviewInputSchema = Type.Object(
@@ -53,6 +54,30 @@ export default function (pi: ExtensionAPI): void {
                 content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
                 details: result,
             }
+        },
+    })
+    tools.registerTool({
+        name: "sync_umbrella_branch",
+        label: "sync_umbrella_branch",
+        description:
+            "Bring a parent's umbrella branch up to date with origin, before a child starts from it and when the parent resumes. Fetches it, then: fast-forwards the local branch (`fastForwarded`), creates it from origin when this clone lacks it, with its upstream (`created`; the .git/config write asks the user once), or reports `current`, `unpushed` (origin lacks it), `ahead` (local commits origin lacks), `checkedOut` (behind but checked out with uncommitted changes or in another worktree: nothing moved), `diverged`, or `missing`. Never merges, rebases, or pushes. `next` says what to report or ask.",
+        parameters: UmbrellaInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(UmbrellaInputValidator, params)
+            const result = await runUmbrellaSync(input.parentDir, { cwd: ctx.cwd })
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        },
+    })
+    tools.registerTool({
+        name: "push_umbrella_branch",
+        label: "push_umbrella_branch",
+        description:
+            "After the user approves, push a parent's umbrella branch to origin without force and record origin as its upstream (the .git/config write asks the user once). Returns the remote URL, so you can say where it lives, and whether the upstream was recorded.",
+        parameters: UmbrellaInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(UmbrellaInputValidator, params)
+            const result = await runUmbrellaPush(input.parentDir, { cwd: ctx.cwd })
+            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
     tools.registerTool({

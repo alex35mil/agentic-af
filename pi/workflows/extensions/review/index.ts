@@ -164,11 +164,39 @@ function deliverableRequests(directory: string) {
     ] as const
 }
 
-const EpicReviewRequestSchema = Type.Object(
+// An Epic's rounds: its plan, and the conflict rounds of merging its base into its umbrella branch.
+const EPIC_PHASES = ["plan", "conflict-plan", "conflict-merge"] as const
+const EPIC_DIRECTORY = `Epic directory under ${EPIC_ROOT}/`
+function epicRequests() {
+    const base = { entity: Type.Literal("epic"), entityDir: Type.String({ description: EPIC_DIRECTORY }) }
+    const strict = { additionalProperties: false } as const
+    return [
+        Type.Object(
+            {
+                ...base,
+                phase: Type.Literal("plan"),
+                newReview: Type.Optional(newReviewProperty),
+                ...optionalReviewerProperties,
+            },
+            strict,
+        ),
+        Type.Object(
+            {
+                ...base,
+                phase: Type.Literal("conflict-plan"),
+                resolution: resolutionProperty,
+                ...optionalReviewerProperties,
+            },
+            strict,
+        ),
+        Type.Object({ ...base, phase: Type.Literal("conflict-merge"), ...optionalReviewerProperties }, strict),
+    ] as const
+}
+const EpicToolParameters = Type.Object(
     {
-        entity: Type.Literal("epic"),
-        entityDir: Type.String({ description: `Epic directory under ${EPIC_ROOT}/` }),
-        phase: Type.Enum(["plan"], { type: "string" }),
+        entityDir: Type.String({ description: EPIC_DIRECTORY }),
+        phase: Type.Enum(EPIC_PHASES, { type: "string" }),
+        resolution: Type.Optional(resolutionProperty),
         newReview: Type.Optional(newReviewProperty),
         ...optionalReviewerProperties,
     },
@@ -176,7 +204,7 @@ const EpicReviewRequestSchema = Type.Object(
 )
 const TASK_DIRECTORY = `Task directory: under ${TASK_ROOT}/, or under an Epic's tasks/ directory`
 
-export const ReviewRequestSchema = Type.Union([EpicReviewRequestSchema, ...deliverableRequests(TASK_DIRECTORY)])
+export const ReviewRequestSchema = Type.Union([...epicRequests(), ...deliverableRequests(TASK_DIRECTORY)])
 export const ReviewRequestValidator = compile(ReviewRequestSchema)
 type ReviewAgentParams = Static<typeof ReviewRequestSchema>
 
@@ -224,7 +252,7 @@ export default function (pi: ExtensionAPI) {
     registerPullRequestReview(pi)
     registerStandaloneReview(pi)
     const reviews = [
-        ["epic", Type.Omit(EpicReviewRequestSchema, ["entity"])],
+        ["epic", EpicToolParameters],
         ["task", deliverableToolParameters(TASK_DIRECTORY)],
     ] as const
     for (const [entity, parameters] of reviews) {
@@ -234,8 +262,8 @@ export default function (pi: ExtensionAPI) {
             label: `review_${entity}`,
             description:
                 entity === "epic"
-                    ? `Run one Epic planning review round on epic.md. ${PASS_MODEL} Persists one numbered local review round.`
-                    : `Run one Task review round: plan (plan.md), interim (optional subject), final (result.md or report.md, with the branch diff), conflict-plan (required resolution: the proposed merge-conflict resolution, reviewed against the actual conflicts with the fetched target), or conflict-merge (the committed merge of the target into the branch, reviewed against the approved resolution). ${PASS_MODEL} Persists one numbered local review round.`,
+                    ? `Run one Epic review round: plan (epic.md), or, for an Epic with an umbrella branch, conflict-plan (required resolution: how merging its base into the umbrella branch resolves the conflicts) and conflict-merge (the committed merge, against the approved resolution). ${PASS_MODEL} Persists one numbered local review round.`
+                    : `Run one Task review round: plan (plan.md), interim (optional subject), final (result.md or report.md, with the branch diff), conflict-plan (required resolution: the proposed merge-conflict resolution, reviewed against the actual conflicts with the fetched target), or conflict-merge (the committed merge of the target into the branch, reviewed against the approved resolution). A parent Task has plan rounds, and conflict rounds for its umbrella branch and base. ${PASS_MODEL} Persists one numbered local review round.`,
             parameters,
 
             async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -258,7 +286,7 @@ export default function (pi: ExtensionAPI) {
                     "newReview" in input ? input.newReview : undefined,
                 )
                 const subject =
-                    input.entity === "epic"
+                    input.entity === "epic" && input.phase === "plan"
                         ? ({ entity: "epic" } as const)
                         : ({
                               entity: "deliverable",
@@ -286,13 +314,27 @@ export default function (pi: ExtensionAPI) {
                 } else {
                     const reviewRound = await snapshotDeliverableRound(entityDir, subject.prepared, round)
                     snapshotPath = deliverableRoundSnapshot(reviewRound)
-                    prompt = await buildDeliverableReviewPrompt(
-                        ctx,
-                        entityDir,
-                        reviewRound,
-                        input.instructions,
-                        await reviewPassPrompt(entityDir, phase, pass, candidateOf(reviewRound)),
-                    )
+                    const passPrompt = await reviewPassPrompt(entityDir, phase, pass, candidateOf(reviewRound))
+                    prompt = await (() => {
+                        switch (reviewRound.phase) {
+                            case "conflict-plan":
+                            case "conflict-merge":
+                                if (isParentDirectory(entityDir))
+                                    return buildParentConflictPrompt(
+                                        ctx,
+                                        entityDir,
+                                        reviewRound,
+                                        input.instructions,
+                                        passPrompt,
+                                    )
+                                break
+                            case "plan":
+                            case "interim":
+                            case "final":
+                                break
+                        }
+                        return buildDeliverableReviewPrompt(ctx, entityDir, reviewRound, input.instructions, passPrompt)
+                    })()
                 }
                 onUpdate?.(textResult(`Review agent started: ${path.relative(ctx.cwd, requestPath)}`))
 
@@ -339,11 +381,8 @@ export default function (pi: ExtensionAPI) {
             const status = readEntityStatus(entityDir)
             switch (status.entity) {
                 case "epic":
-                    if (input.phase !== "plan") throw new Error("Epic reviews have only the plan category")
-                    break
                 case "parentTask":
-                    if (input.phase !== "plan")
-                        throw new Error("a parent Task has only plan reviews: its subtasks deliver the work")
+                    assertParentPhase(status.entity, input.phase)
                     break
                 case "task":
                     break
@@ -385,13 +424,25 @@ export function assertReviewPreconditions(directory: string, phase: ReviewPhase)
     // A Task's parent Epic needs no check here: reading its metadata already requires it.
     switch (status.entity) {
         case "epic":
+            assertParentPhase(status.entity, phase)
+            switch (phase) {
+                case "plan":
+                    break
+                // Conflict rounds check repository state in `prepareConflictRound`.
+                case "conflict-plan":
+                case "conflict-merge":
+                    return
+                case "interim":
+                case "final":
+                    throw new Error("unreachable: assertParentPhase refuses these")
+            }
             if (!fs.existsSync(path.join(directory, "brief.md")))
                 throw new Error(`${entityLabel(status)} review requires brief.md`)
             if (!fs.existsSync(path.join(directory, "epic.md")))
                 throw new Error(`${entityLabel(status)} review requires epic.md`)
             return
         case "parentTask":
-            if (phase !== "plan") throw new Error("a parent Task has only plan reviews: its subtasks deliver the work")
+            assertParentPhase(status.entity, phase)
             break
         case "task":
             break
@@ -419,6 +470,36 @@ export function assertReviewPreconditions(directory: string, phase: ReviewPhase)
         ? fs.readFileSync(path.join(directory, artifact), "utf-8")
         : ""
     if (!content.trim()) throw new Error(`${status.kind} final review requires a non-empty ${artifact}`)
+}
+
+/**
+ * A parent's review rounds: its plan, and the conflict rounds of merging its base into its umbrella branch. Its
+ * children deliver the work, so it has no interim or final round here.
+ */
+function assertParentPhase(entity: "epic" | "parentTask", phase: ReviewPhase): void {
+    const noun = entity === "epic" ? "an Epic" : "a parent Task"
+    switch (phase) {
+        case "plan":
+        case "conflict-plan":
+        case "conflict-merge":
+            return
+        case "interim":
+        case "final":
+            throw new Error(
+                `${noun} has plan reviews, and conflict reviews for its umbrella branch; its children deliver the work`,
+            )
+    }
+}
+
+function isParentDirectory(entityDir: string): boolean {
+    const status = readEntityStatus(entityDir)
+    switch (status.entity) {
+        case "epic":
+        case "parentTask":
+            return true
+        case "task":
+            return false
+    }
 }
 
 function assertReviewEntity(directory: string, expected: ReviewEntity): void {
@@ -566,6 +647,25 @@ function deliverableStatus(entityDir: string) {
     return requireDeliverable(readEntityStatus(entityDir), "A branch review")
 }
 
+/**
+ * The branch a conflict round merges into and the target it merges: a deliverable Task's branch and target, or a
+ * parent's umbrella branch and base.
+ */
+export function conflictBranches(entityDir: string): { name: string; target: string } {
+    const status = readEntityStatus(entityDir)
+    switch (status.entity) {
+        case "task":
+            return { name: status.branch.name, target: status.branch.target }
+        case "epic":
+        case "parentTask":
+            if (!status.umbrella)
+                throw new Error(
+                    "a conflict review merges a parent's base into its umbrella branch, and this parent has none",
+                )
+            return { name: status.umbrella.name, target: status.base }
+    }
+}
+
 /** A Deliverable round's checked inputs, resolved before its directory exists so a refusal consumes no round. */
 export type PreparedDeliverableRound =
     | { phase: "plan" }
@@ -586,7 +686,7 @@ function commitParents(root: string, commit: string): string[] {
  * the conflict is the one between its first parent and the target: where `git reset --keep` returns.
  */
 export function conflictForPlan(root: string, entityDir: string, resolution: string): ConflictRecord {
-    const { branch } = deliverableStatus(entityDir)
+    const branch = conflictBranches(entityDir)
     const targetRef = `refs/remotes/origin/${branch.target}`
     if (!Git.succeeds(root, ["rev-parse", "--verify", "--quiet", `${targetRef}^{commit}`]))
         throw new Error(`conflict-plan review requires the fetched target ${targetRef}; fetch origin first`)
@@ -615,7 +715,7 @@ export async function conflictForMerge(root: string, entityDir: string) {
         ConflictRecordValidator,
         JSON.parse(await fs.promises.readFile(path.join(newest.directory, CONFLICT_RECORD_FILE), "utf-8")),
     )
-    const { branch } = deliverableStatus(entityDir)
+    const branch = conflictBranches(entityDir)
     if (conflict.branch !== branch.name || conflict.target !== branch.target)
         throw new Error(`${newest.entry} recorded a different branch or target than the stored branch contract`)
     const merge = Git.run(root, ["rev-parse", `refs/heads/${branch.name}^{commit}`])
@@ -631,7 +731,7 @@ export async function conflictForMerge(root: string, entityDir: string) {
 export async function prepareDeliverableRound(
     cwd: string,
     entityDir: string,
-    input: Extract<ReviewAgentParams, { entity: "task" }>,
+    input: ReviewAgentParams,
 ): Promise<PreparedDeliverableRound> {
     switch (input.phase) {
         case "plan":
@@ -743,6 +843,25 @@ function deliverableKindReviewFocus(kind: DeliverableKind): string {
     }
 }
 
+function conflictRoundFocus(round: Extract<DeliverableReviewRound, { phase: "conflict-plan" | "conflict-merge" }>) {
+    switch (round.phase) {
+        case "conflict-plan":
+            return [
+                `Conflict resolution plan focus: merging ${round.conflict.target} into ${round.conflict.branch} conflicts, and the plan below says how a merge of the target into the branch will resolve it. Nothing is merged yet.`,
+                `Inspect the actual conflicts yourself: git_read merge-tree with ["--write-tree", "--name-only", "--messages", "${round.conflict.preMergeBase}", "${round.conflict.targetSha}"] lists them, and git_read diff, show, and log on both sides show what each side changed since their merge base.`,
+                "Check that the plan covers every conflicting file and hunk, keeps the intent of both sides, describes each side's change accurately, and stays within the plan's behavior. A resolution that changes planned behavior needs the user's decision, not a resolution plan.",
+                `Check the plan's Target changes to keep section: git_read log with ["--oneline", "${round.conflict.preMergeBase}..${round.conflict.targetSha}", "--", <conflicting files>] lists the target commits that touch the conflicting files, and each must match an entry. A missing commit, or a resolution that drops or weakens a listed change, is a blocking finding.`,
+            ].join("\n")
+        case "conflict-merge":
+            return [
+                `Conflict merge focus: ${round.merge} merges the target into the branch and resolves the conflicts. Review it against the approved resolution plan below.`,
+                `Inspect the exact resolution: git_read show with ["--remerge-diff", "${round.merge}"] shows how the committed result differs from Git's automatic merge, including conflict markers. Use git_read diff and show on either parent for context.`,
+                "Check that the resolution follows the plan, loses no change from either side, adds no unrelated change, and leaves no conflict markers. Call out missing verification of the merged result.",
+                "Check the merged result against the plan's Target changes to keep section. A listed change that the merge drops or weakens is a blocking finding.",
+            ].join("\n")
+    }
+}
+
 function deliverableRoundFocus(round: DeliverableReviewRound, artifact: string, planned: boolean): string {
     switch (round.phase) {
         case "plan":
@@ -757,20 +876,72 @@ function deliverableRoundFocus(round: DeliverableReviewRound, artifact: string, 
                 `Verify that the completion artifact under review (${artifact}, copied into this round's ${CANDIDATE_FILE}) describes the implementation and only verification that actually ran.`,
             ].join(" ")
         case "conflict-plan":
-            return [
-                "Conflict resolution plan focus: the Deliverable's PR conflicts with its target, and the plan below says how a merge of the target into the branch will resolve it. Nothing is merged yet.",
-                `Inspect the actual conflicts yourself: git_read merge-tree with ["--write-tree", "--name-only", "--messages", "${round.conflict.preMergeBase}", "${round.conflict.targetSha}"] lists them, and git_read diff, show, and log on both sides show what each side changed since their merge base.`,
-                "Check that the plan covers every conflicting file and hunk, keeps the intent of both sides, describes each side's change accurately, and stays within the plan's behavior. A resolution that changes planned behavior needs the user's decision, not a resolution plan.",
-                `Check the plan's Target changes to keep section: git_read log with ["--oneline", "${round.conflict.preMergeBase}..${round.conflict.targetSha}", "--", <conflicting files>] lists the target commits that touch the conflicting files, and each must match an entry. A missing commit, or a resolution that drops or weakens a listed change, is a blocking finding.`,
-            ].join("\n")
         case "conflict-merge":
-            return [
-                `Conflict merge focus: ${round.merge} merges the target into the branch and resolves the conflicts. Review it against the approved resolution plan below.`,
-                `Inspect the exact resolution: git_read show with ["--remerge-diff", "${round.merge}"] shows how the committed result differs from Git's automatic merge, including conflict markers. Use git_read diff and show on either parent for context.`,
-                "Check that the resolution follows the plan, loses no change from either side, adds no unrelated change, and leaves no conflict markers. Call out missing verification of the merged result.",
-                "Check the merged result against the plan's Target changes to keep section. A listed change that the merge drops or weakens is a blocking finding.",
-            ].join("\n")
+            return conflictRoundFocus(round)
     }
+}
+
+/**
+ * A conflict round on a parent's umbrella branch: merging its base in. The parent's plan and brief are the
+ * requirement; it has no Kind focus or completion artifact, since its children deliver the work.
+ */
+export async function buildParentConflictPrompt(
+    ctx: ExtensionContext,
+    parentDir: string,
+    round: Extract<DeliverableReviewRound, { phase: "conflict-plan" | "conflict-merge" }>,
+    instructions?: string,
+    pass: PassPrompt = NO_PASS_PROMPT,
+): Promise<string> {
+    const parent = readParent(project.resolveRootDir(ctx.cwd), parentDir)
+    const plan = await readOptional(parent.planPath)
+    const brief = await readOptional(path.join(parentDir, "brief.md"))
+    const projectPolicies = await readProjectPolicies(ctx.cwd)
+    return [
+        "# Review Agent Request",
+        "",
+        `${parent.plan.noun} directory: ${path.relative(ctx.cwd, parentDir)}`,
+        `Phase: ${round.phase}`,
+        "",
+        "You are an independent senior code review agent running in a fresh context.",
+        "You are read-only. Do not modify files. Do not ask the user questions directly.",
+        "Follow all rules supplied by the rules extension. If reviewing files that may match path-scoped rules, read those files first so the rules extension can load applicable rules. A violated rule is a broken requirement.",
+        ...REVIEW_AUTHORITY_INSTRUCTIONS,
+        REVIEW_DOCUMENT_INSTRUCTIONS,
+        "Review the artifacts and repository state. Be specific, terse, and actionable.",
+        REVIEW_GIT_INSTRUCTIONS,
+        `This ${parent.plan.noun}'s umbrella branch is ${round.conflict.branch}: its children deliver into it, and it merges into its base ${round.conflict.target} at the end. This round merges the base into the umbrella branch to keep it current.`,
+        "It is valid to report no findings. Do not invent a finding to justify the review.",
+        REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
+        ...pass.instructions,
+        "",
+        "Authority model:",
+        "- Main agent owns plan and implementation.",
+        "- Review agent owns critique/signoff only.",
+        "- User owns product/domain decisions and final approval.",
+        "",
+        reviewAgentOutputInstructions(),
+        "",
+        conflictRoundFocus(round),
+        instructions ? `\nExtra instructions:\n${instructions}` : "",
+        projectPolicies ? ["", "# Project Policies (policies.md)", "", projectPolicies].join("\n") : "",
+        "",
+        "---",
+        "",
+        [
+            `# ${parent.plan.file}`,
+            "",
+            fence(truncate(plan || "(missing)", MAX_EMBEDDED_FILE_BYTES), "markdown"),
+            "",
+        ].join("\n"),
+        "# brief.md",
+        "",
+        fence(truncate(brief || "(missing)", MAX_EMBEDDED_FILE_BYTES), "markdown"),
+        "",
+        ...conflictContext(round),
+        pass.sections,
+    ]
+        .filter(Boolean)
+        .join("\n")
 }
 
 function conflictContext(round: Extract<DeliverableReviewRound, { phase: "conflict-plan" | "conflict-merge" }>) {

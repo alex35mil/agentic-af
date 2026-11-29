@@ -86,7 +86,7 @@ Every plan, interim, and final review follows [review](./review.md).
    - that nothing is pushed, and whether commit steps were committed locally.
 
    Then wait for "submit" or "ship it". After commit steps, or on "show me the diff", read [user review](./deliverable/user-review.md).
-9. **A change the user asks for now:** set Execution, apply it, rerun the affected checks, and update the completion artifact. Set Self-Review; run a new final review (`newReview`) only when it changes behavior.
+9. **A change the user asks for now:** set Execution, apply it, rerun the affected checks, and update the completion artifact. Set Self-Review; run a new final review (`newReview`) only when it changes behavior. To take in a moved target, read [conflict resolution](./deliverable/conflicts.md).
 10. When they ask to submit, read [submission](./deliverable/submission.md); when they ask to ship, read [shipping](./deliverable/shipping.md). Neither needs a prior acceptance of the completion artifact.
 
 **When the plan defines commit steps:** run steps 1–6 for each step, then read [commits](./deliverable/submission.md#commits) and commit it locally once its checks pass. Nothing is pushed before "submit". Run an interim review (`phase: "interim"`) first only when the step is risky or the user asks for one. After the last step, continue with step 7; the final review covers the whole branch.

@@ -6,15 +6,7 @@ import { type Static, Type } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import {
-    EPIC_ROOT,
-    entityName,
-    formatBranchName,
-    type LifecycleState,
-    readyBranch,
-    type ReadyBranchContract,
-    slugify,
-} from "../__lib/domain.js"
+import { EPIC_ROOT, entityName, type LifecycleState, slugify } from "../__lib/domain.js"
 import {
     type ConvertedFrom,
     type EntityStatus,
@@ -46,15 +38,7 @@ import {
     type TrackerRecord,
 } from "../integrations/records.js"
 import type { ResourceIds } from "../integrations/resource-ids.js"
-import {
-    assertBranchAvailable,
-    createBranch,
-    type CreatedBranch,
-    deleteCreatedBranch,
-    initializeEntity,
-    type InitializedEntity,
-    resolveDefaultBranch,
-} from "./entity.js"
+import { initializeEntity, type InitializedEntity } from "./entity.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue, startedTask } from "./route.js"
 
@@ -266,8 +250,8 @@ export function preflightTaskConversion(cwd: string, entityDir: string) {
                 case "github":
                     return {
                         epic: epicDirectory!,
-                        branch: { kept: status.branch.name },
-                        next: "Name these moves and removals and ask once to convert. On yes, call convert_github_task_to_epic, then prepare_label_mutation on the Epic without a selection.",
+                        branch: { deleted: status.branch.name },
+                        next: "Name these moves and removals and the deleted branch, and ask once to convert. On yes, call convert_github_task_to_epic, then prepare_label_mutation on the Epic without a selection.",
                     }
                 case "linear":
                     return {
@@ -288,20 +272,35 @@ export interface ConvertedTask {
     resourceIds: ResourceIds[]
 }
 
-/** A GitHub Task becomes the Epic on the same issue: same name, branch, and plan comment. */
+/**
+ * A GitHub Task becomes the Epic on the same issue: same name and plan comment. An Epic has no branch until a plan
+ * with the umbrella relation is accepted, so the Task's branch, empty by the checks, is deleted.
+ */
 export async function convertGitHubTask(entityDir: string, options: ConversionOptions): Promise<ConvertedTask> {
     const task = convertible(options.cwd, entityDir)
     if (task.tracker.provider !== "github") throw new Error("convert_github_task_to_epic needs a GitHub Task")
+    assertBranchNotCheckedOut(task)
     const name = path.basename(task.directory)
-    const epic = epicStatus(task.status, task.status.branch, task.tracker, {})
+    const epic = epicStatus(task.status, task.tracker, {})
     const relative = path.join(EPIC_ROOT, name)
-    await buildEpic(task, relative, epic, undefined)
-    const leftOver = await removeTask(task, { deleteBranch: false }, options.runner)
+    buildEpic(task, relative, epic)
+    const leftOver = await removeTask(task, options.runner)
     return { directory: relative, status: epic, artifacts: task.artifacts, leftOver, resourceIds: [] }
 }
 
+/** The Task's branch is deleted by conversion, so it can't be checked out anywhere. */
+function assertBranchNotCheckedOut(task: Convertible): void {
+    const checkedOut = Git.run(task.root, ["worktree", "list", "--porcelain"])
+        .split(/\r?\n/)
+        .includes(`branch refs/heads/${task.status.branch.name}`)
+    if (checkedOut)
+        throw new Error(
+            `the Task's branch ${task.status.branch.name} is checked out; switch to ${task.status.branch.start} first`,
+        )
+}
+
 /**
- * A Linear Task becomes an Epic on the Project created from its issue: a dated directory and a new branch. The
+ * A Linear Task becomes an Epic on the Project created from its issue: a dated directory and no branch. The
  * Task's branch, empty by the checks, is deleted; the issue is retired separately.
  */
 export async function convertLinearTask(
@@ -316,26 +315,15 @@ export async function convertLinearTask(
     if (!LinearProjectObjectValidator.check(input.object)) throw new Error("object must be a Linear Project")
     const configured = requireTracker(loadIntegrationRoles(task.root), "Task conversion")
     if (configured.provider !== "linear") throw new Error("the configured tracker isn't Linear")
-    const checkedOut = Git.run(task.root, ["worktree", "list", "--porcelain"])
-        .split(/\r?\n/)
-        .includes(`branch refs/heads/${task.status.branch.name}`)
-    if (checkedOut)
-        throw new Error(
-            `the Task's branch ${task.status.branch.name} is checked out; switch to ${task.status.branch.start} first`,
-        )
+    assertBranchNotCheckedOut(task)
 
     const object = { provider: "linear" as const, resource: "project" as const, ...input.object }
     const name = entityName({ provider: "linear", projectCreatedAt: object.createdAt }, task.status.slug)
     const relative = path.join(EPIC_ROOT, name)
-    const { branches } = assertArtifactPersistencePrepared(task.root)
-    const branchName = branches.format === "tracker" ? name : formatBranchName(name, branches.format, branches.username)
-    const start = resolveDefaultBranch(task.root)
-    assertBranchAvailable(task.root, branchName, start)
-    const contract = readyBranch(branchName, start, "generated")
     const convertedFrom: ConvertedFrom = { issueId: record.external.issueId, identifier: record.external.identifier }
-    const epic = epicStatus(task.status, contract, trackerRecordFromObject(object, undefined), { convertedFrom })
-    await buildEpic(task, relative, epic, contract, options.runner)
-    const leftOver = await removeTask(task, { deleteBranch: true }, options.runner)
+    const epic = epicStatus(task.status, trackerRecordFromObject(object, undefined), { convertedFrom })
+    buildEpic(task, relative, epic)
+    const leftOver = await removeTask(task, options.runner)
     return {
         directory: relative,
         status: epic,
@@ -345,26 +333,15 @@ export async function convertLinearTask(
     }
 }
 
-function epicStatus(
-    task: TaskStatus,
-    branch: ReadyBranchContract,
-    tracker: TrackerRecord,
-    origin: { convertedFrom?: ConvertedFrom },
-): EntityStatus {
-    return { slug: task.slug, title: task.title, branch, tracker, entity: "epic", ...origin }
+/** The Epic a Task becomes: its base is the branch the Task started from, the default for a standalone Task. */
+function epicStatus(task: TaskStatus, tracker: TrackerRecord, origin: { convertedFrom?: ConvertedFrom }): EntityStatus {
+    return { slug: task.slug, title: task.title, tracker, entity: "epic", base: task.branch.start, ...origin }
 }
 
 /** Step 1: the complete Epic from copies, or nothing. The Task stays untouched either way. */
-async function buildEpic(
-    task: Convertible,
-    relative: string,
-    status: EntityStatus,
-    branch: ReadyBranchContract | undefined,
-    runner?: Git.ProgramRunner,
-): Promise<void> {
+function buildEpic(task: Convertible, relative: string, status: EntityStatus): void {
     const target = path.join(task.root, relative)
     if (fs.existsSync(target)) throw new Error(`entity directory already exists: ${relative}`)
-    let created: CreatedBranch | undefined
     try {
         fs.mkdirSync(path.dirname(target), { recursive: true })
         fs.mkdirSync(target, { recursive: false })
@@ -378,40 +355,32 @@ async function buildEpic(
             fs.cpSync(path.join(task.directory, from), path.join(target, to), { recursive: true })
         writeEntityStatus(target, status)
         readEntityStatus(target)
-        if (branch) created = createBranch(task.root, branch)
     } catch (error) {
         fs.rmSync(target, { recursive: true, force: true })
-        if (created) await deleteCreatedBranch(task.root, created, runner)
         throw error
     }
 }
 
 /** Step 2: the Task goes. A failure here leaves a complete Epic, so it's reported, never rolled back. */
-async function removeTask(
-    task: Convertible,
-    options: { deleteBranch: boolean },
-    runner?: Git.ProgramRunner,
-): Promise<string[]> {
+async function removeTask(task: Convertible, runner?: Git.ProgramRunner): Promise<string[]> {
     const leftOver: string[] = []
     try {
         fs.rmSync(task.directory, { recursive: true })
     } catch (error) {
         leftOver.push(`${path.relative(task.root, task.directory)}: ${message(error)}`)
     }
-    if (options.deleteBranch) {
-        const branch = task.status.branch.name
-        try {
-            const settings = await Git.deleteBranch(
-                task.root,
-                branch,
-                task.branchCommit,
-                `remove the settings of the branch ${branch}, whose Task became an Epic, from .git/config`,
-                runner,
-            )
-            if (settings.kind === "kept") leftOver.push(`settings of the branch ${branch}: ${settings.reason}`)
-        } catch (error) {
-            leftOver.push(`branch ${branch}: ${message(error)}`)
-        }
+    const branch = task.status.branch.name
+    try {
+        const settings = await Git.deleteBranch(
+            task.root,
+            branch,
+            task.branchCommit,
+            `remove the settings of the branch ${branch}, whose Task became an Epic, from .git/config`,
+            runner,
+        )
+        if (settings.kind === "kept") leftOver.push(`settings of the branch ${branch}: ${settings.reason}`)
+    } catch (error) {
+        leftOver.push(`branch ${branch}: ${message(error)}`)
     }
     return leftOver
 }

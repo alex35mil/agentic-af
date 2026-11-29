@@ -623,7 +623,6 @@ describe("shared workflow Phase", () => {
         const common = {
             title: "Example",
             slug: "example",
-            branch,
         }
         try {
             for (const provider of ["github", "linear"] as const) {
@@ -667,8 +666,9 @@ describe("shared workflow Phase", () => {
                         entity: entity === "epic" ? "epic" : "task",
                         tracker: tracker(entity),
                         ...(entity === "epic"
-                            ? {}
+                            ? { base: "main" }
                             : {
+                                  branch,
                                   kind: "feature",
                                   parent:
                                       entity === "task"
