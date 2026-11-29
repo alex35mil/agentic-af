@@ -18,6 +18,7 @@ allowed-tools:
     - "plan_epic_task_issues"
     - "record_epic_task_issue"
     - "order_linear_epic_issues"
+    - "sync_epic_task_blockers"
     - "read_blockers"
     - "read_blocked_items"
     - "add_blocker"
@@ -149,7 +150,7 @@ Minimum shape:
 
 - **Goal first:** the Overview states the initiative's outcome and why it matters, so a fresh reader understands it without the conversation.
 - **A map, not a contract:** detail lives in Task plans, Task results, and shipped documentation. No implementation recipes, test plans, status tracking, or empty sections.
-- **Good Tasks:** each has a Kind, a summary, and a design that stands alone. The design becomes the Task issue's body, and then the section keeps only the summary. Order them so prerequisites come first, without avoidable overlap. Never add Tasks just to lengthen the list.
+- **Good Tasks:** each has a Kind, a summary, and a design that stands alone. The design becomes the Task issue's body, and then the section keeps only the summary. Put prerequisites first, named in `**Blocked by:**`, without avoidable overlap. Never add Tasks just to lengthen the list.
 
 ## Review and acceptance
 

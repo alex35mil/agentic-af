@@ -102,7 +102,7 @@ See [Deliverable guidance](references/deliverable.md) for the full flow and [Epi
 
 ## Epic Task delivery strategy
 
-An Epic's `epic.md` is the initiative's current state: its goal and its Task list, each Task with a one-paragraph outcome. Accepting the Task list creates the Task issues; adding, removing, or reordering Tasks needs another review and your acceptance. When a Task's decision makes part of the Epic wrong, the Task rewrites it in place, republishes it with a note, and mentions the edit in its result.
+An Epic's `epic.md` is the initiative's current state: its goal and its Task list, each Task with a one-paragraph outcome. Each Task can name the sibling Tasks that block it; Tasks with no relation can run in parallel. Accepting the Task list creates the Task issues and writes that graph as blocked-by relations; adding, removing, or reordering Tasks, or changing what blocks them, needs another review and your acceptance. When a Task's decision makes part of the Epic wrong, the Task rewrites it in place, republishes it with a note, and mentions the edit in its result.
 
 Epic planning recommends a Task delivery strategy and asks for approval before the first Task starts. Independently shippable Tasks can deliver directly to the repository default branch; intermediate work can integrate on the Epic branch. The accepted Epic records the choice and rationale.
 

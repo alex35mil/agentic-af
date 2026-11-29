@@ -184,7 +184,7 @@ Any work item (Epic, Task, or queued item) can be blocked by others. The relatio
 - **Recording:** when planning or work finds that an item needs other work first, call `add_blocker` on the blocked item and report it in one line. No separate approval is needed.
 - **Start and resume:** `initialize_integration` and `resume_integration` return a `blockers` step. Run it before planning or continuing: when `read_blockers` returns `blocked`, name each open blocker and ask whether to continue anyway. The answer holds for this run only; never record it.
 - **Unblocking:** `prepare_integration_shipping`, and `prepare_tracker_mutation` for an Epic's lifecycle, return an `afterDone` step. Run it once Done is set, before cleanup, and list the `unblocked` items in the report.
-- **Removing:** call `remove_blocker` only when the user asks. When work is canceled, call `read_blocked_items` for it, list what it blocks, and remove those relations only if the user confirms.
+- **Removing:** call `remove_blocker` only when the user asks. An Epic's own Task relations follow its accepted graph instead ([Task issue processing](../epic-tasks.md#task-issue-processing)). When other work is canceled, call `read_blocked_items` for it, list what it blocks, and remove those relations only if the user confirms.
 - **Linear:** issues relate only to issues and Projects only to Projects, so a Task and an Epic can't block each other there.
 - **Off:** a local Task, or a tracker that's off, has no relations; skip these steps.
 

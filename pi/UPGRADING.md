@@ -1,5 +1,13 @@
 # Upgrading
 
+## Epic Tasks name their blockers
+
+An Epic Task section can carry ``**Blocked by:** `<sibling title>`, …`` after its Labels line. The accepted Task list records each Task's blockers, and Task issue processing writes them as blocked-by relations between the Epic's Tasks with the new `sync_epic_task_blockers` tool, which `plan_epic_task_issues` names in its `complete` result's `next`.
+
+- **Metadata:** every `acceptedTasks` entry in an Epic's `metadata.json` now needs `blockedBy`. Add `"blockedBy": []` to each entry of every local Epic after upgrading; until then the Epic's workflow tools refuse its metadata. Nothing migrates it.
+- **Credentials:** the sync uses the tracker's API with the registered server's credential, as `add_blocker` does.
+- **Permissions:** if your settings prompt for workflow tools by name, allow `sync_epic_task_blockers` too.
+
 ## Gigs become standalone Tasks
 
 `/gig`, the `gig` skill, and the Gig entity are gone. `/task` starts any Deliverable: describe new work, name a tracker issue, or give an existing Task's path. The tracker decides whether it's standalone or one of an Epic's Tasks: a GitHub sub-issue of an Epic-labelled issue, or a Linear issue in a Project, is that Epic's.

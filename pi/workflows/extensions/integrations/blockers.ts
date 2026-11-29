@@ -189,11 +189,16 @@ function splitBlockers(blockers: RelatedItem[]): BlockersRead {
 function connect(cwd: string, operation: string, options: BlockerOptions) {
     const root = project.resolveRootDir(cwd)
     const tracker = requireTracker(loadIntegrationRoles(root), operation)
+    return { tracker, provider: blockerProvider(root, tracker, options) }
+}
+
+/** The relation adapter for the configured tracker. */
+export function blockerProvider(root: string, tracker: TrackerConfig, options: BlockerOptions): BlockerProvider {
     switch (tracker.provider) {
         case "github":
-            return { tracker, provider: githubBlockers(root, tracker, options) }
+            return githubBlockers(root, tracker, options)
         case "linear":
-            return { tracker, provider: linearBlockers(root, tracker, options) }
+            return linearBlockers(root, tracker, options)
     }
 }
 

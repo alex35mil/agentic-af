@@ -13,7 +13,12 @@ import { githubReads, linearReads } from "./workflow-issue-reads-fixture.ts"
 import { kindLabels, linearKindGroup, linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"
 import { acceptEpicTasks } from "../workflows/extensions/__lib/epic-acceptance.ts"
 import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
-import { epicTaskList, parseEpicRouting, parseEpicTasks } from "../workflows/extensions/__lib/epic-tasks.ts"
+import {
+    epicTaskList,
+    parseEpicRouting,
+    parseEpicTasks,
+    taskListDifference,
+} from "../workflows/extensions/__lib/epic-tasks.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
 import { restoreEpic, restoreEpicPlanSource } from "../workflows/extensions/init/restore.ts"
@@ -29,6 +34,7 @@ import {
     recordEpicTaskIssue,
 } from "../workflows/extensions/integrations/epic-task-issues.ts"
 import { inspectTaskDesign, recordTaskDesign } from "../workflows/extensions/integrations/task-design.ts"
+import { syncEpicTaskBlockers } from "../workflows/extensions/integrations/epic-task-blockers.ts"
 
 const repository = { owner: "example", repo: "app" }
 const statuses = {
@@ -136,6 +142,18 @@ const linearChild = (marker: string, title: string, facts: Partial<LinearEpicChi
 })
 const github = (...issues: GitHubEpicChild[]) => ({ provider: "github" as const, issues })
 const linear = (...issues: LinearEpicChild[]) => ({ provider: "linear" as const, issues })
+// `complete` names the follow-up tools: Linear ordering first, then the graph sync.
+const githubComplete = (entityDir: string) => ({
+    state: "complete",
+    next: [{ tool: "sync_epic_task_blockers", entityDir }],
+})
+const linearComplete = (entityDir: string) => ({
+    state: "complete",
+    next: [
+        { tool: "order_linear_epic_issues", entityDir },
+        { tool: "sync_epic_task_blockers", entityDir },
+    ],
+})
 
 describe("Epic Task format", () => {
     it("parses a tagged Task's summary and an untagged Task's multi-paragraph design as one Task each", async () => {
@@ -182,6 +200,7 @@ describe("Epic Task format", () => {
             marker: "#12",
             kind: "bugfix",
             labels: {},
+            blockedBy: [],
             summary: "Parse the input.",
             canceled: false,
         })
@@ -242,6 +261,71 @@ describe("Epic Task format", () => {
         assert.deepEqual(parseEpicTasks("# Epic\n\n## Ordered Tasks\n\n1. **A** — a.\n"), [])
         const canceled = parseEpicTasks(plan(section("A", "#1", "**Status:** `canceled`\n")))[0]
         assert.equal(canceled.issue === "tagged" && canceled.canceled, true)
+    })
+
+    it("parses a dependency graph and rejects unknown, repeated, self, canceled, cyclic, and misordered blockers", () => {
+        const by = (...titles: string[]) => `**Blocked by:** ${titles.map((title) => `\`${title}\``).join(", ")}\n`
+        // A blocks B; B blocks C, D, and E; C, D, and E block F. Titles may hold spaces and commas.
+        const diamond = parseEpicTasks(
+            plan(
+                section("A, first", "#1"),
+                section("B", "#2", by("A, first")),
+                section("C", undefined, `**Labels:** \`area=fe\`\n${by("B")}`),
+                section("D", undefined, by("B")),
+                section("E", undefined, by("B")),
+                section("F", undefined, by("E", "C", "D")),
+            ),
+        )
+        assert.deepEqual(
+            diamond.map((task) => [task.title, task.blockedBy]),
+            [
+                ["A, first", []],
+                ["B", ["A, first"]],
+                ["C", ["B"]],
+                ["D", ["B"]],
+                ["E", ["B"]],
+                ["F", ["E", "C", "D"]],
+            ],
+        )
+        // The accepted list sorts blockers, so the line's order doesn't matter.
+        assert.deepEqual(epicTaskList(diamond)[5].blockedBy, ["C", "D", "E"])
+
+        const rejects = (sections: string[], pattern: RegExp) =>
+            assert.throws(() => parseEpicTasks(plan(...sections)), pattern)
+        rejects([section("A"), section("B", undefined, by("Z"))], /names "Z", which isn't a Task/)
+        rejects([section("A"), section("B", undefined, by("A", "A"))], /repeats "A"/)
+        rejects([section("A", undefined, by("A"))], /can't block itself/)
+        rejects([section("A"), section("B", undefined, "**Blocked by:** A\n")], /invalid `\*\*Blocked by:\*\*` entry/)
+        rejects([section("A"), section("B", undefined, "**Blocked by:** `A`,\n")], /ends with a comma/)
+        rejects(
+            [section("A"), section("B", undefined, "Blocked by: `A`\n")],
+            /are written `\*\*Blocked by:\*\* <value>`/,
+        )
+        rejects(
+            [section("A", "#1", "**Status:** `canceled`\n"), section("B", undefined, by("A"))],
+            /names "A", which is canceled/,
+        )
+        rejects(
+            [section("A"), section("B", "#2", `${by("A")}**Status:** \`canceled\`\n`)],
+            /canceled Task takes no part/,
+        )
+        rejects(
+            [section("A", undefined, by("C")), section("B", undefined, by("A")), section("C", undefined, by("B"))],
+            /cycle: "A" → "C" → "B" → "A"/,
+        )
+        rejects([section("B", undefined, by("A")), section("A")], /"B" comes before its blocker "A"/)
+    })
+
+    it("names a blocker change in the Task list difference", () => {
+        const accepted = epicTaskList(parseEpicTasks(plan(section("A"), section("B"))))
+        const current = epicTaskList(
+            parseEpicTasks(plan(section("A"), section("B", undefined, "**Blocked by:** `A`\n"))),
+        )
+        assert.match(
+            taskListDifference(accepted, current) ?? "",
+            /Task 2: .* → "B" · feature · blocked by "A" · planned/,
+        )
+        assert.equal(taskListDifference(current, current), undefined)
     })
 })
 
@@ -323,7 +407,7 @@ describe("Epic Task issue processing", () => {
                 },
                 tools,
             )
-            assert.deepEqual(done, { state: "complete" })
+            assert.deepEqual(done, githubComplete(directory))
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -465,7 +549,7 @@ describe("Epic Task issue processing", () => {
             assert.deepEqual(interrupted.state === "steps-needed" ? interrupted.steps.map((step) => step.effect) : [], [
                 "close",
             ])
-            assert.deepEqual(run({ status: "Canceled", closed: true }), { state: "complete" })
+            assert.deepEqual(run({ status: "Canceled", closed: true }), githubComplete(directory))
             for (const status of ["In Progress", "In Review"]) {
                 const started = run({ status })
                 assert.deepEqual(started.state === "steps-needed" ? started.steps.map((step) => step.effect) : [], [
@@ -506,7 +590,7 @@ describe("Epic Task issue processing", () => {
                     priority: 2,
                 },
             )
-            assert.deepEqual(run({ status: "Todo", priority: "Low" }), { state: "complete" })
+            assert.deepEqual(run({ status: "Todo", priority: "Low" }), linearComplete(directory))
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -638,7 +722,7 @@ describe("Epic Task issue processing", () => {
                 ordered.map((issue) => issue.title),
                 ["A", "B", "C", "D", "E", "F", "W", "X", "Y", "Z"],
             )
-            assert.deepEqual(run(ordered), { state: "complete" })
+            assert.deepEqual(run(ordered), githubComplete(directory))
 
             // While a Task still needs its issue, ordering waits for the run that settles it.
             write(plan(section("New"), ...[...fresh, ...existing].map((issue) => section(issue.title, issue.marker))))
@@ -672,7 +756,10 @@ describe("Epic Task issue processing", () => {
             write(plan(section("A", "ENG-2"), section("B", "ENG-1")))
             const run = (children: ReturnType<typeof linear> | ReturnType<typeof github>) =>
                 planEpicTaskIssues(root, { entityDir: directory, epicPriority: "High", children }, tools)
-            assert.deepEqual(run(linear(linearChild("ENG-1", "B"), linearChild("ENG-2", "A"))), { state: "complete" })
+            assert.deepEqual(
+                run(linear(linearChild("ENG-1", "B"), linearChild("ENG-2", "A"))),
+                linearComplete(directory),
+            )
             assert.throws(() => run(github()), /children are github issues, but the tracker is linear/)
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
@@ -862,6 +949,7 @@ const accepted = (branch: string) =>
         "### CLI",
         "",
         "**Kind:** `chore`",
+        "**Blocked by:** `Parser`",
         "**Summary:** Wire it.",
         "",
         "1. nested",
@@ -996,8 +1084,8 @@ describe("Epic routing and restore", () => {
             )
             // The published plan's Task list was accepted before it was published.
             assert.deepEqual(status.entity === "epic" && status.acceptedTasks, [
-                { title: "Parser", kind: "feature", labels: {}, status: "planned" },
-                { title: "CLI", kind: "chore", labels: {}, status: "planned" },
+                { title: "Parser", kind: "feature", labels: {}, blockedBy: [], status: "planned" },
+                { title: "CLI", kind: "chore", labels: {}, blockedBy: ["Parser"], status: "planned" },
             ])
 
             // A restored clone has no Task directories; started Tasks come from the tracker.
@@ -1006,11 +1094,11 @@ describe("Epic routing and restore", () => {
                 child("#12", "CLI", { status: "Done" }),
             )
             // Tagging drops CLI's design, as record_epic_task_issue does.
-            const tagged = `${source.slice(0, source.indexOf("### CLI"))}### [#12] CLI\n\n**Kind:** \`chore\`\n**Summary:** Wire it.\n`
+            const tagged = `${source.slice(0, source.indexOf("### CLI"))}### [#12] CLI\n\n**Kind:** \`chore\`\n**Blocked by:** \`Parser\`\n**Summary:** Wire it.\n`
             fs.writeFileSync(path.join(root, restored.directory, "epic.md"), tagged)
             assert.deepEqual(
                 planEpicTaskIssues(root, { entityDir: restored.directory, epicPriority: "High", children }, tools),
-                { state: "complete" },
+                githubComplete(restored.directory),
             )
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
@@ -1191,6 +1279,192 @@ describe("Task design", () => {
             } finally {
                 fs.rmSync(root, { recursive: true, force: true })
             }
+        }
+    })
+})
+
+// A fake tracker relation store behind each provider's GraphQL API: `edges` holds [blocked, blocker] markers.
+function relationApi(provider: "github" | "linear", edges: Array<[string, string]>) {
+    const writes: string[] = []
+    const authorizations = new Set<string>()
+    const github = (query: string, variables: Record<string, unknown>) => {
+        const marker = (value: unknown) => `#${String(value).replace("I_", "")}`
+        const node = (number: string) => ({
+            id: `I_${number.slice(1)}`,
+            number: Number(number.slice(1)),
+            title: number,
+            url: `https://github.com/example/app/issues/${number.slice(1)}`,
+            state: "OPEN",
+            stateReason: null,
+            repository: { nameWithOwner: number === "#99" ? "other/repo" : "example/app" },
+            projectItems: { nodes: [] },
+        })
+        if (query.includes("addBlockedBy") || query.includes("removeBlockedBy")) {
+            const edge: [string, string] = [marker(variables.issueId), marker(variables.blockingIssueId)]
+            const add = query.includes("addBlockedBy")
+            writes.push(`${add ? "add" : "remove"} ${edge[1]}→${edge[0]}`)
+            if (add) edges.push(edge)
+            else
+                edges.splice(
+                    edges.findIndex(([a, b]) => a === edge[0] && b === edge[1]),
+                    1,
+                )
+            return { [add ? "addBlockedBy" : "removeBlockedBy"]: { issue: { id: variables.issueId } } }
+        }
+        const number = `#${variables.number}`
+        if (!query.includes("blockedBy(")) return { repository: { issue: { id: `I_${variables.number}` } } }
+        const nodes = edges.filter(([blocked]) => blocked === number).map(([, blocker]) => node(blocker))
+        return {
+            repository: { issue: { blockedBy: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } },
+        }
+    }
+    const linear = (query: string, variables: Record<string, unknown>) => {
+        const issue = (identifier: string) => ({
+            id: `uuid-${identifier}`,
+            identifier,
+            title: identifier,
+            url: `https://linear.app/x/issue/${identifier}`,
+            state: { name: "Todo", type: "unstarted" },
+        })
+        const relation = ([blocked, blocker]: [string, string]) => ({
+            id: `${blocker}→${blocked}`,
+            type: "blocks",
+            issue: issue(blocker),
+            relatedIssue: issue(blocked),
+        })
+        if (query.includes("issueRelationCreate")) {
+            const input = variables.input as { issueId: string; relatedIssueId: string }
+            writes.push(`add ${input.issueId}→${input.relatedIssueId}`)
+            edges.push([input.relatedIssueId, input.issueId])
+            return { issueRelationCreate: { success: true } }
+        }
+        if (query.includes("issueRelationDelete")) {
+            writes.push(`remove ${variables.id}`)
+            edges.splice(
+                edges.findIndex((edge) => relation(edge).id === variables.id),
+                1,
+            )
+            return { issueRelationDelete: { success: true } }
+        }
+        const inverse = query.includes("inverseRelations")
+        const nodes = edges.filter(([blocked, blocker]) => (inverse ? blocked : blocker) === variables.id).map(relation)
+        return {
+            issue: {
+                [inverse ? "inverseRelations" : "relations"]: {
+                    nodes,
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                },
+            },
+        }
+    }
+    return {
+        writes,
+        authorizations,
+        options: {
+            projectTrusted: true,
+            env: { GH_KEY: "github-key", LINEAR_KEY: "linear-key" } as NodeJS.ProcessEnv,
+            fetch: (async (_url: string, init: RequestInit) => {
+                authorizations.add((init.headers as Record<string, string>).Authorization)
+                const { query, variables } = JSON.parse(String(init.body))
+                return Response.json({ data: (provider === "github" ? github : linear)(query, variables) })
+            }) as unknown as typeof fetch,
+        },
+    }
+}
+
+describe("Epic Task blocker sync", () => {
+    it("makes relations between an Epic's Tasks equal its graph on both trackers, leaving other relations", async () => {
+        for (const provider of ["github", "linear"] as const) {
+            const { root, directory, write } = await repo(provider)
+            fs.writeFileSync(
+                path.join(root, ".piton/mcp.json"),
+                JSON.stringify({
+                    mcpServers: {
+                        github: {
+                            url: "https://api.githubcopilot.com/mcp/",
+                            headers: { Authorization: "Bearer ${GH_KEY}" },
+                        },
+                        linear: {
+                            url: "https://mcp.linear.app/mcp",
+                            headers: { Authorization: "Bearer ${LINEAR_KEY}" },
+                        },
+                    },
+                }),
+            )
+            const m = (n: number) => (provider === "github" ? `#${n}` : `ENG-${n}`)
+            const outside = provider === "github" ? "#99" : "ENG-99"
+            try {
+                write(
+                    plan(
+                        section("A", m(1)),
+                        section("B", m(2), "**Blocked by:** `A`\n"),
+                        section("C", m(3), "**Blocked by:** `A`, `B`\n"),
+                        section("Dropped", m(4), "**Status:** `canceled`\n"),
+                    ),
+                )
+                // Stale: A blocked by B (reversed), C blocked by the canceled Task. Kept: B blocked by an outside
+                // issue, and the canceled Task blocked by one.
+                const edges: Array<[string, string]> = [
+                    [m(1), m(2)],
+                    [m(3), m(4)],
+                    [m(2), outside],
+                    [m(4), outside],
+                ]
+                const fake = relationApi(provider, edges)
+                const sync = () => syncEpicTaskBlockers(root, { entityDir: directory }, tools, fake.options)
+                const result = await sync()
+                assert.deepEqual(result, {
+                    state: "synced",
+                    removed: [
+                        { item: m(1), blocker: m(2) },
+                        { item: m(3), blocker: m(4) },
+                    ],
+                    added: [
+                        { item: m(2), blocker: m(1) },
+                        { item: m(3), blocker: m(1) },
+                        { item: m(3), blocker: m(2) },
+                    ],
+                })
+                // Every removal runs before the first add, so a reversed pair never forms a cycle.
+                const firstAdd = fake.writes.findIndex((entry) => entry.startsWith("add"))
+                assert.ok(
+                    fake.writes.slice(firstAdd).every((entry) => entry.startsWith("add")),
+                    fake.writes.join("; "),
+                )
+                assert.deepEqual(
+                    [...edges].sort(),
+                    [
+                        [m(2), outside],
+                        [m(4), outside],
+                        [m(2), m(1)],
+                        [m(3), m(1)],
+                        [m(3), m(2)],
+                    ].sort(),
+                )
+                assert.deepEqual(await sync(), { state: "unchanged" })
+                // GitHub takes a bearer token; Linear takes the API key as is.
+                assert.deepEqual([...fake.authorizations], [provider === "github" ? "Bearer github-key" : "linear-key"])
+
+                // A Task without its issue yet stops the sync before any provider call.
+                write(plan(section("A", m(1)), section("New", undefined, "**Blocked by:** `A`\n")))
+                await assert.rejects(sync(), /"New" has no issue yet; run plan_epic_task_issues/)
+            } finally {
+                fs.rmSync(root, { recursive: true, force: true })
+            }
+        }
+    })
+
+    it("refuses while epic.md's graph differs from the accepted one", async () => {
+        const { root, directory, epicPath, write } = await repo("github")
+        try {
+            write(plan(section("A", "#1"), section("B", "#2")))
+            fs.writeFileSync(epicPath, plan(section("A", "#1"), section("B", "#2", "**Blocked by:** `A`\n")))
+            await assert.rejects(
+                syncEpicTaskBlockers(root, { entityDir: directory }, tools, relationApi("github", []).options),
+                /differs from the accepted one[\s\S]*blocked by "A"/,
+            )
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
         }
     })
 })

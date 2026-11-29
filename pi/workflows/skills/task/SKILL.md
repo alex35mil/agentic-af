@@ -22,6 +22,7 @@ allowed-tools:
     - "plan_epic_task_issues"
     - "record_epic_task_issue"
     - "order_linear_epic_issues"
+    - "sync_epic_task_blockers"
     - "read_blockers"
     - "read_blocked_items"
     - "add_blocker"
@@ -135,7 +136,7 @@ Only an Epic Task has this step. The parent's `epic.md` is the current state of 
 | A Task decision makes part of `epic.md` wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the Epic plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
 | A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/epic-tasks.md#task-designs) describes, never the Epic section. Don't ask. |
 | A mismatch the user hasn't decided on | Explain it and ask before touching the Epic. |
-| The change adds, removes, cancels, retitles, or reorders a Task | Ask. It needs the Epic's [Task list acceptance](../../references/epic-tasks.md#accepted-task-list). |
+| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the Epic's [Task list acceptance](../../references/epic-tasks.md#accepted-task-list). |
 
 - Name each Epic edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
 - A change to the Task's own published `plan.md` posts its note on the Task's issue, with no origin.

@@ -53,6 +53,7 @@ export async function buildEpicReviewPrompt(
         "Check only for meaningful problems:",
         "- a goal that mismatches the established brief or user decisions",
         "- major gaps, overlap, or bad ordering among the Task sections under `## Tasks`",
+        "- a `**Blocked by:**` line that misses a real prerequisite, or names a sibling the Task doesn't need, so Tasks that could run in parallel wait",
         "- Task sections that do not identify their owned outcome, or whose `**Kind:**` line doesn't fit the work",
         "- Task sections that are too broad, too granular, or implementation-level",
         "- hidden initiative/domain decisions that must be resolved before Tasks can start",
