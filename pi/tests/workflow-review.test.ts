@@ -44,7 +44,12 @@ import {
     recordRoundResponse,
     renderReviewRoundResult,
 } from "../workflows/extensions/review/round.ts"
-import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../workflows/extensions/review/context.ts"
+import {
+    FINAL_CODE_LAYOUT_CHECKS,
+    PLAN_CODE_LAYOUT_CHECKS,
+    REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
+} from "../workflows/extensions/review/context.ts"
+import { writeConfig } from "./host-runtime.ts"
 
 function runResult(finalOutput: string, exitCode = 0): ReviewAgentRunResult {
     return { exitCode, finalOutput, stderr: "", events: [] }
@@ -880,6 +885,8 @@ describe("workflow reviewer isolation", () => {
             assert.match(prompt, /\*\*Branch relation:\*\*/)
             assert.match(prompt, /\*\*Umbrella branch:\*\*/)
             assert.doesNotMatch(prompt, /Task target/)
+            // An Epic leaves code layout to its Tasks.
+            assert.ok(!prompt.includes(PLAN_CODE_LAYOUT_CHECKS))
 
             const taskDir = path.join(repository, ".piton", ".local", "tasks", "7-example")
             fs.mkdirSync(path.join(taskDir, "reviews"), { recursive: true })
@@ -1024,6 +1031,63 @@ describe("workflow reviewer isolation", () => {
                 completionSnapshot: researchSnapshot,
             })
             assert.match(directPrompt, /direct path/)
+        } finally {
+            fs.rmSync(repository, { recursive: true, force: true })
+        }
+    })
+
+    it("adds the code layout checks to a Task's plan and final rounds while the code-structure rule is active", async () => {
+        const repository = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-review-layout-")))
+        try {
+            cp.execFileSync("git", ["init", "--quiet", "--initial-branch", "main"], { cwd: repository })
+            const taskDir = path.join(repository, ".piton", ".local", "tasks", "7-example")
+            fs.mkdirSync(path.join(taskDir, "reviews"), { recursive: true })
+            fs.writeFileSync(path.join(taskDir, "brief.md"), "# Brief\n")
+            fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nAdd a concept.\n")
+            fs.writeFileSync(path.join(taskDir, "result.md"), "# Result\n\n## Overview\n\n- Added it.\n")
+            fs.writeFileSync(
+                path.join(taskDir, "metadata.json"),
+                JSON.stringify({
+                    title: "Example",
+                    branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
+                    slug: "example",
+                    tracker: {
+                        provider: "github",
+                        repository: { owner: "example", repo: "project" },
+                        external: { issueNumber: 7 },
+                        planComment: { state: "unpublished" },
+                    },
+                    entity: "task",
+                    kind: "feature",
+                    parent: { kind: "none" },
+                }),
+            )
+            const ctx = { cwd: repository } as never
+            const plan = () =>
+                buildDeliverableReviewPrompt(ctx, taskDir, {
+                    phase: "plan",
+                    planSnapshot: path.join(taskDir, "plan.md"),
+                })
+            const final = () =>
+                buildDeliverableReviewPrompt(ctx, taskDir, {
+                    phase: "final",
+                    completionSnapshot: path.join(taskDir, "result.md"),
+                })
+            const interim = () => buildDeliverableReviewPrompt(ctx, taskDir, { phase: "interim" })
+
+            assert.ok((await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
+            assert.ok((await final()).includes(FINAL_CODE_LAYOUT_CHECKS))
+            assert.doesNotMatch(await interim(), /Code layout \(the code-structure rule is active\)/)
+
+            // A plan that lists subtasks leaves layout to each subtask.
+            fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n")
+            assert.ok(!(await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
+            fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nAdd a concept.\n")
+
+            // Turning the rule off turns its review checks off too.
+            writeConfig(repository, { "rules.code-structure": false }, true)
+            assert.ok(!(await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
+            assert.ok(!(await final()).includes(FINAL_CODE_LAYOUT_CHECKS))
         } finally {
             fs.rmSync(repository, { recursive: true, force: true })
         }
@@ -1245,6 +1309,8 @@ describe("workflow reviewer isolation", () => {
             assert.match(finalPrompt, /abc1234 fix: a parent nit/)
             assert.match(finalPrompt, /completion artifact under review/)
             assert.doesNotMatch(finalPrompt, /# Merge conflict/)
+            // Each child checked its own layout; the umbrella branch's review doesn't.
+            assert.ok(!finalPrompt.includes(FINAL_CODE_LAYOUT_CHECKS))
 
             const merge = mergeTarget("a\nbranch\ntarget\nc\n")
             await reachesReviewer({ phase: "conflict-merge" })

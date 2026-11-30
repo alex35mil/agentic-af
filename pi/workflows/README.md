@@ -82,6 +82,7 @@ The workflow asks you only for clarifications and decisions. It reports everythi
 - Backlog and Todo are independent queues of unstarted work; either can move straight to In Progress.
 - The agent says which path it takes. A request that already decides the change (docs, version bumps, configuration, a fix with an evident cause) takes the direct path with no plan. Anything else gets a plan, reviewed once, published, and summarized in one message; work continues unless there's a question. "plan it" and "just do it" override the choice.
 - A decision you make in chat is final: the plan is updated and republished with a short note, without asking again.
+- When a change adds or reshapes a concept, the plan says where its code goes, following the pattern the area already uses, or proposing one when it has none. Reviews check the plan's layout and then the code against it. Turn this off with `[rules] code-structure = false`. See [code layout](references/planning.md#code-layout).
 - Bugfix investigates its cause before planning the fix. Research and Audit produce reports without changing product behavior.
 - Kind can change at any time without restarting.
 

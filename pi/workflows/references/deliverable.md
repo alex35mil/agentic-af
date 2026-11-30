@@ -39,8 +39,8 @@ Every Deliverable has exactly one kind: `feature`, `bugfix`, `refactor`, `resear
 
 | Kind | Plan defines | Execution | Final review checks |
 | --- | --- | --- | --- |
-| `feature` | behavior and interfaces, ownership, affected files, docs, verification | implement the plan | delivered behavior, integration, regressions, verification |
-| `refactor` | structural goal, unchanged behavior and interfaces, invariants, migration boundary, verification | only behavior-preserving structural work | stated invariants hold; no unintended behavior change |
+| `feature` | behavior and interfaces, ownership, affected files, [code layout](./planning.md#code-layout), docs, verification | implement the plan | delivered behavior, integration, code layout, regressions, verification |
+| `refactor` | structural goal, unchanged behavior and interfaces, invariants, migration boundary, [code layout](./planning.md#code-layout), verification | only behavior-preserving structural work | stated invariants hold; code layout; no unintended behavior change |
 | `research` | question, required evidence, method, boundaries, intended output | read the repo and external sources; probes only under `scratch/`; no product changes | evidence supports conclusions; uncertainty is explicit |
 | `audit` | scope, criteria, evidence sources, boundaries, report expectations | inspect without remediating; use an implementation kind for approved fixes | findings are evidenced, complete against scope, actionable |
 | `chore` | maintenance outcome, affected config, docs, tooling, or code, constraints, verification | only that maintenance scope | requested outcome and practical verification |
