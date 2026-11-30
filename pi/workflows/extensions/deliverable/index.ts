@@ -140,11 +140,11 @@ export default function (pi: ExtensionAPI): void {
         name: "sync_umbrella_branch",
         label: "sync_umbrella_branch",
         description:
-            "Bring a parent's umbrella branch up to date with origin, before a child starts from it and when the parent resumes. Fetches it, then: fast-forwards the local branch (`fastForwarded`), creates it from origin when this clone lacks it, with its upstream (`created`; the .git/config write asks the user once), or reports `current`, `unpushed` (origin lacks it), `ahead` (local commits origin lacks), `checkedOut` (behind but checked out with uncommitted changes or in another worktree: nothing moved), `diverged`, or `missing`. Never merges, rebases, or pushes. `next` says what to report or ask.",
+            "Bring a parent's umbrella branch up to date with origin, before a child starts from it and when the parent resumes. Fetches it, then: fast-forwards the local branch (`fastForwarded`), creates it from origin, without tracking, when this clone lacks it (`created`), or reports `current`, `unpushed` (origin lacks it), `ahead` (local commits origin lacks), `checkedOut` (behind but checked out with uncommitted changes or in another worktree: nothing moved), `diverged`, or `missing`. Never merges, rebases, or pushes. `next` says what to report or ask.",
         parameters: UmbrellaInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
-            const result = await runUmbrellaSync(input.parentDir, { cwd: ctx.cwd })
+            const result = runUmbrellaSync(input.parentDir, ctx.cwd)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
@@ -152,11 +152,11 @@ export default function (pi: ExtensionAPI): void {
         name: "push_umbrella_branch",
         label: "push_umbrella_branch",
         description:
-            "After the user approves, push a parent's umbrella branch to origin without force and record origin as its upstream (the .git/config write asks the user once). Returns the remote URL, so you can say where it lives, and whether the upstream was recorded.",
+            "Push a parent's umbrella branch to origin by name, without force, and record no upstream. Right after accept_plan_tasks creates it, the acceptance approves the push; any later push needs the user's approval. Returns the remote URL, so you can say where it lives.",
         parameters: UmbrellaInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
-            const result = await runUmbrellaPush(input.parentDir, { cwd: ctx.cwd })
+            const result = runUmbrellaPush(input.parentDir, ctx.cwd)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })

@@ -6,15 +6,14 @@ The parent's umbrella branch starts from its base. Its children branch from it a
 
 ## Creation
 
-`accept_plan_tasks` creates the branch from the parent's base when the parent has none, and writes its plan line. It exists only in this clone:
+`accept_plan_tasks` creates the branch from the parent's base when the parent has none, and writes its plan line. Accepting the plan approves pushing it ([approvals](./core.md#approvals)):
 
-1. Ask the user to push it, as its result's `umbrella.next` says.
-2. On yes, call `push_umbrella_branch`. It pushes without force and records its upstream; the `.git/config` write asks the user once.
-3. Say where it lives: the branch name and the remote URL it returned.
+1. Call `push_umbrella_branch` right away, without asking. It pushes by name, without force.
+2. Say where it lives: the branch name and the remote URL it returned.
 
 ## Other checkouts
 
-`sync_umbrella_branch` fetches the branch and brings the local copy up to date with `origin`. It creates a missing local branch from `origin`, with its upstream. Run it:
+`sync_umbrella_branch` fetches the branch and brings the local copy up to date with `origin`. It creates a missing local branch from `origin`. Run it:
 
 - before a child starts, when `route_task` names it;
 - when the parent resumes.

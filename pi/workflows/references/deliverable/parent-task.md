@@ -8,7 +8,7 @@ A Task can be a [parent](../plan-tasks.md), as an Epic is: its `plan.md` lists s
 ## Becoming a parent
 
 1. **Plan:** write the subtask sections under `## Subtasks` in `plan.md`, with a `**Branch relation:**` line when it isn't `none`. The plan review checks them as an Epic review checks its Tasks.
-2. **Wait:** a plan that lists subtasks always waits for the user's acceptance, whatever its gate label. Summarize the subtask list, its blockers, the relation, and open concerns, and keep Planning.
+2. **Wait:** a plan that lists subtasks always waits for the user's acceptance, whatever its gate label. Summarize the subtask list, its blockers, the relation, and open concerns, and keep Planning. Under `umbrella`, say that acceptance creates and pushes its branch.
 3. **Accept:** on acceptance, call `accept_plan_tasks` with the Task directory. It returns `becameParent`: the unused Task branch is deleted, the base is recorded, and under `umbrella` the umbrella branch is created ([umbrella branches](../umbrella.md#creation)). It refuses a Task with commits of its own, a submitted Task, a local Task, and a subtask; report the refusal and stop.
 4. **Issues:** set Execution when Phase is configured, then run [Task issue processing](../plan-tasks.md#task-issue-processing) with the Task directory.
 5. **Publish** `plan.md` as usual, after issue processing.
