@@ -10,13 +10,13 @@ import { describe, it } from "node:test"
 import { createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
 import { prepareArtifactPersistence, PROJECT_POLICY_PRECEDENCE } from "../workflows/extensions/__lib/project-config.ts"
-import { buildReviewerArgs, renderReviewTranscript } from "../workflows/extensions/review/agent.ts"
+import { buildReviewerArgs, renderReviewTranscript } from "../extensions/review/engine/agent.ts"
 import {
     parseReviewReport,
     renderReviewDocument,
     renderReviewFindings,
     type ReviewReport,
-} from "../workflows/extensions/review/findings.ts"
+} from "../extensions/review/engine/findings.ts"
 import registerReviewTools, {
     assertReviewPreconditions,
     buildDeliverableReviewPrompt,
@@ -29,22 +29,20 @@ import registerReviewTools, {
 import registerEpic from "../workflows/extensions/epic/index.ts"
 import { readReviewCycle, type ReviewPass } from "../workflows/extensions/__lib/review-rounds.ts"
 import { buildEpicReviewPrompt } from "../workflows/extensions/review/epic.ts"
-import { branchDiff } from "../workflows/extensions/review/diff.ts"
+import { branchDiff } from "../extensions/review/engine/diff.ts"
 import {
     buildStandaloneReviewPrompt,
     resolveReviewTarget,
     runStandaloneReview,
     type StandaloneReviewInput,
     StandaloneReviewValidator,
-} from "../workflows/extensions/review/standalone.ts"
+} from "../extensions/review/standalone.ts"
 import { chooseReviewPass, reviewPassNotice, reviewPassPrompt } from "../workflows/extensions/review/pass.ts"
-import type { ReviewAgentRunOptions, ReviewAgentRunResult } from "../workflows/extensions/review/agent.ts"
-import {
-    executeReviewRound,
-    recordRoundResponse,
-    renderReviewRoundResult,
-} from "../workflows/extensions/review/round.ts"
-import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../workflows/extensions/review/context.ts"
+import type { ReviewAgentRunOptions, ReviewAgentRunResult } from "../extensions/review/engine/agent.ts"
+import { executeReviewRound, recordRoundResponse, renderReviewRoundResult } from "../extensions/review/engine/round.ts"
+import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../extensions/review/engine/prompt.ts"
+import { FINAL_CODE_LAYOUT_CHECKS, PLAN_CODE_LAYOUT_CHECKS } from "../workflows/extensions/review/checks.ts"
+import { writeConfig } from "./host-runtime.ts"
 
 function runResult(finalOutput: string, exitCode = 0): ReviewAgentRunResult {
     return { exitCode, finalOutput, stderr: "", events: [] }
@@ -135,7 +133,7 @@ function writeReviewRound(
 }
 
 describe("workflow reviewer isolation", () => {
-    it("registers one review tool per entity, one response recorder, and the standalone review", () => {
+    it("registers one review tool per entity and one response recorder; the standalone review isn't a workflow's", () => {
         const tools: string[] = []
         const pi = {
             events: createEventBus(),
@@ -148,7 +146,6 @@ describe("workflow reviewer isolation", () => {
         assert.deepEqual(tools, [
             "review_pull_request",
             "record_pull_request_review_response",
-            "review",
             "review_epic",
             "review_task",
             "record_review_response",
@@ -811,7 +808,7 @@ describe("workflow reviewer isolation", () => {
         // Entity reviews read the trusted repository with git_read; incoming-PR reviews don't load it.
         assert.deepEqual(launched("filesAndGit"), {
             tools: "read,grep,find,ls,git_read",
-            extensions: ["rules/index.ts", "permissions/index.ts", "review/git-read.ts"],
+            extensions: ["rules/index.ts", "permissions/index.ts", "engine/git-read.ts"],
         })
         assert.deepEqual(launched("files"), {
             tools: "read,grep,find,ls",
@@ -880,6 +877,8 @@ describe("workflow reviewer isolation", () => {
             assert.match(prompt, /\*\*Branch relation:\*\*/)
             assert.match(prompt, /\*\*Umbrella branch:\*\*/)
             assert.doesNotMatch(prompt, /Task target/)
+            // An Epic leaves code layout to its Tasks.
+            assert.ok(!prompt.includes(PLAN_CODE_LAYOUT_CHECKS))
 
             const taskDir = path.join(repository, ".piton", ".local", "tasks", "7-example")
             fs.mkdirSync(path.join(taskDir, "reviews"), { recursive: true })
@@ -1024,6 +1023,63 @@ describe("workflow reviewer isolation", () => {
                 completionSnapshot: researchSnapshot,
             })
             assert.match(directPrompt, /direct path/)
+        } finally {
+            fs.rmSync(repository, { recursive: true, force: true })
+        }
+    })
+
+    it("adds the code layout checks to a Task's plan and final rounds while the code-structure rule is active", async () => {
+        const repository = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-review-layout-")))
+        try {
+            cp.execFileSync("git", ["init", "--quiet", "--initial-branch", "main"], { cwd: repository })
+            const taskDir = path.join(repository, ".piton", ".local", "tasks", "7-example")
+            fs.mkdirSync(path.join(taskDir, "reviews"), { recursive: true })
+            fs.writeFileSync(path.join(taskDir, "brief.md"), "# Brief\n")
+            fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nAdd a concept.\n")
+            fs.writeFileSync(path.join(taskDir, "result.md"), "# Result\n\n## Overview\n\n- Added it.\n")
+            fs.writeFileSync(
+                path.join(taskDir, "metadata.json"),
+                JSON.stringify({
+                    title: "Example",
+                    branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
+                    slug: "example",
+                    tracker: {
+                        provider: "github",
+                        repository: { owner: "example", repo: "project" },
+                        external: { issueNumber: 7 },
+                        planComment: { state: "unpublished" },
+                    },
+                    entity: "task",
+                    kind: "feature",
+                    parent: { kind: "none" },
+                }),
+            )
+            const ctx = { cwd: repository } as never
+            const plan = () =>
+                buildDeliverableReviewPrompt(ctx, taskDir, {
+                    phase: "plan",
+                    planSnapshot: path.join(taskDir, "plan.md"),
+                })
+            const final = () =>
+                buildDeliverableReviewPrompt(ctx, taskDir, {
+                    phase: "final",
+                    completionSnapshot: path.join(taskDir, "result.md"),
+                })
+            const interim = () => buildDeliverableReviewPrompt(ctx, taskDir, { phase: "interim" })
+
+            assert.ok((await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
+            assert.ok((await final()).includes(FINAL_CODE_LAYOUT_CHECKS))
+            assert.doesNotMatch(await interim(), /Code layout \(the code-structure rule is active\)/)
+
+            // A plan that lists subtasks leaves layout to each subtask.
+            fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n")
+            assert.ok(!(await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
+            fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nAdd a concept.\n")
+
+            // Turning the rule off turns its review checks off too.
+            writeConfig(repository, { "rules.code-structure": false }, true)
+            assert.ok(!(await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
+            assert.ok(!(await final()).includes(FINAL_CODE_LAYOUT_CHECKS))
         } finally {
             fs.rmSync(repository, { recursive: true, force: true })
         }
@@ -1245,6 +1301,8 @@ describe("workflow reviewer isolation", () => {
             assert.match(finalPrompt, /abc1234 fix: a parent nit/)
             assert.match(finalPrompt, /completion artifact under review/)
             assert.doesNotMatch(finalPrompt, /# Merge conflict/)
+            // Each child checked its own layout; the umbrella branch's review doesn't.
+            assert.ok(!finalPrompt.includes(FINAL_CODE_LAYOUT_CHECKS))
 
             const merge = mergeTarget("a\nbranch\ntarget\nc\n")
             await reachesReviewer({ phase: "conflict-merge" })
@@ -1397,6 +1455,11 @@ describe("standalone review", () => {
             assert.match(paths, /base\.md/)
             assert.doesNotMatch(paths, /# Changes/)
             git("status", "--short")
+
+            // Project Policies belong to workflows: the standalone review leaves them out.
+            fs.mkdirSync(path.join(root, ".piton"), { recursive: true })
+            fs.writeFileSync(path.join(root, ".piton", "policies.md"), "# Project Policies\n\nPOLICY-MARKER\n")
+            assert.doesNotMatch(await prompt({ kind: "paths", paths: ["base.md"] }), /POLICY-MARKER/)
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }

@@ -8,6 +8,7 @@ import { workflowTools } from "../__lib/tools.js"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { PITON_DIR } from "../../../extensions/__lib/settings.js"
+import { isBaseRuleActive } from "../../../extensions/__lib/rules.js"
 import { completionArtifact, EPIC_ROOT, TASK_ROOT, type DeliverableKind } from "../__lib/domain.js"
 import {
     entityLabel,
@@ -22,7 +23,7 @@ import {
     taskParent,
 } from "../__lib/entity.js"
 import { listsParentTasks, type Parent, parentPlan, readParent } from "../__lib/parent.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { assertArtifactPersistencePrepared, readProjectPolicies as readPolicies } from "../__lib/project-config.js"
 import {
     CANDIDATE_FILE,
@@ -36,13 +37,26 @@ import {
     type ReviewPhase,
     writeReviewPass,
 } from "../__lib/review-rounds.js"
-import { executeReviewRound, recordEntityResponses, renderReviewRoundResult, REVIEW_REPORT_FILE } from "./round.js"
-import { reviewerEnvironment } from "./model.js"
-import { branchDiff } from "./diff.js"
+import { branchDiff } from "../../../extensions/review/engine/diff.js"
+import { reviewAgentOutputInstructions, ReviewResponseSchema } from "../../../extensions/review/engine/findings.js"
+import { reviewerEnvironment } from "../../../extensions/review/engine/model.js"
+import {
+    fence,
+    MAX_EMBEDDED_FILE_BYTES,
+    readOptional,
+    REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
+    REVIEW_DOCUMENT_INSTRUCTIONS,
+    REVIEW_GIT_INSTRUCTIONS,
+    truncate,
+} from "../../../extensions/review/engine/prompt.js"
+import {
+    executeReviewRound,
+    recordEntityResponses,
+    renderReviewRoundResult,
+    REVIEW_REPORT_FILE,
+} from "../../../extensions/review/engine/round.js"
 import { registerPullRequestReview } from "./pull-request.js"
-import { registerStandaloneReview } from "./standalone.js"
 import { buildEpicReviewPrompt } from "./epic.js"
-import { reviewAgentOutputInstructions, ReviewResponseSchema } from "./findings.js"
 import {
     chooseReviewPass,
     NO_PASS_PROMPT,
@@ -53,16 +67,12 @@ import {
     type RoundPass,
 } from "./pass.js"
 import {
-    fence,
-    MAX_EMBEDDED_FILE_BYTES,
+    CODE_STRUCTURE_RULE,
+    FINAL_CODE_LAYOUT_CHECKS,
     parentTaskListChecks,
-    readOptional,
+    PLAN_CODE_LAYOUT_CHECKS,
     REVIEW_AUTHORITY_INSTRUCTIONS,
-    REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
-    REVIEW_DOCUMENT_INSTRUCTIONS,
-    REVIEW_GIT_INSTRUCTIONS,
-    truncate,
-} from "./context.js"
+} from "./checks.js"
 
 /** Review categories whose rounds copy the reviewed document into `candidate.md`. */
 type SnapshotPhase = "plan" | "final"
@@ -263,7 +273,6 @@ const PASS_MODEL =
 export default function (pi: ExtensionAPI) {
     const tools = workflowTools(pi, "reviews")
     registerPullRequestReview(pi)
-    registerStandaloneReview(pi)
     const reviews = [
         ["epic", EpicToolParameters],
         ["task", deliverableToolParameters(TASK_DIRECTORY)],
@@ -912,6 +921,23 @@ function deliverableRoundFocus(round: DeliverableReviewRound, artifact: string, 
     }
 }
 
+/**
+ * The code layout checks a Task's round adds while the `code-structure` base rule is active, as the rules extension
+ * decides it. A plan that lists subtasks has none: each subtask plans its own layout.
+ */
+function codeLayoutChecks(cwd: string, round: DeliverableReviewRound, listsSubtasks: boolean): string {
+    switch (round.phase) {
+        case "plan":
+            return !listsSubtasks && isBaseRuleActive(cwd, CODE_STRUCTURE_RULE) ? PLAN_CODE_LAYOUT_CHECKS : ""
+        case "final":
+            return isBaseRuleActive(cwd, CODE_STRUCTURE_RULE) ? FINAL_CODE_LAYOUT_CHECKS : ""
+        case "interim":
+        case "conflict-plan":
+        case "conflict-merge":
+            return ""
+    }
+}
+
 /** A round on a parent's umbrella branch: merging its base in, or the final review before it ships. */
 type ParentBranchRound = Extract<DeliverableReviewRound, { phase: "final" | "conflict-plan" | "conflict-merge" }>
 
@@ -1118,6 +1144,7 @@ export async function buildDeliverableReviewPrompt(
     // reference for markers that must survive.
     const listsSubtasks = phase === "plan" && listsParentTasks(plan, "parentTask")
     const previousPlan = listsSubtasks ? previousPlanCandidate(deliverableDir, planPath) : ""
+    const layoutChecks = codeLayoutChecks(ctx.cwd, round, listsSubtasks)
 
     return [
         "# Review Agent Request",
@@ -1154,6 +1181,7 @@ export async function buildDeliverableReviewPrompt(
         "",
         deliverableKindReviewFocus(entityStatus.kind),
         deliverableRoundFocus(round, artifact, Boolean(plan)),
+        layoutChecks,
         instructions ? `\nExtra instructions:\n${instructions}` : "",
         projectPolicies ? ["", "# Project Policies (policies.md)", "", projectPolicies].join("\n") : "",
         "",

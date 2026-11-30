@@ -7,6 +7,7 @@ pub mod git;
 pub mod handoff;
 mod mode;
 pub mod oneoff;
+pub mod package;
 pub mod sandbox;
 
 use std::{
@@ -63,6 +64,9 @@ pub enum LaunchError {
     TrustNeeded(Box<crate::trust::TrustNeeded>),
     #[error("state database: {0}")]
     State(crate::state::StateError),
+    /// Without the pi package a session would run without the permissions extension.
+    #[error(transparent)]
+    Package(#[from] package::PackageError),
 }
 
 /// Which session pi starts with.
@@ -438,12 +442,28 @@ pub fn resolve_config(
     Ok(crate::config::resolve_launch(workspace, &config.paths, filter)?)
 }
 
-/// A session's pi command line. pi's project trust is Piton's decision, never asked or saved by pi: `--approve` or
-/// `--no-approve` (after the user's own arguments, so it wins). [`process`] starts it in the launch.
-pub fn command_line(config: &DaemonConfig, session: &SessionArg, project_trusted: bool) -> Vec<String> {
+/// The pi package's parts a launch in `workspace` loads: refused when the package can't be found.
+pub fn package_load(config: &DaemonConfig, workspace: &Workspace) -> Result<package::PackageLoad, LaunchError> {
+    let workflows = crate::config::resolve_workflows(workspace, &config.paths);
+    Ok(package::PackageLoad::decide(
+        &package::PiPackage::current(config),
+        &workflows,
+    )?)
+}
+
+/// A session's pi command line: the pi package's parts follow the user's arguments. pi's project trust is Piton's
+/// decision, never asked or saved by pi: `--approve` or `--no-approve` (after the user's own arguments, so it wins).
+/// [`process`] starts it in the launch.
+pub fn command_line(
+    config: &DaemonConfig,
+    session: &SessionArg,
+    project_trusted: bool,
+    package: &package::PackageLoad,
+) -> Vec<String> {
     let mut pi: Vec<String> = config.pi.command.clone();
     pi.extend(["--mode".into(), "rpc".into()]);
     pi.extend(config.pi.args.iter().cloned());
+    pi.extend(package.args());
     pi.push(approve_flag(project_trusted).into());
     match session {
         SessionArg::New => {}
@@ -624,7 +644,12 @@ mod tests {
     #[test]
     fn sandbox_starts_pi_through_this_binary() {
         let config = DaemonConfig::for_tests();
-        let argv = command_line(&config, &SessionArg::Resume("/s.jsonl".into()), false);
+        let argv = command_line(
+            &config,
+            &SessionArg::Resume("/s.jsonl".into()),
+            false,
+            &package::PackageLoad::for_tests("/p", false),
+        );
         let env: Env = [("PATH".to_string(), "/nonexistent".to_string())].into();
         let started = process(
             LaunchMode::Sandbox,
@@ -644,6 +669,8 @@ mod tests {
                 "pi",
                 "--mode",
                 "rpc",
+                "--extension",
+                "/p",
                 "--no-approve",
                 "--session",
                 "/s.jsonl"
@@ -855,12 +882,27 @@ mod tests {
     #[test]
     fn host_runs_pi_directly() {
         let config = DaemonConfig::for_tests();
-        let argv = command_line(&config, &SessionArg::New, true);
-        assert_eq!(argv, ["pi", "--mode", "rpc", "--approve"]);
+        let argv = command_line(
+            &config,
+            &SessionArg::New,
+            true,
+            &package::PackageLoad::for_tests("/p", true),
+        );
+        let expected = [
+            "pi",
+            "--mode",
+            "rpc",
+            "--extension",
+            "/p",
+            "--extension",
+            "/p/workflows",
+            "--approve",
+        ];
+        assert_eq!(argv, expected);
         let env: Env = [("PATH".to_string(), "/nonexistent".to_string())].into();
         let started = process(LaunchMode::Host, argv, &env, None, Env::new(), Path::new("/app/piton")).unwrap();
         assert_eq!(started.program, "pi");
-        assert_eq!(started.args, ["--mode", "rpc", "--approve"]);
+        assert_eq!(started.args, expected[1..]);
         assert_eq!(started.env, env);
     }
 

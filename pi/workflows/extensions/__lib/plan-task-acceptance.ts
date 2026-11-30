@@ -2,7 +2,8 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { type EntityStatus, readEntityStatus, writeEntityStatus } from "./entity.js"
-import * as Git from "./git.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import * as Branch from "./branch.js"
 import { type ParentKind, type ParentPlan, parentPlan, type ParentStatus } from "./parent.js"
 import {
     type AcceptedPlan,
@@ -68,11 +69,13 @@ export interface AcceptPlanTasksOptions {
     root: string
     projectConfig: ProjectConfig
     /** Deletes the Task branch from pi's process (piton's daemon in a sandboxed session). */
-    runner?: Git.ProgramRunner
+    runner?: Branch.ProgramRunner
 }
 
+// Accepting an `umbrella` plan approves pushing the branch it creates: a branch only this clone has is no use to
+// other checkouts, so asking again adds a gate with no decision in it.
 const PUSH_NEXT =
-    "Ask the user to push it, saying it exists only in this clone; on yes, call push_umbrella_branch and say where it lives."
+    "The acceptance approves pushing it: call push_umbrella_branch now, without asking, and say where it lives."
 
 /**
  * Saves the parent's plan as accepted: its branch relation and Task list. The newest plan review cycle must be
@@ -209,7 +212,7 @@ async function becomeParent(
     const kept: string[] = []
     if (commit) {
         try {
-            const settings = await Git.deleteBranch(
+            const settings = await Branch.deleteBranch(
                 root,
                 name,
                 commit,

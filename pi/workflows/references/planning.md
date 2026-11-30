@@ -41,6 +41,19 @@ A Task takes one of two paths. Say which in one line before continuing. "plan it
 - When the Task should ship in several PRs from one issue, one after another, add a `**Delivery:** in parts` line and read [parts](./deliverable/parts.md).
 - Use the [reviewed document shape](./artifacts.md#reviewed-document-shape): `## Overview` explains the brief and why it matters, then a few scope and behavior bullets under `### Plan highlights`, then the supporting sections. Keep the highlights in sync with plan changes.
 
+## Code layout
+
+Applies while the `code-structure` rule is active (it's in your rules). A Task plan that adds a concept, reshapes one, or extends one to a new case has a `## Code layout` section:
+
+- **Pattern:** the pattern the area follows and where it's recorded, or the one the plan proposes. Offer to record a proposed one as an area rule, in `AGENTS.md`, or in Project Policies.
+- **Owner:** the module that owns the concept, its public surface, and what stays private. When extending a concept, its variants and the shared model.
+- **Renames:** existing names that change.
+- **New files:** each with its repository-relative path, owning module, and purpose.
+
+A direct-path change follows the rule without a section. A parent's plan (an Epic, or a plan listing `## Subtasks`) has none; each of its Tasks plans its own.
+
+During implementation, a file or module outside the accepted layout is a scope change ([changing a plan](#changing-a-plan)): propose its path and owner before creating it.
+
 ## Credible cases
 
 Apply this bar when planning, implementing, and handling review findings. Reviewers get the same bar.

@@ -15,9 +15,9 @@ use crate::{
             level::{Chain, Level, LevelKind},
             paths::{FilePair, Paths, Sharing},
             tables::{
-                BranchesTable, Merge, ModelsTable, Origin, PermissionSettings, RoleTable, SandboxSettings,
-                SandboxTable, Table, TableValue, ToolsTable, TrustTable, WebSearchTable, WorkersTable,
-                forge::ForgeProvider, tracker::TrackerProvider,
+                BranchesTable, Merge, ModelsTable, Origin, PermissionSettings, RoleTable, RulesTable, SandboxSettings,
+                SandboxTable, Table, TableValue, ToolsTable, TrustTable, WebSearchTable, WorkersTable, Workflows,
+                WorkflowsTable, forge::ForgeProvider, tracker::TrackerProvider,
             },
         },
     },
@@ -103,6 +103,12 @@ pub struct Resolved {
     /// Rule and skill folders from the `.agents/` chain.
     #[serde(serialize_with = "section")]
     pub instructions: Section<Instructions>,
+    /// `[rules]`: the base rules' switches, each rule's nearest.
+    #[serde(serialize_with = "section")]
+    pub rules: Section<RulesTable>,
+    /// `[workflows]`: whether the workspace uses workflows, and which file turned them off.
+    #[serde(serialize_with = "section")]
+    pub workflows: Section<Workflows>,
     /// The repository's committed grants left out because the user hasn't trusted them (`crate::trust`).
     pub untrusted: Vec<GrantEntry>,
     /// Every file read, with its level.
@@ -129,6 +135,8 @@ impl Resolved {
             mcp_global,
             policies,
             instructions,
+            rules,
+            workflows,
             untrusted: _,
             workspace: _,
             source: _,
@@ -153,6 +161,8 @@ impl Resolved {
             ("mcp_global", mcp_global.as_ref().err()),
             ("policies", policies.as_ref().err()),
             ("instructions", instructions.as_ref().err()),
+            ("rules", rules.as_ref().err()),
+            ("workflows", workflows.as_ref().err()),
         ]
         .into_iter()
         .filter_map(|(name, error)| error.map(|error| (name, error)))
@@ -390,6 +400,14 @@ impl<'a> Docs<'a> {
         Ok(merged)
     }
 
+    /// Whether the chain uses workflows: the nearest `[workflows] enabled`, on when none sets it.
+    fn workflows(&self) -> Section<Workflows> {
+        let parts = self.parts::<WorkflowsTable>(Table::Workflows)?;
+        Ok(Workflows::decide(
+            parts.into_iter().map(|(table, doc)| (table, doc.origin.path.as_path())),
+        ))
+    }
+
     /// An integration role: the nearest file's table, whole.
     fn role<P>(&self, table: Table) -> Section<Role<P>>
     where
@@ -507,6 +525,14 @@ pub fn resolve_launch(workspace: &Workspace, paths: &Paths, filter: &GrantFilter
     })
 }
 
+/// Whether a workspace uses workflows: which of the pi package's parts its launches load. Reads only `[workflows]`.
+/// An error is the part's own; the caller decides what a launch does with it.
+pub fn resolve_workflows(workspace: &Workspace, paths: &Paths) -> Section<Workflows> {
+    let chain = Chain::for_workspace(workspace, &paths.home, &paths.global);
+    let (piton, _) = existing_levels(&chain)?;
+    Docs::read(&piton, &mut Vec::new(), &GrantFilter::All).workflows()
+}
+
 /// A workspace's existing level folders of both chains, farthest first, without reading their files: what
 /// [`resolve_launch`] closes in the sandbox, and what `piton config protected` protects outside a session.
 pub fn launch_levels(workspace: &Workspace, paths: &Paths) -> Result<Vec<PathBuf>, ConfigError> {
@@ -617,6 +643,8 @@ fn read_chain(
         mcp_global,
         policies,
         instructions,
+        rules: docs.merged(Table::Rules),
+        workflows: docs.workflows(),
         untrusted: {
             let mut left_out = docs.left_out.take();
             left_out.sort();
@@ -812,7 +840,10 @@ ask = ["bash(git push *)"]
 default_mode = "ask"
 "#,
         );
-        write(&t.global.join("config.local.toml"), "[branches]\nusername = \"me\"\n");
+        write(
+            &t.global.join("config.local.toml"),
+            "[branches]\nusername = \"me\"\n[rules]\ncode-structure = false\nclaims = false\n[workflows]\nenabled = false\n",
+        );
         write(
             &t.global.join("mcp.json"),
             r#"{"mcpServers":{"github":{"url":"https://a"},"docs":{"command":"d"}}}"#,
@@ -859,7 +890,7 @@ canceled = "Canceled"
         );
         write(
             &repo.join(".piton/config.local.toml"),
-            "[sandbox.filesystem]\n\"/local\" = \"write\"\n[web_search]\napi_key = \"k\"\n",
+            "[sandbox.filesystem]\n\"/local\" = \"write\"\n[web_search]\napi_key = \"k\"\n[rules]\ncode-structure = true\n",
         );
         write(
             &repo.join(".piton/mcp.local.json"),
@@ -919,6 +950,39 @@ canceled = "Canceled"
         assert_eq!(branches.format, Some(BranchFormat::UsernameIdentifierTitle));
         assert_eq!(branches.username.as_deref(), Some("me"));
         assert_eq!(r.web_search.as_ref().unwrap().api_key.as_deref(), Some("k"));
+        // Base rule switches merge per rule; the repository turns back on what the global tier turned off.
+        let rules = &r.rules.as_ref().unwrap().switches;
+        assert_eq!(rules.get("code-structure"), Some(&true));
+        assert_eq!(rules.get("claims"), Some(&false));
+        // The global tier turns workflows off; nothing nearer sets it, so the decision names the global file.
+        assert_eq!(
+            r.workflows.as_ref().unwrap(),
+            &Workflows::Off {
+                path: t.global.join("config.local.toml")
+            }
+        );
+        assert_eq!(
+            resolve_workflows(&source(repo.clone()), &t.paths).unwrap(),
+            Workflows::Off {
+                path: t.global.join("config.local.toml")
+            }
+        );
+        // A nearer level turns them back on.
+        write(
+            &parent.join(".piton/config.local.toml"),
+            "[workflows]\nenabled = true\n",
+        );
+        assert_eq!(
+            resolve_workflows(&source(repo.clone()), &t.paths).unwrap(),
+            Workflows::On
+        );
+        // An invalid value is the part's own error.
+        write(
+            &parent.join(".piton/config.local.toml"),
+            "[workflows]\nenabled = \"no\"\n",
+        );
+        assert!(resolve_workflows(&source(repo.clone()), &t.paths).is_err());
+        std::fs::remove_file(parent.join(".piton/config.local.toml")).unwrap();
 
         // [tracker] is replaced whole by the nearer level (the parent's turns it off); [forge] comes from the parent.
         let tracker = serde_json::to_value(r.tracker.as_ref().unwrap()).unwrap();

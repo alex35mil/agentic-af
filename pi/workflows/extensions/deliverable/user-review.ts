@@ -2,8 +2,8 @@ import * as fs from "node:fs"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
-import * as Git from "../__lib/git.js"
-import { branchBase } from "../review/diff.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import { branchBase } from "../../../extensions/review/engine/diff.js"
 
 export type BeginUserReviewResult =
     | { state: "ready"; base: string; status: string }

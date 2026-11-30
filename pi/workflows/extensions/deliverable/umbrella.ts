@@ -3,7 +3,6 @@ import { Type } from "typebox"
 import { compile } from "../../../extensions/__lib/schema.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { resolveEntityDirectory } from "../__lib/entity.js"
-import type * as Git from "../__lib/git.js"
 import { readParent } from "../__lib/parent.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { pushUmbrellaBranch, syncUmbrellaBranch, type UmbrellaPush, type UmbrellaSync } from "../__lib/umbrella.js"
@@ -15,11 +14,6 @@ export const UmbrellaInputSchema = Type.Object(
     { additionalProperties: false },
 )
 export const UmbrellaInputValidator = compile(UmbrellaInputSchema)
-
-interface UmbrellaToolOptions {
-    cwd: string
-    runner?: Git.ProgramRunner
-}
 
 /** The parent's root and umbrella branch; refuses a parent that has none. */
 function umbrellaOf(parentDir: string, cwd: string): { root: string; branch: string } {
@@ -44,13 +38,7 @@ function syncNext(sync: UmbrellaSync): string {
         case "fastForwarded":
             return "Report in one line how many commits the local umbrella branch moved forward."
         case "created":
-            switch (sync.upstream.state) {
-                case "set":
-                    return "Report in one line that the umbrella branch was created from origin with its upstream."
-                case "notSet":
-                    return "Report in one line that the umbrella branch was created from origin, and that its upstream wasn't recorded and why."
-            }
-            break
+            return "Report in one line that the umbrella branch was created from origin."
         case "unpushed":
             return "The umbrella branch exists only in this clone: ask the user to push it; on yes, call push_umbrella_branch."
         case "ahead":
@@ -64,13 +52,13 @@ function syncNext(sync: UmbrellaSync): string {
     throw new Error("unreachable: every sync state has a next step")
 }
 
-export async function runUmbrellaSync(parentDir: string, options: UmbrellaToolOptions): Promise<UmbrellaSyncResult> {
-    const { root, branch } = umbrellaOf(parentDir, options.cwd)
-    const sync = await syncUmbrellaBranch(root, branch, { runner: options.runner })
+export function runUmbrellaSync(parentDir: string, cwd: string): UmbrellaSyncResult {
+    const { root, branch } = umbrellaOf(parentDir, cwd)
+    const sync = syncUmbrellaBranch(root, branch)
     return { ...sync, next: syncNext(sync) }
 }
 
-export async function runUmbrellaPush(parentDir: string, options: UmbrellaToolOptions): Promise<UmbrellaPush> {
-    const { root, branch } = umbrellaOf(parentDir, options.cwd)
-    return pushUmbrellaBranch(root, branch, { runner: options.runner })
+export function runUmbrellaPush(parentDir: string, cwd: string): UmbrellaPush {
+    const { root, branch } = umbrellaOf(parentDir, cwd)
+    return pushUmbrellaBranch(root, branch)
 }

@@ -4,7 +4,7 @@ import { Type } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import { observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { workflowTools } from "../__lib/tools.js"
 import {
     pullRequestState,
@@ -66,22 +66,22 @@ export default function (pi: ExtensionAPI): void {
         name: "record_task_part",
         label: "record_task_part",
         description:
-            "After a part's PR merged, in place of cleanup_delivery_branch: from the exact configured pull_request_read get of the current part's recorded PR, record the part as merged, archive its result and its final, interim, and conflict review rounds under parts/, return to the Task's base fast-forwarded from origin, and delete the local part branch. The Task is then between parts. Never deletes a remote branch.",
+            "After a part's PR merged, in place of cleanup_delivery_branch: from the exact configured pull_request_read get of the current part's recorded PR, record the part as merged, archive its result and its final, interim, and conflict review rounds under parts/, return to the Task's base fast-forwarded from origin, and delete the local part branch. The Task is then between parts. Never deletes a remote branch. Returns partComment, the comment to post on the Task's issue for the merged part, and plan, whether to republish the published plan so its Parts section lists the part.",
         parameters: PartEvidenceInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(PartEvidenceInputValidator, params)
-            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "merged" }, readPart))
+            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "merged" }, readPart, catalog))
         },
     })
     tools.registerTool({
         name: "drop_task_part",
         label: "drop_task_part",
         description:
-            "After the user approved closing an unmerged part's PR and it was closed: from the exact configured pull_request_read get of that PR, record the part as dropped, archive its result and review rounds, return to the updated base, and delete the local part branch. The Task is then between parts. Refuses an open or merged PR.",
+            "After the user approved closing an unmerged part's PR and it was closed: from the exact configured pull_request_read get of that PR, record the part as dropped, archive its result and review rounds, return to the updated base, and delete the local part branch. The Task is then between parts. Refuses an open or merged PR. Returns plan, whether to republish the published plan so its Parts section lists the dropped part.",
         parameters: PartEvidenceInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(PartEvidenceInputValidator, params)
-            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "dropped" }, readPart))
+            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "dropped" }, readPart, catalog))
         },
     })
     tools.registerTool({
@@ -140,11 +140,11 @@ export default function (pi: ExtensionAPI): void {
         name: "sync_umbrella_branch",
         label: "sync_umbrella_branch",
         description:
-            "Bring a parent's umbrella branch up to date with origin, before a child starts from it and when the parent resumes. Fetches it, then: fast-forwards the local branch (`fastForwarded`), creates it from origin when this clone lacks it, with its upstream (`created`; the .git/config write asks the user once), or reports `current`, `unpushed` (origin lacks it), `ahead` (local commits origin lacks), `checkedOut` (behind but checked out with uncommitted changes or in another worktree: nothing moved), `diverged`, or `missing`. Never merges, rebases, or pushes. `next` says what to report or ask.",
+            "Bring a parent's umbrella branch up to date with origin, before a child starts from it and when the parent resumes. Fetches it, then: fast-forwards the local branch (`fastForwarded`), creates it from origin, without tracking, when this clone lacks it (`created`), or reports `current`, `unpushed` (origin lacks it), `ahead` (local commits origin lacks), `checkedOut` (behind but checked out with uncommitted changes or in another worktree: nothing moved), `diverged`, or `missing`. Never merges, rebases, or pushes. `next` says what to report or ask.",
         parameters: UmbrellaInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
-            const result = await runUmbrellaSync(input.parentDir, { cwd: ctx.cwd })
+            const result = runUmbrellaSync(input.parentDir, ctx.cwd)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })
@@ -152,11 +152,11 @@ export default function (pi: ExtensionAPI): void {
         name: "push_umbrella_branch",
         label: "push_umbrella_branch",
         description:
-            "After the user approves, push a parent's umbrella branch to origin without force and record origin as its upstream (the .git/config write asks the user once). Returns the remote URL, so you can say where it lives, and whether the upstream was recorded.",
+            "Push a parent's umbrella branch to origin by name, without force, and record no upstream. Right after accept_plan_tasks creates it, the acceptance approves the push; any later push needs the user's approval. Returns the remote URL, so you can say where it lives.",
         parameters: UmbrellaInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
-            const result = await runUmbrellaPush(input.parentDir, { cwd: ctx.cwd })
+            const result = runUmbrellaPush(input.parentDir, ctx.cwd)
             return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
         },
     })

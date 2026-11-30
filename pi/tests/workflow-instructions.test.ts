@@ -215,12 +215,14 @@ describe("workflow guidance structure", () => {
         // references, that a subtask plan always waits and that a parent Task is a parent; the procedure loads on demand.
         // task raised for Tasks that ship in parts (#465): the grants for its five part tools, where a Task in parts
         // resumes (its current part's branch, or none between parts), and what its parts record and archive are;
-        // the procedure loads on demand. #448 replaces this budget rule.
+        // the procedure loads on demand. epic raised for the code layout (#226): the shared planning reference says when a
+        // Task plan has a code layout and what it holds; cutting it would weaken the guidance the user asked to keep
+        // whole. #448 replaces this budget rule.
         const budgets: Record<string, number> = {
             backlog: 12_200,
             todo: 12_500,
             task: 39_700,
-            epic: 40_400,
+            epic: 41_400,
             pr: 29_700,
             "project-setup": 46_300,
         }

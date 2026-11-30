@@ -4,6 +4,7 @@ import * as path from "node:path"
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 
+import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import { compile } from "../../../extensions/__lib/schema.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { completionArtifact, slugify } from "../__lib/domain.js"
@@ -16,7 +17,8 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import * as Branch from "../__lib/branch.js"
 import {
     nextParts,
     partArchiveName,
@@ -29,6 +31,7 @@ import {
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { REVIEW_PHASES, type ReviewPhase } from "../__lib/review-rounds.js"
 import { loadIntegrationRoles, requireForge } from "../integrations/config.js"
+import { partComment, partsPlanStep } from "../integrations/part-comment.js"
 import { trackerReference } from "../integrations/records.js"
 import {
     invalidateResourceIds,
@@ -210,7 +213,7 @@ async function returnToBase(
     context: PartContext,
     branch: string,
     commit: string | undefined,
-    runner: Git.ProgramRunner | undefined,
+    runner: Branch.ProgramRunner | undefined,
 ) {
     const { root } = context
     const base = context.status.branch.target
@@ -225,7 +228,7 @@ async function returnToBase(
     if (!local) return { base, baseCommit, deletedBranch: undefined, branchSettings: { kind: "none" as const } }
     if (commit && local.toLowerCase() !== commit.toLowerCase())
         throw new Error(`the local part branch ${branch} has moved past its PR's head; nothing was deleted`)
-    const branchSettings = await Git.deleteBranch(
+    const branchSettings = await Branch.deleteBranch(
         root,
         branch,
         local,
@@ -237,7 +240,8 @@ async function returnToBase(
 
 /**
  * Records the current part as merged or dropped from a fresh read of its PR: archives its result and review rounds,
- * puts the Task between parts, returns to the updated base, and deletes the local part branch.
+ * puts the Task between parts, returns to the updated base, and deletes the local part branch. Returns what the
+ * Task's issue then shows: a merged part's comment, and the republish of a published plan for its Parts section.
  */
 export async function recordClosedPart(
     cwd: string,
@@ -247,7 +251,8 @@ export async function recordClosedPart(
         outcome: "merged" | "dropped"
     },
     readPullRequest: PullRequestReader,
-    runner?: Git.ProgramRunner,
+    tools: McpToolCatalog,
+    runner?: Branch.ProgramRunner,
 ) {
     const context = partContext(cwd, input.entityDir, "Recording a part")
     const recorded = await withMetadata(context.directory, async () => {
@@ -256,24 +261,40 @@ export async function recordClosedPart(
         const closed = closedPart({ ...context, status }, parts, input.evidence, input.outcome, readPullRequest)
         const next = nextParts(parts, { kind: "closed", pullRequest: closed.pullRequest, outcome: input.outcome })
         const archive = archivePart({ ...context, status }, next.shipped.length, closed.branch)
-        writeEntityStatus(context.directory, { ...status, parts: next })
-        return { ...closed, archive, parts: next }
+        const updated = { ...status, parts: next }
+        writeEntityStatus(context.directory, updated)
+        return { ...closed, archive, status: updated, parts: next }
     })
     // The part's PR is recorded in `shipped`; its cached IDs addressed the part that no longer has a branch.
     await invalidateResourceIds(context.directory, recorded.scope)
     const git = await returnToBase(context, recorded.branch, recorded.headSha, runner)
+    const part = recorded.parts.shipped.at(-1)!
+    const roles = loadIntegrationRoles(context.root)
+    const comment = (() => {
+        switch (part.outcome) {
+            case "merged": {
+                const result = path.join(context.directory, recorded.archive, completionArtifact(context.status.kind))
+                const source = fs.existsSync(result) ? fs.readFileSync(result, "utf-8") : undefined
+                return partComment(roles, recorded.status, recorded.parts.shipped.length, part, source, tools)
+            }
+            case "dropped":
+                return { state: "none" as const, reason: "a dropped part posts no comment" }
+        }
+    })()
     return {
         entity: path.basename(context.directory),
         state: "between" as const,
-        recorded: { ...recorded.parts.shipped.at(-1)!, archive: recorded.archive },
+        recorded: { ...part, archive: recorded.archive },
         ...git,
         remoteBranchDeleted: false as const,
-        next: "Set native Status to In Progress and Phase to Execution, then ask the user: another part, or is the Task done? 'More' runs start_next_task_part; 'done' sets Done with prepare_tracker_mutation.",
+        partComment: comment,
+        plan: partsPlanStep(roles, recorded.status),
+        next: "Post partComment when it's post (a workflow publication, sent without approval) and report an unposted one, then follow plan. Set native Status to In Progress and Phase to Execution, then ask the user: another part, or is the Task done? 'More' runs start_next_task_part; 'done' sets Done with prepare_tracker_mutation.",
     }
 }
 
 /** Discards the current part's branch when it has no PR, with the user's approval, and puts the Task between parts. */
-export async function discardPart(cwd: string, entityDir: string, runner?: Git.ProgramRunner) {
+export async function discardPart(cwd: string, entityDir: string, runner?: Branch.ProgramRunner) {
     const context = partContext(cwd, entityDir, "Discarding a part")
     const discarded = await withMetadata(context.directory, () => {
         const status = requireDeliverable(readEntityStatus(context.directory), "Discarding a part")

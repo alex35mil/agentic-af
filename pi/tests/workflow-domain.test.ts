@@ -32,10 +32,9 @@ import { readParent, readPlanTaskProgress } from "../workflows/extensions/__lib/
 import { acceptPlanTasks, assertAcceptedTaskList } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
 import { parsePlanBranching } from "../workflows/extensions/__lib/plan-tasks.ts"
 import { pushUmbrellaBranch, syncUmbrellaBranch } from "../workflows/extensions/__lib/umbrella.ts"
-import type { Program, RunOptions } from "../extensions/__lib/run.ts"
 import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
 import { resolveAnnouncementOrigin } from "../workflows/extensions/integrations/announcement-state.ts"
-import type { ProgramRunner } from "../workflows/extensions/__lib/git.ts"
+import type { ProgramRunner } from "../workflows/extensions/__lib/branch.ts"
 import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import {
     EntityInitializationValidator,
@@ -1453,7 +1452,7 @@ describe("Task routing, parent checks, and restore", () => {
             pushBranch(other, "5-build")
             git(cwd, ["fetch", "-q", "origin"])
             const plan = "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n"
-            const source = `${renderProviderBody(plan, { kind: "github-plan-comment" })}\n\n${planPublicationMarker("5b2c8f0e-1d3a-4c6b-9e7f-2a4d6c8e0b1f")}`
+            const source = `${renderProviderBody(plan, { kind: "github-plan-comment", parts: [] })}\n\n${planPublicationMarker("5b2c8f0e-1d3a-4c6b-9e7f-2a4d6c8e0b1f")}`
             const reads = githubReads({ number: 5, parent: 9 })
             const restored = await restoreTask(
                 cwd,
@@ -2232,7 +2231,10 @@ describe("Umbrella branches", () => {
             git(cwd, ["branch", "-D", "20-rollout"])
 
             const accepted = await accept(cwd, epicDir)
-            assert.deepEqual(accepted.state === "accepted" && accepted.umbrella.state, "created")
+            assert.ok(accepted.state === "accepted" && accepted.umbrella.state === "created")
+            // The acceptance approves the push: next names it without asking again.
+            assert.match(accepted.umbrella.next, /push_umbrella_branch/)
+            assert.doesNotMatch(accepted.umbrella.next, /ask the user/i)
             assert.equal(git(cwd, ["rev-parse", "20-rollout"]), git(cwd, ["rev-parse", "main"]))
             assert.equal(git(cwd, ["branch", "--show-current"]), "main", "acceptance checks out nothing")
             const status = readEntityStatus(epicDir)
@@ -2319,7 +2321,7 @@ describe("Umbrella branches", () => {
         }
     })
 
-    it("syncs the umbrella branch with origin without moving a dirty checkout, and pushes it with its upstream", async () => {
+    it("syncs the umbrella branch with origin without moving a dirty checkout, and pushes it without an upstream", async () => {
         const cwd = temporaryRepository()
         const origin = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-umbrella-origin-"))
         const other = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-umbrella-other-"))
@@ -2328,24 +2330,24 @@ describe("Umbrella branches", () => {
             git(cwd, ["remote", "add", "origin", origin])
             git(cwd, ["push", "-q", "origin", "main"])
             const branch = "20-rollout"
-            git(cwd, ["branch", branch, "main"])
-            const asked: string[][] = []
-            const runner: ProgramRunner = async (program: Program, options: RunOptions) => {
-                assert.deepEqual(options.where, { kind: "widened", grants: { allow_git_control_files: true } })
-                if (program.kind !== "exec") throw new Error("expected an exec")
-                asked.push(program.argv)
-                const [command, ...args] = program.argv
-                const result = cp.spawnSync(command, args, { cwd: options.cwd, encoding: "utf-8" })
-                return { kind: "exited", code: result.status ?? 1, output: `${result.stdout}${result.stderr}` }
-            }
+            git(cwd, ["branch", "--no-track", branch, "main"])
+            // Nothing writes the branch's settings in .git/config, which a sandbox keeps closed.
+            const settings = () =>
+                cp.spawnSync("git", ["config", "--local", "--get-regexp", `^branch\\.${branch}\\.`], {
+                    cwd,
+                    encoding: "utf-8",
+                }).stdout
 
-            assert.equal((await syncUmbrellaBranch(cwd, branch, { runner })).state, "unpushed")
-            const pushed = await pushUmbrellaBranch(cwd, branch, { runner })
-            assert.deepEqual(pushed.upstream, { state: "set", remote: "origin", merge: `refs/heads/${branch}` })
-            assert.equal(pushed.remote.url, origin)
-            assert.equal(git(cwd, ["config", "--get", `branch.${branch}.remote`]), "origin")
-            assert.deepEqual(asked, [["git", "branch", `--set-upstream-to=origin/${branch}`, branch]])
-            assert.equal((await syncUmbrellaBranch(cwd, branch, { runner })).state, "current")
+            assert.equal(syncUmbrellaBranch(cwd, branch).state, "unpushed")
+            const pushed = pushUmbrellaBranch(cwd, branch)
+            assert.deepEqual(pushed, {
+                branch,
+                remote: { name: "origin", url: origin },
+                commit: git(cwd, ["rev-parse", "main"]),
+            })
+            assert.equal(git(origin, ["rev-parse", branch]), pushed.commit)
+            assert.equal(settings(), "")
+            assert.equal(syncUmbrellaBranch(cwd, branch).state, "current")
 
             // A child merged into it on origin: the local copy fast-forwards while it isn't checked out.
             git(other, ["clone", "-q", origin, "."])
@@ -2359,7 +2361,7 @@ describe("Umbrella branches", () => {
                 return git(other, ["rev-parse", "HEAD"])
             }
             const first = advance()
-            const moved = await syncUmbrellaBranch(cwd, branch, { runner })
+            const moved = syncUmbrellaBranch(cwd, branch)
             assert.equal(moved.state, "fastForwarded")
             assert.equal(moved.state === "fastForwarded" && moved.commits, 1)
             assert.equal(git(cwd, ["rev-parse", branch]), first)
@@ -2368,13 +2370,13 @@ describe("Umbrella branches", () => {
             const second = advance()
             git(cwd, ["switch", "-q", branch])
             fs.writeFileSync(path.join(cwd, "README.md"), "editing\n")
-            const dirty = await syncUmbrellaBranch(cwd, branch, { runner })
+            const dirty = syncUmbrellaBranch(cwd, branch)
             assert.equal(dirty.state, "checkedOut")
             assert.equal(git(cwd, ["rev-parse", branch]), first)
             assert.equal(fs.readFileSync(path.join(cwd, "README.md"), "utf-8"), "editing\n")
             // Clean, it fast-forwards the checkout itself.
             git(cwd, ["checkout", "--", "README.md"])
-            assert.equal((await syncUmbrellaBranch(cwd, branch, { runner })).state, "fastForwarded")
+            assert.equal(syncUmbrellaBranch(cwd, branch).state, "fastForwarded")
             assert.equal(git(cwd, ["rev-parse", "HEAD"]), second)
             git(cwd, ["switch", "-q", "main"])
 
@@ -2382,31 +2384,20 @@ describe("Umbrella branches", () => {
             git(cwd, ["switch", "-q", branch])
             git(cwd, ["commit", "-q", "--allow-empty", "-m", "parent fix"])
             git(cwd, ["switch", "-q", "main"])
-            assert.equal((await syncUmbrellaBranch(cwd, branch, { runner })).state, "ahead")
+            assert.equal(syncUmbrellaBranch(cwd, branch).state, "ahead")
             advance()
-            assert.equal((await syncUmbrellaBranch(cwd, branch, { runner })).state, "diverged")
+            assert.equal(syncUmbrellaBranch(cwd, branch).state, "diverged")
 
-            // Another clone without the branch creates it from origin with its upstream. Deleting a branch drops
-            // its settings too.
+            // Another clone without the branch creates it from origin, without tracking.
             git(cwd, ["branch", "-D", branch])
-            const createdHere = await syncUmbrellaBranch(cwd, branch, { runner })
-            assert.equal(createdHere.state, "created")
-            assert.deepEqual(createdHere.state === "created" && createdHere.upstream.state, "set")
+            const createdHere = syncUmbrellaBranch(cwd, branch)
+            assert.deepEqual(createdHere, { state: "created", branch, commit: git(other, ["rev-parse", "HEAD"]) })
             assert.equal(git(cwd, ["rev-parse", branch]), git(other, ["rev-parse", "HEAD"]))
-            // A declined upstream write keeps the branch and says why.
-            git(cwd, ["branch", "-D", branch])
-            const declined = await syncUmbrellaBranch(cwd, branch, {
-                runner: async () => ({ kind: "notRun", reason: "declined" }),
-            })
-            assert.deepEqual(declined.state === "created" && declined.upstream, {
-                state: "notSet",
-                reason: "not run: declined",
-            })
-            assert.equal(git(cwd, ["branch", "--list", branch]).trim(), branch)
+            assert.equal(settings(), "")
 
             git(origin, ["branch", "-D", branch])
             git(cwd, ["branch", "-D", branch])
-            assert.equal((await syncUmbrellaBranch(cwd, branch, { runner })).state, "missing")
+            assert.equal(syncUmbrellaBranch(cwd, branch).state, "missing")
         } finally {
             for (const directory of [cwd, origin, other]) fs.rmSync(directory, { recursive: true, force: true })
         }

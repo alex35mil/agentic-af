@@ -121,7 +121,7 @@ export function githubCommentPage(
                   {
                       id: 7000 + issueNumber,
                       html_url: `https://github.com/${repository.owner}/${repository.repo}/issues/${issueNumber}#issuecomment-${7000 + issueNumber}`,
-                      body: `${renderProviderBody(plan, { kind: "github-plan-comment" })}\n\n${planPublicationMarker("00000000-0000-4000-8000-000000000000")}`,
+                      body: `${renderProviderBody(plan, { kind: "github-plan-comment", parts: [] })}\n\n${planPublicationMarker("00000000-0000-4000-8000-000000000000")}`,
                   },
               ]
     return {

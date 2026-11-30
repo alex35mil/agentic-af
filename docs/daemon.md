@@ -59,26 +59,31 @@ skip = ["apps/.build/index-build"]
 # "ask" | "allow" | "deny"; every key defaults to "ask".
 create_by_agent = "ask"          # a session's create_worker; "Always" in the question saves "allow" here
 delete_by_agent = "ask"          # a session's delete_worker
-protected_files_update = "ask"   # a source update that changes .piton/ or .pi/, whoever asked
+protected_files_update = "ask"   # a new worker's .pi/ differing from yours, or a source update changing .piton/ or .pi/
 ```
 
 `create_by_agent` and `delete_by_agent` apply only to an agent's requests: `piton worker` and the Neovim plugin are
 you. Each key can go in any level's `config.toml` or `config.local.toml`; the nearest that sets it wins. A repository's
 committed `"allow"` counts only once you trust the repository.
 
-Creating or deleting a worker fast-forwards its source checkout. The fetch and the fast-forward run in the sandbox a
-session in the source gets, with your hooks on; nothing of it runs outside the sandbox. The fetch authenticates the way
-an agent's Git does: over SSH through your SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the
-`standard` profile's entries), over HTTPS with the keychain readable (`"~/Library/Keychains" = "read"` in
-`[sandbox.filesystem]`). When it can't, creating a worker fails naming that; deleting one leaves the source as it is, with a warning.
+Creating a worker copies your checkout as it is, on any branch and with uncommitted work, and never changes it. In the
+copy, Piton fetches the default branch, checks it out at the remote's commit, deletes the other local branches, and
+runs `git clean -fd`; ignored files such as build caches stay. Deleting a worker fast-forwards your checkout when it's
+clean on its default branch (the worker's shipped changes are upstream), and otherwise leaves it as it is with a
+warning. The fetch, checkout, and fast-forward run in the sandbox a session in that checkout gets, with your hooks on;
+nothing of it runs outside the sandbox. The fetch authenticates the way an agent's Git does: over SSH through your
+SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the `standard` profile's entries), over HTTPS with
+the keychain readable (`"~/Library/Keychains" = "read"` in `[sandbox.filesystem]`). When it can't, creating a worker
+fails naming that; deleting one leaves the source as it is, with a warning.
 
-An update that changes protected files (`.piton/`, `.pi/`) needs your approval, since the sandbox can't write them.
-Piton asks before changing anything, naming the files. Approved, Piton writes exactly those files from the upstream
-commit itself, and the rest of the update, with your hooks, still runs in the sandbox, so a hook can't change any
-other protected file. Declined, nothing changes (when deleting, you can delete without updating the source). The
-Neovim plugin and a session's question ask; `piton worker` refuses (`protected_files_update`) and prints the flag that
-answers it (`--approve-source-update <sha>`, or `--skip-source-update` when deleting). To answer once for all updates,
-set `protected_files_update` in `[workers.permissions]`: `"allow"` applies the files without asking; `"deny"` refuses
+Protected files the sandbox can't write need your approval: a new worker's `.pi/` (or fnox files) that would differ
+from yours, since pi loads them there, and a source update that changes `.piton/` or `.pi/`. Piton asks before
+changing anything, naming the files. Approved, Piton writes exactly those files from the upstream commit itself, and
+the rest, with your hooks, still runs in the sandbox, so a hook can't change any other protected file. Declined,
+nothing is created (when deleting, you can delete without updating the source). The Neovim plugin and a session's
+question ask; `piton worker` refuses (`protected_files_update`) and prints the flag that answers it
+(`--approve-protected-files <sha>`, or `--skip-source-update` when deleting). To answer once for all of them, set
+`protected_files_update` in `[workers.permissions]`: `"allow"` writes the files without asking; `"deny"` refuses
 creating a worker and leaves the source as it is when deleting one.
 
 Operations on one source run one at a time, whoever asks: a second create or delete there waits for the first.
@@ -140,6 +145,7 @@ keep_awake = true         # hold the Mac awake while sessions are live; toggled 
 [pi]
 command = ["pi"]
 args = []                 # added after `--mode rpc`
+# package = "~/Projects/piton/pi"  # the pi package; unset: the copy bundled with Piton (below)
 
 [env]
 login_shell = true        # base environment from `$SHELL -l`
@@ -224,6 +230,46 @@ environment and use the credential proxy (below).
 
 Everything in pi's environment is visible to the agent and every command it runs. `[tools.permissions]` rules steer the
 agent; in sandboxed sessions they aren't the boundary, the sandbox is.
+
+The pi package ships base rules (`pi/rules/`: `coherent-design`, `domain-modeling`, `claims`, and others), loaded
+before your own. `[rules]` turns one off by name, in any `config.toml` or `config.local.toml` at any level:
+
+```toml
+[rules]
+claims = false            # an absent name is on
+```
+
+Each name merges on its own, the nearest level winning, so a repository can turn back on a rule you turned off
+globally (`piton config set rules.claims true --local`). A name that matches no base rule is reported by `/rules` and
+the rules widget; it fails nothing. A file of the same name at the top of your rules folder (`agents/rules/claims.md`)
+replaces the base rule under the same switch; `pi/extensions/rules/README.md` has the details.
+
+### The pi package and workflows
+
+Every pi the daemon launches gets Piton's pi package on its command line, not through pi's own `packages` setting:
+`--extension <package>` for the general extensions and skills, and `--extension <package>/workflows` for the Epic
+and Task workflows when the project uses them. Remove the package from pi's `packages` setting (`settings.json` in
+pi's agent directory), or a session loads it twice; Piton never writes pi's settings.
+
+- **Where the package is:** `[pi] package` in `config.host.toml`, else the copy bundled with Piton
+  (`Piton.app/Contents/Resources/pi/`, beside the bundled `piton`). A development install sets `[pi] package` to its
+  checkout's `pi/`. A launch is refused when neither exists, or the folder lacks `extensions/`, `skills/`, or the
+  same under `workflows/`: a session without the package would run without the permissions extension. `piton setup
+  check` reports it under prerequisites.
+- **Whether a project uses workflows:** `[workflows] enabled`, in any `config.toml` or `config.local.toml` at any
+  level; the nearest value wins, and unset is on. Set it globally for your default, and in a project to override it:
+
+  ```toml
+  [workflows]
+  enabled = false           # no workflow commands, skills, tools, rule, or Project Policies
+  ```
+
+  It doesn't depend on `[tracker]` or `[forge]`: with workflows on and neither set, `/project-setup` is how a project
+  gets them. An invalid value loads the workflows and the session reports the error. `piton config check` prints
+  `workflows: on` or `workflows: off (<file>)`, and `piton config resolve` has it as the `workflows` part. A change
+  applies to the next session; a running one drops the workflow rule and Project Policies on its next run but keeps
+  the workflow tools until it restarts.
+
 ### Integrations
 
 Piton runs mise, fnox, and tailscale when they're there and works without them. Each has an `[integrations.<name>]`

@@ -48,7 +48,7 @@ A message is any text sent to people through a provider: issue and PR bodies and
 Skip the text review only when:
 
 - the user explicitly says to send without review, for that message or as a standing instruction for the session. Never infer it from urgency or earlier approvals.
-- the text is a workflow publication ([approvals](./core.md#approvals)): the intake item, the plan and its plan-update notes, the PR body rendered from the result, or a merge-conflict resolution summary approved with its push. An incoming PR review package the user approved also counts.
+- the text is a workflow publication ([approvals](./core.md#approvals)): the intake item, the plan and its plan-update notes, the PR body rendered from the result, a merged part's comment, or a merge-conflict resolution summary approved with its push. An incoming PR review package the user approved also counts.
 - the user supplied the complete message and you relay it unchanged. The destination must still be clear; ask when it isn't.
 
 ## Offering a workflow report

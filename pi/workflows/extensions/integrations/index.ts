@@ -10,6 +10,7 @@ import { getMcpToolName, observeMcpTools, type McpToolCatalog } from "../../../e
 import { acceptPlanTasks } from "../__lib/plan-task-acceptance.js"
 import {
     type EntityStatus,
+    planParts,
     prDelivery,
     readEntityStatus,
     requireDelivery,
@@ -66,7 +67,7 @@ import {
     developmentCheckout,
     loadSessionAnalysis,
 } from "../__lib/project-config.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { assertEntityForge, assertEntityTracker } from "./policy.js"
 import { pullRequestIssueReference } from "./forge/github/issue-link.js"
 import { renderProviderBody, verifyMarkdownProjection } from "./projection.js"
@@ -301,7 +302,7 @@ export default function (pi: ExtensionAPI): void {
         name: "accept_plan_tasks",
         label: "accept_plan_tasks",
         description:
-            "Call after the user accepts a parent's plan or a change to its branch relation or Task list: an Epic's epic.md `## Tasks`, or a Task's plan.md `## Subtasks`. Saves the relation and the Task list (titles, Kind, labels, blockers, status, order) as accepted. Refuses unless the newest plan review cycle finished and reviewed this exact relation and list. Under the umbrella relation, creates the parent's umbrella branch from its base when it has none, records it, and writes its `**Umbrella branch:**` line into the plan; nothing is pushed (`umbrella.next` says what to ask). A Task accepting its first subtasks becomes a parent Task: it needs no commits and no PR, its unused Task branch is deleted, and its start becomes the parent's base (`becameParent`). Task issue processing and plan publication refuse while the plan differs from the accepted one. Never calls providers.",
+            "Call after the user accepts a parent's plan or a change to its branch relation or Task list: an Epic's epic.md `## Tasks`, or a Task's plan.md `## Subtasks`. Saves the relation and the Task list (titles, Kind, labels, blockers, status, order) as accepted. Refuses unless the newest plan review cycle finished and reviewed this exact relation and list. Under the umbrella relation, creates the parent's umbrella branch from its base when it has none, records it, and writes its `**Umbrella branch:**` line into the plan. It doesn't push: the acceptance approves the push, and `umbrella.next` has the agent call push_umbrella_branch without asking. A Task accepting its first subtasks becomes a parent Task: it needs no commits and no PR, its unused Task branch is deleted, and its start becomes the parent's base (`becameParent`). Task issue processing and plan publication refuse while the plan differs from the accepted one. Never calls providers.",
         parameters: AcceptPlanTasksSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(AcceptPlanTasksValidator, params)
@@ -917,7 +918,7 @@ function afterShippedMerge(status: EntityStatus, tracker: TrackerConfig | undefi
             return {
                 afterMerge: {
                     tool: "record_task_part",
-                    then: "Don't set Done or run cleanup_delivery_branch. Record the part with record_task_part, set native Status to In Progress and Phase to Execution, and ask the user: another part, or is the Task done? 'Ship it and finish' already answered done.",
+                    then: "Don't set Done or run cleanup_delivery_branch. Record the part with record_task_part, post its partComment, republish the plan when its plan step says so, set native Status to In Progress and Phase to Execution, and ask the user: another part, or is the Task done? 'Ship it and finish' already answered done.",
                 },
             }
     }
@@ -1102,6 +1103,7 @@ export function renderEntityProviderBody(
         assertEntityTracker(entity.status, configured)
         return renderProviderBody(input.source, {
             kind: configured.provider === "github" ? "github-plan-comment" : "linear-plan-document",
+            parts: planParts(entity.status),
         })
     }
     const forge = requireForge(roles, "PR body rendering")

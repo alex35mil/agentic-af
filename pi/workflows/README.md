@@ -2,12 +2,14 @@
 
 Reusable Epic and Task planning and delivery for pi.
 
+Optional, per project: Piton's daemon loads this folder (`--extension <package>/workflows`) only where `[workflows] enabled` isn't `false` in the configuration chain; unset, it's on. Set it in the global `config.toml` for a default, and in a project's `config.toml` or `config.local.toml` to override it. Off, a session has no workflow commands, skills, tools, rule, or Project Policies. A change applies to the next session; a running one drops the rule and policies on its next run.
+
 - **Epic**: an initiative and ordered plan of Tasks; accepting it creates a queued tracker issue per Task, so Epic progress reflects the whole plan. It does not implement them.
 - **Task**: a Deliverable whose parent is an Epic or nothing (standalone).
 - **Deliverable**: the shared Task lifecycle, with Feature, Bugfix, Refactor, Research, Audit, and Chore strategies.
 - **Tracker**: optional GitHub or Linear work tracking. The tracker object (`#12`, `ENG-12`, or a Linear Project) is the entity's identity and holds native lifecycle, Phase, and Priority. Without one, standalone Tasks run locally (`<YYYYMMDD>-<slug>`); Epics and their Tasks need it.
 - **Forge**: optional GitHub pull requests. With one, every Deliverable ships through a merged PR; without one, work stops after local commits.
-- **Standalone tools**: steps such as `review` work in any session, without an entity, tracker, or forge. The Epic and Task lifecycle composes them.
+- **Standalone tools**: general tools such as `review` ([review extension](../extensions/review/)) work in any session, with or without workflows. Workflow reviews use the same reviewer engine.
 - **Artifacts**: plans, notes, and reviews live under `.piton/.local/` and never enter Git.
 
 ## Commands
@@ -29,7 +31,7 @@ A Task whose plan splits the work into a `## Subtasks` list becomes a parent Tas
 
 A standalone Task that turns out too big can become an Epic before it's implemented (no commits, no PR). Ask for it and confirm once. On GitHub it keeps the issue, its discussion, board state, and plan comment. On Linear a new Project replaces the issue, which is canceled with a link to it. See [Epic conversion](references/deliverable/epic-conversion.md).
 
-Ask for a review of any change (uncommitted work, a commit, a range, a branch, or files) and the agent runs the standalone `review`: the same independent reviewer, findings in chat, nothing saved.
+Ask for a review of any change (uncommitted work, a commit, a range, a branch, or files) and the agent runs the general `review` tool: the same independent reviewer, findings in chat, nothing saved. It doesn't read Project Policies; the agent passes the ones that apply.
 
 `/pr` reviews an existing contribution privately. It uses the configured GitHub forge and needs no initialized entity or tracker.
 
@@ -82,6 +84,7 @@ The workflow asks you only for clarifications and decisions. It reports everythi
 - Backlog and Todo are independent queues of unstarted work; either can move straight to In Progress.
 - The agent says which path it takes. A request that already decides the change (docs, version bumps, configuration, a fix with an evident cause) takes the direct path with no plan. Anything else gets a plan, reviewed once, published, and summarized in one message; work continues unless there's a question. "plan it" and "just do it" override the choice.
 - A decision you make in chat is final: the plan is updated and republished with a short note, without asking again.
+- When a change adds or reshapes a concept, the plan says where its code goes, following the pattern the area already uses, or proposing one when it has none. Reviews check the plan's layout and then the code against it. Turn this off with `[rules] code-structure = false`. See [code layout](references/planning.md#code-layout).
 - Bugfix investigates its cause before planning the fix. Research and Audit produce reports without changing product behavior.
 - Kind can change at any time without restarting.
 
@@ -110,7 +113,7 @@ An Epic's `epic.md` is the initiative's current state: its goal and its Task lis
 Every parent (an Epic, or a Task with subtasks) has one branch relation, and planning asks for approval of it before the first child starts. Under `none`, the default, each child starts from and ships to the parent's base, usually the default branch. Under `umbrella`, children integrate on the parent's own branch, which merges into its base at the end.
 
 - The plan records the relation as a public `**Branch relation:**` line, and acceptance adds the `**Umbrella branch:**` name when it creates the branch, so every clone reads the same choice.
-- After acceptance creates the umbrella branch, the agent asks to push it. `sync_umbrella_branch` keeps each clone's copy current with `origin`, and creates it in a clone that lacks it, before a child starts and when the parent resumes.
+- Accepting an `umbrella` plan also approves pushing the branch it creates, so the agent pushes it right away. `sync_umbrella_branch` keeps each clone's copy current with `origin`, and creates it in a clone that lacks it, before a child starts and when the parent resumes.
 - With your approval, the parent merges its base into its branch, and may commit small fixes straight to it.
 - Once every child is Done or Canceled, the parent ships its branch like a Task: verification and a final review over the whole branch, a `result.md` for the initiative, then "submit" or "ship it" opens the PR into the base and squash-merges it.
 - Changing the relation affects future children only.

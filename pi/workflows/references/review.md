@@ -54,12 +54,10 @@ Each round lives in `reviews/<category>-NNN/`; the files are listed in [artifact
 
 ## Standalone review
 
-`review` runs the same reviewer on any change, in any session: uncommitted work, a commit, a commit range, the current branch against a base, or a set of paths. It needs no Epic or Task, and no tracker or forge.
+`review` is a general tool, outside the workflows, and carries its own guidance. Use it when the user asks for a review outside a workflow entity; inside one, use the entity's review tool, which saves rounds and chooses passes.
 
-- Use it when the user asks for a review outside a workflow entity. Inside one, use the entity's review tool, which saves rounds and chooses passes.
-- Pass what the change must do as `context`: requirements, decisions, or earlier findings to verify. Without it, the reviewer checks correctness, regressions, and security.
-- It saves nothing: show the user the returned findings and signoff. To verify fixes, run it again with the earlier findings in `context`.
-- Adjudicate findings as in [handling a round](#handling-a-round), without recording responses. A signoff is only critique and authorizes nothing.
+- It doesn't read Project Policies: pass the ones that apply in `context`, with the requirements.
+- Adjudicate findings as in [handling a round](#handling-a-round), without recording responses.
 
 ## Incoming PR adjudication
 

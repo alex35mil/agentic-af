@@ -12,8 +12,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
 import { acceptTaskList, phaseValues, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 import type { Program, RunOptions } from "../extensions/__lib/run.ts"
-import * as Git from "../workflows/extensions/__lib/git.ts"
-import type { ProgramRunner } from "../workflows/extensions/__lib/git.ts"
+import * as Branch from "../workflows/extensions/__lib/branch.ts"
+import type { ProgramRunner } from "../workflows/extensions/__lib/branch.ts"
 import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
 import registerDeliverable, { githubMergeProof } from "../workflows/extensions/deliverable/index.ts"
 import {
@@ -376,13 +376,13 @@ describe("Deliverable branch cleanup", () => {
             git(root, ["commit", "--allow-empty", "-m", "later"])
             const later = git(root, ["rev-parse", "main"])
             git(root, ["branch", "-f", "moved", later])
-            await assert.rejects(Git.deleteBranch(root, "moved", at, "r"), /is at .* but expected/)
+            await assert.rejects(Branch.deleteBranch(root, "moved", at, "r"), /is at .* but expected/)
             assert.equal(cloneBranchExists(root, "moved"), true)
-            await assert.rejects(Git.deleteBranch(root, "main", later, "r"), /checked out/)
+            await assert.rejects(Branch.deleteBranch(root, "main", later, "r"), /checked out/)
             assert.equal(cloneBranchExists(root, "main"), true)
 
             // Outside a session the default runner removes the settings here, and only that branch's.
-            assert.deepEqual(await Git.deleteBranch(root, "moved", later, "r"), { kind: "removed" })
+            assert.deepEqual(await Branch.deleteBranch(root, "moved", later, "r"), { kind: "removed" })
             assert.equal(cloneBranchExists(root, "moved"), false)
             assert.deepEqual(branchSettings(root, "moved"), [])
             assert.deepEqual(branchSettings(root, "moved.x"), ["branch.moved.x.remote"])
@@ -430,7 +430,10 @@ describe("Deliverable branch cleanup", () => {
 
             // Part 1 on the Task's branch: implemented, reviewed, submitted, and merged.
             commitBranch(root, work.branch)
-            fs.writeFileSync(path.join(directory, "result.md"), "# Result\n\nPart one.\n")
+            fs.writeFileSync(
+                path.join(directory, "result.md"),
+                "# Result\n\n## Overview\n\n- Part one.\n\n## Verification\n\n- Tests pass.\n",
+            )
             for (const round of ["plan-001", "final-001", "interim-001"])
                 fs.mkdirSync(path.join(directory, "reviews", round), { recursive: true })
             const first = recordPartPullRequest(root, work.directory, 7, "Low-risk changes")
@@ -440,6 +443,7 @@ describe("Deliverable branch cleanup", () => {
                     root,
                     { entityDir: work.directory, evidence: partRead(7, first, sha, "open"), outcome: "merged" },
                     reader,
+                    tools,
                 ),
                 /isn't merged/,
             )
@@ -451,9 +455,20 @@ describe("Deliverable branch cleanup", () => {
                 root,
                 { entityDir: work.directory, evidence: partRead(7, first, sha, "merged"), outcome: "merged" },
                 reader,
+                tools,
                 runner,
             )
             assert.equal(recorded.state, "between")
+            // The merged part's comment goes on the Task's issue, with what the part's result says it delivered.
+            assert.equal(recorded.partComment.state, "post")
+            const comment = recorded.partComment.state === "post" ? recorded.partComment.mutation : undefined
+            assert.equal(comment?.tool, fixtureToolName("github", "add_issue_comment"))
+            assert.deepEqual({ ...comment?.arguments, body: undefined }, { ...repo, issue_number: 5, body: undefined })
+            assert.match(String(comment?.arguments.body), /^\*\*Part 1 merged:\*\* \[#7\]\(.+\/pull\/7\) Low-risk/)
+            assert.match(String(comment?.arguments.body), /\n\n- Part one\.\n\n/)
+            assert.doesNotMatch(String(comment?.arguments.body), /Tests pass/)
+            // This Task's plan was never published, so there's nothing to republish.
+            assert.equal(recorded.plan.state, "none")
             assert.equal(recorded.deletedBranch, first)
             assert.equal(recorded.recorded.archive, path.join("parts", "01-cleanup"))
             assert.equal(cloneBranchExists(root, first), false)
@@ -519,15 +534,28 @@ describe("Deliverable branch cleanup", () => {
                     root,
                     { entityDir: work.directory, evidence: partRead(8, dropped, head, "open"), outcome: "dropped" },
                     reader,
+                    tools,
                 ),
                 /close it unmerged first/,
             )
-            await recordClosedPart(
+            // Once the plan is published, a change to the parts republishes it; a dropped part posts no comment.
+            const metadata = read()
+            metadata.tracker.planComment = {
+                state: "published",
+                token: "00000000-0000-4000-8000-000000000000",
+                id: 99,
+                url: "https://github.com/example/project/issues/5#issuecomment-99",
+            }
+            fs.writeFileSync(path.join(directory, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
+            const droppedPart = await recordClosedPart(
                 root,
                 { entityDir: work.directory, evidence: partRead(8, dropped, head, "closed"), outcome: "dropped" },
                 reader,
+                tools,
                 runner,
             )
+            assert.equal(droppedPart.partComment.state, "none")
+            assert.equal(droppedPart.plan.state, "republish")
             assert.deepEqual(
                 read().parts.shipped.map((part: { branch: string; outcome: string }) => [part.branch, part.outcome]),
                 [

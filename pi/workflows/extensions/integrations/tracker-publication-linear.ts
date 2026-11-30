@@ -15,11 +15,17 @@ import { hasAnnouncementToken, planFingerprint } from "./plan-announcement.js"
 import type {
     AnnouncementAdapter,
     FoundPublication,
+    PlanBody,
     PublicationAdapter,
     Published,
     RecoveryReads,
 } from "./plan-publication.js"
-import { LINEAR_PLAN_DOCUMENT_TITLE, renderProviderBody, restoreProviderSource } from "./projection.js"
+import {
+    LINEAR_PLAN_DOCUMENT_TITLE,
+    publishedPlanParts,
+    renderProviderBody,
+    restoreProviderSource,
+} from "./projection.js"
 import { requireProviderCall } from "./provider-evidence.js"
 import type { LinearTrackerRecord } from "./records.js"
 import type { ProviderEvidence } from "./resource-id-operations.js"
@@ -58,10 +64,9 @@ export function linearPublication(
     })
     const requireCall = (evidence: ProviderEvidence, operation: string, args: Record<string, unknown>) =>
         requireProviderCall(evidence, { server, operation, expected: args }, tools, "plan publication")
-    const render = (source: string) => renderProviderBody(source, { kind: "linear-plan-document" })
+    const render = ({ source, parts }: PlanBody) => renderProviderBody(source, { kind: "linear-plan-document", parts })
     // The restored root title doesn't take part in comparison, so the document title stands in.
-    const restore = (body: string, title: string) =>
-        restoreProviderSource(body, { kind: "linear-plan-document" }, title)
+    const restore = (body: string, title: string) => restoreProviderSource(body, "linear-plan-document", title)
     const fingerprintOf = (body: string) => planFingerprint(restore(body, LINEAR_PLAN_DOCUMENT_TITLE))
     const restores = (body: string) => {
         try {
@@ -236,15 +241,15 @@ export function linearPublication(
         state: tracker.planDocument,
         save,
         // A Linear create is never resent as such: the given source is fingerprinted afresh.
-        create: (source) => ({
+        create: (plan) => ({
             mutation: call("save_document", {
                 title: LINEAR_PLAN_DOCUMENT_TITLE,
-                content: render(source),
+                content: render(plan),
                 [parent.kind]: parent.id,
             }),
-            pending: { state: "pending", fingerprint: planFingerprint(source) },
+            pending: { state: "pending", fingerprint: planFingerprint(plan.source) },
         }),
-        update: (saved, source) => call("save_document", { id: saved.id, content: render(source) }),
+        update: (saved, plan) => call("save_document", { id: saved.id, content: render(plan) }),
         recordUpdate(evidence, saved) {
             requireCall(evidence, "save_document", { id: saved.id })
             if (
@@ -260,6 +265,7 @@ export function linearPublication(
             return evidence.arguments.content
         },
         restore,
+        publishedParts: (body) => publishedPlanParts(body, "linear-plan-document"),
         currentReads: (saved) => [call("get_document", { id: saved.id }), parentRead()],
         currentBody,
         announcements,

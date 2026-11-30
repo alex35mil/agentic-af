@@ -16,6 +16,7 @@ Step files, read when the step is reached:
 - Omit optional settings instead of writing empty, disabled, or placeholder configuration.
 - Preview the exact settings and exact ignore or exclude additions before writing them.
 - Never stage files or alter the Git index.
+- Workflows load only where `[workflows] enabled` isn't `false` (unset is on). It's the user's choice, set at any level; setup never writes it.
 
 ## Read-only setup context
 

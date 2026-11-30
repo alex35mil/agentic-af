@@ -26,7 +26,9 @@ interface LinkRead {
  * - a whole Task's or an umbrella's PR closes its same-repository GitHub issue (`Closes #N`), and has no reference
  *   otherwise;
  * - a part's PR never closes the issue: it says `Part of #N` (`owner/repo#N` from another repository) or
- *   `Part of ENG-N`, which both trackers record as a link that doesn't close on merge.
+ *   `Part of ENG-N`. Linear records that as a link that doesn't close on merge; GitHub has no such link and shows it
+ *   only as a mention on the issue's timeline, so the issue lists its parts in the published plan's Parts section and
+ *   a comment per merged part (`../../part-comment.ts`).
  * A local Task, or a tracker that's off, has no issue to refer to.
  */
 export type PullRequestIssueReference =

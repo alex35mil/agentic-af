@@ -1,17 +1,20 @@
-//! Updating a source checkout around worker creation and deletion: fetch its default branch and fast-forward it.
+//! Bringing a checkout to its remote's default branch around workers: a new worker, cloned from its source's working
+//! tree, is checked out at the remote's commit ([`reset_worker`]); the source is fast-forwarded after a worker is deleted
+//! ([`plan`], [`apply`]). Creating a worker never changes the source.
 //!
-//! The source is a checkout a sandboxed agent may have worked in, so whatever Git runs there (hooks, `core.fsmonitor`,
-//! and the files they read) may be the agent's. The fetch and the fast-forward run inside the sandbox a launch in the
-//! source gets, with every hook on, so the user's hooks keep running, contained. Read-only Git commands run on the host
-//! with hooks and fsmonitor off. Nothing here ever runs Git on the host with hooks on.
+//! Both checkouts are ones a sandboxed agent may have worked in, so whatever Git runs there (hooks, `core.fsmonitor`,
+//! and the files they read) may be the agent's. The fetch, the checkout, and the fast-forward run inside the sandbox a
+//! launch in that checkout gets, with every hook on, so the user's hooks keep running, contained. Read-only Git commands
+//! and index bookkeeping run on the host with hooks and fsmonitor off. Nothing here ever runs Git on the host with hooks
+//! on.
 //!
-//! A fast-forward that changes protected files (`.piton/`, `.pi/`) can't be done by that sandbox, which can't write
-//! them. The operation is refused before anything changes, with what the client needs to ask the user. When the user
-//! approves that exact commit, the daemon writes those files itself, from the commit, by hash and without following a
-//! symlink, then the fast-forward runs in the sandbox with every rule in place, so hooks can't write any protected file
-//! (`.piton/config.local.toml` included). The commit is the one the remote reports, never a remote-tracking ref an agent
-//! could have rewritten. `[workers.permissions] protected_files_update` answers the question before anyone is asked.
-//! See "Workers" in docs/design.md.
+//! An update that changes protected files (`.piton/` in the source, `.pi/` and fnox's files in the checkout) can't be
+//! done by that sandbox, which can't write them. The operation is refused before anything changes, with what the client
+//! needs to ask the user. When the user approves that exact commit, the daemon writes those files itself, from the
+//! commit, by hash and without following a symlink, then the Git step runs in the sandbox with every rule in place, so
+//! hooks can't write any protected file (`.piton/config.local.toml` included). The commit is the one the remote reports,
+//! never a remote-tracking ref an agent could have rewritten. `[workers.permissions] protected_files_update` answers the
+//! question before anyone is asked. See "Workers" in docs/design.md.
 
 use std::{
     path::{Path, PathBuf},
@@ -57,7 +60,7 @@ impl Sha {
     }
 }
 
-/// What a create request says about a source update that changes protected files.
+/// What a create request says about a new worker whose protected files differ from the remote's default branch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CreateUpdate {
@@ -81,14 +84,33 @@ pub enum DeleteUpdate {
     Skip,
 }
 
-/// A source update that changes protected files and waits for the user: nothing has changed yet.
+/// The checkout a protected-files update changes, which the question names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UpdateTarget {
+    /// A worker being created, cloned from `source`'s working tree: it gets the remote's files, the source keeps its own.
+    NewWorker { source: PathBuf, worker: PathBuf },
+    /// The source checkout, fast-forwarded after one of its workers is deleted.
+    Source { checkout: PathBuf },
+}
+
+impl std::fmt::Display for UpdateTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpdateTarget::NewWorker { worker, .. } => write!(f, "the new worker {}", worker.display()),
+            UpdateTarget::Source { checkout } => write!(f, "{}", checkout.display()),
+        }
+    }
+}
+
+/// An update that changes protected files and waits for the user: nothing has changed yet (a new worker is removed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error(
-    "updating {checkout} to {upstream} ({target}) changes protected files, which the sandbox can't write: {}",
+    "updating {into} to {upstream} ({target}) changes protected files, which the sandbox can't write: {}",
     files.join(", ")
 )]
 pub struct Blocked {
-    pub checkout: PathBuf,
+    pub into: UpdateTarget,
     /// `origin/<default branch>`.
     pub upstream: String,
     /// The commit the remote reported, which an approval names.
@@ -97,7 +119,7 @@ pub struct Blocked {
     pub files: Vec<String>,
 }
 
-/// How Git runs on the source checkout for an update: contained by the sandbox a launch there gets, hooks on.
+/// How Git runs on a checkout for an update: contained by the sandbox a launch there gets, hooks on.
 pub trait GitRunner {
     fn sandboxed(&self, checkout: &Path, args: &[&str]) -> Result<String, String>;
 }
@@ -109,7 +131,7 @@ pub enum SourceGit<'a> {
     Unavailable(String),
 }
 
-/// Why the source couldn't be fetched or fast-forwarded.
+/// Why a checkout couldn't be fetched, checked out, or fast-forwarded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {
     #[error(
@@ -126,16 +148,19 @@ pub enum UpdateError {
     Blocked(Box<Blocked>),
     /// The user's `protected_files_update = "deny"` refuses an update that changes protected files.
     #[error(
-        "updating {checkout} changes protected files ({}), and `protected_files_update = \"deny\"` in \
-         [workers.permissions] refuses it; update the source by hand",
+        "updating {into} changes protected files ({}), and `protected_files_update = \"deny\"` in \
+         [workers.permissions] refuses it",
         files.join(", ")
     )]
-    Denied { checkout: PathBuf, files: Vec<String> },
+    Denied { into: UpdateTarget, files: Vec<String> },
     /// The approved files can't be written as Git has them (a symlink or submodule, a folder swapped for a link).
     #[error("can't apply the approved change to {checkout}: {reason}")]
     Apply { checkout: PathBuf, reason: String },
     #[error("can't fast-forward {checkout}: {stderr}")]
     Merge { checkout: PathBuf, stderr: String },
+    /// A new worker's checkout, branch cleanup, or clean failed.
+    #[error("can't check out the default branch in {checkout}: {stderr}")]
+    Checkout { checkout: PathBuf, stderr: String },
 }
 
 /// A fetched update, checked and decided: what [`apply`] does.
@@ -150,46 +175,39 @@ pub enum Plan {
     Skipped,
 }
 
-/// The update a request asks for, as both requests' choices.
-#[derive(Debug, Clone, Copy)]
-pub enum Requested<'a> {
-    Ask,
-    Approve(&'a Sha),
-    Skip,
-}
-
 use crate::config::PermissionMode;
 
-impl<'a> From<&'a CreateUpdate> for Requested<'a> {
-    fn from(update: &'a CreateUpdate) -> Self {
-        match update {
-            CreateUpdate::Ask => Requested::Ask,
-            CreateUpdate::Approve { target } => Requested::Approve(target),
-        }
-    }
-}
-
-impl<'a> From<&'a DeleteUpdate> for Requested<'a> {
-    fn from(update: &'a DeleteUpdate) -> Self {
-        match update {
-            DeleteUpdate::Ask => Requested::Ask,
-            DeleteUpdate::Approve { target } => Requested::Approve(target),
-            DeleteUpdate::Skip => Requested::Skip,
-        }
-    }
-}
-
-/// Fetches `branch` inside the sandbox and decides how the source gets to the remote's commit. Changes nothing but
-/// the fetched objects and refs.
-pub fn plan(
-    runner: &dyn GitRunner,
-    checkout: &Path,
-    branch: &str,
-    requested: Requested<'_>,
-    // `[workers.permissions] protected_files_update`: `Allow` applies the changed protected files without asking; `Deny`
-    // refuses creating a worker and leaves the source as it is when deleting one; `Ask` asks the client.
+/// Decides an update that changes `files` (protected) on the way to `target`, for a request that asks (`approved` is
+/// `None`) or approves a commit: the files the daemon writes first (empty when the update changes none). An approval
+/// covers only the commit the user saw; the user's rule (`[workers.permissions] protected_files_update`) decides before
+/// anyone is asked: `Allow` writes them, `Deny` refuses, `Ask` asks the client.
+fn decide(
+    approved: Option<&Sha>,
     rule: PermissionMode,
-) -> Result<Plan, UpdateError> {
+    into: UpdateTarget,
+    branch: &str,
+    target: &Sha,
+    files: Vec<String>,
+) -> Result<Vec<String>, UpdateError> {
+    if files.is_empty() {
+        return Ok(files);
+    }
+    match (approved, rule) {
+        (_, PermissionMode::Allow) => Ok(files),
+        (_, PermissionMode::Deny) => Err(UpdateError::Denied { into, files }),
+        (Some(approved), PermissionMode::Ask) if approved == target => Ok(files),
+        (Some(_) | None, PermissionMode::Ask) => Err(UpdateError::Blocked(Box::new(Blocked {
+            into,
+            upstream: format!("origin/{branch}"),
+            target: target.clone(),
+            files,
+        }))),
+    }
+}
+
+/// Fetches `branch` into `checkout` inside the sandbox and returns the commit the remote has for it, never what an agent
+/// may have written in `refs/remotes/`.
+fn fetch_tip(runner: &dyn GitRunner, checkout: &Path, branch: &str) -> Result<Sha, UpdateError> {
     let fetch_failed = |stderr: String| UpdateError::Fetch {
         checkout: checkout.to_path_buf(),
         stderr,
@@ -202,7 +220,6 @@ pub fn plan(
             .map_err(fetch_failed)
     };
     fetch()?;
-    // What the remote has, not what an agent may have written in `refs/remotes/`.
     let target = remote_tip(runner, checkout, &remote_ref, branch)?;
     if !has_commit(checkout, &target) {
         // The remote moved between the fetch and the read: fetch once more.
@@ -211,51 +228,134 @@ pub fn plan(
             return Err(fetch_failed(format!("the fetch didn't bring {target}")));
         }
     }
+    Ok(target)
+}
+
+/// Fetches `branch` inside the sandbox and decides how the source gets to the remote's commit. Changes nothing but
+/// the fetched objects and refs.
+pub fn plan(
+    runner: &dyn GitRunner,
+    checkout: &Path,
+    branch: &str,
+    requested: &DeleteUpdate,
+    // `[workers.permissions] protected_files_update`: `Deny` leaves the source as it is when deleting a worker.
+    rule: PermissionMode,
+) -> Result<Plan, UpdateError> {
+    let approved = match requested {
+        DeleteUpdate::Skip => return Ok(Plan::Skipped),
+        DeleteUpdate::Ask => None,
+        DeleteUpdate::Approve { target } => Some(target),
+    };
+    let target = fetch_tip(runner, checkout, branch)?;
     let head = host_read(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])
         .ok()
         .and_then(|head| Sha::try_from(head).ok());
     if head.as_ref() == Some(&target) || is_ancestor(checkout, &target, "HEAD") {
         return Ok(Plan::Current);
     }
-    let files = protected_changes(checkout, &target).map_err(|stderr| UpdateError::Merge {
+    let roots = roots(checkout, checkout);
+    let changed = host_read(
+        checkout,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "HEAD",
+            target.as_str(),
+            "--",
+        ],
+    )
+    .map_err(|stderr| UpdateError::Merge {
         checkout: checkout.to_path_buf(),
         stderr,
     })?;
-    if files.is_empty() {
-        return Ok(match requested {
-            Requested::Skip => Plan::Skipped,
-            Requested::Ask | Requested::Approve(_) => Plan::Sandboxed {
-                target,
-                approved: Vec::new(),
-            },
-        });
-    }
-    let blocked = |target: Sha, files: Vec<String>| {
-        UpdateError::Blocked(Box::new(Blocked {
-            checkout: checkout.to_path_buf(),
-            upstream: format!("origin/{branch}"),
-            target,
-            files,
-        }))
+    let files = protected(&roots, [changed.as_str()]);
+    let into = UpdateTarget::Source {
+        checkout: checkout.to_path_buf(),
     };
-    match (requested, rule) {
-        (Requested::Skip, _) => Ok(Plan::Skipped),
-        // The user's rule decides before anyone is asked.
-        (Requested::Ask | Requested::Approve(_), PermissionMode::Allow) => Ok(Plan::Sandboxed {
-            target,
-            approved: files,
-        }),
-        (Requested::Ask | Requested::Approve(_), PermissionMode::Deny) => Err(UpdateError::Denied {
-            checkout: checkout.to_path_buf(),
-            files,
-        }),
-        // An approval covers only the commit the user saw.
-        (Requested::Approve(approved), PermissionMode::Ask) if *approved == target => Ok(Plan::Sandboxed {
-            target,
-            approved: files,
-        }),
-        (Requested::Approve(_) | Requested::Ask, PermissionMode::Ask) => Err(blocked(target, files)),
+    let approved = decide(approved, rule, into, branch, &target, files)?;
+    Ok(Plan::Sandboxed { target, approved })
+}
+
+/// Brings a new worker, cloned from `source`'s working tree as it is, to the remote's `branch`: fetches inside the
+/// worker's sandbox, writes the protected files the target has differently (asking first, as `rule` and `requested`
+/// say), checks out the branch at the remote's commit, keeps no other local branch, and removes untracked files.
+/// Ignored files and the shared `.piton/.local` link stay. The source isn't touched. On an error the worker is left as
+/// it is, for the caller to remove.
+pub fn reset_worker(
+    runner: &dyn GitRunner,
+    source: &Path,
+    worker: &Path,
+    branch: &str,
+    requested: &CreateUpdate,
+    rule: PermissionMode,
+) -> Result<(), UpdateError> {
+    let failed = |stderr: String| UpdateError::Checkout {
+        checkout: worker.to_path_buf(),
+        stderr,
+    };
+    let target = fetch_tip(runner, worker, branch)?;
+    // The sandbox can't write these, so the daemon makes each one what the target has, after asking: what differs in
+    // the files on disk or in the index (the checkout rewrites a file whose index entry differs), and what's untracked
+    // (which the clean would remove). Ignored files stay, as everywhere else.
+    let read = |args: &[&str]| host_read(worker, args).map_err(failed);
+    let on_disk = read(&["diff", "--no-renames", "--name-only", "-z", target.as_str(), "--"])?;
+    let staged = read(&[
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        target.as_str(),
+        "--",
+    ])?;
+    let untracked = read(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let files = protected(
+        &roots(source, worker),
+        [on_disk.as_str(), staged.as_str(), untracked.as_str()],
+    );
+    let into = UpdateTarget::NewWorker {
+        source: source.to_path_buf(),
+        worker: worker.to_path_buf(),
+    };
+    let approved = match requested {
+        CreateUpdate::Ask => None,
+        CreateUpdate::Approve { target } => Some(target),
+    };
+    let approved = decide(approved, rule, into, branch, &target, files)?;
+    let apply_failed = |reason: String| UpdateError::Apply {
+        checkout: worker.to_path_buf(),
+        reason,
+    };
+    let root = std::fs::canonicalize(worker).map_err(|e| apply_failed(e.to_string()))?;
+    let to = entries(worker, target.as_str(), &approved).map_err(apply_failed)?;
+    set_entries(worker, &root, &to).map_err(apply_failed)?;
+    // Files the daemon just wrote have new stat data: refreshed, the checkout sees them match and leaves them alone.
+    // It exits 1 when other files still differ (edits, a conflict), which the checkout then replaces: not a failure.
+    let _ = host_read(worker, &["update-index", "-q", "--refresh"]);
+    runner
+        .sandboxed(worker, &["checkout", "--force", "-B", branch, target.as_str()])
+        .map_err(failed)?;
+    // The source's other branches stay in the source: in the worker, they'd count as its unpushed work.
+    let branches = read(&["for-each-ref", "--format=%(refname)", "refs/heads/"])?;
+    let own = format!("refs/heads/{branch}");
+    let deletes: String = branches
+        .lines()
+        .filter(|name| !name.is_empty() && *name != own)
+        .map(|name| format!("delete {name}\n"))
+        .collect();
+    if !deletes.is_empty() {
+        host_input(worker, &["update-ref", "--stdin"], deletes.as_bytes()).map_err(failed)?;
     }
+    for (key, value) in [("remote", "origin".to_string()), ("merge", own.clone())] {
+        read(&["config", "--local", &format!("branch.{branch}.{key}"), &value])?;
+    }
+    let keep = format!("/{}", super::SHARED_PATH);
+    runner
+        .sandboxed(worker, &["clean", "-fd", "-e", &keep])
+        .map_err(failed)?;
+    Ok(())
 }
 
 /// Fast-forwards the source as `plan` decided: the approved protected files first, written by the daemon from the
@@ -369,32 +469,25 @@ fn remote_tip(runner: &dyn GitRunner, checkout: &Path, remote_ref: &str, branch:
     }
 }
 
-/// The protected files between HEAD and `target`, relative to the checkout: the same definition the sandbox enforces,
-/// so this check and the sandbox never disagree.
-fn protected_changes(checkout: &Path, target: &Sha) -> Result<Vec<String>, String> {
-    let changed = host_read(
-        checkout,
-        &[
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "HEAD",
-            target.as_str(),
-            "--",
-        ],
-    )?;
-    let canonical = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
-    let roots = ProtectedRoots {
-        source: canonical.clone(),
-        checkout: canonical.clone(),
-    };
-    Ok(changed
-        .split('\0')
+/// The protected roots of a launch in `checkout`, a worker of `source` or the source itself: the same definition the
+/// sandbox enforces, so this check and the sandbox never disagree.
+fn roots(source: &Path, checkout: &Path) -> ProtectedRoots {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    ProtectedRoots {
+        source: canonical(source),
+        checkout: canonical(checkout),
+    }
+}
+
+/// The protected paths among Git's NUL-separated `lists` of paths relative to `roots.checkout`, each once, sorted.
+fn protected<'a>(roots: &ProtectedRoots, lists: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let names: std::collections::BTreeSet<&str> = lists
+        .into_iter()
+        .flat_map(|list| list.split('\0'))
         .filter(|name| !name.is_empty())
-        .filter(|name| roots.protected_root(&canonical.join(name)).is_some())
-        .map(str::to_string)
-        .collect())
+        .filter(|name| roots.protected_root(&roots.checkout.join(name)).is_some())
+        .collect();
+    names.into_iter().map(str::to_string).collect()
 }
 
 fn has_commit(checkout: &Path, sha: &Sha) -> bool {
@@ -427,6 +520,29 @@ fn host_read(checkout: &Path, args: &[&str]) -> Result<String, String> {
 
 fn host_bytes(checkout: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     host_git(checkout, args)
+}
+
+/// [`host_git`] with `input` on stdin.
+fn host_input(checkout: &Path, args: &[&str], input: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).map_err(|e| format!("can't write to git: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("can't run git: {e}"))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -527,7 +643,7 @@ pub mod tests {
         let (_dir, source, upstream) = repos();
         let target = push(&upstream, &[("src/lib.rs", Some("x"))]);
         let runner = Recorder::default();
-        let plan = plan(&runner, &source, "main", Requested::Ask, PermissionMode::Ask).unwrap();
+        let plan = plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
         assert_eq!(
             plan,
             Plan::Sandboxed {
@@ -542,7 +658,7 @@ pub mod tests {
             (1, 1, 1)
         );
         assert_eq!(
-            super::plan(&runner, &source, "main", Requested::Ask, PermissionMode::Ask).unwrap(),
+            super::plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
             Plan::Current
         );
     }
@@ -562,7 +678,7 @@ pub mod tests {
             ],
         );
         let runner = Recorder::default();
-        let blocked = match plan(&runner, &source, "main", Requested::Ask, PermissionMode::Ask) {
+        let blocked = match plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask) {
             Err(UpdateError::Blocked(blocked)) => blocked,
             other => panic!("expected Blocked, got {other:?}"),
         };
@@ -575,7 +691,7 @@ pub mod tests {
             &runner,
             &source,
             "main",
-            Requested::Approve(&target),
+            &DeleteUpdate::Approve { target: target.clone() },
             PermissionMode::Ask,
         )
         .unwrap();
@@ -612,7 +728,7 @@ pub mod tests {
             &runner,
             &source,
             "main",
-            Requested::Approve(&target),
+            &DeleteUpdate::Approve { target: target.clone() },
             PermissionMode::Ask,
         )
         .unwrap();
@@ -633,11 +749,11 @@ pub mod tests {
         let newer = push(&upstream, &[(".pi/settings.json", Some("{}"))]);
         let runner = Recorder::default();
         assert!(matches!(
-            plan(&runner, &source, "main", Requested::Approve(&target), PermissionMode::Ask),
+            plan(&runner, &source, "main", &DeleteUpdate::Approve { target: target.clone() }, PermissionMode::Ask),
             Err(UpdateError::Blocked(b)) if b.target == newer && b.files == [".pi/settings.json", ".piton/config.toml"]
         ));
         assert_eq!(
-            plan(&runner, &source, "main", Requested::Skip, PermissionMode::Ask).unwrap(),
+            plan(&runner, &source, "main", &DeleteUpdate::Skip, PermissionMode::Ask).unwrap(),
             Plan::Skipped
         );
     }
@@ -659,7 +775,7 @@ pub mod tests {
             &runner,
             &source,
             "main",
-            Requested::Approve(&target),
+            &DeleteUpdate::Approve { target: target.clone() },
             PermissionMode::Ask,
         )
         .unwrap();
@@ -681,7 +797,7 @@ pub mod tests {
             &runner,
             &source,
             "main",
-            Requested::Approve(&target),
+            &DeleteUpdate::Approve { target: target.clone() },
             PermissionMode::Ask,
         )
         .unwrap();
@@ -706,7 +822,7 @@ pub mod tests {
         git(&source, &["update-ref", "refs/remotes/origin/main", &forged]);
         let runner = Recorder::default();
         assert_eq!(
-            plan(&runner, &source, "main", Requested::Ask, PermissionMode::Ask).unwrap(),
+            plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
             Plan::Sandboxed {
                 target: real,
                 approved: vec![]
@@ -719,11 +835,11 @@ pub mod tests {
         let (_dir, source, _upstream) = repos();
         let runner = Recorder::default();
         assert!(matches!(
-            plan(&runner, &source, "nope", Requested::Ask, PermissionMode::Ask),
+            plan(&runner, &source, "nope", &DeleteUpdate::Ask, PermissionMode::Ask),
             Err(UpdateError::Fetch { .. } | UpdateError::NoBranch { .. })
         ));
         git(&source, &["remote", "set-url", "origin", "/nonexistent/origin.git"]);
-        let failed = plan(&runner, &source, "main", Requested::Ask, PermissionMode::Ask).unwrap_err();
+        let failed = plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap_err();
         assert!(matches!(failed, UpdateError::Fetch { .. }));
         assert!(failed.to_string().contains("~/.ssh/known_hosts"), "{failed}");
         assert!(
@@ -732,6 +848,178 @@ pub mod tests {
                 .contains("`\"$SSH_AUTH_SOCK\" = \"allow\"` in [sandbox.network.unix_socket_connections]"),
             "names the socket entry: {failed}"
         );
+    }
+
+    /// A worker as `create` makes it: an APFS clone of `source` as it is, next to it.
+    fn clone_of(source: &Path) -> PathBuf {
+        let worker = source.parent().unwrap().join("worker");
+        let out = Command::new("cp")
+            .args(["-cR", source.to_str().unwrap(), worker.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        worker
+    }
+
+    fn status(dir: &Path) -> String {
+        git(dir, &["status", "--porcelain", "--ignored"])
+    }
+
+    /// A source with work in progress on a feature branch: the worker is clean at the remote's default branch, with
+    /// only that branch, ignored files kept; the source is exactly as it was.
+    #[test]
+    fn a_worker_is_reset_and_the_source_is_untouched() {
+        let (_dir, source, upstream) = repos();
+        push(&upstream, &[(".gitignore", Some("/build\n"))]);
+        git(&source, &["pull", "-q", "origin", "main"]);
+        let target = push(&upstream, &[("src/lib.rs", Some("x"))]);
+        git(&source, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(source.join("feature.rs"), "f").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-q", "-m", "feature"]);
+        std::fs::write(source.join("README"), "edited").unwrap();
+        std::fs::write(source.join("untracked"), "u").unwrap();
+        std::fs::create_dir_all(source.join("build")).unwrap();
+        std::fs::write(source.join("build/cache"), "c").unwrap();
+        let before = (head(&source), status(&source), git(&source, &["branch", "--list"]));
+
+        let worker = clone_of(&source);
+        let runner = Recorder::default();
+        reset_worker(
+            &runner,
+            &source,
+            &worker,
+            "main",
+            &CreateUpdate::Ask,
+            PermissionMode::Ask,
+        )
+        .unwrap();
+        assert_eq!(head(&worker), target.as_str());
+        assert_eq!(git(&worker, &["branch", "--show-current"]), "main");
+        assert_eq!(git(&worker, &["branch", "--list", "--format=%(refname:short)"]), "main");
+        assert_eq!(
+            git(&worker, &["rev-parse", "--abbrev-ref", "main@{upstream}"]),
+            "origin/main"
+        );
+        assert_eq!(git(&worker, &["status", "--porcelain"]), "");
+        assert_eq!(
+            std::fs::read_to_string(worker.join("build/cache")).unwrap(),
+            "c",
+            "ignored files stay"
+        );
+        assert!(!worker.join("untracked").exists());
+        assert_eq!(
+            (head(&source), status(&source), git(&source, &["branch", "--list"])),
+            before,
+            "the source is untouched"
+        );
+        assert_eq!(
+            (runner.ran("fetch"), runner.ran("checkout"), runner.ran("clean")),
+            (1, 1, 1)
+        );
+        assert_eq!(runner.ran("merge"), 0);
+    }
+
+    /// Protected files that would change in the worker (on disk, in the index, or untracked) ask before anything is
+    /// written; approved, the daemon writes them and the checkout leaves them as written.
+    #[test]
+    fn a_workers_protected_files_ask_first() {
+        let (_dir, source, upstream) = repos();
+        let target = push(&upstream, &[(".pi/settings.json", Some("{}"))]);
+        // On disk: an edit. In the index only: staged, then the file put back as the target has nothing (it's new).
+        std::fs::write(source.join(".pi/old/gone.ts"), "edited").unwrap();
+        std::fs::create_dir_all(source.join(".pi/ext")).unwrap();
+        std::fs::write(source.join(".pi/ext/new.ts"), "untracked").unwrap();
+        let worker = clone_of(&source);
+        let runner = Recorder::default();
+        let blocked = match reset_worker(
+            &runner,
+            &source,
+            &worker,
+            "main",
+            &CreateUpdate::Ask,
+            PermissionMode::Ask,
+        ) {
+            Err(UpdateError::Blocked(blocked)) => blocked,
+            other => panic!("expected Blocked, got {other:?}"),
+        };
+        assert_eq!(
+            blocked.files,
+            [".pi/ext/new.ts", ".pi/old/gone.ts", ".pi/settings.json"]
+        );
+        assert_eq!(blocked.target, target);
+        assert!(matches!(&blocked.into, UpdateTarget::NewWorker { worker: w, .. } if *w == worker));
+        assert_eq!(runner.ran("checkout"), 0, "nothing checked out before the answer");
+        assert_eq!(
+            std::fs::read_to_string(worker.join(".pi/old/gone.ts")).unwrap(),
+            "edited",
+            "nothing written before the answer"
+        );
+
+        let approved = CreateUpdate::Approve { target: target.clone() };
+        reset_worker(&runner, &source, &worker, "main", &approved, PermissionMode::Ask).unwrap();
+        assert_eq!(head(&worker), target.as_str());
+        assert_eq!(std::fs::read_to_string(worker.join(".pi/settings.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(worker.join(".pi/old/gone.ts")).unwrap(), "old");
+        assert!(
+            !worker.join(".pi/ext").exists(),
+            "the untracked file and its folder are gone"
+        );
+        assert_eq!(git(&worker, &["status", "--porcelain"]), "");
+    }
+
+    /// A protected file whose index entry differs from the target while its contents match counts too: the checkout
+    /// would otherwise rewrite it.
+    #[test]
+    fn a_staged_protected_change_counts() {
+        let (_dir, source, _upstream) = repos();
+        std::fs::write(source.join(".pi/old/gone.ts"), "staged").unwrap();
+        git(&source, &["add", ".pi/old/gone.ts"]);
+        std::fs::write(source.join(".pi/old/gone.ts"), "old").unwrap();
+        let worker = clone_of(&source);
+        assert!(matches!(
+            reset_worker(&Recorder::default(), &source, &worker, "main", &CreateUpdate::Ask, PermissionMode::Ask),
+            Err(UpdateError::Blocked(b)) if b.files == [".pi/old/gone.ts"]
+        ));
+    }
+
+    /// The rule answers first; a stale approval asks again.
+    #[test]
+    fn the_rule_and_a_stale_approval_on_create() {
+        let (_dir, source, upstream) = repos();
+        let first = push(&upstream, &[(".pi/settings.json", Some("{}"))]);
+        let newer = push(&upstream, &[(".pi/other.json", Some("{}"))]);
+        let worker = clone_of(&source);
+        let runner = Recorder::default();
+        let stale = CreateUpdate::Approve { target: first };
+        assert!(matches!(
+            reset_worker(&runner, &source, &worker, "main", &stale, PermissionMode::Ask),
+            Err(UpdateError::Blocked(b)) if b.target == newer
+        ));
+        assert!(matches!(
+            reset_worker(
+                &runner,
+                &source,
+                &worker,
+                "main",
+                &CreateUpdate::Ask,
+                PermissionMode::Deny
+            ),
+            Err(UpdateError::Denied {
+                into: UpdateTarget::NewWorker { .. },
+                ..
+            })
+        ));
+        reset_worker(
+            &runner,
+            &source,
+            &worker,
+            "main",
+            &CreateUpdate::Ask,
+            PermissionMode::Allow,
+        )
+        .unwrap();
+        assert_eq!(head(&worker), newer.as_str());
     }
 
     #[test]

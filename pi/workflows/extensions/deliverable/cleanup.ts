@@ -5,7 +5,8 @@ import { type Static, Type } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import * as Branch from "../__lib/branch.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
 import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids.js"
@@ -52,7 +53,7 @@ export const DeliveryCleanupInputValidator = compile(DeliveryCleanupInputSchema)
 
 export async function runDeliveryCleanup(
     input: { entityDir: string; merge: MergeEvidence },
-    options: { cwd: string; runner?: Git.ProgramRunner },
+    options: { cwd: string; runner?: Branch.ProgramRunner },
 ) {
     const merge = parse(MergeEvidenceValidator, input.merge)
     const root = project.resolveRootDir(options.cwd)
@@ -104,7 +105,7 @@ export async function runDeliveryCleanup(
     if (targetCommit !== originTargetCommit) {
         throw new Error(`target ${target} does not match freshly fetched origin; branch ${branch} was preserved`)
     }
-    const branchSettings = await Git.deleteBranch(
+    const branchSettings = await Branch.deleteBranch(
         root,
         branch,
         merge.headCommitSha.toLowerCase(),

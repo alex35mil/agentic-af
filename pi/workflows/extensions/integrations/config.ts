@@ -286,27 +286,3 @@ function role<T>(resolved: ResolvedRole): Role<T> {
 export function validateIntegration<T>(table: "tracker" | "forge", value: T): T {
     return integrationsFromFile(validateTable(table, integrationsToFile(value))) as T
 }
-
-export type IntegrationPresence = { kind: "configured" } | { kind: "absent" } | { kind: "unreadable"; error: string }
-
-/**
- * Whether any level of the chain configures integrations, or why that can't be told. A role turned off
- * (`provider = "none"`) counts as configured: the repository uses workflows without that role.
- */
-export function integrationPresence(cwd: string): IntegrationPresence {
-    try {
-        const settings = resolveSettings(cwd)
-        const roles = [section(settings.tracker), section(settings.forge)]
-        const configured = roles.some((value) => {
-            switch (value.state) {
-                case "on":
-                    return true
-                case "off":
-                    return value.reason === "disabled"
-            }
-        })
-        return configured ? { kind: "configured" } : { kind: "absent" }
-    } catch (error) {
-        return { kind: "unreadable", error: error instanceof Error ? error.message : String(error) }
-    }
-}

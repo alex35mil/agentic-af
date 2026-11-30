@@ -1,7 +1,7 @@
 import * as cp from "node:child_process"
 
-import * as Git from "../__lib/git.js"
-import { fence, truncate } from "./context.js"
+import * as Git from "../../__lib/git.js"
+import { fence, truncate } from "./prompt.js"
 
 /** The largest diff a reviewer prompt embeds; the reviewer reads the rest with `git_read`. */
 export const MAX_DIFF_BYTES = 180 * 1024

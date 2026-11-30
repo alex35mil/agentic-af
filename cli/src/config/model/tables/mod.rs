@@ -9,12 +9,14 @@ pub mod forge;
 pub mod integration;
 pub mod models;
 pub mod permissions;
+pub mod rules;
 pub mod sandbox;
 pub mod tools;
 pub mod tracker;
 pub mod trust;
 pub mod web_search;
 pub mod workers;
+pub mod workflows;
 
 use toml::{Spanned, de::DeValue};
 
@@ -24,6 +26,7 @@ pub use self::{
     integration::RoleTable,
     models::ModelsTable,
     permissions::{PermissionMode, PermissionSettings},
+    rules::RulesTable,
     sandbox::{
         AllGrant, ClaudeCodeOptions, ClaudeLogin, CommandGrant, CommandPattern, CommandRuntime, Effect, FileAccess,
         Grant, GrantEntries, Listed, NetworkTarget, Origin, PathKey, Preset, Profile, SandboxSettings, SandboxTable,
@@ -34,6 +37,7 @@ pub use self::{
     trust::{Reconfirm, TrustTable},
     web_search::WebSearchTable,
     workers::{WorkerPermission, WorkerPermissions, WorkersTable},
+    workflows::{Workflows, WorkflowsTable},
 };
 use crate::config::model::key::Issue;
 
@@ -48,11 +52,13 @@ pub enum Table {
     Forge,
     WebSearch,
     Trust,
+    Rules,
+    Workflows,
     Models,
 }
 
 impl Table {
-    pub const ALL: [Table; 9] = [
+    pub const ALL: [Table; 11] = [
         Table::Sandbox,
         Table::Workers,
         Table::Tools,
@@ -61,6 +67,8 @@ impl Table {
         Table::Forge,
         Table::WebSearch,
         Table::Trust,
+        Table::Rules,
+        Table::Workflows,
         Table::Models,
     ];
 
@@ -75,6 +83,8 @@ impl Table {
             Table::Forge => "forge",
             Table::WebSearch => "web_search",
             Table::Trust => "trust",
+            Table::Rules => "rules",
+            Table::Workflows => "workflows",
             Table::Models => "models",
         }
     }
@@ -96,6 +106,8 @@ impl Table {
             | Table::Branches
             | Table::WebSearch
             | Table::Trust
+            | Table::Rules
+            | Table::Workflows
             | Table::Models => None,
         }
     }

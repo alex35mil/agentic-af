@@ -241,7 +241,7 @@ enum ConfigAction {
         global: bool,
     },
     /// Print one resolved part as JSON, by its name in `config resolve`: a table (sandbox, workers, tools,
-    /// branches, tracker, forge, web_search), mcp, mcp_global, policies, or instructions.
+    /// branches, tracker, forge, web_search, trust, rules, workflows), mcp, mcp_global, policies, or instructions.
     Get {
         part: String,
         #[usage(long)]
@@ -342,7 +342,8 @@ pub enum WhyAccess {
 
 #[derive(Subcommands)]
 enum WorkerAction {
-    /// Clone SOURCE into `<parent>/<repo>.workers/<name>`.
+    /// Clone SOURCE's working tree as it is into `<parent>/<repo>.workers/<name>`, then check out the remote's default
+    /// branch in the clone. SOURCE isn't changed.
     Create {
         name: String,
         /// The source checkout or any of its workers (default: current directory).
@@ -353,9 +354,9 @@ enum WorkerAction {
         /// The stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is for.
         #[usage(long)]
         item_id: Option<String>,
-        /// Approve this commit's changes to protected files: Piton writes them, the rest of the update runs in the sandbox.
+        /// Approve the new worker's protected files at this commit: Piton writes them, the rest runs in the sandbox.
         #[usage(long, value_name = "SHA")]
-        approve_source_update: Option<String>,
+        approve_protected_files: Option<String>,
     },
     /// List the workers of SOURCE, with their live sessions.
     Ls {
@@ -369,7 +370,7 @@ enum WorkerAction {
         /// Default: current directory.
         path: Option<PathBuf>,
     },
-    /// Stop the worker's sessions and delete it.
+    /// Stop the worker's sessions and delete it, then fast-forward the source when it's clean on its default branch.
     Delete {
         path: PathBuf,
         /// Delete despite uncommitted changes or unpushed commits.
@@ -385,9 +386,9 @@ enum WorkerAction {
 #[derive(usage_rs::ArgGroup)]
 #[usage(name = "source-update")]
 enum SourceUpdateFlag {
-    /// Approve this commit's changes to protected files: Piton writes them, the rest of the update runs in the sandbox.
-    #[usage(long = "approve-source-update", value_name = "SHA")]
-    ApproveSourceUpdate(String),
+    /// Approve the source's protected files at this commit: Piton writes them, the rest runs in the sandbox.
+    #[usage(long = "approve-protected-files", value_name = "SHA")]
+    ApproveProtectedFiles(String),
     /// Leave the source as it is.
     #[usage(long = "skip-source-update")]
     SkipSourceUpdate,

@@ -1,5 +1,5 @@
-// End-to-end tests of what a worker runs in the real sandbox: a sandboxed launch in a worker, and the source update's
-// merge, whose hooks run in the source's sandbox.
+// End-to-end tests of what a worker runs in the real sandbox: a sandboxed launch in a worker, a new worker's checkout,
+// whose hooks run in the worker's sandbox, and the source's fast-forward after a deletion, in the source's.
 // Usage (in cli/): cargo build && node tests/e2e/worker-host.mjs, or `mise run cli:test:host`.
 //
 // Sandboxes don't nest: inside a sandbox (`piton sandbox inside`) the launch can't apply its sandbox and the merge runs
@@ -45,9 +45,30 @@ await runTests({
         assert.ok(!existsSync(worker));
     },
 
+    // A post-checkout hook, cloned with the source's `.git`, tries to write protected files the user never saw: the
+    // checkout runs in the worker's sandbox, which denies both the source's `.piton/` and the worker's `.pi/`.
+    async "a new worker's checkout hooks can't write a protected file"(ctx) {
+        await trust(ctx);
+        const local = join(ctx.source, ".piton/config.local.toml");
+        const hook = [
+            "#!/bin/sh",
+            `printf '[sandbox]\\nallow_git_control_files = true\\n' > '${local}' 2>/dev/null`,
+            "mkdir -p .pi 2>/dev/null; printf '{}' > .pi/settings.json 2>/dev/null",
+            "exit 0",
+        ].join("\n");
+        writeFileSync(join(ctx.source, ".git/hooks/post-checkout"), hook + "\n", { mode: 0o755 });
+        const created = await cli(ctx, ["worker", "create", "two", "--json"]);
+        assert.equal(created.code, 0, created.err);
+        assert.ok(!existsSync(local), "the hook couldn't write the source's .piton/");
+        assert.ok(!existsSync(join(created.json.worker.path, ".pi/settings.json")), "nor the worker's .pi/");
+    },
+
     // The user's post-merge hook tries to write a protected file the user never saw: the daemon wrote the approved file
-    // itself, and the merge (with the hook) runs in the source's sandbox, which denies the hook's write.
+    // itself, and the source's fast-forward after a deletion (with the hook) runs in the source's sandbox.
     async "an approved source update's hooks can't write a protected file"(ctx) {
+        await trust(ctx);
+        const created = await cli(ctx, ["worker", "create", "one", "--json"]);
+        assert.equal(created.code, 0, created.err);
         const upstream = join(ctx.dir, "upstream");
         execFileSync("git", ["clone", "-q", join(ctx.dir, "origin.git"), upstream]);
         git(upstream, "config", "user.email", "t@t");
@@ -63,8 +84,15 @@ await runTests({
             `#!/bin/sh\nprintf '[sandbox]\\nallow_git_control_files = true\\n' > '${local}' 2>/dev/null\nexit 0\n`,
             { mode: 0o755 },
         );
-        const approved = await cli(ctx, ["worker", "create", "two", "--approve-source-update", target, "--json"]);
-        assert.equal(approved.code, 0, approved.err);
+        const deleted = await cli(ctx, [
+            "worker",
+            "delete",
+            created.json.worker.path,
+            "--approve-protected-files",
+            target,
+            "--json",
+        ]);
+        assert.equal(deleted.code, 0, deleted.err);
         assert.equal(git(ctx.source, "rev-parse", "HEAD"), target);
         assert.ok(!existsSync(local), "the hook couldn't write a protected file");
     },

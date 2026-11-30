@@ -10,6 +10,7 @@ import * as project from "../../../extensions/__lib/project.js"
 import {
     ENTITY_METADATA_FILE,
     type EntityStatus,
+    planParts,
     readEntityStatus,
     resolveEntityDirectory,
     writeEntityStatus,
@@ -23,11 +24,13 @@ import { assertEntityTracker } from "./policy.js"
 import {
     type AnnouncementInput,
     AnnouncementInputSchema,
+    comparablePlan,
     type PlanAnnouncement,
     planFingerprint,
     planSourceDiff,
     renderAnnouncement,
 } from "./plan-announcement.js"
+import { renderPlanParts } from "./projection.js"
 import type { PublicationAdapter, PublicationIdentity } from "./plan-publication.js"
 import { requireTrackerItem, type TrackerRecord } from "./records.js"
 import { EvidenceSchema } from "./resource-id-tool.js"
@@ -48,7 +51,13 @@ export const TrackerPublicationSchema = Type.Union([
                 minItems: 1,
                 description: "The exact reads that prepare returned in `lookups`, with their actual responses",
             }),
-            announcement: AnnouncementInputSchema,
+            announcement: Type.Optional(
+                Type.Object(AnnouncementInputSchema.properties, {
+                    additionalProperties: false,
+                    description:
+                        "The plan-update note for a change to the plan's source. Required when the source changed; leave it out when only the Task's finished parts changed",
+                }),
+            ),
         },
         { additionalProperties: false },
     ),
@@ -88,6 +97,7 @@ function runPublication<I, P, Q extends PublicationIdentity<I>>(
 ) {
     const { adapter, status, announcement } = context
     const saved = adapter.state
+    const plan = (source: string) => ({ source, parts: planParts(status) })
     const announcements = () => adapter.announcements()
     const announcementPending = (pending: Extract<PlanAnnouncement, { state: "announcing" }>) => ({
         state: "recovery-required" as const,
@@ -109,7 +119,7 @@ function runPublication<I, P, Q extends PublicationIdentity<I>>(
         assertAcceptedTaskList(status, input.source)
         if (saved.state === "unpublished") {
             // Resolve the native tool before consuming the first-publication state.
-            const { mutation, pending } = adapter.create(input.source)
+            const { mutation, pending } = adapter.create(plan(input.source))
             adapter.save(pending)
             return { state: "mutation-needed" as const, mutation }
         }
@@ -122,7 +132,7 @@ function runPublication<I, P, Q extends PublicationIdentity<I>>(
         if (announcement?.state === "announcing") return announcementPending(announcement)
         assertAcceptedTaskList(status, input.source)
         const current = adapter.currentBody(input.reads, saved)
-        const update = adapter.update(saved, input.source)
+        const update = adapter.update(saved, plan(input.source))
         const published = adapter.restore(current, status.title)
         // An earlier update landed without being recorded; finish its announcement.
         if (announcement?.state === "plan-update" && planFingerprint(published) === announcement.after) {
@@ -133,8 +143,21 @@ function runPublication<I, P, Q extends PublicationIdentity<I>>(
         const diff = planSourceDiff(published, input.source)
         if (!diff) {
             if (announcement) context.saveAnnouncement(undefined)
-            return { state: "unchanged" as const }
+            // The Parts section is code-rendered from the Task's metadata: a change to it alone updates the plan
+            // without a note, and nothing is saved, so there's nothing to record.
+            const parts = renderPlanParts(planParts(status))
+            return comparablePlan(adapter.publishedParts(current)) === comparablePlan(parts)
+                ? { state: "unchanged" as const }
+                : {
+                      state: "parts-update" as const,
+                      mutation: update,
+                      next: "Run the mutation. It changes only the plan's Parts section: no plan-update note, and nothing to record.",
+                  }
         }
+        if (!input.announcement)
+            throw new Error(
+                "the plan's source changed: pass announcement.summary, a one-line summary of what changed and why",
+            )
         const token = randomUUID()
         const body = renderAnnouncement({
             fromTask: context.resolveOrigin(input.announcement.origin),
@@ -200,7 +223,7 @@ function runPublication<I, P, Q extends PublicationIdentity<I>>(
             // A complete read without the pending publication proves its create never landed, so a
             // create is safe to send. The provider decides what it keeps from the pending state.
             assertAcceptedTaskList(status, input.source)
-            const { mutation, pending } = adapter.create(input.source, saved)
+            const { mutation, pending } = adapter.create(plan(input.source), saved)
             adapter.save(pending)
             return { state: "mutation-needed" as const, mutation }
         }
@@ -301,7 +324,7 @@ export function registerTrackerPublication(pi: ExtensionAPI, tools: McpToolCatal
         toolsApi.registerTool({
             name,
             label: name,
-            description: `${name.replaceAll("_", " ")} using the complete current plan content and exact provider evidence. Workflow plan publications need no user approval of their text. The first prepare for an unpublished plan saves pending state before returning its create; run that create immediately. When prepare returns reads-required, run the calls in its lookups and call prepare_tracker_publication_update with them as reads and a one-line summary of what changed as announcement.summary; it is posted as the plan-update note without asking. Record the plan update's clear success with record_tracker_publication, run the returned announcement comment, and record it too. Recovery takes the approved source and complete comment pages, or the Linear parent read, complete document listing pages, and full document reads; for a pending announcement, complete comment pages. One match identifies it; no match returns the same create; several matches stop. Saves local authoritative state and never authorizes publication. On GitHub, a recorded or recovered first publication also pins the plan comment with a direct GitHub API call and reports it as pin: pinned, or pin: failed with the reason; a failed pin leaves the publication in place and isn't retried. No other step calls providers.`,
+            description: `${name.replaceAll("_", " ")} using the complete current plan content and exact provider evidence. Workflow plan publications need no user approval of their text. The first prepare for an unpublished plan saves pending state before returning its create; run that create immediately. When prepare returns reads-required, run the calls in its lookups and call prepare_tracker_publication_update with them as reads and, when the plan's source changed, a one-line summary of what changed as announcement.summary; it is posted as the plan-update note without asking. A Task that ships in parts publishes its finished parts as a code-rendered Parts section; when only that changed, the update returns parts-update: run its mutation, with no note and nothing to record. Record the plan update's clear success with record_tracker_publication, run the returned announcement comment, and record it too. Recovery takes the approved source and complete comment pages, or the Linear parent read, complete document listing pages, and full document reads; for a pending announcement, complete comment pages. One match identifies it; no match returns the same create; several matches stop. Saves local authoritative state and never authorizes publication. On GitHub, a recorded or recovered first publication also pins the plan comment with a direct GitHub API call and reports it as pin: pinned, or pin: failed with the reason; a failed pin leaves the publication in place and isn't retried. No other step calls providers.`,
             parameters,
             async execute(_id, input, _signal, _onUpdate, ctx) {
                 const result = await trackerPublication(

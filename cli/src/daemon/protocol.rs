@@ -88,7 +88,7 @@ pub enum ControlRequest {
         force: bool,
         /// How the source is fast-forwarded afterwards when the update changes protected files.
         #[serde(default)]
-        update: crate::project::source::DeleteUpdate,
+        update: crate::project::update::DeleteUpdate,
     },
     /// A workspace's trust state (`piton trust status`).
     TrustStatus {

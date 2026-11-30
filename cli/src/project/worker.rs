@@ -1,7 +1,9 @@
-//! Workers: disposable APFS copy-on-write clones of a source checkout, created next to it as
-//! `<parent>/<repo>.workers/<name>`, where agents work in isolation. The `<repo>.workers` folder is created with the
+//! Workers: disposable APFS copy-on-write clones of a source checkout's working tree as it is, created next to it as
+//! `<parent>/<repo>.workers/<name>`, where agents work in isolation, then brought to the remote's default branch
+//! inside the clone (`update::reset_worker`); the source isn't touched. The `<repo>.workers` folder is created with the
 //! first worker and removed with the last. Everything is cloned except `.piton/.local`, which is linked to the
-//! source's, and the `[workers] skip` paths of the source's configuration. See "Workers" in docs/design.md.
+//! source's, the `[workers] skip` paths of the source's configuration, and Git's in-progress operation state. Deleting
+//! a worker fast-forwards the source when it's clean on its default branch. See "Workers" in docs/design.md.
 
 use std::{
     ffi::CString,
@@ -16,7 +18,7 @@ use crate::{
     launch::Env,
     project::{
         self, ProjectError, Relation, SHARED_PATH,
-        source::{self, Blocked, CreateUpdate, DeleteUpdate, GitRunner, Plan, UpdateError},
+        update::{self, Blocked, CreateUpdate, DeleteUpdate, GitRunner, Plan, UpdateError, UpdateTarget},
     },
 };
 
@@ -92,7 +94,7 @@ pub struct CreateRequest {
     /// The stable ID of the work item the worker is for.
     #[serde(default)]
     pub item_id: Option<String>,
-    /// How the source is fast-forwarded when the update changes protected files.
+    /// What the request says when the new worker's protected files differ from the remote's default branch.
     #[serde(default)]
     pub update: CreateUpdate,
 }
@@ -110,14 +112,6 @@ pub enum WorkerRefusal {
     /// The folder the source's workers go in (`<repo>.workers`) exists but isn't a plain folder Piton can put them in.
     #[error("{} can't hold workers: it's {}; move it aside", path.display(), what.describe())]
     BadWorkersDir { path: PathBuf, what: NotAWorkersDir },
-    #[error("{checkout} has uncommitted changes")]
-    SourceDirty { checkout: PathBuf, status: Vec<String> },
-    #[error("{checkout} is on {}, not its default branch {default}", branch.as_deref().unwrap_or("a detached HEAD"))]
-    SourceOffDefault {
-        checkout: PathBuf,
-        branch: Option<String>,
-        default: String,
-    },
     #[error("can't tell the default branch of {checkout} (run `git remote set-head origin --auto`)")]
     UnknownDefault { checkout: PathBuf },
     #[error("{path} is not a worker")]
@@ -130,19 +124,21 @@ pub enum WorkerRefusal {
     /// The source's configuration is invalid: fix it, then retry.
     #[error("{message}")]
     InvalidConfiguration { message: String },
-    /// The source can't be fetched inside the sandbox: its message names the setting.
+    /// The new worker can't fetch the remote's default branch inside its sandbox, or the remote has no such branch:
+    /// its message names the setting.
     #[error("{message}")]
-    SourceFetch { checkout: PathBuf, message: String },
-    /// Fast-forwarding the source changes protected files: retry with the user's answer. Nothing has changed.
+    Fetch { checkout: PathBuf, message: String },
+    /// The new worker's protected files differ from the default branch, or the source's fast-forward after a deletion
+    /// changes them: retry with the user's answer. Nothing has changed (a new worker is removed).
     #[error(transparent)]
     ProtectedFilesUpdate(Blocked),
-    /// Fast-forwarding the source changes protected files, and `protected_files_update = "deny"` refuses it.
+    /// Such an update, and `protected_files_update = "deny"` refuses it.
     #[error(
-        "updating {checkout} changes protected files ({}), and `protected_files_update = \"deny\"` in \
-         [workers.permissions] refuses it; update the source by hand",
+        "updating {into} changes protected files ({}), and `protected_files_update = \"deny\"` in \
+         [workers.permissions] refuses it",
         files.join(", ")
     )]
-    UpdateDenied { checkout: PathBuf, files: Vec<String> },
+    UpdateDenied { into: UpdateTarget, files: Vec<String> },
     /// An integration workers need (mise, for trust) is enabled but not installed. `message` names the setting, so a
     /// client shows it as is.
     #[error("{message}")]
@@ -206,12 +202,14 @@ impl From<UpdateError> for WorkerRefusal {
     fn from(e: UpdateError) -> Self {
         match e {
             UpdateError::Blocked(blocked) => Self::ProtectedFilesUpdate(*blocked),
-            UpdateError::Denied { checkout, files } => Self::UpdateDenied { checkout, files },
-            UpdateError::Fetch { ref checkout, .. } | UpdateError::NoBranch { ref checkout, .. } => Self::SourceFetch {
+            UpdateError::Denied { into, files } => Self::UpdateDenied { into, files },
+            UpdateError::Fetch { ref checkout, .. } | UpdateError::NoBranch { ref checkout, .. } => Self::Fetch {
                 checkout: checkout.clone(),
                 message: e.to_string(),
             },
-            UpdateError::Apply { .. } | UpdateError::Merge { .. } => Self::Failed { message: e.to_string() },
+            UpdateError::Apply { .. } | UpdateError::Merge { .. } | UpdateError::Checkout { .. } => {
+                Self::Failed { message: e.to_string() }
+            }
         }
     }
 }
@@ -265,16 +263,16 @@ pub fn source_of(from: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Creates the worker, after fast-forwarding the source through `git` (see [`source`]). With `mise`, a worker of a
-/// mise-trusted source is trusted too: its config files are the source's, cloned, so cloning never grants trust the
-/// user hasn't given. `paths` locates the configuration chain the skip list and the update setting come from.
-pub fn create(
+/// Clones the source's working tree as it is into a new worker, to be brought to the remote's default branch with
+/// [`Cloned::reset`]. The source isn't changed. With `mise`, a worker of a mise-trusted source is trusted too: its
+/// config files are the source's, cloned, so cloning never grants trust the user hasn't given. `paths` locates the
+/// configuration chain the skip list and the update setting come from.
+pub fn clone(
     request: &CreateRequest,
     mise: Option<&Mise>,
     paths: &crate::config::Paths,
     filter: &crate::config::GrantFilter,
-    git: &dyn GitRunner,
-) -> Result<WorkerInfo> {
+) -> Result<Cloned> {
     let source = source_of(&request.source)?;
     let slug = project::name::slug(&request.name).ok_or_else(|| WorkerRefusal::InvalidName {
         name: request.name.clone(),
@@ -294,11 +292,8 @@ pub fn create(
         .map_err(|e| WorkerRefusal::InvalidConfiguration { message: e.to_string() })?
         .workers;
     let skip_list = workers.skip;
-
-    let branch = ready_branch(&source)?;
+    let branch = default_branch(&source)?;
     let rule = pull_rule(&source, paths, filter)?;
-    let plan = source::plan(git, &source, &branch, (&request.update).into(), rule)?;
-    source::apply(git, &source, &plan)?;
 
     // Created outside the cleanup below, so a failure never removes a directory this call didn't create.
     match container_state {
@@ -313,9 +308,11 @@ pub fn create(
         return Err(e);
     }
     let label = request.label.clone().unwrap_or_else(|| request.name.clone());
+    let mut trusted = None;
     let result = (|| {
         let mut skip: Vec<Vec<String>> = skip_list.iter().map(|s| segments(s)).collect();
         skip.push(segments(SHARED_PATH));
+        skip.extend(GIT_OPERATION_STATE.iter().map(|s| segments(s)));
         clone_tree(&source, &path, &skip)?;
         link_shared(&source, &path)?;
         for (key, value) in [
@@ -332,24 +329,113 @@ pub fn create(
         {
             mise.trust(&path)
                 .map_err(|e| failed(format!("can't trust the mise config of {}: {e}", path.display())))?;
+            trusted = Some(mise.clone());
         }
         Ok(())
     })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&path);
-        match container_state {
-            WorkersDir::Missing => remove_if_empty(&container),
+    let cloned = Cloned {
+        worker: WorkerInfo {
+            path,
+            source,
+            label,
+            item_id: request.item_id.clone(),
+        },
+        branch,
+        update: request.update.clone(),
+        rule,
+        container,
+        container_state,
+        trusted,
+    };
+    match result {
+        Ok(()) => Ok(cloned),
+        Err(e) => {
+            cloned.discard();
+            Err(e)
+        }
+    }
+}
+
+/// Git's state for an operation in progress in the source (a rebase, a merge, a cherry-pick, a revert), its linked
+/// worktrees, and its index lock: none of them is the worker's, and a checkout leaves some in place.
+const GIT_OPERATION_STATE: [&str; 8] = [
+    ".git/rebase-merge",
+    ".git/rebase-apply",
+    ".git/sequencer",
+    ".git/MERGE_HEAD",
+    ".git/CHERRY_PICK_HEAD",
+    ".git/REVERT_HEAD",
+    ".git/worktrees",
+    ".git/index.lock",
+];
+
+/// A worker cloned from its source's working tree as it is, not yet brought to the default branch: [`Cloned::reset`]
+/// does that with Git in the worker's own sandbox, which the daemon builds once the clone exists. Whatever ends it
+/// without a reset calls [`Cloned::discard`].
+#[derive(Debug)]
+pub struct Cloned {
+    worker: WorkerInfo,
+    branch: String,
+    update: CreateUpdate,
+    rule: crate::config::PermissionMode,
+    container: PathBuf,
+    container_state: WorkersDir,
+    /// The mise this creation trusted the worker's config with, to drop that trust when it's discarded.
+    trusted: Option<Mise>,
+}
+
+impl Cloned {
+    pub fn worker(&self) -> &WorkerInfo {
+        &self.worker
+    }
+
+    /// Brings the clone to the remote's default branch (`update::reset_worker`); a refusal or failure discards it.
+    pub fn reset(self, git: &dyn GitRunner) -> Result<WorkerInfo> {
+        let worker = &self.worker;
+        match update::reset_worker(git, &worker.source, &worker.path, &self.branch, &self.update, self.rule) {
+            Ok(()) => {
+                crate::log!(
+                    "worker created: {} (from {})",
+                    worker.path.display(),
+                    worker.source.display()
+                );
+                Ok(self.worker)
+            }
+            Err(e) => {
+                self.discard();
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Removes the clone, the mise trust this creation gave it, and the `<repo>.workers` folder when this creation made
+    /// it and it's empty again.
+    pub fn discard(self) {
+        let path = &self.worker.path;
+        if let Some(mise) = &self.trusted
+            && let Err(e) = mise.untrust(path)
+        {
+            crate::log!("warning: can't drop mise trust for {}: {e}", path.display());
+        }
+        let _ = std::fs::remove_dir_all(path);
+        match self.container_state {
+            WorkersDir::Missing => remove_if_empty(&self.container),
             WorkersDir::Present => {}
         }
-        return Err(e);
     }
-    crate::log!("worker created: {} (from {})", path.display(), source.display());
-    Ok(WorkerInfo {
-        path,
-        source,
-        label,
-        item_id: request.item_id.clone(),
-    })
+}
+
+/// Creates a worker in one call, with `git` for the clone's reset (tests; the daemon builds the worker's sandbox
+/// between [`clone`] and [`Cloned::reset`]).
+#[cfg(test)]
+pub fn create(
+    request: &CreateRequest,
+    mise: Option<&Mise>,
+    paths: &crate::config::Paths,
+    filter: &crate::config::GrantFilter,
+    git: &dyn GitRunner,
+) -> Result<WorkerInfo> {
+    clone(request, mise, paths, filter)?.reset(git)
 }
 
 /// Where a worker of `source` named `slug` lives: `<parent>/<repo>.workers/<slug>`. A source with no parent (the file
@@ -415,15 +501,8 @@ fn remove_if_empty(container: &Path) {
     }
 }
 
-/// The source's default branch when it's clean and on it.
-fn ready_branch(source: &Path) -> Result<String> {
-    let status = git_ok(source, &["status", "--porcelain"]).map_err(failed)?;
-    if !status.is_empty() {
-        return Err(WorkerRefusal::SourceDirty {
-            checkout: source.into(),
-            status: status.lines().take(15).map(str::to_string).collect(),
-        });
-    }
+/// The source's default branch, from `refs/remotes/origin/HEAD`.
+fn default_branch(source: &Path) -> Result<String> {
     let default = git_ok(
         source,
         &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
@@ -431,16 +510,39 @@ fn ready_branch(source: &Path) -> Result<String> {
     .map_err(|_| WorkerRefusal::UnknownDefault {
         checkout: source.into(),
     })?;
-    let default = default.trim_start_matches("origin/").to_string();
-    let branch = git_ok(source, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
-    if branch.as_deref() != Some(default.as_str()) {
-        return Err(WorkerRefusal::SourceOffDefault {
-            checkout: source.into(),
-            branch,
-            default,
-        });
+    Ok(default.trim_start_matches("origin/").to_string())
+}
+
+/// Whether the source can be fast-forwarded after a deletion: only when it's clean on its default branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceState {
+    Ready {
+        branch: String,
+    },
+    /// Uncommitted changes, another branch, or no known default branch: left as it is, with this reason.
+    NotReady {
+        reason: String,
+    },
+}
+
+fn source_state(source: &Path) -> SourceState {
+    let not_ready = |reason: String| SourceState::NotReady { reason };
+    match git_ok(source, &["status", "--porcelain"]) {
+        Err(e) => return not_ready(e),
+        Ok(status) if !status.is_empty() => {
+            return not_ready(format!("{} has uncommitted changes", source.display()));
+        }
+        Ok(_) => {}
     }
-    Ok(default)
+    let default = match default_branch(source) {
+        Ok(default) => default,
+        Err(e) => return not_ready(e.to_string()),
+    };
+    match git_ok(source, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        Ok(branch) if branch == default => SourceState::Ready { branch },
+        Ok(branch) => not_ready(format!("{} is on {branch}, not {default}", source.display())),
+        Err(_) => not_ready(format!("{} is on a detached HEAD, not {default}", source.display())),
+    }
 }
 
 fn segments(path: &str) -> Vec<String> {
@@ -652,7 +754,7 @@ pub fn plan_removal(
     worker: WorkerInfo,
     force: bool,
     update: &DeleteUpdate,
-    git: source::SourceGit<'_>,
+    git: update::SourceGit<'_>,
     paths: &crate::config::Paths,
     filter: &crate::config::GrantFilter,
 ) -> Result<Removal> {
@@ -667,12 +769,12 @@ pub fn plan_removal(
     let stale = |why: String| AfterRemoval::Stale {
         warning: format!("source not updated, it may be behind: {why}"),
     };
-    let source = match (ready_branch(&worker.source), git) {
-        (Err(e), _) => stale(e.to_string()),
-        (Ok(_), source::SourceGit::Unavailable(why)) => stale(why),
-        (Ok(branch), source::SourceGit::Ready(git)) => {
+    let source = match (source_state(&worker.source), git) {
+        (SourceState::NotReady { reason }, _) => stale(reason),
+        (SourceState::Ready { .. }, update::SourceGit::Unavailable(why)) => stale(why),
+        (SourceState::Ready { branch }, update::SourceGit::Ready(git)) => {
             let rule = pull_rule(&worker.source, paths, filter)?;
-            match source::plan(git, &worker.source, &branch, update.into(), rule) {
+            match update::plan(git, &worker.source, &branch, update, rule) {
                 Ok(plan) => AfterRemoval::Update(plan),
                 Err(UpdateError::Blocked(blocked)) => return Err(WorkerRefusal::ProtectedFilesUpdate(*blocked)),
                 // The user's rule: the worker goes, the source stays as it is.
@@ -681,7 +783,8 @@ pub fn plan_removal(
                     e @ (UpdateError::Fetch { .. }
                     | UpdateError::NoBranch { .. }
                     | UpdateError::Apply { .. }
-                    | UpdateError::Merge { .. }),
+                    | UpdateError::Merge { .. }
+                    | UpdateError::Checkout { .. }),
                 ) => stale(e.to_string()),
             }
         }
@@ -703,7 +806,7 @@ fn refuse_leftovers(path: &Path) -> Result<()> {
 /// Deletes the worker's files (its sessions must already be stopped): unlinks the shared folder as a link, removes
 /// the folder without following symlinks, then updates the source as planned. Returns a warning when the source
 /// wasn't updated. With `mise`, also drops mise's trust in the folder.
-pub fn remove(removal: &Removal, mise: Option<&Mise>, git: source::SourceGit<'_>) -> Result<Option<String>> {
+pub fn remove(removal: &Removal, mise: Option<&Mise>, git: update::SourceGit<'_>) -> Result<Option<String>> {
     let worker = &removal.worker;
     // The sessions just stopped may have left work behind.
     if !removal.force {
@@ -741,11 +844,11 @@ pub fn remove(removal: &Removal, mise: Option<&Mise>, git: source::SourceGit<'_>
     Ok(match (&removal.source, git) {
         (AfterRemoval::Stale { warning }, _) => Some(warning.clone()),
         // A plan exists only when Git was there to make it.
-        (AfterRemoval::Update(_), source::SourceGit::Unavailable(why)) => {
+        (AfterRemoval::Update(_), update::SourceGit::Unavailable(why)) => {
             Some(format!("source not updated, it may be behind: {why}"))
         }
-        (AfterRemoval::Update(plan), source::SourceGit::Ready(git)) => {
-            match (plan, source::apply(git, &worker.source, plan)) {
+        (AfterRemoval::Update(plan), update::SourceGit::Ready(git)) => {
+            match (plan, update::apply(git, &worker.source, plan)) {
                 (_, Err(e)) => Some(format!("source not updated, it may be behind: {e}")),
                 (Plan::Skipped, Ok(())) => Some(format!("{} wasn't updated, as asked", worker.source.display())),
                 (Plan::Current | Plan::Sandboxed { .. }, Ok(())) => None,
@@ -901,7 +1004,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::source::tests::Recorder;
+    use crate::project::update::tests::Recorder;
 
     /// `create`, with Git run on the host (sandboxes don't nest in a sandboxed test run).
     fn create_with_host(
@@ -935,11 +1038,11 @@ mod tests {
             worker.clone(),
             force,
             update,
-            source::SourceGit::Ready(&git),
+            update::SourceGit::Ready(&git),
             &p,
             &crate::config::GrantFilter::All,
         )?;
-        remove(&removal, mise, source::SourceGit::Ready(&git))
+        remove(&removal, mise, update::SourceGit::Ready(&git))
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -1162,7 +1265,7 @@ mod tests {
     }
 
     /// An upstream commit to the source's origin, made from a clone of it.
-    fn push_upstream(source: &Path, file: &str) -> source::Sha {
+    fn push_upstream(source: &Path, file: &str) -> update::Sha {
         let root = source.parent().unwrap();
         let upstream = root.join("upstream");
         if !upstream.exists() {
@@ -1182,7 +1285,7 @@ mod tests {
         git(&upstream, &["add", "."]);
         git(&upstream, &["commit", "-q", "-m", file]);
         git(&upstream, &["push", "-q", "origin", "HEAD:main"]);
-        source::Sha::try_from(git_ok(&upstream, &["rev-parse", "HEAD"]).unwrap()).unwrap()
+        update::Sha::try_from(git_ok(&upstream, &["rev-parse", "HEAD"]).unwrap()).unwrap()
     }
 
     fn request(source: &Path, name: &str, update: CreateUpdate) -> CreateRequest {
@@ -1195,17 +1298,36 @@ mod tests {
         }
     }
 
-    /// An update that changes protected files refuses creation before anything changes; with the approval of that
-    /// commit, the daemon writes the approved files and the merge still runs in the sandbox.
+    fn head_of(dir: &Path) -> String {
+        git_ok(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    /// A new worker gets the remote's default branch, through the sandboxed runner, and the source stays behind. When
+    /// the worker's protected files would differ from the source's, creation asks first and leaves nothing behind;
+    /// with the approval of that commit, the daemon writes them.
     #[test]
-    fn creation_asks_before_a_protected_files_update() {
+    fn a_new_worker_gets_the_remote_and_asks_about_its_protected_files() {
         let (_dir, source) = fixture();
         let p = paths(source.parent().unwrap());
-        let before = git_ok(&source, &["rev-parse", "HEAD"]).unwrap();
-        let target = push_upstream(&source, ".piton/config.toml");
+        let before = head_of(&source);
+        let ordinary = push_upstream(&source, "src/lib.rs");
+        let git = Recorder::default();
+        let one = create(
+            &request(&source, "one", CreateUpdate::Ask),
+            None,
+            &p,
+            &crate::config::GrantFilter::All,
+            &git,
+        )
+        .unwrap();
+        assert_eq!(head_of(&one.path), ordinary.as_str());
+        assert_eq!(head_of(&source), before, "the source stays where it was");
+        assert_eq!((git.ran("fetch"), git.ran("checkout"), git.ran("merge")), (1, 1, 0));
+
+        let target = push_upstream(&source, ".pi/settings.json");
         let git = Recorder::default();
         let blocked = match create(
-            &request(&source, "one", CreateUpdate::Ask),
+            &request(&source, "two", CreateUpdate::Ask),
             None,
             &p,
             &crate::config::GrantFilter::All,
@@ -1214,43 +1336,35 @@ mod tests {
             Err(WorkerRefusal::ProtectedFilesUpdate(blocked)) => blocked,
             other => panic!("expected ProtectedFilesUpdate, got {other:?}"),
         };
-        assert_eq!(blocked.files, [".piton/config.toml"]);
+        assert_eq!(blocked.files, [".pi/settings.json"]);
         assert_eq!(blocked.target, target);
-        assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]).unwrap(), before);
-        assert!(!source.parent().unwrap().join("repo.workers/one").exists());
-        assert_eq!(git.ran("merge"), 0);
+        let worker = source.parent().unwrap().join("repo.workers/two");
+        assert!(
+            matches!(&blocked.into, UpdateTarget::NewWorker { worker: w, source: s } if *w == worker && *s == source)
+        );
+        assert!(!worker.exists(), "the refused clone is removed");
+        assert_eq!(git.ran("checkout"), 0);
 
         // Typed for clients: the refusal's fields at the top level.
         let json = serde_json::to_value(WorkerRefusal::ProtectedFilesUpdate(blocked)).unwrap();
         assert_eq!(json["kind"], "protected_files_update");
-        assert_eq!(json["files"][0], ".piton/config.toml");
+        assert_eq!(json["files"][0], ".pi/settings.json");
         assert_eq!(json["target"], target.as_str());
+        assert_eq!(json["into"]["kind"], "new_worker");
 
         let approved = CreateUpdate::Approve { target: target.clone() };
-        create(
-            &request(&source, "one", approved),
+        let two = create(
+            &request(&source, "two", approved),
             None,
             &p,
             &crate::config::GrantFilter::All,
             &git,
         )
         .unwrap();
-        assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]).unwrap(), target.as_str());
-        assert_eq!(git.ran("merge"), 1, "the merge runs through the sandboxed runner");
-        assert!(git_ok(&source, &["status", "--porcelain"]).unwrap().is_empty());
-
-        let ordinary = push_upstream(&source, "src/lib.rs");
-        let git = Recorder::default();
-        create(
-            &request(&source, "two", CreateUpdate::Ask),
-            None,
-            &p,
-            &crate::config::GrantFilter::All,
-            &git,
-        )
-        .unwrap();
-        assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]).unwrap(), ordinary.as_str());
-        assert_eq!((git.ran("fetch"), git.ran("merge")), (1, 1));
+        assert_eq!(head_of(&two.path), target.as_str());
+        assert!(two.path.join(".pi/settings.json").is_file());
+        assert!(git_ok(&two.path, &["status", "--porcelain"]).unwrap().is_empty());
+        assert_eq!(head_of(&source), before, "the source stays where it was");
     }
 
     /// `[workers.permissions] protected_files_update` in the source's configuration answers the question before anyone
@@ -1269,8 +1383,8 @@ mod tests {
         let one = create_with_host(&request(&source, "one", CreateUpdate::Ask), None, &p).unwrap();
 
         rule("deny");
-        let before = git_ok(&source, &["rev-parse", "HEAD"]).unwrap();
-        push_upstream(&source, ".piton/config.toml");
+        let before = head_of(&source);
+        push_upstream(&source, ".pi/settings.json");
         match create(
             &request(&source, "two", CreateUpdate::Ask),
             None,
@@ -1278,15 +1392,21 @@ mod tests {
             &crate::config::GrantFilter::All,
             &Recorder::default(),
         ) {
-            Err(WorkerRefusal::UpdateDenied { files, .. }) => assert_eq!(files, [".piton/config.toml"]),
+            Err(WorkerRefusal::UpdateDenied {
+                files,
+                into: UpdateTarget::NewWorker { .. },
+            }) => assert_eq!(files, [".pi/settings.json"]),
             other => panic!("expected UpdateDenied, got {other:?}"),
         }
         let json = serde_json::to_value(WorkerRefusal::UpdateDenied {
-            checkout: source.clone(),
+            into: UpdateTarget::Source {
+                checkout: source.clone(),
+            },
             files: vec!["x".into()],
         })
         .unwrap();
         assert_eq!(json["kind"], "update_denied");
+        assert_eq!(json["into"]["kind"], "source");
         let warning = remove_with(&one, false, &DeleteUpdate::Ask, None).unwrap();
         assert!(
             warning.is_some_and(|w| w.contains("protected_files_update")),
@@ -1295,23 +1415,19 @@ mod tests {
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]).unwrap(), before);
 
         rule("allow");
-        let git = Recorder::default();
-        create(
+        let three = create(
             &request(&source, "three", CreateUpdate::Ask),
             None,
             &p,
             &crate::config::GrantFilter::All,
-            &git,
+            &Recorder::default(),
         )
         .unwrap();
-        assert_ne!(
-            git_ok(&source, &["rev-parse", "HEAD"]).unwrap(),
-            before,
-            "applied without asking"
-        );
+        assert!(three.path.join(".pi/settings.json").is_file(), "applied without asking");
+        assert_eq!(head_of(&source), before);
 
         rule("ask");
-        push_upstream(&source, ".pi/settings.json");
+        push_upstream(&source, ".pi/extensions/x.ts");
         assert!(matches!(
             create(
                 &request(&source, "four", CreateUpdate::Ask),
@@ -1382,7 +1498,7 @@ mod tests {
         let one = create_with_host(&request(&source, "one", CreateUpdate::Ask), None, &p).unwrap();
         let before = git_ok(&source, &["rev-parse", "HEAD"]).unwrap();
         push_upstream(&source, "src/lib.rs");
-        let unavailable = || source::SourceGit::Unavailable("mise env failed".into());
+        let unavailable = || update::SourceGit::Unavailable("mise env failed".into());
         let removal = plan_removal(
             one.clone(),
             false,
@@ -1398,25 +1514,71 @@ mod tests {
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]).unwrap(), before);
     }
 
+    /// A source with uncommitted work on another branch, mid-rebase, still gives a clean worker on the default branch,
+    /// with only that branch, no rebase, and ignored files kept; the source keeps everything.
     #[test]
-    fn dirty_source_refuses() {
+    fn a_busy_source_gives_a_clean_worker() {
         let (_dir, source) = fixture();
-        std::fs::write(source.join("README"), "changed").unwrap();
         let p = paths(source.parent().unwrap());
-        match create_with_host(
-            &CreateRequest {
-                source,
-                name: "x".into(),
-                label: None,
-                item_id: None,
-                update: CreateUpdate::Ask,
-            },
-            None,
-            &p,
-        ) {
-            Err(WorkerRefusal::SourceDirty { status, .. }) => assert!(status.iter().any(|l| l.contains("README"))),
-            other => panic!("expected SourceDirty, got {other:?}"),
-        }
+        git(&source, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(source.join("README"), "feature").unwrap();
+        git(&source, &["commit", "-q", "-am", "feature"]);
+        git(&source, &["checkout", "-q", "main"]);
+        std::fs::write(source.join("README"), "main").unwrap();
+        git(&source, &["commit", "-q", "-am", "main"]);
+        git(&source, &["checkout", "-q", "feature"]);
+        // Stops on the conflict, leaving `.git/rebase-merge`.
+        let rebase = Command::new("git")
+            .arg("-C")
+            .arg(&source)
+            .args(["rebase", "main"])
+            .output()
+            .unwrap();
+        assert!(!rebase.status.success());
+        assert!(source.join(".git/rebase-merge").exists());
+        std::fs::write(source.join("untracked"), "u").unwrap();
+        let status = git_ok(&source, &["status", "--porcelain"]).unwrap();
+
+        let worker = create_with_host(&request(&source, "busy", CreateUpdate::Ask), None, &p).unwrap();
+        let origin = git_ok(&source, &["rev-parse", "origin/main"]).unwrap();
+        assert_eq!(head_of(&worker.path), origin);
+        assert_eq!(git_ok(&worker.path, &["branch", "--show-current"]).unwrap(), "main");
+        assert_eq!(
+            git_ok(&worker.path, &["branch", "--format=%(refname:short)"]).unwrap(),
+            "main"
+        );
+        assert!(git_ok(&worker.path, &["status", "--porcelain"]).unwrap().is_empty());
+        assert!(!worker.path.join(".git/rebase-merge").exists());
+        assert!(
+            worker.path.join("apps/.build/xcode/keep").is_file(),
+            "ignored files stay"
+        );
+        assert!(
+            worker
+                .path
+                .join(SHARED_PATH)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(leftovers(&worker.path).is_empty(), "a fresh worker has nothing to lose");
+
+        assert!(source.join(".git/rebase-merge").exists(), "the source keeps its rebase");
+        assert_eq!(git_ok(&source, &["status", "--porcelain"]).unwrap(), status);
+    }
+
+    /// A source with no known default branch refuses before anything is made.
+    #[test]
+    fn an_unknown_default_branch_refuses() {
+        let (_dir, source) = fixture();
+        let p = paths(source.parent().unwrap());
+        git(&source, &["remote", "set-head", "origin", "--delete"]);
+        assert!(matches!(
+            create_with_host(&request(&source, "x", CreateUpdate::Ask), None, &p),
+            Err(WorkerRefusal::UnknownDefault { .. })
+        ));
+        assert!(!source.parent().unwrap().join("repo.workers").exists());
     }
 
     /// mise with its own trust store, so the test never touches the user's.
@@ -1462,6 +1624,18 @@ mod tests {
         std::fs::write(trusted.path.join("mise.toml"), "[env]\nX = \"1\"\n").unwrap();
         assert!(!mise.trusts(&trusted.path).unwrap());
         assert!(mise.trusts(&source).unwrap(), "the source keeps its trust");
+
+        // A creation refused after the clone was trusted (its protected files wait for the user) drops that trust.
+        push_upstream(&source, ".pi/settings.json");
+        let refused = crate::project::worker_path(&source, &crate::project::name::slug("three").unwrap());
+        assert!(matches!(
+            create_with_host(&request("three"), Some(&mise), &p),
+            Err(WorkerRefusal::ProtectedFilesUpdate(_))
+        ));
+        assert!(!refused.exists());
+        std::fs::create_dir_all(&refused).unwrap();
+        std::fs::write(refused.join("mise.toml"), "[env]\nX = \"1\"\n").unwrap();
+        assert!(!mise.trusts(&refused).unwrap(), "no trust left on the refused path");
     }
 
     #[test]

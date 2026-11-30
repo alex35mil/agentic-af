@@ -38,7 +38,8 @@ import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue } from "./route.js"
 import { type Parent, parentStart, plannedChild, requireParent } from "../__lib/parent.js"
 import { issueParent, type IssueReads, IssueReadsSchema } from "../integrations/issue-parent.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import * as Branch from "../__lib/branch.js"
 import {
     assertArtifactPersistencePrepared,
     assertWorkerArtifactsLinked,
@@ -140,7 +141,7 @@ export interface InitializeEntityOptions {
     now?: Date
     tools?: McpToolCatalog
     /** Runs the branch cleanup after a failed initialization (tests); piton's daemon in a sandboxed session. */
-    runner?: Git.ProgramRunner
+    runner?: Branch.ProgramRunner
 }
 
 /**
@@ -658,10 +659,10 @@ export function createBranch(root: string, contract: ReadyBranchContract): Creat
 export async function deleteCreatedBranch(
     root: string,
     branch: CreatedBranch,
-    runner?: Git.ProgramRunner,
+    runner?: Branch.ProgramRunner,
 ): Promise<void> {
     try {
-        await Git.deleteBranch(
+        await Branch.deleteBranch(
             root,
             branch.name,
             branch.commit,

@@ -6,7 +6,8 @@ import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendi
 import { Type } from "typebox"
 
 import { PROTECTED_TOOLS, registerProtectedTools } from "../extensions/permissions/protected.ts"
-import { registerWorkerTools, WORKER_TOOLS } from "../extensions/workers/index.ts"
+import { WORKER_TOOLS } from "../extensions/__lib/workers.ts"
+import { registerWorkerTools } from "../extensions/workers/index.ts"
 import { claudeCodeSchema } from "./claude-code-schema-fixture.ts"
 import { codingFactories, workflowFactories } from "./workflow-tools-fixture.ts"
 

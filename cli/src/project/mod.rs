@@ -6,8 +6,8 @@
 //! (`<parent>/<repo>.workers/<name>` next to `<parent>/<repo>`).
 
 pub mod name;
-pub mod source;
 pub mod tools;
+pub mod update;
 mod worker;
 
 use std::{
@@ -16,7 +16,7 @@ use std::{
 };
 
 pub use self::worker::{
-    CreateRequest, Mise, WorkerInfo, WorkerRefusal, containing as worker_containing, create as create_worker,
+    CreateRequest, Mise, WorkerInfo, WorkerRefusal, clone as clone_worker, containing as worker_containing,
     info as worker_info, list as list_workers, path as worker_path, permissions as worker_permissions, plan_removal,
     remove as remove_worker, source_of,
 };

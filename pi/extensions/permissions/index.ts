@@ -61,7 +61,7 @@ import { registerPermissionFiles } from "./files.js"
 import { PROTECTED_TOOLS, registerProtectedTools } from "./protected.js"
 import { registerCodemode } from "./codemode.js"
 import { registerSandboxBash } from "./sandbox.js"
-import { WORKER_TOOLS } from "../workers/index.js"
+import { WORKER_TOOLS } from "../__lib/workers.js"
 import { channel, type LiftsStream } from "../__lib/agent.js"
 import { holdLifts, LIFT_GRANTED_EVENT } from "../__lib/lift.js"
 
