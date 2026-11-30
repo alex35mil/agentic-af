@@ -54,10 +54,11 @@ them. All notifications use `vim.notify` with title `Piton`.
   configuration, rather than retaining old hooks. Unknown options and wrong types are rejected before changing it.
 - **`new()`** opens the new-agent picker: Todo, then Backlog, then incoming pull requests, with a named agent always
   available. Queued work already assigned to a worker is excluded. Creation opens its tab and pre-fills the
-  appropriate workflow command; it never sends the prompt automatically. When fast-forwarding the source changes
-  protected files (`.piton/`, `.pi/`), which the daemon's sandboxed Git can't write, it asks first whether to apply
-  them (Piton writes those files; the rest still runs in the sandbox); no creates nothing and leaves the source as it
-  was.
+  appropriate workflow command; it never sends the prompt automatically. The agent is a copy of the source as it is
+  (any branch, uncommitted work included) switched to the remote's default branch; the source isn't changed. When the
+  new agent's protected files (`.pi/`) would differ from the source's, which the daemon's sandboxed Git can't write,
+  it asks first whether to write them (Piton writes those files; the rest still runs in the sandbox); no creates
+  nothing.
   - A Todo or Backlog item with an open blocker (a blocked-by relation on the tracker: GitHub issue dependencies, a
     Linear `blocks` relation, or a Linear Project dependency from the blocker's end to the item's start) is not ready:
     its row ends in `· blocked by #440, #442`, and its preview lists each open blocker with its title, Status, and URL.

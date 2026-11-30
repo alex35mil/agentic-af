@@ -1020,11 +1020,16 @@ end)
 
 local PROTECTED = {
     kind = "protected_files_update",
-    checkout = "/p/repo",
+    into = { kind = "source", checkout = "/p/repo" },
     upstream = "origin/main",
     target = string.rep("a", 40),
     files = { ".piton/config.toml" },
 }
+
+local NEW_WORKER = vim.tbl_extend("force", PROTECTED, {
+    into = { kind = "new_worker", source = "/p/repo", worker = "/p/repo.workers/x" },
+    files = { ".pi/settings.json" },
+})
 
 -- Answers each confirmation in turn, recording the questions.
 local function answers(list)
@@ -1079,7 +1084,7 @@ test("a protected source update asks before deleting, and the tab closes only af
     equal({ { false, "ask" }, { true, "ask" }, { true, "approve", PROTECTED.target } }, calls)
 end)
 
-test("a protected source update asks before creating, and retries with the approval", function()
+test("a new agent's protected files ask before creating, and retry with the approval", function()
     local source = directory("protected source")
     replace(lookup, "current_source", function() return source, source end)
     replace(tabs, "relative_file", function() return nil end)
@@ -1088,7 +1093,7 @@ test("a protected source update asks before creating, and retries with the appro
     local updates = {}
     replace(cli, "create", function(request)
         updates[#updates + 1] = request.update and request.update.target or "ask"
-        if not request.update then return { kind = "refused", refusal = PROTECTED } end
+        if not request.update then return { kind = "refused", refusal = NEW_WORKER } end
         return { kind = "created", worker = { path = source .. ".workers/x", source = source, label = "x" } }
     end)
 
@@ -1096,12 +1101,14 @@ test("a protected source update asks before creating, and retries with the appro
     create.create({ kind = "named", name = "x" })
     equal({ "ask" }, updates)
     equal({}, opened)
-    assert(asked[1]:find("run in the sandbox", 1, true))
+    assert(asked[1]:find("runs in the sandbox", 1, true))
+    assert(asked[1]:find("The new agent /p/repo.workers/x", 1, true) and asked[1]:find(".pi/settings.json", 1, true))
+    assert(asked[1]:find("create the agent", 1, true))
 
     updates = {}
     answers({ true })
     create.create({ kind = "named", name = "x" })
-    equal({ "ask", PROTECTED.target }, updates)
+    equal({ "ask", NEW_WORKER.target }, updates)
     equal({ source .. ".workers/x" }, opened)
 end)
 
@@ -1114,11 +1121,22 @@ test("cli passes the answers and describes the new refusals", function()
     cli.delete("/w", true, { kind = "approve", target = PROTECTED.target })
     cli.delete("/w", false, { kind = "skip" })
     equal({
-        "piton worker delete /w --force --approve-source-update " .. PROTECTED.target .. " --json",
+        "piton worker delete /w --force --approve-protected-files " .. PROTECTED.target .. " --json",
         "piton worker delete /w --skip-source-update --json",
     }, commands)
-    assert(cli.describe(PROTECTED):find("origin/main", 1, true))
-    equal("no socket", cli.describe({ kind = "source_fetch", checkout = "/p", message = "no socket" }))
+    assert(cli.describe(PROTECTED):find("Updating /p/repo to origin/main", 1, true))
+    assert(cli.describe(NEW_WORKER):find("differ from /p/repo", 1, true))
+    local denied = { kind = "update_denied", into = NEW_WORKER.into, files = { ".pi/x" } }
+    assert(cli.describe(denied):find("the new agent /p/repo.workers/x", 1, true))
+    equal("no socket", cli.describe({ kind = "fetch", checkout = "/p", message = "no socket" }))
+
+    -- A refusal naming a checkout kind this plugin doesn't know is refused at the boundary.
+    replace(util, "exec", function()
+        local unknown = vim.tbl_extend("force", PROTECTED, { into = { kind = "elsewhere" } })
+        return { code = 4, stdout = vim.json.encode({ type = "worker_refused", refusal = unknown }) }
+    end)
+    local ok, err = pcall(cli.delete, "/w", false)
+    assert(not ok and err.message:find("doesn't know", 1, true), vim.inspect(err))
     -- The daemon's message names the setting; the plugin shows it as is.
     equal(
         "mise is enabled",

@@ -1,4 +1,5 @@
-//! The daemon's Git on a source checkout: inside the sandbox a launch there gets, hooks on. See `project/source.rs`.
+//! The daemon's Git on a checkout (a new worker's reset, a source's fast-forward): inside the sandbox a launch there
+//! gets, hooks on. See `project/update.rs`.
 
 use std::{path::Path, process::Command};
 
@@ -8,12 +9,12 @@ use super::{
 };
 use crate::{
     config::DaemonConfig,
-    project::{Relation, Workspace, source::GitRunner},
+    project::{Workspace, update::GitRunner},
 };
 
-/// Git for one source checkout: the policy and environment a sandboxed launch there gets, resolved once.
-pub struct SourceGit {
-    /// pi's environment for a sandboxed launch in the source: what Git runs with.
+/// Git for one checkout: the policy and environment a sandboxed launch there gets, resolved once.
+pub struct CheckoutGit {
+    /// pi's environment for a sandboxed launch in the checkout: what Git runs with.
     env: Env,
     policy: Policy,
     containment: Containment,
@@ -22,27 +23,24 @@ pub struct SourceGit {
     _gate: Option<crate::launch::sandbox::network::Gate>,
 }
 
-impl SourceGit {
-    /// Resolves the sandbox of a launch in `source`, as [`prepare_sandbox`] does for pi (environment tools included).
-    pub async fn for_source(
+impl CheckoutGit {
+    /// Resolves the sandbox of a launch in `workspace` (a source checkout or a worker of one), as [`prepare_sandbox`]
+    /// does for pi (environment tools included). `filter` is the source's trust decision.
+    pub async fn for_workspace(
         config: &DaemonConfig,
         tools: &crate::integrations::Integrations,
         base: &Env,
-        source: &Path,
+        workspace: &Workspace,
         filter: &crate::config::GrantFilter,
     ) -> Result<Self, LaunchError> {
-        let workspace = Workspace {
-            path: source.to_path_buf(),
-            checkout: source.to_path_buf(),
-            relation: Relation::Source,
-        };
-        let resolved = resolve_config(config, &workspace, filter)?;
+        let checkout = workspace.checkout.as_path();
+        let resolved = resolve_config(config, workspace, filter)?;
         // A credential proxy that applies here is checked against this sandbox too (no keychain, no writable fnox
         // files), so the user's hooks don't run where launches are refused. Git itself doesn't run behind the proxy.
-        let sandboxed = prepare_sandbox(config, tools, &resolved, base, source, ClaudeSockets::None).await?;
+        let sandboxed = prepare_sandbox(config, tools, &resolved, base, checkout, ClaudeSockets::None).await?;
         // A command's policy: the hooks are code the agent can write, so pi's credentials stay closed to them.
         let mut policy = sandboxed.commands.session;
-        let gate = gate_for(&mut policy, config, source)?;
+        let gate = gate_for(&mut policy, config, checkout)?;
         Ok(Self {
             env: sandboxed.env,
             policy,
@@ -58,7 +56,7 @@ impl SourceGit {
 fn gate_for(
     policy: &mut Policy,
     config: &DaemonConfig,
-    source: &Path,
+    checkout: &Path,
 ) -> Result<Option<crate::launch::sandbox::network::Gate>, LaunchError> {
     use crate::launch::sandbox::{Gate, Network};
     match &policy.network {
@@ -66,7 +64,7 @@ fn gate_for(
         Network::Filtered { .. } => {}
     }
     let decider = policy.clone();
-    let source = source.to_path_buf();
+    let checkout = checkout.to_path_buf();
     let decide: crate::launch::sandbox::network::Decide = std::sync::Arc::new(move |_user, to| {
         let verdict = match decider.decide_network(&to).allowed {
             true => crate::launch::sandbox::network::Verdict::Allow {
@@ -75,7 +73,7 @@ fn gate_for(
             false => {
                 crate::log!(
                     "git in {}: the network gate refused {to} (no entry in [sandbox.network.connections] allows it)",
-                    source.display()
+                    checkout.display()
                 );
                 crate::launch::sandbox::network::Verdict::Deny {
                     reason: format!(
@@ -108,7 +106,7 @@ fn gate_for(
     Ok(Some(gate))
 }
 
-impl GitRunner for SourceGit {
+impl GitRunner for CheckoutGit {
     fn sandboxed(&self, checkout: &Path, args: &[&str]) -> Result<String, String> {
         let program = resolve_program("git", &self.env);
         let mut git_args: Vec<std::ffi::OsString> = vec!["-C".into(), checkout.as_os_str().to_os_string()];
