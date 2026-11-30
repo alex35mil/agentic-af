@@ -120,8 +120,14 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) {
                 _ = closed(&mut lines) => {}
             }
         }
-        Authorized::Launched { session, upstream } => {
-            let response = launched(&daemon, session, Some(peer.pid), upstream);
+        Authorized::Launched { launch, upstream } => {
+            let response = match launch {
+                channel::Launch::Session(session) => launched(&daemon, session, Some(peer.pid), upstream),
+                channel::Launch::Run(run) => match daemon.agent_tokens().run_launched(run, upstream) {
+                    true => LaunchedResponse::Recorded,
+                    false => LaunchedResponse::Ended,
+                },
+            };
             send(&mut write, &response).await;
         }
         Authorized::Worker { session, request } => {
@@ -277,12 +283,14 @@ async fn identify(daemon: &Daemon, peer: &Peer, line: &str) -> Result<Authorized
         }
     };
     // A session's tokens exist from just before it starts; it's registered once it started (the launch helper can ask
-    // in between).
-    while daemon.session(caller.session()).is_none() {
-        if started.elapsed() >= NOT_YET_WAIT || !daemon.agent_tokens().live(caller.session()) {
-            return Err(Refused::Ended);
+    // in between). A one-off run has no session to wait for.
+    if let Some(session) = caller.session() {
+        while daemon.session(session).is_none() {
+            if started.elapsed() >= NOT_YET_WAIT || !daemon.agent_tokens().live(session) {
+                return Err(Refused::Ended);
+            }
+            tokio::time::sleep(NOT_YET_POLL).await;
         }
-        tokio::time::sleep(NOT_YET_POLL).await;
     }
     channel::authorize(envelope.request, caller)
 }

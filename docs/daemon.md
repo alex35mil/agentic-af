@@ -35,6 +35,10 @@ Each repository's workers live in one folder beside it, `<repo>.workers/`, creat
 with the last. Workers stay inside the repository's parent folders, so mise, fnox, and `AGENTS.md` files there apply in
 workers as in the repository.
 
+A worker's folder is its name as a slug: letters transliterated to ASCII (`Ünïcödé` → `unicode`, `Привет` →
+`privet`), lowercased, every other run of characters one `-`, cut at a word boundary to 48 characters. A name with
+nothing left (only emoji) is refused.
+
 `--item-id` records the stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is
 for, as `agent.itemId` in the worker's Git config.
 
@@ -102,7 +106,7 @@ for tests). Inside a session, `piton` uses the session's (it asks the daemon). E
 - **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, and `[keyboard]` for the keymap), each for every device or per device
   (below); the host serves each client the values for its device.
 - **`config.toml`** (and `config.local.toml`): the defaults every project inherits, the chain's farthest level. The
-  daemon reads its `[sandbox]` and `[workers]` for each launch.
+  daemon reads its `[sandbox]` and `[workers]` for each launch, and its `[models]` (below) for its own model runs.
 
 Unknown keys are refused. The daemon watches the files: a change applies to the next session at once, and the apps
 show `log`, `[env]`, and `[integrations]` changes as waiting for a restart (`piton service install`). An invalid edit keeps
@@ -236,6 +240,26 @@ Remote access has no switch of its own: the apps are served on the tailnet exact
 
 The daemon decides each integration's state when it starts, so changes apply after a restart. `piton setup check`
 requires only pi and lists the integrations with their state.
+
+### Models
+
+`[models]` in `config.toml`, at any level of the chain (a global default, a project's override), names the model each
+of Piton's own model runs uses. Each value is a pi model pattern, passed to `pi --model` as written: `provider/id`,
+a bare pattern, and an optional `:<thinking>` suffix. Unset: pi's default model. Write the provider: a bare pattern
+like `haiku` takes pi's first match, which can be another provider's model.
+
+```toml
+[models]
+titles = "claude-code/haiku"   # a new session's title, from its first prompt
+```
+
+A run loads only the extension that provides its model, so an extension provider (`claude-code` from
+pi-claude-code) works and nothing else of yours loads. It runs where the project's sessions run: the same mode,
+environment, credential proxy, and sandbox, and the project trust you decided. Nobody is asked about a host the
+sandbox's network doesn't allow: the run's connection is refused and logged. A title that fails or doesn't finish
+within 30 s (launch, provider lookup, and the model's answer together) is an error the app shows; there's no
+fallback title. Finding the model's extension loads all of yours once (a few seconds), then is cached until pi's
+settings, `models.json`, packages, or extensions change: a first title takes about 10 s, later ones about 4.
 
 ### Credential proxy (fnox, experimental)
 

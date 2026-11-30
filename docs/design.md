@@ -186,6 +186,24 @@ status to later clients.
 Sessions started from nvim and from the phone get identical environments, and each worker clone gets its own mise
 environment (today a `:tcd` worker inherits the Neovide launch folder's environment).
 
+**One-off runs** (`launch/oneoff.rs`): a command the daemon starts in a workspace's launch and waits on, with no
+session, starts exactly as a session's pi does (`launch::process`: the sandbox helper, the handoff, fnox's wrapping),
+with the same environment, credential proxy, and policy, under the trust the user decided (never a new question). A
+filtered network gets a gate of its own that decides as a session's does before it would ask (named-host entries,
+pi's own hosts, generic entries) and refuses, with a log line, what a session would ask about. Behind fnox it routes
+through fnox's proxy, which the helper reports over `agent.sock` with a one-time run token: a launch token names a
+session or a run (`agent::channel::Launch`).
+
+**Model runs** (`pi/`): Piton's own uses of a model (a session's title, `pi/title.rs`) take the model from `[models]`
+of the workspace's chain, unset meaning pi's default. `pi/providers.mjs` resolves the pattern with pi's own SDK, in
+the one-off launch (it runs the user's extension code): it loads the user's extensions as pi would in the workspace,
+with no session (no `session_start`, no MCP connection), reads which extension registered each provider, and resolves
+the pattern with pi's resolver. The run then loads only that extension (`pi --print --no-session --no-tools
+--no-extensions -e <file> --no-skills --no-context-files --no-prompt-templates --no-themes`), prompt on stdin so pi
+never expands `@file` in it. Loading every extension takes seconds, so lookups are cached per pi installation,
+checkout, trust decision, and pattern until pi's settings, `models.json`, packages, or extensions, or the project's
+`.pi/settings.json` or `.pi/extensions/`, change.
+
 ### Launch mode: sandbox or host
 
 The mode is chosen per launch, not per workspace. Seatbelt, through the `nono` library, is the only sandbox.
@@ -230,6 +248,13 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   settings come from the checkout's source, and deleting a worker stops the sessions in its subfolders too.
 - **`[workers] skip`** in `.piton/config.toml` lists paths not copied into new workers, such as editor indexes that
   break tooling in a clone (`apps/.build/index-build` here). It only removes things from the copy.
+- **Names** (`project/name.rs`): one rule for every worker's folder, whatever names it (a client, an agent, the
+  creation route): `deunicode` transliteration, ASCII letters lowercased, digits kept, every other run one `-`, cut at
+  a word boundary to 48 characters; nothing left refuses (`invalid_name`). The creation route derives a name from a
+  session's title, or from a tracker item's reference and title (`#208 Sessions: one creation route` →
+  `208-sessions-one-creation-route`), and takes the first free of `<name>`, `<name>-2`, … in `<repo>.workers`; a name
+  given explicitly that's taken is refused (`exists`). The Neovim queue still derives its own ASCII-only name before
+  sending it (piton.nvim's parity with the apps is its own issue).
 - **`piton worker create <name> [--source <checkout>] [--label] [--item-id <id>] [--approve-source-update <sha>]`:** the
   source must be clean on its default branch; Piton fast-forwards it (see "Updating the source" below), clones
   everything except the skip list and `.piton/.local` (one `clonefile(2)` per entry), links `.piton/.local`, and sets `agent.source`, `agent.label`, `agent.itemId` (the stable ID of the work item the

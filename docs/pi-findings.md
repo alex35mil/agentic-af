@@ -424,6 +424,26 @@ Read from the `claude` 2.1.309 binary (#331):
   closed, both `claude` and `security` are refused `mach-lookup com.apple.SecurityServer`, and `claude` signs in with
   the token.
 
+## One-off model runs (titles)
+
+Verified with pi 1.5.2 (2026-11-30), on this machine and by `pi::providers` tests (the faux extension in a scratch
+agent directory):
+
+- `pi --print --no-session --no-tools ... --model <pattern>` with the prompt on stdin writes the final assistant text
+  to stdout and exits 0. A model it can't find exits 1 with `Model "<pattern>" not found` on stderr. pi doesn't expand
+  `@file` in stdin.
+- `--no-extensions` drops extension providers too: with it alone, `claude-code/...` models don't exist. Adding
+  `-e <pi-claude-code>/src/index.ts` (explicit paths still load) brings the provider back with nothing else: a
+  `claude-code/haiku` title in about 1.7 s.
+- pi's SDK loads the extensions without a session: `new DefaultResourceLoader({ cwd, agentDir, settingsManager })`,
+  `reload({ resolveProjectTrust })`, then `getExtensions().runtime`. Its `pendingProviderRegistrations` (`{ name,
+  config, extensionPath }`) and `pendingNativeProviderRegistrations` (`{ provider, extensionPath }`) name the file
+  behind each provider. These fields aren't documented API: re-run `cli/src/pi/providers.mjs` (its test) after an
+  upgrade. Loading the user's 17 extensions takes about 2.5 s.
+- `resolveCliModel({ cliModel, modelRuntime })` resolves a pattern as `--model` does, after the providers are
+  registered on a `ModelRuntime`. A bare pattern takes the first match: `haiku` is `amazon-bedrock/…haiku…`, not
+  `claude-code/…`.
+
 ## Not yet verified
 
 - Automatic compaction during a run (between turns) and its interaction with replay.

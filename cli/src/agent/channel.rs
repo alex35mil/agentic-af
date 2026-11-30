@@ -36,17 +36,34 @@ pub enum Caller {
     PiChild { session: SessionKey },
     /// A bash call the daemon runs for a session.
     Call { session: SessionKey, call: CallId },
-    /// The launch helper, before it becomes pi.
-    Launcher { session: SessionKey },
+    /// The launch helper, before it becomes the program it starts: a session's pi, or a one-off run's.
+    Launcher { launch: Launch },
 }
 
+/// What a launch helper starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// A session's pi.
+    Session(SessionKey),
+    /// A one-off run the daemon waits on (a title): no session, so nothing but the launch report reaches it.
+    Run(RunId),
+}
+
+/// One one-off run: what its launch token names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunId(pub u64);
+
 impl Caller {
-    pub fn session(self) -> SessionKey {
+    /// The session the caller acts for; `None` for a one-off run's launcher, which has none.
+    pub fn session(self) -> Option<SessionKey> {
         match self {
             Caller::Pi { session }
             | Caller::PiChild { session }
             | Caller::Call { session, .. }
-            | Caller::Launcher { session } => session,
+            | Caller::Launcher {
+                launch: Launch::Session(session),
+            } => Some(session),
+            Caller::Launcher { launch: Launch::Run(_) } => None,
         }
     }
 
@@ -163,7 +180,7 @@ enum Credential {
         group: CallGroup,
     },
     Launch {
-        session: SessionKey,
+        launch: Launch,
     },
 }
 
@@ -187,12 +204,14 @@ pub enum Unaccepted {
     NotYet,
 }
 
-/// Every live token, and pi's process per session.
+/// Every live token, pi's process per session, and where each one-off run's launch report goes.
 #[derive(Debug, Default)]
 pub struct Tokens {
     tokens: std::sync::Mutex<HashMap<String, Credential>>,
     pi: std::sync::Mutex<HashMap<SessionKey, PiProcess>>,
+    runs: std::sync::Mutex<HashMap<RunId, tokio::sync::oneshot::Sender<Option<String>>>>,
     next_call: std::sync::atomic::AtomicU64,
+    next_run: std::sync::atomic::AtomicU64,
 }
 
 impl Tokens {
@@ -205,7 +224,12 @@ impl Tokens {
         let launch = match launch {
             true => {
                 let launch = random_bytes_hex(32)?;
-                lock(&self.tokens).insert(launch.clone(), Credential::Launch { session });
+                lock(&self.tokens).insert(
+                    launch.clone(),
+                    Credential::Launch {
+                        launch: Launch::Session(session),
+                    },
+                );
                 Some(launch)
             }
             false => None,
@@ -239,6 +263,40 @@ impl Tokens {
         })
     }
 
+    /// A launch token for a one-off run behind fnox: its helper reports fnox's proxy with it (`launched`), which the
+    /// returned guard receives. Forgotten when the guard drops.
+    pub fn issue_run(self: &std::sync::Arc<Self>) -> std::io::Result<RunToken> {
+        let token = random_bytes_hex(32)?;
+        let run = RunId(self.next_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let (report, reported) = tokio::sync::oneshot::channel();
+        lock(&self.tokens).insert(
+            token.clone(),
+            Credential::Launch {
+                launch: Launch::Run(run),
+            },
+        );
+        lock(&self.runs).insert(run, report);
+        Ok(RunToken {
+            token,
+            run,
+            reported: Some(reported),
+            tokens: std::sync::Arc::downgrade(self),
+        })
+    }
+
+    /// A one-off run's helper reported its start, with fnox's proxy URL when it has one. False when the run ended.
+    pub fn run_launched(&self, run: RunId, upstream: Option<String>) -> bool {
+        match lock(&self.runs).remove(&run) {
+            Some(report) => report.send(upstream).is_ok(),
+            None => false,
+        }
+    }
+
+    fn forget_run(&self, token: &str, run: RunId) {
+        lock(&self.tokens).remove(token);
+        lock(&self.runs).remove(&run);
+    }
+
     fn call_started(&self, token: &str, group: i32) {
         if let Some(Credential::Call { group: slot, .. }) = lock(&self.tokens).get_mut(token) {
             *slot = CallGroup::Started(group);
@@ -263,9 +321,9 @@ impl Tokens {
                 CallGroup::Started(_) => Err(Unaccepted::WrongProcess),
                 CallGroup::Starting => Err(Unaccepted::NotYet),
             },
-            Credential::Launch { session } => {
+            Credential::Launch { launch } => {
                 tokens.remove(token);
-                Ok(Caller::Launcher { session })
+                Ok(Caller::Launcher { launch })
             }
         }
     }
@@ -280,13 +338,44 @@ impl Tokens {
         lock(&self.tokens).retain(|_, c| match c {
             Credential::Session { session: s }
             | Credential::Call { session: s, .. }
-            | Credential::Launch { session: s } => *s != session,
+            | Credential::Launch {
+                launch: Launch::Session(s),
+            } => *s != session,
+            Credential::Launch { launch: Launch::Run(_) } => true,
         });
         lock(&self.pi).remove(&session);
     }
 
     fn forget_token(&self, token: &str) {
         lock(&self.tokens).remove(token);
+    }
+}
+
+/// A one-off run's launch token: forgotten when dropped (the run ended).
+#[derive(Debug)]
+pub struct RunToken {
+    pub token: String,
+    pub run: RunId,
+    reported: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
+    tokens: std::sync::Weak<Tokens>,
+}
+
+impl RunToken {
+    /// The helper's report: fnox's proxy URL, or `None` when it has none. Resolves once; `None` after that, or when the
+    /// token was forgotten.
+    pub async fn reported(&mut self) -> Option<Option<String>> {
+        match self.reported.take() {
+            Some(reported) => reported.await.ok(),
+            None => None,
+        }
+    }
+}
+
+impl Drop for RunToken {
+    fn drop(&mut self) {
+        if let Some(tokens) = self.tokens.upgrade() {
+            tokens.forget_run(&self.token, self.run);
+        }
     }
 }
 
@@ -449,7 +538,7 @@ pub enum Authorized {
         request: super::RunRequest,
     },
     Launched {
-        session: SessionKey,
+        launch: Launch,
         upstream: Option<String>,
     },
     Worker {
@@ -507,9 +596,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
                 reason,
             },
         }),
-        (Request::Launched { upstream }, Caller::Launcher { session }) => {
-            Ok(Authorized::Launched { session, upstream })
-        }
+        (Request::Launched { upstream }, Caller::Launcher { launch }) => Ok(Authorized::Launched { launch, upstream }),
         (Request::WorkerCreate { name, label, item_id }, Caller::Pi { session }) => Ok(Authorized::Worker {
             session,
             request: super::workers::WorkerRequest::Create { name, label, item_id },
@@ -687,9 +774,35 @@ mod tests {
         let launch = issued.launch.unwrap();
         assert_eq!(
             tokens.accept(&launch, &peer(42, 42)),
-            Ok(Caller::Launcher { session: 3 })
+            Ok(Caller::Launcher {
+                launch: Launch::Session(3)
+            })
         );
         assert_eq!(tokens.accept(&launch, &peer(42, 42)), Err(Unaccepted::UnknownToken));
+    }
+
+    /// A one-off run's launch token is spent once too; its report reaches the run's guard, and dropping the guard
+    /// forgets the token.
+    #[tokio::test]
+    async fn a_run_token_reports_to_its_run() {
+        let tokens = Arc::new(Tokens::default());
+        let mut issued = tokens.issue_run().unwrap();
+        let caller = tokens.accept(&issued.token, &peer(42, 42)).unwrap();
+        let Caller::Launcher {
+            launch: Launch::Run(run),
+        } = caller
+        else {
+            panic!("{caller:?}");
+        };
+        assert_eq!(caller.session(), None);
+        assert!(tokens.run_launched(run, Some("http://fnox".into())));
+        assert_eq!(issued.reported().await, Some(Some("http://fnox".into())));
+        assert!(!tokens.run_launched(run, None), "reported once");
+
+        let unused = tokens.issue_run().unwrap();
+        let token = unused.token.clone();
+        drop(unused);
+        assert_eq!(tokens.accept(&token, &peer(42, 42)), Err(Unaccepted::UnknownToken));
     }
 
     /// Each request is authorized for exactly the callers its table row names.
@@ -701,7 +814,9 @@ mod tests {
             session: 1,
             call: CallId(0),
         };
-        let launcher = Caller::Launcher { session: 1 };
+        let launcher = Caller::Launcher {
+            launch: Launch::Session(1),
+        };
         let lines = [
             r#"{"token":"t","request":{"type":"facts"}}"#,
             r#"{"token":"t","request":{"type":"write","path":"/p","content":""}}"#,

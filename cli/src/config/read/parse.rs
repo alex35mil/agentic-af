@@ -21,8 +21,8 @@ use crate::config::{
         level::LevelKind,
         paths::{Scope, Sharing},
         tables::{
-            BranchesTable, Files, ForgeTable, Levels, ReadError, Rule, SandboxTable, Table, TableValue, ToolsTable,
-            TrackerTable, TrustTable, WebSearchTable, WorkersTable,
+            BranchesTable, Files, ForgeTable, Levels, ModelsTable, ReadError, Rule, SandboxTable, Table, TableValue,
+            ToolsTable, TrackerTable, TrustTable, WebSearchTable, WorkersTable,
         },
     },
 };
@@ -202,6 +202,7 @@ impl ConfigDoc {
                 Table::Forge => self.part::<ForgeTable>(table).map(drop_value)?,
                 Table::WebSearch => self.part::<WebSearchTable>(table).map(drop_value)?,
                 Table::Trust => self.part::<TrustTable>(table).map(drop_value)?,
+                Table::Models => self.part::<ModelsTable>(table).map(drop_value)?,
             }
         }
         Ok(())
@@ -234,6 +235,7 @@ pub fn validate_table(table: &str, value: &serde_json::Value) -> Result<serde_js
         Table::Forge => back::<ForgeTable>(&doc, table),
         Table::WebSearch => back::<WebSearchTable>(&doc, table),
         Table::Trust => back::<TrustTable>(&doc, table),
+        Table::Models => back::<ModelsTable>(&doc, table),
     }
 }
 
@@ -517,6 +519,7 @@ mod tests {
                 Table::Tracker => d.part::<TrackerTable>(table).map(drop),
                 Table::Forge => d.part::<ForgeTable>(table).map(drop),
                 Table::Trust => d.part::<TrustTable>(table).map(drop),
+                Table::Models => d.part::<ModelsTable>(table).map(drop),
                 Table::Workers | Table::Tools => Ok(()),
             }
         };
