@@ -1,5 +1,9 @@
-//! What Piton knows about pi itself, read from pi's installation and its files.
+//! What Piton knows about pi itself, read from pi's installation and its files, and the one-off runs it makes with it.
 //!
 //! - [`catalog`]: the providers and hosts pi reaches, and the models it discovered.
+//! - [`providers`]: which model a pattern names and which extension provides it.
+//! - [`title`]: a session's title from its first prompt.
 
 pub mod catalog;
+pub mod providers;
+pub mod title;

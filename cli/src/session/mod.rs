@@ -454,14 +454,7 @@ fn start_gate(spec: NetworkSpec, tx: &mpsc::UnboundedSender<SessionCmd>) -> Resu
 
 pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> Result<SessionHandle, LaunchError> {
     let helper = launch::helper()?;
-    let argv = launch::command_line(
-        &config,
-        spec.mode,
-        &spec.session,
-        spec.project_trusted,
-        &spec.package,
-        &helper,
-    );
+    let argv = launch::command_line(&config, &spec.session, spec.project_trusted, &spec.package);
     let encoding = |e: serde_json::Error| LaunchError::Spawn {
         program: "launch environment".into(),
         source: std::io::Error::other(e),
@@ -485,38 +478,18 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
             serde_json::to_string(policy).map_err(encoding)?,
         );
     }
-    // Behind fnox, fnox runs with the daemon's base environment and pi's travels past it in the handoff, which this
-    // binary unpacks: `sandbox-exec` for a sandboxed launch, `launch-exec` for a host one.
-    let (argv, env) = match (&spec.proxy, spec.mode) {
-        (None, LaunchMode::Host) => (argv, spec.env.clone()),
-        // The helper is unsandboxed until it applies the policy, and pi's environment includes the workspace's (which a
-        // sandboxed agent could have set, `DYLD_*` included): it reaches only pi, through the handoff.
-        (None, LaunchMode::Sandbox) => (argv, launch::handoff::for_helper(&spec.env, extra).map_err(encoding)?),
-        (Some(proxy), LaunchMode::Sandbox) => (
-            proxy.wrap(argv),
-            proxy.environment(&spec.env, &extra).map_err(encoding)?,
-        ),
-        (Some(proxy), LaunchMode::Host) => {
-            let mut through = vec![helper.to_string_lossy().into_owned(), "launch-exec".into(), "--".into()];
-            through.extend(argv);
-            (
-                proxy.wrap(through),
-                proxy.environment(&spec.env, &extra).map_err(encoding)?,
-            )
-        }
-    };
+    let launch::Process { program, args, env } =
+        launch::process(spec.mode, argv, &spec.env, spec.proxy.as_ref(), extra, &helper)?;
     // Argument values can contain provider credentials; only structural metadata belongs in persistent logs.
     crate::debug!(
         "session {}: launching {:?} with {} arguments",
         spec.key,
         spec.mode,
-        argv.len()
+        args.len() + 1
     );
-    let (program, args) = argv.split_first().expect("command line is never empty");
-    // Look the program up in pi's PATH: under launchd the daemon's own PATH doesn't have pi.
-    let program = &launch::resolve_program(program, &spec.env);
+    let program = &program;
     let mut child = Command::new(program)
-        .args(args)
+        .args(&args)
         .current_dir(&spec.workspace.path)
         .env_clear()
         .envs(&env)

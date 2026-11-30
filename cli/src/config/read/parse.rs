@@ -21,8 +21,8 @@ use crate::config::{
         level::LevelKind,
         paths::{Scope, Sharing},
         tables::{
-            BranchesTable, Files, ForgeTable, Levels, ReadError, Rule, RulesTable, SandboxTable, Table, TableValue,
-            ToolsTable, TrackerTable, TrustTable, WebSearchTable, WorkersTable, WorkflowsTable,
+            BranchesTable, Files, ForgeTable, Levels, ModelsTable, ReadError, Rule, RulesTable, SandboxTable, Table,
+            TableValue, ToolsTable, TrackerTable, TrustTable, WebSearchTable, WorkersTable, WorkflowsTable,
         },
     },
 };
@@ -204,6 +204,7 @@ impl ConfigDoc {
                 Table::Trust => self.part::<TrustTable>(table).map(drop_value)?,
                 Table::Rules => self.part::<RulesTable>(table).map(drop_value)?,
                 Table::Workflows => self.part::<WorkflowsTable>(table).map(drop_value)?,
+                Table::Models => self.part::<ModelsTable>(table).map(drop_value)?,
             }
         }
         Ok(())
@@ -238,6 +239,7 @@ pub fn validate_table(table: &str, value: &serde_json::Value) -> Result<serde_js
         Table::Trust => back::<TrustTable>(&doc, table),
         Table::Rules => back::<RulesTable>(&doc, table),
         Table::Workflows => back::<WorkflowsTable>(&doc, table),
+        Table::Models => back::<ModelsTable>(&doc, table),
     }
 }
 
@@ -523,6 +525,7 @@ mod tests {
                 Table::Trust => d.part::<TrustTable>(table).map(drop),
                 Table::Rules => d.part::<RulesTable>(table).map(drop),
                 Table::Workflows => d.part::<WorkflowsTable>(table).map(drop),
+                Table::Models => d.part::<ModelsTable>(table).map(drop),
                 Table::Workers | Table::Tools => Ok(()),
             }
         };

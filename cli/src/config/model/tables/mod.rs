@@ -7,6 +7,7 @@
 pub mod branches;
 pub mod forge;
 pub mod integration;
+pub mod models;
 pub mod permissions;
 pub mod rules;
 pub mod sandbox;
@@ -23,6 +24,7 @@ pub use self::{
     branches::BranchesTable,
     forge::ForgeTable,
     integration::RoleTable,
+    models::ModelsTable,
     permissions::{PermissionMode, PermissionSettings},
     rules::RulesTable,
     sandbox::{
@@ -52,10 +54,11 @@ pub enum Table {
     Trust,
     Rules,
     Workflows,
+    Models,
 }
 
 impl Table {
-    pub const ALL: [Table; 10] = [
+    pub const ALL: [Table; 11] = [
         Table::Sandbox,
         Table::Workers,
         Table::Tools,
@@ -66,6 +69,7 @@ impl Table {
         Table::Trust,
         Table::Rules,
         Table::Workflows,
+        Table::Models,
     ];
 
     /// The table's name in the file.
@@ -81,6 +85,7 @@ impl Table {
             Table::Trust => "trust",
             Table::Rules => "rules",
             Table::Workflows => "workflows",
+            Table::Models => "models",
         }
     }
 
@@ -102,7 +107,8 @@ impl Table {
             | Table::WebSearch
             | Table::Trust
             | Table::Rules
-            | Table::Workflows => None,
+            | Table::Workflows
+            | Table::Models => None,
         }
     }
 }

@@ -15,9 +15,9 @@ use crate::{
             level::{Chain, Level, LevelKind},
             paths::{FilePair, Paths, Sharing},
             tables::{
-                BranchesTable, Merge, Origin, PermissionSettings, RoleTable, RulesTable, SandboxSettings, SandboxTable,
-                Table, TableValue, ToolsTable, TrustTable, WebSearchTable, WorkersTable, Workflows, WorkflowsTable,
-                forge::ForgeProvider, tracker::TrackerProvider,
+                BranchesTable, Merge, ModelsTable, Origin, PermissionSettings, RoleTable, RulesTable, SandboxSettings,
+                SandboxTable, Table, TableValue, ToolsTable, TrustTable, WebSearchTable, WorkersTable, Workflows,
+                WorkflowsTable, forge::ForgeProvider, tracker::TrackerProvider,
             },
         },
     },
@@ -88,6 +88,8 @@ pub struct Resolved {
     /// `[trust]` of the user's own files.
     #[serde(serialize_with = "section")]
     pub trust: Section<TrustTable>,
+    #[serde(serialize_with = "section")]
+    pub models: Section<ModelsTable>,
     /// Every level's servers.
     #[serde(serialize_with = "section")]
     pub mcp: Section<ResolvedMcp>,
@@ -128,6 +130,7 @@ impl Resolved {
             forge,
             web_search,
             trust,
+            models,
             mcp,
             mcp_global,
             policies,
@@ -153,6 +156,7 @@ impl Resolved {
             ("forge", forge.as_ref().err()),
             ("web_search", web_search.as_ref().err()),
             ("trust", trust.as_ref().err()),
+            ("models", models.as_ref().err()),
             ("mcp", mcp.as_ref().err()),
             ("mcp_global", mcp_global.as_ref().err()),
             ("policies", policies.as_ref().err()),
@@ -634,6 +638,7 @@ fn read_chain(
         forge: docs.role::<ForgeProvider>(Table::Forge),
         web_search: docs.merged(Table::WebSearch),
         trust: docs.merged(Table::Trust),
+        models: docs.merged(Table::Models),
         mcp,
         mcp_global,
         policies,

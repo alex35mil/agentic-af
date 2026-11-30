@@ -86,7 +86,7 @@ pub struct WorkerInfo {
 pub struct CreateRequest {
     /// The source checkout, or any worker of it.
     pub source: PathBuf,
-    /// Folder suffix; normalized to lowercase words joined by `-`.
+    /// The worker's name; its folder is the name's slug (`project::name`).
     pub name: String,
     /// Shown name; defaults to `name`.
     #[serde(default)]
@@ -263,21 +263,6 @@ pub fn source_of(from: &Path) -> Result<PathBuf> {
     }
 }
 
-pub fn normalize_name(name: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-            dash = false;
-        } else if (c.is_whitespace() || c == '_' || c == '-') && !dash && !out.is_empty() {
-            out.push('-');
-            dash = true;
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
 /// Clones the source's working tree as it is into a new worker, to be brought to the remote's default branch with
 /// [`Cloned::reset`]. The source isn't changed. With `mise`, a worker of a mise-trusted source is trusted too: its
 /// config files are the source's, cloned, so cloning never grants trust the user hasn't given. `paths` locates the
@@ -289,15 +274,12 @@ pub fn clone(
     filter: &crate::config::GrantFilter,
 ) -> Result<Cloned> {
     let source = source_of(&request.source)?;
-    let normalized = normalize_name(&request.name);
-    if normalized.is_empty() {
-        return Err(WorkerRefusal::InvalidName {
-            name: request.name.clone(),
-        });
-    }
+    let slug = project::name::slug(&request.name).ok_or_else(|| WorkerRefusal::InvalidName {
+        name: request.name.clone(),
+    })?;
     let container = project::workers_dir(&source).ok_or_else(|| failed("source has no parent"))?;
     let container_state = workers_dir_state(&container)?;
-    let path = path(&source, &request.name);
+    let path = path(&source, &slug);
     if path.symlink_metadata().is_ok() {
         return Err(WorkerRefusal::Exists { path });
     }
@@ -456,12 +438,12 @@ pub fn create(
     clone(request, mise, paths, filter)?.reset(git)
 }
 
-/// Where a worker of `source` named `name` lives: `<parent>/<repo>.workers/<normalized name>`. A source with no parent
-/// (the file system root) can't have workers; its path is never created, since creation refuses first.
-pub fn path(source: &Path, name: &str) -> PathBuf {
+/// Where a worker of `source` named `slug` lives: `<parent>/<repo>.workers/<slug>`. A source with no parent (the file
+/// system root) can't have workers; its path is never created, since creation refuses first.
+pub fn path(source: &Path, slug: &project::name::Slug) -> PathBuf {
     project::workers_dir(source)
         .unwrap_or_else(|| source.to_path_buf())
-        .join(normalize_name(name))
+        .join(slug.as_str())
 }
 
 /// Whether `container` can hold a new worker, without following a symlink: missing, or a plain folder that isn't a
@@ -1063,13 +1045,6 @@ mod tests {
         remove(&removal, mise, update::SourceGit::Ready(&git))
     }
 
-    #[test]
-    fn names() {
-        assert_eq!(normalize_name("Fix the Login bug"), "fix-the-login-bug");
-        assert_eq!(normalize_name("  KID-5: settings_window!  "), "kid-5-settings-window");
-        assert_eq!(normalize_name("---"), "");
-    }
-
     fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(
@@ -1652,7 +1627,7 @@ mod tests {
 
         // A creation refused after the clone was trusted (its protected files wait for the user) drops that trust.
         push_upstream(&source, ".pi/settings.json");
-        let refused = crate::project::worker_path(&source, "three");
+        let refused = crate::project::worker_path(&source, &crate::project::name::slug("three").unwrap());
         assert!(matches!(
             create_with_host(&request("three"), Some(&mise), &p),
             Err(WorkerRefusal::ProtectedFilesUpdate(_))

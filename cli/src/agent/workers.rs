@@ -376,9 +376,15 @@ pub async fn serve(daemon: std::sync::Arc<Daemon>, session: SessionKey, request:
             Err(refusal) => WorkerResponse::WorkerRefused { refusal },
         },
         WorkerRequest::Create { name, label, item_id } => {
+            // An unusable name is refused before the user is asked about it.
+            let Some(slug) = crate::project::name::slug(&name) else {
+                return WorkerResponse::WorkerRefused {
+                    refusal: crate::project::WorkerRefusal::InvalidName { name },
+                };
+            };
             let lines = vec![
                 format!("Source: {}", source.display()),
-                format!("Worker: {}", crate::project::worker_path(&source, &name).display()),
+                format!("Worker: {}", crate::project::worker_path(&source, &slug).display()),
                 format!("Label: {}", label.as_deref().unwrap_or(&name)),
                 format!("Item: {}", item_id.as_deref().unwrap_or("none")),
             ];

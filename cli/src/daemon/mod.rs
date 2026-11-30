@@ -12,6 +12,7 @@ mod protocol;
 mod refusals;
 mod rpc;
 mod socket;
+mod titles;
 mod watch;
 mod workers;
 
@@ -70,6 +71,8 @@ pub struct Daemon {
     agent_tokens: Arc<crate::agent::Tokens>,
     /// One lock per source checkout: worker operations there run one at a time, whoever asks.
     worker_locks: workers::SourceLocks,
+    /// Which model each pi model pattern names, and its provider's extension (`pi::providers`).
+    providers: crate::pi::providers::Cache,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -194,6 +197,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         logging_changed: Arc::new(Notify::new()),
         agent_tokens: Arc::new(crate::agent::Tokens::default()),
         worker_locks: workers::SourceLocks::default(),
+        providers: crate::pi::providers::Cache::default(),
     });
     tokio::spawn(crate::daemon::awake::run(daemon.clone()));
     tokio::spawn(logging_expiry(daemon.clone()));
