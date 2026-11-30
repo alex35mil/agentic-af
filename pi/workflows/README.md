@@ -110,7 +110,7 @@ An Epic's `epic.md` is the initiative's current state: its goal and its Task lis
 Every parent (an Epic, or a Task with subtasks) has one branch relation, and planning asks for approval of it before the first child starts. Under `none`, the default, each child starts from and ships to the parent's base, usually the default branch. Under `umbrella`, children integrate on the parent's own branch, which merges into its base at the end.
 
 - The plan records the relation as a public `**Branch relation:**` line, and acceptance adds the `**Umbrella branch:**` name when it creates the branch, so every clone reads the same choice.
-- After acceptance creates the umbrella branch, the agent asks to push it. `sync_umbrella_branch` keeps each clone's copy current with `origin`, and creates it in a clone that lacks it, before a child starts and when the parent resumes.
+- Accepting an `umbrella` plan also approves pushing the branch it creates, so the agent pushes it right away. `sync_umbrella_branch` keeps each clone's copy current with `origin`, and creates it in a clone that lacks it, before a child starts and when the parent resumes.
 - With your approval, the parent merges its base into its branch, and may commit small fixes straight to it.
 - Once every child is Done or Canceled, the parent ships its branch like a Task: verification and a final review over the whole branch, a `result.md` for the initiative, then "submit" or "ship it" opens the PR into the base and squash-merges it.
 - Changing the relation affects future children only.

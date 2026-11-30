@@ -12,7 +12,7 @@ It takes the merged PR's exact `pull_request_read` get as `evidence`; `githubMer
 
 ## User review
 
-`umbrella.ts` registers `sync_umbrella_branch` and `push_umbrella_branch` over `../__lib/umbrella.ts`, for a parent's umbrella branch. Sync fetches it and fast-forwards the local branch with `update-ref` when no worktree has it checked out, or `merge --ff-only` when this one does with a clean tree; anything else moves nothing. It creates a missing local branch from `origin`. Both record the upstream with `git branch --set-upstream-to` through `runProgram`, widened by `allow_git_control_files`, since the sandbox keeps `.git/config` closed; a declined write is reported as `notSet`. Acceptance creates the branch (`../__lib/plan-task-acceptance.ts`).
+`umbrella.ts` registers `sync_umbrella_branch` and `push_umbrella_branch` over `../__lib/umbrella.ts`, for a parent's umbrella branch. Sync fetches it and fast-forwards the local branch with `update-ref` when no worktree has it checked out, or `merge --ff-only` when this one does with a clean tree; anything else moves nothing. It creates a missing local branch from `origin` with `--no-track`. Push names `origin` and the branch. Neither records an upstream: nothing reads it, and the sandbox keeps `.git/config` closed. Acceptance creates the branch (`../__lib/plan-task-acceptance.ts`), and its `next` has the agent push it without asking, since the acceptance approves that push.
 
 `user-review.ts` owns `begin_user_review` and `end_user_review`, which put a Task branch's diff in the current checkout for the user and return to the branch ([guidance](../../references/deliverable/user-review.md)).
 

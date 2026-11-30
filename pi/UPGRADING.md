@@ -1,5 +1,12 @@
 # Upgrading
 
+## Umbrella branches without an upstream
+
+Accepting an `umbrella` plan now approves pushing the branch it creates: the agent pushes it right away instead of asking. `push_umbrella_branch` and `sync_umbrella_branch` no longer record an upstream, so neither asks to write `.git/config`. See `workflows/references/umbrella.md#creation`.
+
+- **Tools:** the `upstream` field is gone from `push_umbrella_branch`'s result and from `sync_umbrella_branch`'s `created` state.
+- **Checkouts:** upstreams recorded earlier are harmless; nothing reads them, and nothing migrates.
+
 ## Shipping a Task in parts
 
 A Task can ship several PRs from one issue, one after another, when it's marked before its first PR. Each part's PR has its own title and says `Part of` the issue instead of closing it, and the user says when the Task is done. See `workflows/references/deliverable/parts.md`.

@@ -71,8 +71,10 @@ export interface AcceptPlanTasksOptions {
     runner?: Git.ProgramRunner
 }
 
+// Accepting an `umbrella` plan approves pushing the branch it creates: a branch only this clone has is no use to
+// other checkouts, so asking again adds a gate with no decision in it.
 const PUSH_NEXT =
-    "Ask the user to push it, saying it exists only in this clone; on yes, call push_umbrella_branch and say where it lives."
+    "The acceptance approves pushing it: call push_umbrella_branch now, without asking, and say where it lives."
 
 /**
  * Saves the parent's plan as accepted: its branch relation and Task list. The newest plan review cycle must be
