@@ -8,6 +8,7 @@ import { workflowTools } from "../__lib/tools.js"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { PITON_DIR } from "../../../extensions/__lib/settings.js"
+import { isBaseRuleActive } from "../../../extensions/__lib/rules.js"
 import { completionArtifact, EPIC_ROOT, TASK_ROOT, type DeliverableKind } from "../__lib/domain.js"
 import {
     entityLabel,
@@ -53,9 +54,12 @@ import {
     type RoundPass,
 } from "./pass.js"
 import {
+    CODE_STRUCTURE_RULE,
     fence,
+    FINAL_CODE_LAYOUT_CHECKS,
     MAX_EMBEDDED_FILE_BYTES,
     parentTaskListChecks,
+    PLAN_CODE_LAYOUT_CHECKS,
     readOptional,
     REVIEW_AUTHORITY_INSTRUCTIONS,
     REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
@@ -912,6 +916,23 @@ function deliverableRoundFocus(round: DeliverableReviewRound, artifact: string, 
     }
 }
 
+/**
+ * The code layout checks a Task's round adds while the `code-structure` base rule is active, as the rules extension
+ * decides it. A plan that lists subtasks has none: each subtask plans its own layout.
+ */
+function codeLayoutChecks(cwd: string, round: DeliverableReviewRound, listsSubtasks: boolean): string {
+    switch (round.phase) {
+        case "plan":
+            return !listsSubtasks && isBaseRuleActive(cwd, CODE_STRUCTURE_RULE) ? PLAN_CODE_LAYOUT_CHECKS : ""
+        case "final":
+            return isBaseRuleActive(cwd, CODE_STRUCTURE_RULE) ? FINAL_CODE_LAYOUT_CHECKS : ""
+        case "interim":
+        case "conflict-plan":
+        case "conflict-merge":
+            return ""
+    }
+}
+
 /** A round on a parent's umbrella branch: merging its base in, or the final review before it ships. */
 type ParentBranchRound = Extract<DeliverableReviewRound, { phase: "final" | "conflict-plan" | "conflict-merge" }>
 
@@ -1118,6 +1139,7 @@ export async function buildDeliverableReviewPrompt(
     // reference for markers that must survive.
     const listsSubtasks = phase === "plan" && listsParentTasks(plan, "parentTask")
     const previousPlan = listsSubtasks ? previousPlanCandidate(deliverableDir, planPath) : ""
+    const layoutChecks = codeLayoutChecks(ctx.cwd, round, listsSubtasks)
 
     return [
         "# Review Agent Request",
@@ -1154,6 +1176,7 @@ export async function buildDeliverableReviewPrompt(
         "",
         deliverableKindReviewFocus(entityStatus.kind),
         deliverableRoundFocus(round, artifact, Boolean(plan)),
+        layoutChecks,
         instructions ? `\nExtra instructions:\n${instructions}` : "",
         projectPolicies ? ["", "# Project Policies (policies.md)", "", projectPolicies].join("\n") : "",
         "",

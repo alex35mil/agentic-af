@@ -24,6 +24,23 @@ export const REVIEW_CREDIBLE_CASE_INSTRUCTIONS = [
     "Security, data loss, and corrupted persisted data need only a reachable trigger; low likelihood does not dismiss them, including a case listed under ## Unhandled cases.",
 ].join(" ")
 
+/** The base rule whose code layout checks a Task's plan and final reviews add while it's active. */
+export const CODE_STRUCTURE_RULE = "code-structure"
+
+// The reviewer's copy of the code layout owned by references/planning.md#code-layout and the code-structure base rule.
+const CODE_LAYOUT_WARNING_SIGNS =
+    "one concept under several names or across unrelated modules; an optional argument whose default picks a variant; text or code that aliases one name to mean another; near-identical functions or types per variant; shared code still named after one variant"
+
+export const PLAN_CODE_LAYOUT_CHECKS = [
+    "Code layout (the code-structure rule is active): a plan that adds a concept, reshapes one, or extends one to a new case must have a ## Code layout section giving the area's pattern (or a proposed one), the module that owns the concept with its public surface, the existing names that change, and every new file with its path, owner, and purpose.",
+    `Blocking: such a plan without that section; a layout that names no owner for the concept, extends it with per-variant parameters, aliases, or copies instead of a shared model, or keeps one variant's name on shared code; or a layout that contradicts the area's recorded pattern without saying so. Check the area's actual module tree and rules, not only the plan's description of them. Warning signs: ${CODE_LAYOUT_WARNING_SIGNS}.`,
+].join(" ")
+
+export const FINAL_CODE_LAYOUT_CHECKS = [
+    "Code layout (the code-structure rule is active): check the code against the plan's ## Code layout, or, without one, against the area's existing pattern.",
+    `Blocking: a file, module, or name that departs from the accepted layout without a plan change; or code that shows a warning sign: ${CODE_LAYOUT_WARNING_SIGNS}.`,
+].join(" ")
+
 /**
  * The checks every reviewer of a parent's Task list applies: an Epic's `## Tasks` in epic.md, or a parent Task's
  * `## Subtasks` in plan.md. Accepting the list creates one issue per Task.

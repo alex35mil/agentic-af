@@ -17,7 +17,9 @@ Discovers rule files and delivers them to the agent. Rules are Markdown files th
 
 ## Base Rules
 
-The package ships general-purpose rules: `coherent-design`, `domain-modeling`, `claims`, `file-editing`, `bash-working-directory`, `file-references`, and `skill-path-conventions`. A base rule's name is its file name without `.md`.
+The package ships general-purpose rules: `code-structure`, `coherent-design`, `domain-modeling`, `claims`, `file-editing`, `bash-working-directory`, `file-references`, and `skill-path-conventions`. A base rule's name is its file name without `.md`.
+
+Workflows read `code-structure` too: while it's active, a Task plan that adds or reshapes a concept has a code layout, and Task plan and final reviews check it ([planning](../../workflows/references/planning.md#code-layout)). Turning the rule off turns those checks off.
 
 - **Turn one off** with `[rules]` in any `config.toml` or `config.local.toml`: `code-structure = false`. Each name merges on its own, the nearest level winning, so a repository can turn back on a rule the global tier turned off. An absent name is on.
 - **Replace one** with a file of the same name at the top of a user rules folder (`agents/rules/claims.md`, not `agents/rules/api/claims.md`). The replacement shows as `(replaces base: claims)` and obeys the same switch.
