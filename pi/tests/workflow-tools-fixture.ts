@@ -2,6 +2,7 @@ import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendi
 import context from "../extensions/context/index.ts"
 import fetch from "../extensions/fetch/index.ts"
 import permissions from "../extensions/permissions/index.ts"
+import generalReview from "../extensions/review/index.ts"
 import rules from "../extensions/rules/index.ts"
 import webSearch from "../extensions/web-search/index.ts"
 import initialize from "../workflows/extensions/init/index.ts"
@@ -12,7 +13,7 @@ import pullRequests from "../workflows/extensions/pr/index.ts"
 import delivery from "../workflows/extensions/deliverable/index.ts"
 
 export const workflowFactories = [initialize, integrations, setup, review, pullRequests, delivery]
-export const codingFactories = [context, fetch, permissions, rules, webSearch]
+export const codingFactories = [context, fetch, permissions, generalReview, rules, webSearch]
 
 export function registeredWorkflowTools(): ToolDefinition[] {
     const tools: ToolDefinition[] = []
@@ -109,7 +110,6 @@ export const expectedWorkflowTools = [
     "apply_label_setup",
     "review_pull_request",
     "record_pull_request_review_response",
-    "review",
     "review_epic",
     "review_task",
     "record_review_response",

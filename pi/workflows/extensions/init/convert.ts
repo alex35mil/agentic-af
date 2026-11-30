@@ -21,7 +21,8 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import * as Branch from "../__lib/branch.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import {
     lifecycleFromStatus,
@@ -112,7 +113,7 @@ export interface ConversionOptions {
     cwd: string
     tools?: McpToolCatalog
     /** Runs branch deletion (tests); piton's daemon in a sandboxed session. */
-    runner?: Git.ProgramRunner
+    runner?: Branch.ProgramRunner
 }
 
 /** What a conversion does to the Task's artifacts, by path relative to the Task and Epic directories. */
@@ -363,7 +364,7 @@ function buildEpic(task: Convertible, relative: string, status: EntityStatus): v
 }
 
 /** Step 2: the Task goes. A failure here leaves a complete Epic, so it's reported, never rolled back. */
-async function removeTask(task: Convertible, runner?: Git.ProgramRunner): Promise<string[]> {
+async function removeTask(task: Convertible, runner?: Branch.ProgramRunner): Promise<string[]> {
     const leftOver: string[] = []
     try {
         fs.rmSync(task.directory, { recursive: true })
@@ -372,7 +373,7 @@ async function removeTask(task: Convertible, runner?: Git.ProgramRunner): Promis
     }
     const branch = task.status.branch.name
     try {
-        const settings = await Git.deleteBranch(
+        const settings = await Branch.deleteBranch(
             task.root,
             branch,
             task.branchCommit,

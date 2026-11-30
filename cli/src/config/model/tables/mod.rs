@@ -15,6 +15,7 @@ pub mod tracker;
 pub mod trust;
 pub mod web_search;
 pub mod workers;
+pub mod workflows;
 
 use toml::{Spanned, de::DeValue};
 
@@ -34,6 +35,7 @@ pub use self::{
     trust::{Reconfirm, TrustTable},
     web_search::WebSearchTable,
     workers::{WorkerPermission, WorkerPermissions, WorkersTable},
+    workflows::{Workflows, WorkflowsTable},
 };
 use crate::config::model::key::Issue;
 
@@ -49,10 +51,11 @@ pub enum Table {
     WebSearch,
     Trust,
     Rules,
+    Workflows,
 }
 
 impl Table {
-    pub const ALL: [Table; 9] = [
+    pub const ALL: [Table; 10] = [
         Table::Sandbox,
         Table::Workers,
         Table::Tools,
@@ -62,6 +65,7 @@ impl Table {
         Table::WebSearch,
         Table::Trust,
         Table::Rules,
+        Table::Workflows,
     ];
 
     /// The table's name in the file.
@@ -76,6 +80,7 @@ impl Table {
             Table::WebSearch => "web_search",
             Table::Trust => "trust",
             Table::Rules => "rules",
+            Table::Workflows => "workflows",
         }
     }
 
@@ -96,7 +101,8 @@ impl Table {
             | Table::Branches
             | Table::WebSearch
             | Table::Trust
-            | Table::Rules => None,
+            | Table::Rules
+            | Table::Workflows => None,
         }
     }
 }

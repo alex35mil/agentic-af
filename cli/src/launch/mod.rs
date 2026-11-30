@@ -6,6 +6,7 @@ pub mod fnox;
 pub mod git;
 pub mod handoff;
 mod mode;
+pub mod package;
 pub mod sandbox;
 
 use std::{
@@ -62,6 +63,9 @@ pub enum LaunchError {
     TrustNeeded(Box<crate::trust::TrustNeeded>),
     #[error("state database: {0}")]
     State(crate::state::StateError),
+    /// Without the pi package a session would run without the permissions extension.
+    #[error(transparent)]
+    Package(#[from] package::PackageError),
 }
 
 /// Which session pi starts with.
@@ -437,19 +441,31 @@ pub fn resolve_config(
     Ok(crate::config::resolve_launch(workspace, &config.paths, filter)?)
 }
 
+/// The pi package's parts a launch in `workspace` loads: refused when the package can't be found.
+pub fn package_load(config: &DaemonConfig, workspace: &Workspace) -> Result<package::PackageLoad, LaunchError> {
+    let workflows = crate::config::resolve_workflows(workspace, &config.paths);
+    Ok(package::PackageLoad::decide(
+        &package::PiPackage::current(config),
+        &workflows,
+    )?)
+}
+
 /// The full argument vector for pi in `mode`. A sandboxed pi starts through `helper sandbox-exec` (this binary), which
-/// applies the policy in [`sandbox::POLICY_ENV`] and then runs pi. pi's project trust is Piton's decision, never asked
-/// or saved by pi: `--approve` or `--no-approve` (after the user's own arguments, so it wins).
+/// applies the policy in [`sandbox::POLICY_ENV`] and then runs pi. The pi package's parts follow the user's arguments.
+/// pi's project trust is Piton's decision, never asked or saved by pi: `--approve` or `--no-approve` (after the user's
+/// own arguments, so it wins).
 pub fn command_line(
     config: &DaemonConfig,
     mode: LaunchMode,
     session: &SessionArg,
     project_trusted: bool,
+    package: &package::PackageLoad,
     helper: &Path,
 ) -> Vec<String> {
     let mut pi: Vec<String> = config.pi.command.clone();
     pi.extend(["--mode".into(), "rpc".into()]);
     pi.extend(config.pi.args.iter().cloned());
+    pi.extend(package.args());
     pi.push(
         match project_trusted {
             true => "--approve",
@@ -582,6 +598,7 @@ mod tests {
             LaunchMode::Sandbox,
             &SessionArg::Resume("/s.jsonl".into()),
             false,
+            &package::PackageLoad::for_tests("/p", false),
             Path::new("/app/piton"),
         );
         assert_eq!(
@@ -593,6 +610,8 @@ mod tests {
                 "pi",
                 "--mode",
                 "rpc",
+                "--extension",
+                "/p",
                 "--no-approve",
                 "--session",
                 "/s.jsonl"
@@ -806,9 +825,22 @@ mod tests {
             LaunchMode::Host,
             &SessionArg::New,
             true,
+            &package::PackageLoad::for_tests("/p", true),
             Path::new("/app/piton"),
         );
-        assert_eq!(argv, ["pi", "--mode", "rpc", "--approve"]);
+        assert_eq!(
+            argv,
+            [
+                "pi",
+                "--mode",
+                "rpc",
+                "--extension",
+                "/p",
+                "--extension",
+                "/p/workflows",
+                "--approve"
+            ]
+        );
     }
 
     #[test]

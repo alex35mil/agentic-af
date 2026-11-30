@@ -27,7 +27,7 @@ import {
 } from "../__lib/entity.js"
 import { parsePlanBranching, planAcceptance } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
 import { type IssueFacts, issueParent, IssueReadsSchema } from "../integrations/issue-parent.js"

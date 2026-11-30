@@ -12,6 +12,7 @@ import { stream as streamCompletions } from "@earendil-works/pi-ai/api/openai-co
 import { Type } from "typebox"
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing"
 import { registerNativeMcp } from "../extensions/mcp/index.ts"
+import generalReview from "../extensions/review/index.ts"
 
 import { EntityInitializationSchema } from "../workflows/extensions/init/entity.ts"
 import { IntegrationContextSchema } from "../workflows/extensions/integrations/index.ts"
@@ -139,10 +140,21 @@ describe("workflow model-facing contracts", () => {
             "prepare_gig_completion_presentation",
         ])
             assert.ok(!registeredWorkflowTools().some((t) => t.name === old), old)
-        // `review` is now the entity-free standalone review, not the old entity dispatcher: no entity selector.
-        const review = registeredWorkflowTools().find((t) => t.name === "review")!.parameters
-        assert.ok(Type.IsObject(review))
-        assert.deepEqual(Object.keys(review.properties).sort(), ["context", "instructions", "model", "target"])
+        // `review` is the general review extension's entity-free tool, outside the workflow namespace: no entity selector.
+        assert.ok(!registeredWorkflowTools().some((t) => t.name === "review"))
+        const tools: { name: string; parameters: unknown; exposure?: string; namespace?: unknown }[] = []
+        generalReview({ registerTool: (t: (typeof tools)[number]) => tools.push(t) } as never)
+        const [review] = tools
+        assert.equal(review.name, "review")
+        assert.equal(review.exposure, undefined)
+        assert.equal(review.namespace, undefined)
+        assert.ok(Type.IsObject(review.parameters))
+        assert.deepEqual(Object.keys(review.parameters.properties).sort(), [
+            "context",
+            "instructions",
+            "model",
+            "target",
+        ])
     })
 
     it("retains nested configuration alternatives instead of multiplying configuration tools", () => {

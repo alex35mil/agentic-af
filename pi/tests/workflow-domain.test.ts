@@ -34,7 +34,7 @@ import { parsePlanBranching } from "../workflows/extensions/__lib/plan-tasks.ts"
 import { pushUmbrellaBranch, syncUmbrellaBranch } from "../workflows/extensions/__lib/umbrella.ts"
 import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
 import { resolveAnnouncementOrigin } from "../workflows/extensions/integrations/announcement-state.ts"
-import type { ProgramRunner } from "../workflows/extensions/__lib/git.ts"
+import type { ProgramRunner } from "../workflows/extensions/__lib/branch.ts"
 import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import {
     EntityInitializationValidator,

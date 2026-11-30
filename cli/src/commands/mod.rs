@@ -241,7 +241,7 @@ enum ConfigAction {
         global: bool,
     },
     /// Print one resolved part as JSON, by its name in `config resolve`: a table (sandbox, workers, tools,
-    /// branches, tracker, forge, web_search, trust, rules), mcp, mcp_global, policies, or instructions.
+    /// branches, tracker, forge, web_search, trust, rules, workflows), mcp, mcp_global, policies, or instructions.
     Get {
         part: String,
         #[usage(long)]

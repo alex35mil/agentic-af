@@ -182,17 +182,20 @@ describe("native rules model delivery", () => {
         }
     })
 
-    for (const integrations of ["configured", "absent", "unreadable"] as const)
-        it(`sends rules with the workflows section ${integrations === "absent" ? "left out" : `when integrations are ${integrations}`}`, async () => {
+    for (const workflows of ["on", "off", "unreadable"] as const)
+        it(`sends rules with the workflows section ${workflows === "off" ? "left out when workflows are off" : `when workflows are ${workflows}`}`, async () => {
             const h = await nativeSessionFixture({
                 extensions: [...extensions, registerIntegrations],
                 setup(root) {
                     setup(root)
-                    if (integrations === "configured") writeConfig(root, { tracker: { provider: "none" } })
-                    // A tracker that isn't a table fails only the integrations part (top-level, before any table).
-                    if (integrations === "unreadable") {
+                    // On needs no [tracker] or [forge]: the switch alone decides.
+                    if (workflows === "off") writeConfig(root, { "workflows.enabled": false })
+                    // A workflows key that isn't a table fails only that part (top-level, before any table).
+                    if (workflows === "unreadable") {
                         const file = path.join(root, ".piton/config.toml")
-                        fs.writeFileSync(file, `tracker = 1\n${fs.readFileSync(file, "utf8")}`)
+                        fs.mkdirSync(path.dirname(file), { recursive: true })
+                        const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""
+                        fs.writeFileSync(file, `workflows = 1\n${existing}`)
                     }
                 },
                 tools: ["read", "codemode"],
@@ -208,8 +211,8 @@ describe("native rules model delivery", () => {
                         /<project_rules>\n[\s\S]*Always-on fixture instruction\.[\s\S]*\n<\/project_rules>/,
                     )
                     assert.match(text, /<rules>\n/)
-                    switch (integrations) {
-                        case "configured":
+                    switch (workflows) {
+                        case "on":
                             assert.ok(text.includes(`<workflows>\n${WORKFLOW_CONTEXT}\n</workflows>`))
                             break
                         case "unreadable":
@@ -217,7 +220,7 @@ describe("native rules model delivery", () => {
                             assert.ok(text.includes(`<workflows>\n${WORKFLOW_CONTEXT}`))
                             assert.match(text, /config\.toml/)
                             break
-                        case "absent":
+                        case "off":
                             assert.doesNotMatch(text, /<workflows>/)
                             break
                     }
@@ -230,18 +233,18 @@ describe("native rules model delivery", () => {
         })
 
     const policy = "Fixture policy: the AGENTS.md setup doesn't apply to Piton workflows."
-    for (const policies of ["present", "absent", "unreadable", "without integrations"] as const)
+    for (const policies of ["present", "absent", "unreadable", "with workflows off"] as const)
         it(`sends Project Policies with their precedence when they are ${policies}`, async () => {
             const h = await nativeSessionFixture({
                 extensions: [...extensions, registerIntegrations],
                 setup(root) {
                     setup(root)
-                    if (policies !== "without integrations") writeConfig(root, { tracker: { provider: "none" } })
+                    if (policies === "with workflows off") writeConfig(root, { "workflows.enabled": false })
                     const file = path.join(root, ".piton/policies.md")
                     fs.mkdirSync(path.dirname(file), { recursive: true })
                     switch (policies) {
                         case "present":
-                        case "without integrations":
+                        case "with workflows off":
                             fs.writeFileSync(file, `${policy}\n`)
                             break
                         case "unreadable":
@@ -273,7 +276,7 @@ describe("native rules model delivery", () => {
                             assert.ok(text.includes(`<project_policies>\n${PROJECT_POLICY_PRECEDENCE}`))
                             break
                         case "absent":
-                        case "without integrations":
+                        case "with workflows off":
                             assert.doesNotMatch(text, /<project_policies>/)
                             break
                     }

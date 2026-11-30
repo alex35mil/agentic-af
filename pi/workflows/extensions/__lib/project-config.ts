@@ -12,7 +12,7 @@ import {
     section,
 } from "../../../extensions/__lib/settings.js"
 import { type BranchFormat, BranchFormatSchema, PROJECT_LOCAL_ROOT } from "./domain.js"
-import * as Git from "./git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 
 export { BranchFormatSchema }
 export type { BranchFormat }

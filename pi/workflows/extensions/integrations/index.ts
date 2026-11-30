@@ -67,7 +67,7 @@ import {
     developmentCheckout,
     loadSessionAnalysis,
 } from "../__lib/project-config.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { assertEntityForge, assertEntityTracker } from "./policy.js"
 import { pullRequestIssueReference } from "./forge/github/issue-link.js"
 import { renderProviderBody, verifyMarkdownProjection } from "./projection.js"

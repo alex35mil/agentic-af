@@ -5,15 +5,14 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
 import { parentPlan } from "../__lib/parent.js"
 import { readProjectPolicies } from "../__lib/project-config.js"
+import { reviewAgentOutputInstructions } from "../../../extensions/review/engine/findings.js"
 import {
     fence,
     MAX_EMBEDDED_FILE_BYTES,
-    parentTaskListChecks,
-    REVIEW_AUTHORITY_INSTRUCTIONS,
     REVIEW_DOCUMENT_INSTRUCTIONS,
     REVIEW_GIT_INSTRUCTIONS,
-} from "./context.js"
-import { reviewAgentOutputInstructions } from "./findings.js"
+} from "../../../extensions/review/engine/prompt.js"
+import { parentTaskListChecks, REVIEW_AUTHORITY_INSTRUCTIONS } from "./checks.js"
 import { NO_PASS_PROMPT, type PassPrompt } from "./pass.js"
 
 export interface EpicReviewPromptOptions {

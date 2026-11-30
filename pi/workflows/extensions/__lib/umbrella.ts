@@ -1,7 +1,7 @@
 import * as fs from "node:fs"
 
 import { formatBranchName } from "./domain.js"
-import * as Git from "./git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import type { ProjectConfig } from "./project-config.js"
 
 // A parent's umbrella branch (see `parent.ts`): cut from the parent's base when a plan with the `umbrella` relation

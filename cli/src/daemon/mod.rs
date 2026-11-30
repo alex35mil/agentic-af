@@ -478,6 +478,7 @@ impl Daemon {
         session: SessionArg,
         prepared: launch::Prepared,
         launch_config: crate::config::LaunchConfig,
+        package: launch::package::PackageLoad,
         trust: &crate::trust::TrustState,
     ) -> Result<SessionHandle, LaunchError> {
         let config = self.config();
@@ -668,6 +669,7 @@ impl Daemon {
             warnings,
             network,
             project_trusted: trust.pi_trusts(),
+            package,
         };
         let resume = match &spec.session {
             SessionArg::New => "new".to_string(),
@@ -745,6 +747,7 @@ impl Daemon {
         }
         let launch_config = launch::resolve_config(&config, &workspace, &state.filter())
             .inspect_err(|e| crate::log!("launch refused: {e}"))?;
+        let package = launch::package_load(&config, &workspace).inspect_err(|e| crate::log!("launch refused: {e}"))?;
         let prepared = launch::prepare(
             &config,
             &self.integrations,
@@ -755,7 +758,7 @@ impl Daemon {
         )
         .await
         .inspect_err(|e| crate::log!("launch refused: {e}"))?;
-        self.launch(workspace, session, prepared, launch_config, &state)
+        self.launch(workspace, session, prepared, launch_config, package, &state)
     }
 
     /// A workspace's trust, from its configuration and the user's recorded decision.

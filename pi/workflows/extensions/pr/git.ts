@@ -5,7 +5,7 @@ import {
     GIT_HELPER_CONFIG_PATTERN,
     gitHelperOverride,
     inheritedGitRelocation,
-} from "../__lib/git.js"
+} from "../../../extensions/__lib/git.js"
 import type { Repository } from "../integrations/forge/github/incoming-pr-context.js"
 
 const settings = [
