@@ -164,7 +164,7 @@ Minimum shape:
 ## Review and acceptance
 
 1. **Review.** Follow [Epic plans](../../references/planning.md#epic-plans) with `review_epic`. The reviewer checks the goal against the brief and user decisions, the Task decomposition, the branch relation, and that existing Task markers survive.
-2. **Wait.** Summarize the plan and its Task list in chat, and wait for the user's acceptance. Phase stays Planning until then.
+2. **Wait.** Summarize the plan and its Task list in chat, and wait for the user's acceptance. Under `umbrella`, say that acceptance creates and pushes the Epic's branch. Phase stays Planning until then.
 3. **On acceptance:**
    - call `accept_plan_tasks`; under `umbrella`, it creates the Epic's branch: follow [umbrella branches](../../references/umbrella.md#creation);
    - set Execution when Phase is configured ([Phase](../../references/phase.md)); lifecycle stays `inProgress`;

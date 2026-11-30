@@ -86,7 +86,7 @@ None of these turn identity, lifecycle, or merge facts into cache. They call pro
 - **Delivery cleanup:** `cleanup_delivery_branch` takes the merged PR read as `evidence`. It doesn't establish Done or authorize cleanup outside the shipping gates. It refuses a part.
 - **Parts:** `mark_task_in_parts` marks a Task as shipping in parts before its first PR. `record_task_part` records a merged part and `drop_task_part` a closed one, each from the PR read; `discard_task_part` discards a part branch with no PR; `start_next_task_part` starts the next part ([parts](./deliverable/parts.md)).
 - **Conflict resolution comment:** `prepare_merge_resolution_comment` returns the PR comment call that records a pushed conflict resolution.
-- **Umbrella branches:** `sync_umbrella_branch` brings a parent's umbrella branch up to date with `origin`, or creates it from there, and `push_umbrella_branch` pushes it with its upstream ([umbrella branches](./umbrella.md)).
+- **Umbrella branches:** `sync_umbrella_branch` brings a parent's umbrella branch up to date with `origin`, or creates it from there, and `push_umbrella_branch` pushes it ([umbrella branches](./umbrella.md)).
 - **User review:** `begin_user_review` puts a delivered branch's diff in the worktree for the user, and `end_user_review` returns to the branch ([user review](./deliverable/user-review.md)).
 
 ## Incoming PRs
