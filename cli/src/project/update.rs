@@ -159,18 +159,33 @@ pub enum UpdateError {
     #[error("can't fast-forward {checkout}: {stderr}")]
     Merge { checkout: PathBuf, stderr: String },
     /// A new worker's checkout, branch cleanup, or clean failed.
-    #[error("can't check out the default branch in {checkout}: {stderr}")]
+    #[error("can't check out the base branch in {checkout}: {stderr}")]
     Checkout { checkout: PathBuf, stderr: String },
+    /// Moving or creating the base branch's ref in the source failed.
+    #[error("can't update {branch} in {checkout}: {stderr}")]
+    Ref {
+        checkout: PathBuf,
+        branch: String,
+        stderr: String,
+    },
 }
 
-/// A fetched update, checked and decided: what [`apply`] does.
+/// What a worker's deletion does to its base branch in the source, checked and decided: what [`apply`] does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Plan {
-    /// Nothing to do: the source already has the commit.
+pub enum SourcePlan {
+    /// Nothing to do: the source's branch already has the commit.
     Current,
-    /// The fast-forward runs in the sandbox; `approved` are the protected files the daemon writes first, from the
-    /// commit, because the user approved them (empty when the update touches none).
-    Sandboxed { target: Sha, approved: Vec<String> },
+    /// The source is on the branch, clean: the fast-forward runs in the sandbox; `approved` are the protected files the
+    /// daemon writes first, from the commit, because the user approved them (empty when the update touches none).
+    FastForward { target: Sha, approved: Vec<String> },
+    /// The source is on another branch: the base's ref moves forward from `from`; no file changes.
+    MoveRef { branch: String, from: Sha, target: Sha },
+    /// The source doesn't have the branch: it's created at the remote's commit, tracking it; no file changes.
+    Create { branch: String, target: Sha },
+    /// The remote no longer has the branch (it shipped and was deleted): nothing to update.
+    Gone { branch: String },
+    /// The branch can't be updated without losing or touching the user's work: left as it is, with this reason.
+    Stale { reason: String },
     /// The delete request leaves the source as it is.
     Skipped,
 }
@@ -219,8 +234,9 @@ fn fetch_tip(runner: &dyn GitRunner, checkout: &Path, branch: &str) -> Result<Sh
             .sandboxed(checkout, &["fetch", "origin", &refspec])
             .map_err(fetch_failed)
     };
-    fetch()?;
+    // The remote's commit first: a branch it doesn't have is `NoBranch`, not a failed fetch.
     let target = remote_tip(runner, checkout, &remote_ref, branch)?;
+    fetch()?;
     if !has_commit(checkout, &target) {
         // The remote moved between the fetch and the read: fetch once more.
         fetch()?;
@@ -231,27 +247,69 @@ fn fetch_tip(runner: &dyn GitRunner, checkout: &Path, branch: &str) -> Result<Sh
     Ok(target)
 }
 
-/// Fetches `branch` inside the sandbox and decides how the source gets to the remote's commit. Changes nothing but
-/// the fetched objects and refs.
-pub fn plan(
+/// Fetches `branch` (a deleted worker's base) inside the sandbox and decides how the source's branch gets to the
+/// remote's commit, whatever the source has checked out. Changes nothing but the fetched objects and refs.
+pub fn plan_source(
     runner: &dyn GitRunner,
     checkout: &Path,
     branch: &str,
     requested: &DeleteUpdate,
     // `[workers.permissions] protected_files_update`: `Deny` leaves the source as it is when deleting a worker.
     rule: PermissionMode,
-) -> Result<Plan, UpdateError> {
+) -> Result<SourcePlan, UpdateError> {
     let approved = match requested {
-        DeleteUpdate::Skip => return Ok(Plan::Skipped),
+        DeleteUpdate::Skip => return Ok(SourcePlan::Skipped),
         DeleteUpdate::Ask => None,
         DeleteUpdate::Approve { target } => Some(target),
     };
-    let target = fetch_tip(runner, checkout, branch)?;
-    let head = host_read(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])
+    let target = match fetch_tip(runner, checkout, branch) {
+        Ok(target) => target,
+        Err(UpdateError::NoBranch { .. }) => return Ok(SourcePlan::Gone { branch: branch.into() }),
+        Err(e) => return Err(e),
+    };
+    let stale = |reason: String| Ok(SourcePlan::Stale { reason });
+    let local_ref = format!("refs/heads/{branch}");
+    let on_branch = host_read(checkout, &["symbolic-ref", "--quiet", "HEAD"]).is_ok_and(|head| head == local_ref);
+    if !on_branch {
+        let Some(from) = host_read(
+            checkout,
+            &["rev-parse", "--verify", "--quiet", &format!("{local_ref}^{{commit}}")],
+        )
         .ok()
-        .and_then(|head| Sha::try_from(head).ok());
-    if head.as_ref() == Some(&target) || is_ancestor(checkout, &target, "HEAD") {
-        return Ok(Plan::Current);
+        .and_then(|sha| Sha::try_from(sha).ok()) else {
+            return Ok(SourcePlan::Create {
+                branch: branch.into(),
+                target,
+            });
+        };
+        if from == target {
+            return Ok(SourcePlan::Current);
+        }
+        // Ahead or diverged: commits the remote lacks, which the user should know stayed unshipped.
+        if !is_ancestor(checkout, &from, target.as_str()) {
+            return stale(format!("{branch} has commits origin/{branch} doesn't"));
+        }
+        // Git won't move a branch another worktree has checked out, and that worktree's files would fall behind it.
+        if checked_out_elsewhere(checkout, &local_ref) {
+            return stale(format!("{branch} is checked out in another worktree"));
+        }
+        return Ok(SourcePlan::MoveRef {
+            branch: branch.into(),
+            from,
+            target,
+        });
+    }
+    let head = host_read(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
+    if head.as_deref() == Some(target.as_str()) {
+        return Ok(SourcePlan::Current);
+    }
+    if host_read(checkout, &["merge-base", "--is-ancestor", "HEAD", target.as_str()]).is_err() {
+        return stale(format!("{branch} has commits origin/{branch} doesn't"));
+    }
+    match host_read(checkout, &["status", "--porcelain"]) {
+        Ok(status) if status.is_empty() => {}
+        Ok(_) => return stale(format!("{} has uncommitted changes", checkout.display())),
+        Err(e) => return stale(e),
     }
     let roots = roots(checkout, checkout);
     let changed = host_read(
@@ -275,7 +333,21 @@ pub fn plan(
         checkout: checkout.to_path_buf(),
     };
     let approved = decide(approved, rule, into, branch, &target, files)?;
-    Ok(Plan::Sandboxed { target, approved })
+    Ok(SourcePlan::FastForward { target, approved })
+}
+
+/// Whether a linked worktree of `checkout` has `local_ref` checked out.
+fn checked_out_elsewhere(checkout: &Path, local_ref: &str) -> bool {
+    let Ok(list) = host_read(checkout, &["worktree", "list", "--porcelain"]) else {
+        return false;
+    };
+    let own = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
+    list.split("\n\n").any(|entry| {
+        let path = entry.lines().find_map(|line| line.strip_prefix("worktree "));
+        let branch = entry.lines().find_map(|line| line.strip_prefix("branch "));
+        let elsewhere = path.is_some_and(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.into()) != own);
+        elsewhere && branch == Some(local_ref)
+    })
 }
 
 /// Brings a new worker, cloned from `source`'s working tree as it is, to the remote's `branch`: fetches inside the
@@ -358,12 +430,39 @@ pub fn reset_worker(
     Ok(())
 }
 
-/// Fast-forwards the source as `plan` decided: the approved protected files first, written by the daemon from the
-/// commit, then the merge in the sandbox. When the merge fails, the approved files go back to `HEAD`.
-pub fn apply(runner: &dyn GitRunner, checkout: &Path, plan: &Plan) -> Result<(), UpdateError> {
+/// Updates the source's branch as `plan` decided. A fast-forward writes the approved protected files first, from the
+/// commit, then merges in the sandbox; when the merge fails, the approved files go back to `HEAD`. Moving or creating
+/// a branch that isn't checked out changes only its ref, on the host with hooks off, compare-and-swap against what
+/// the plan saw; no file changes, so nothing runs in the sandbox.
+pub fn apply(runner: &dyn GitRunner, checkout: &Path, plan: &SourcePlan) -> Result<(), UpdateError> {
     let (target, approved) = match plan {
-        Plan::Current | Plan::Skipped => return Ok(()),
-        Plan::Sandboxed { target, approved } => (target, approved),
+        SourcePlan::Current | SourcePlan::Skipped | SourcePlan::Gone { .. } | SourcePlan::Stale { .. } => {
+            return Ok(());
+        }
+        SourcePlan::MoveRef { branch, from, target } => {
+            return set_ref(checkout, branch, target, from.as_str());
+        }
+        SourcePlan::Create { branch, target } => {
+            // The empty old value creates the ref only when it doesn't exist yet.
+            set_ref(checkout, branch, target, "")?;
+            let ref_failed = |stderr: String| UpdateError::Ref {
+                checkout: checkout.to_path_buf(),
+                branch: branch.clone(),
+                stderr,
+            };
+            for (key, value) in [
+                ("remote", "origin".to_string()),
+                ("merge", format!("refs/heads/{branch}")),
+            ] {
+                host_read(
+                    checkout,
+                    &["config", "--local", &format!("branch.{branch}.{key}"), &value],
+                )
+                .map_err(ref_failed)?;
+            }
+            return Ok(());
+        }
+        SourcePlan::FastForward { target, approved } => (target, approved),
     };
     let apply_failed = |reason: String| UpdateError::Apply {
         checkout: checkout.to_path_buf(),
@@ -388,6 +487,22 @@ pub fn apply(runner: &dyn GitRunner, checkout: &Path, plan: &Plan) -> Result<(),
             })
         }
     }
+}
+
+/// Points `refs/heads/<branch>` at `target` when it's still at `old` (empty: when it doesn't exist).
+fn set_ref(checkout: &Path, branch: &str, target: &Sha, old: &str) -> Result<(), UpdateError> {
+    let message = "piton: update to origin after a worker's deletion";
+    let local_ref = format!("refs/heads/{branch}");
+    host_read(
+        checkout,
+        &["update-ref", "-m", message, &local_ref, target.as_str(), old],
+    )
+    .map(drop)
+    .map_err(|stderr| UpdateError::Ref {
+        checkout: checkout.to_path_buf(),
+        branch: branch.to_string(),
+        stderr,
+    })
 }
 
 /// A protected path as a commit has it.
@@ -643,10 +758,10 @@ pub mod tests {
         let (_dir, source, upstream) = repos();
         let target = push(&upstream, &[("src/lib.rs", Some("x"))]);
         let runner = Recorder::default();
-        let plan = plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+        let plan = plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
         assert_eq!(
             plan,
-            Plan::Sandboxed {
+            SourcePlan::FastForward {
                 target: target.clone(),
                 approved: vec![]
             }
@@ -658,8 +773,8 @@ pub mod tests {
             (1, 1, 1)
         );
         assert_eq!(
-            super::plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
-            Plan::Current
+            super::plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
+            SourcePlan::Current
         );
     }
 
@@ -678,7 +793,7 @@ pub mod tests {
             ],
         );
         let runner = Recorder::default();
-        let blocked = match plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask) {
+        let blocked = match plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask) {
             Err(UpdateError::Blocked(blocked)) => blocked,
             other => panic!("expected Blocked, got {other:?}"),
         };
@@ -687,7 +802,7 @@ pub mod tests {
         assert_eq!(blocked.upstream, "origin/main");
         assert_eq!(head(&source), before, "nothing changed");
 
-        let plan = plan(
+        let plan = plan_source(
             &runner,
             &source,
             "main",
@@ -724,7 +839,7 @@ pub mod tests {
         git(&upstream, &["push", "-q", "origin", "HEAD:main"]);
         let target = Sha::try_from(git(&upstream, &["rev-parse", "HEAD"])).unwrap();
         let runner = Recorder::default();
-        let plan = plan(
+        let plan = plan_source(
             &runner,
             &source,
             "main",
@@ -749,12 +864,12 @@ pub mod tests {
         let newer = push(&upstream, &[(".pi/settings.json", Some("{}"))]);
         let runner = Recorder::default();
         assert!(matches!(
-            plan(&runner, &source, "main", &DeleteUpdate::Approve { target: target.clone() }, PermissionMode::Ask),
+            plan_source(&runner, &source, "main", &DeleteUpdate::Approve { target: target.clone() }, PermissionMode::Ask),
             Err(UpdateError::Blocked(b)) if b.target == newer && b.files == [".pi/settings.json", ".piton/config.toml"]
         ));
         assert_eq!(
-            plan(&runner, &source, "main", &DeleteUpdate::Skip, PermissionMode::Ask).unwrap(),
-            Plan::Skipped
+            plan_source(&runner, &source, "main", &DeleteUpdate::Skip, PermissionMode::Ask).unwrap(),
+            SourcePlan::Skipped
         );
     }
 
@@ -771,7 +886,7 @@ pub mod tests {
         git(&upstream, &["push", "-q", "origin", "HEAD:main"]);
         let target = Sha::try_from(git(&upstream, &["rev-parse", "HEAD"])).unwrap();
         let runner = Recorder::default();
-        let planned = plan(
+        let planned = plan_source(
             &runner,
             &source,
             "main",
@@ -786,14 +901,20 @@ pub mod tests {
         assert!(git(&source, &["status", "--porcelain"]).is_empty());
         assert_eq!(runner.ran("merge"), 0);
 
-        // A merge that fails (an untracked file in the way): the approved file goes back to HEAD.
+        // A merge that fails (a hook refusing it in the sandbox): the approved file goes back to HEAD.
+        struct FailingMerge(Recorder);
+        impl GitRunner for FailingMerge {
+            fn sandboxed(&self, checkout: &Path, args: &[&str]) -> Result<String, String> {
+                match args.first() {
+                    Some(&"merge") => Err("refused".into()),
+                    _ => self.0.sandboxed(checkout, args),
+                }
+            }
+        }
         let (_dir, source, upstream) = repos();
-        let target = push(
-            &upstream,
-            &[(".piton/config.toml", Some("new")), ("blocker", Some("theirs"))],
-        );
-        std::fs::write(source.join("blocker"), "mine").unwrap();
-        let planned = plan(
+        let target = push(&upstream, &[(".piton/config.toml", Some("new"))]);
+        let runner = FailingMerge(Recorder::default());
+        let planned = plan_source(
             &runner,
             &source,
             "main",
@@ -806,7 +927,134 @@ pub mod tests {
             Err(UpdateError::Merge { .. })
         ));
         assert!(!source.join(".piton/config.toml").exists());
-        assert_eq!(git(&source, &["status", "--porcelain"]), "?? blocker");
+        assert!(git(&source, &["status", "--porcelain"]).is_empty());
+    }
+
+    /// Pushes a commit on `branch` from `upstream`, creating the branch on the remote when it's new.
+    fn push_branch(upstream: &Path, branch: &str, file: &str) -> Sha {
+        git(upstream, &["fetch", "-q", "origin"]);
+        match git(upstream, &["ls-remote", "origin", &format!("refs/heads/{branch}")]).is_empty() {
+            true => git(upstream, &["checkout", "-q", "-B", branch, "origin/main"]),
+            false => git(upstream, &["checkout", "-q", "-B", branch, &format!("origin/{branch}")]),
+        };
+        let path = upstream.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, branch).unwrap();
+        git(upstream, &["add", "."]);
+        git(upstream, &["commit", "-q", "-m", file]);
+        git(upstream, &["push", "-q", "origin", &format!("HEAD:{branch}")]);
+        Sha::try_from(git(upstream, &["rev-parse", "HEAD"])).unwrap()
+    }
+
+    fn tip(dir: &Path, branch: &str) -> String {
+        git(dir, &["rev-parse", &format!("refs/heads/{branch}")])
+    }
+
+    /// A worker's base other than the checked-out branch: its ref moves (or is created) without touching files, and
+    /// no protected-files question is asked, since no file changes.
+    #[test]
+    fn a_base_that_isnt_checked_out_moves_its_ref() {
+        let (_dir, source, upstream) = repos();
+        let runner = Recorder::default();
+        // The source doesn't have the umbrella branch: it's created at the remote's commit, tracking it.
+        let first = push_branch(&upstream, "umbrella", ".piton/one.toml");
+        let plan = plan_source(&runner, &source, "umbrella", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+        assert_eq!(
+            plan,
+            SourcePlan::Create {
+                branch: "umbrella".into(),
+                target: first.clone()
+            }
+        );
+        let before = (head(&source), status(&source));
+        apply(&runner, &source, &plan).unwrap();
+        assert_eq!(tip(&source, "umbrella"), first.as_str());
+        assert_eq!(
+            git(&source, &["rev-parse", "--abbrev-ref", "umbrella@{upstream}"]),
+            "origin/umbrella"
+        );
+        assert_eq!(
+            (head(&source), status(&source)),
+            before,
+            "the working tree is untouched"
+        );
+
+        // Behind the remote, on another branch: the ref moves forward.
+        let second = push_branch(&upstream, "umbrella", ".pi/two.json");
+        let plan = plan_source(&runner, &source, "umbrella", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+        assert_eq!(
+            plan,
+            SourcePlan::MoveRef {
+                branch: "umbrella".into(),
+                from: first.clone(),
+                target: second.clone()
+            }
+        );
+        apply(&runner, &source, &plan).unwrap();
+        assert_eq!(tip(&source, "umbrella"), second.as_str());
+        assert_eq!((head(&source), status(&source)), before);
+        assert_eq!(
+            plan_source(&runner, &source, "umbrella", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
+            SourcePlan::Current
+        );
+        assert_eq!(runner.ran("merge"), 0);
+
+        // Local commits the remote doesn't have, ahead or diverged: left as they are, with a warning.
+        let tree = git(&source, &["rev-parse", "HEAD^{tree}"]);
+        for parent in [&second, &first] {
+            let local = git(&source, &["commit-tree", &tree, "-p", parent.as_str(), "-m", "local"]);
+            git(&source, &["branch", "-f", "umbrella", &local]);
+            let plan = plan_source(&runner, &source, "umbrella", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+            assert!(
+                matches!(&plan, SourcePlan::Stale { reason } if reason.contains("has commits")),
+                "{plan:?}"
+            );
+        }
+
+        // Checked out in another worktree: Git won't move it there, so it's left with a warning.
+        git(&source, &["branch", "-f", "umbrella", first.as_str()]);
+        let linked = source.parent().unwrap().join("linked");
+        git(
+            &source,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "umbrella"],
+        );
+        let plan = plan_source(&runner, &source, "umbrella", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+        assert!(
+            matches!(&plan, SourcePlan::Stale { reason } if reason.contains("another worktree")),
+            "{plan:?}"
+        );
+        git(&source, &["worktree", "remove", "--force", linked.to_str().unwrap()]);
+
+        // A branch the remote no longer has (shipped and deleted): nothing to update.
+        git(&upstream, &["push", "-q", "origin", "--delete", "umbrella"]);
+        assert_eq!(
+            plan_source(&runner, &source, "umbrella", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
+            SourcePlan::Gone {
+                branch: "umbrella".into()
+            }
+        );
+    }
+
+    /// On the base with uncommitted changes, or with commits the remote lacks: the source is left as it is.
+    #[test]
+    fn a_checked_out_base_with_work_stays() {
+        let (_dir, source, upstream) = repos();
+        push(&upstream, &[("src/lib.rs", Some("x"))]);
+        let runner = Recorder::default();
+        std::fs::write(source.join("README"), "edited").unwrap();
+        let dirty = plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+        assert!(
+            matches!(&dirty, SourcePlan::Stale { reason } if reason.contains("uncommitted")),
+            "{dirty:?}"
+        );
+        git(&source, &["commit", "-q", "-am", "local"]);
+        let ahead = plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap();
+        assert!(
+            matches!(&ahead, SourcePlan::Stale { reason } if reason.contains("has commits")),
+            "{ahead:?}"
+        );
+        apply(&runner, &source, &ahead).unwrap();
+        assert_eq!(runner.ran("merge"), 0);
     }
 
     /// A remote-tracking ref an agent rewrote doesn't decide what the source moves to.
@@ -822,8 +1070,8 @@ pub mod tests {
         git(&source, &["update-ref", "refs/remotes/origin/main", &forged]);
         let runner = Recorder::default();
         assert_eq!(
-            plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
-            Plan::Sandboxed {
+            plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap(),
+            SourcePlan::FastForward {
                 target: real,
                 approved: vec![]
             }
@@ -834,12 +1082,13 @@ pub mod tests {
     fn a_missing_branch_or_remote_is_typed() {
         let (_dir, source, _upstream) = repos();
         let runner = Recorder::default();
+        let worker = clone_of(&source);
         assert!(matches!(
-            plan(&runner, &source, "nope", &DeleteUpdate::Ask, PermissionMode::Ask),
-            Err(UpdateError::Fetch { .. } | UpdateError::NoBranch { .. })
+            reset_worker(&runner, &source, &worker, "nope", &CreateUpdate::Ask, PermissionMode::Ask),
+            Err(UpdateError::NoBranch { branch, .. }) if branch == "nope"
         ));
         git(&source, &["remote", "set-url", "origin", "/nonexistent/origin.git"]);
-        let failed = plan(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap_err();
+        let failed = plan_source(&runner, &source, "main", &DeleteUpdate::Ask, PermissionMode::Ask).unwrap_err();
         assert!(matches!(failed, UpdateError::Fetch { .. }));
         assert!(failed.to_string().contains("~/.ssh/known_hosts"), "{failed}");
         assert!(

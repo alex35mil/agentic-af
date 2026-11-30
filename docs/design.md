@@ -273,12 +273,14 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   `rebase-apply`, `sequencer`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, the linked `worktrees`, and
   `index.lock`), one `clonefile(2)` per entry; links `.piton/.local`; and sets `agent.source`, `agent.label`,
   `agent.itemId` (the stable ID of the work item the worker is for: a tracker issue or Project, an incoming pull
-  request). Then it brings the clone to the remote's default branch (see "Updating a checkout" below): fetch, check
-  out the default branch at the remote's commit with its upstream set, delete every other local branch (the source's
-  branches stay in the source; in the worker they'd count as unpushed work), and `git clean -fd`. Ignored files, such
-  as build caches, stay. The only refusals left are a source with no known default branch (`unknown_default`), a
-  fetch that fails or a remote with no such branch (`fetch`), protected files the user declines, and Git failures; any
-  of them removes the clone. When mise trusts the
+  request), and `agent.base`, the worker's base branch (see "A worker's base" below). Then it brings the clone to
+  that branch (see "Updating a checkout" below): fetch, check out the base at the remote's commit with its upstream
+  set, delete every other local branch (the source's branches stay in the source; in the worker they'd count as
+  unpushed work), and `git clean -fd`. Ignored files, such as build caches, stay. The created worker's `base` says
+  which branch and why (`work` with the record it came from, or `default` with the reason), and `piton worker create`
+  prints it on stderr. The only refusals left are a source with no known default branch when one is needed
+  (`unknown_default`), a fetch that fails or a remote with no such branch (`fetch`), protected files the user
+  declines, and Git failures; any of them removes the clone. When mise trusts the
   source's own config, Piton trusts the worker's too (`mise trust <worker>`): its config files are the source's,
   cloned, so this grants nothing the user hasn't. An untrusted source gives an untrusted worker, and a launch there
   reports it (see "Launching pi"). It writes no pi.nvim
@@ -289,13 +291,34 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
 - **`piton worker info [<path>]`:** the worker containing a path (the worker itself or a folder inside it), or
   `not_a_worker`. Read by the CLI itself with the daemon's own resolver, so it works without the daemon. The Neovim
   plugin asks it instead of checking the layout itself.
+- **A worker's base** is the branch its work starts from and ships into. Piton's core decides it; clients send only the
+  work item (`--item-id`), never a branch. The core looks the item up in the workflow's records in the source's
+  `.piton/.local/`, the entities' `metadata.json` (never their Markdown), the way the Task's PR finds its target:
+  - a started Task (matched by its `tracker`): its `branch.start`;
+  - an Epic or a parent Task: its `umbrella.name`, else its `base`;
+  - a planned Task not started yet, listed in a parent's `taskIssues` (`{marker, item}`, with `item` a GitHub
+    `issueNumber` or a Linear `issueId`): the parent's child base, `umbrella.name` when `accepted.relation` is
+    `umbrella`, else `base` (`childBase` in `pi/workflows/extensions/__lib/parent.ts`);
+  - anything else (no item, an item no record names, an incoming PR): the remote's default branch.
+
+  The pi package's Task issue processing writes `taskIssues` whenever it completes, so a parent fills it in on its
+  next resume. These fields are a contract with `pi/workflows/extensions/__lib/entity.ts`, read by
+  `cli/src/project/work.rs`; unreadable or unknown records mean "no record", never a refusal. A worker created before
+  `agent.base` existed has the default branch as its base.
 - **`piton worker delete <path> [--force] [--approve-protected-files <sha> | --skip-source-update]`:** refuses with
-  the uncommitted changes and unpushed commits unless forced, and plans the source's update, both before changing
-  anything; then stops the worker's sessions, drops mise's trust in the folder, unlinks `.piton/.local`, deletes the
-  folder, and fast-forwards the source, since a shipped worker's changes are now upstream. A source that isn't clean
-  on its default branch, or can't be fetched, is left as it is, with a warning.
-- **Updating a checkout.** Two checkouts are updated: a new worker, checked out at the remote's default branch, and
-  the source, fast-forwarded after a deletion. A sandboxed agent may have worked in either (the worker is a clone of
+  the uncommitted changes and unpushed commits unless forced, and plans the update of the worker's base branch in the
+  source, both before changing anything; then stops the worker's sessions, drops mise's trust in the folder, unlinks
+  `.piton/.local`, deletes the folder, and brings the base up to the remote's commit, since a shipped worker's changes
+  are there now. Whatever the source has checked out:
+  - on the base, clean and behind: fast-forward in the sandbox, with the protected-files question below;
+  - on another branch, with the base behind the remote: its ref moves forward (`update-ref`, compare-and-swap, on the
+    host with hooks off); no file changes, so nothing is asked;
+  - without the base: it's created at the remote's commit, tracking `origin/<base>`;
+  - on the base with uncommitted changes, a base with commits the remote lacks, a base checked out in another
+    worktree, or a fetch that fails: left as it is, with a warning;
+  - a base the remote no longer has (it shipped and was deleted): nothing to update, logged.
+- **Updating a checkout.** Two checkouts are updated: a new worker, checked out at the remote's commit of its base,
+  and the source's base branch after a deletion. A sandboxed agent may have worked in either (the worker is a clone of
   the source's working tree, hooks and all), so what Git runs there (hooks, `core.fsmonitor`, and the files they read,
   including ones Git ignores, like husky's `.husky/_/`) may be the agent's. The daemon fetches, checks out, cleans,
   and fast-forwards inside the sandbox a launch in that checkout gets (`CheckoutGit`), with every hook on: the user's
@@ -308,7 +331,8 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   - An update that changes protected files needs the user, since the sandbox can't write them. For a new worker those
     are its `.pi/` and fnox files that differ from the target on disk or in the index, or are untracked: the worker
     would get files the user didn't run in the source, and pi loads them there. For the source they're its `.piton/`,
-    `.pi/`, and fnox files the fast-forward changes. The daemon refuses with `protected_files_update` before changing
+    `.pi/`, and fnox files a fast-forward of the checked-out base changes (moving or creating a branch that isn't
+    checked out changes no file). The daemon refuses with `protected_files_update` before changing
     anything (a new worker is removed): `into` names the checkout (`{kind: "new_worker", source, worker}` or
     `{kind: "source", checkout}`), with `upstream`, the `target` commit, and the `files`. The client asks and retries
     with `--approve-protected-files <target>`; deletion can instead `--skip-source-update`. An approval of a commit the

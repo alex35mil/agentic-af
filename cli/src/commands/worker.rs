@@ -101,7 +101,10 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
         return code;
     }
     match response {
-        ControlResponse::Worker { worker } => println!("{}", worker.path.display()),
+        ControlResponse::Worker { worker } => {
+            println!("{}", worker.path.display());
+            eprintln!("piton: base {}", worker.base.describe());
+        }
         ControlResponse::Workers { workers } => {
             for w in workers {
                 println!(

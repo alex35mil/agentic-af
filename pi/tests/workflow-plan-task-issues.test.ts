@@ -172,6 +172,7 @@ const child = (marker: string, title: string, facts: Partial<GitHubPlanChild> = 
 })
 const linearChild = (marker: string, title: string, facts: Partial<LinearPlanChild> = {}): LinearPlanChild => ({
     marker,
+    uuid: `uuid-${marker}`,
     title,
     status: "Todo",
     priority: "High",
@@ -455,6 +456,12 @@ describe("Epic Task issue processing", () => {
             )
             // Tagging drops the design, now in the issue body, and keeps the fields and summary.
             assert.equal(fs.readFileSync(epicPath, "utf-8"), plan(section("Parser", "#11"), section("CLI")))
+            // The parent records which issue the tagged Task is, for piton's core to find a worker's base.
+            const taskIssues = () => {
+                const status = readEntityStatus(path.join(root, directory))
+                return status.entity === "epic" ? status.taskIssues : undefined
+            }
+            assert.deepEqual(taskIssues(), [{ marker: "#11", item: { provider: "github", issueNumber: 11 } }])
 
             // The session stopped after #12 was created but before its tag; the rerun's
             // title lookup tags it instead of creating a duplicate.
@@ -467,8 +474,12 @@ describe("Epic Task issue processing", () => {
                 },
                 tools,
             )
-            assert.deepEqual(retry, { state: "steps-needed", steps: [{ title: "CLI", marker: "#12", effect: "tag" }] })
-            recordPlanTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#12" }, tools)
+            const item = { provider: "github" as const, issueNumber: 12 }
+            assert.deepEqual(retry, {
+                state: "steps-needed",
+                steps: [{ title: "CLI", marker: "#12", effect: "tag", item }],
+            })
+            recordPlanTaskIssue(root, { entityDir: directory, title: "CLI", marker: "#12", item }, tools)
             const done = reconcilePlanTaskIssues(
                 root,
                 {
@@ -479,6 +490,26 @@ describe("Epic Task issue processing", () => {
                 tools,
             )
             assert.deepEqual(done, githubComplete(directory, todo(["#11", "Parser"], ["#12", "CLI"])))
+            assert.deepEqual(taskIssues(), [
+                { marker: "#11", item: { provider: "github", issueNumber: 11 } },
+                { marker: "#12", item: { provider: "github", issueNumber: 12 } },
+            ])
+
+            // A parent tagged before Task issues were recorded fills them in on its next complete reconcile.
+            const status = readEntityStatus(path.join(root, directory))
+            if (status.entity !== "epic") throw new Error("expected an Epic")
+            const { taskIssues: _, ...untracked } = status
+            writeEntityStatus(path.join(root, directory), untracked)
+            reconcilePlanTaskIssues(
+                root,
+                {
+                    entityDir: directory,
+                    parentPriority: "High",
+                    children: github(child("#11", "Parser"), child("#12", "CLI")),
+                },
+                tools,
+            )
+            assert.equal(taskIssues()?.length, 2)
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -739,13 +770,22 @@ describe("Epic Task issue processing", () => {
                         entityDir: directory,
                         title: "Parser",
                         marker: "ENG-4",
-                        evidence: { tool: create!.tool, arguments: create!.arguments, response: { id: "ENG-4" } },
+                        evidence: {
+                            tool: create!.tool,
+                            arguments: create!.arguments,
+                            response: { id: "ENG-4", uuid: "uuid-ENG-4" },
+                        },
                     },
                     tools,
                 ).state,
                 "tagged",
             )
             assert.match(fs.readFileSync(epicPath, "utf-8"), /^### \[ENG-4\] Parser$/m)
+            // A Linear Task is recorded by its issue UUID, which a worker's item ID carries.
+            const recorded = readEntityStatus(path.join(root, directory))
+            assert.deepEqual(recorded.entity === "epic" && recorded.taskIssues, [
+                { marker: "ENG-4", item: { provider: "linear", issueId: "uuid-ENG-4" } },
+            ])
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -1073,6 +1113,11 @@ describe("Epic Task issue processing", () => {
                 reconcilePlanTaskIssues(root, { entityDir: directory, parentPriority: "High", children }, tools),
                 linearComplete(directory, todo(["ENG-3", "Parser"])),
             )
+            // The Epic records its own Task by the UUID from the read, not the subtask.
+            const epic = readEntityStatus(path.join(root, directory))
+            assert.deepEqual(epic.entity === "epic" && epic.taskIssues, [
+                { marker: "ENG-3", item: { provider: "linear", issueId: "uuid-ENG-3" } },
+            ])
             // A parent Task's children must all be its own sub-issues.
             const parent = await parentTask(root, "linear")
             await parent.write(subtasks(section("Parse", "ENG-21")))

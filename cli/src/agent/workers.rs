@@ -103,12 +103,12 @@ pub enum Asked {
         lines: Vec<String>,
         reply: oneshot::Sender<WorkerAnswer>,
     },
-    /// The new worker's protected files differ from the default branch's, which the daemon writes.
+    /// The new worker's protected files differ from its base branch's, which the daemon writes.
     CreateUpdate {
         blocked: Blocked,
         reply: oneshot::Sender<Approval>,
     },
-    /// Deleting fast-forwards the source afterwards, which changes protected files.
+    /// Deleting fast-forwards the worker's base branch checked out in the source, which changes protected files.
     DeleteUpdate {
         blocked: Blocked,
         reply: oneshot::Sender<DeleteUpdateAnswer>,
@@ -328,7 +328,7 @@ pub enum Answered {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerResponse {
     WorkerCreated {
-        worker: WorkerInfo,
+        worker: Box<WorkerInfo>,
     },
     Workers {
         workers: Vec<WorkerEntry>,
@@ -558,7 +558,9 @@ async fn create(daemon: std::sync::Arc<Daemon>, session: SessionKey, mut request
         match daemon.create_worker(request.clone()).await {
             Ok(worker) => {
                 crate::log!("session {session}: created worker {}", worker.path.display());
-                return WorkerResponse::WorkerCreated { worker };
+                return WorkerResponse::WorkerCreated {
+                    worker: Box::new(worker),
+                };
             }
             Err(WorkerRefusal::ProtectedFilesUpdate(blocked)) if matches!(request.update, CreateUpdate::Ask) => {
                 let target = blocked.target.clone();

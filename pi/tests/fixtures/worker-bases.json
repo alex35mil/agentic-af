@@ -1,0 +1,135 @@
+{
+    "description": "Workflow entity metadata as the pi package writes it, and the base branch piton's core (cli/src/project/work.rs) finds for each work item. pi/tests/workflow-worker-bases.test.ts validates every record against entity.ts's schema; work.rs runs the cases.",
+    "entities": {
+        "epics/10-rollout": {
+            "slug": "rollout",
+            "title": "Rollout",
+            "tracker": {
+                "provider": "github",
+                "repository": { "owner": "acme", "repo": "app" },
+                "external": { "issueNumber": 10 },
+                "planComment": { "state": "unpublished" }
+            },
+            "entity": "epic",
+            "base": "main",
+            "umbrella": { "name": "10-rollout" },
+            "accepted": {
+                "relation": "umbrella",
+                "tasks": [
+                    { "title": "Parser", "kind": "feature", "labels": {}, "blockedBy": [], "status": "planned" },
+                    { "title": "CLI", "kind": "feature", "labels": {}, "blockedBy": [], "status": "planned" },
+                    { "title": "Docs", "kind": "chore", "labels": {}, "blockedBy": [], "status": "planned" }
+                ]
+            },
+            "taskIssues": [
+                { "marker": "#11", "item": { "provider": "github", "issueNumber": 11 } },
+                { "marker": "#12", "item": { "provider": "github", "issueNumber": 12 } },
+                { "marker": "#13", "item": { "provider": "github", "issueNumber": 13 } }
+            ]
+        },
+        "epics/10-rollout/tasks/12-cli": {
+            "slug": "cli",
+            "title": "CLI",
+            "tracker": {
+                "provider": "github",
+                "repository": { "owner": "acme", "repo": "app" },
+                "external": { "issueNumber": 12 },
+                "planComment": { "state": "unpublished" }
+            },
+            "branch": {
+                "state": "ready",
+                "name": "12-cli",
+                "start": "10-rollout",
+                "target": "10-rollout",
+                "source": "generated"
+            },
+            "entity": "task",
+            "kind": "feature",
+            "parent": { "kind": "epic", "epic": { "provider": "github", "issueNumber": 10 } }
+        },
+        "epics/10-rollout/tasks/13-docs": {
+            "slug": "docs",
+            "title": "Docs",
+            "tracker": {
+                "provider": "github",
+                "repository": { "owner": "acme", "repo": "app" },
+                "external": { "issueNumber": 13 },
+                "planComment": { "state": "unpublished" }
+            },
+            "entity": "parentTask",
+            "kind": "chore",
+            "parent": { "kind": "epic", "epic": { "provider": "github", "issueNumber": 10 } },
+            "base": "10-rollout",
+            "accepted": {
+                "relation": "none",
+                "tasks": [
+                    { "title": "Guide", "kind": "chore", "labels": {}, "blockedBy": [], "status": "planned" }
+                ]
+            },
+            "taskIssues": [{ "marker": "#14", "item": { "provider": "github", "issueNumber": 14 } }]
+        },
+        "tasks/30-solo": {
+            "slug": "solo",
+            "title": "Solo",
+            "tracker": {
+                "provider": "github",
+                "repository": { "owner": "acme", "repo": "app" },
+                "external": { "issueNumber": 30 },
+                "planComment": { "state": "unpublished" }
+            },
+            "branch": { "state": "ready", "name": "30-solo", "start": "main", "target": "main", "source": "generated" },
+            "entity": "task",
+            "kind": "bugfix",
+            "parent": { "kind": "none" }
+        },
+        "tasks/20261001-local": {
+            "slug": "local",
+            "title": "Local",
+            "tracker": { "provider": "local", "createdAt": "2026-10-01T00:00:00.000Z" },
+            "branch": {
+                "state": "ready",
+                "name": "20261001-local",
+                "start": "main",
+                "target": "main",
+                "source": "generated"
+            },
+            "entity": "task",
+            "kind": "chore",
+            "parent": { "kind": "none" }
+        },
+        "epics/20261001-launch": {
+            "slug": "launch",
+            "title": "Launch",
+            "tracker": {
+                "provider": "linear",
+                "resource": "project",
+                "external": { "projectId": "project-uuid", "createdAt": "2026-10-01T00:00:00.000Z" },
+                "planDocument": { "state": "unpublished" }
+            },
+            "entity": "epic",
+            "base": "main",
+            "umbrella": { "name": "launch" },
+            "accepted": {
+                "relation": "umbrella",
+                "tasks": [
+                    { "title": "Site", "kind": "feature", "labels": {}, "blockedBy": [], "status": "planned" }
+                ]
+            },
+            "taskIssues": [{ "marker": "ENG-4", "item": { "provider": "linear", "issueId": "eng-4-uuid" } }]
+        }
+    },
+    "cases": [
+        { "item": "github:acme/app#11", "base": { "kind": "plannedTask", "branch": "10-rollout" } },
+        { "item": "github:Acme/App#12", "base": { "kind": "task", "branch": "10-rollout" } },
+        { "item": "github:acme/app#13", "base": { "kind": "parent", "branch": "10-rollout" } },
+        { "item": "github:acme/app#14", "base": { "kind": "plannedTask", "branch": "10-rollout" } },
+        { "item": "github:acme/app#30", "base": { "kind": "task", "branch": "main" } },
+        { "item": "github:acme/app#10", "base": { "kind": "parent", "branch": "10-rollout" } },
+        { "item": "linear:issue:eng-4-uuid", "base": { "kind": "plannedTask", "branch": "launch" } },
+        { "item": "linear:project:project-uuid", "base": { "kind": "parent", "branch": "launch" } },
+        { "item": "github:acme/app#99", "base": null },
+        { "item": "github:acme/other#11", "base": null },
+        { "item": "linear:issue:other", "base": null },
+        { "item": "pr:12", "base": null }
+    ]
+}

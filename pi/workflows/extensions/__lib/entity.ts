@@ -153,9 +153,31 @@ const UmbrellaBranchSchema = Type.Object(
     { name: OneLineSchema, forge: Type.Optional(ForgeRecordSchema) },
     { additionalProperties: false },
 )
+// Which tracker issue each tagged planned Task is: its plan marker and the issue's stable identity. Task issue
+// processing records it, so piton's core can tell a worker's base from the work item it's for (`cli/src/project/
+// work.rs` reads it, with `tracker`, `base`, `umbrella.name`, `accepted.relation`, and a Task's `branch.start`).
+export const TaskIssueSchema = Type.Object(
+    {
+        marker: OneLineSchema,
+        // String enums, not literals: the schema reaches models through `record_plan_task_issue`.
+        item: Type.Union([
+            Type.Object(
+                { provider: Type.Enum(["github"], { type: "string" }), issueNumber: Type.Integer({ minimum: 1 }) },
+                { additionalProperties: false },
+            ),
+            Type.Object(
+                { provider: Type.Enum(["linear"], { type: "string" }), issueId: OneLineSchema },
+                { additionalProperties: false },
+            ),
+        ]),
+    },
+    { additionalProperties: false },
+)
+export type TaskIssue = Static<typeof TaskIssueSchema>
 const parentProperties = {
     base: OneLineSchema,
     umbrella: Type.Optional(UmbrellaBranchSchema),
+    taskIssues: Type.Optional(Type.Array(TaskIssueSchema)),
 }
 // The accepted plan (relation and Task list) is absent until the user first accepts the Epic plan.
 const epicProperties = {
