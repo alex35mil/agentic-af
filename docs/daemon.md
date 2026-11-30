@@ -55,26 +55,31 @@ skip = ["apps/.build/index-build"]
 # "ask" | "allow" | "deny"; every key defaults to "ask".
 create_by_agent = "ask"          # a session's create_worker; "Always" in the question saves "allow" here
 delete_by_agent = "ask"          # a session's delete_worker
-protected_files_update = "ask"   # a source update that changes .piton/ or .pi/, whoever asked
+protected_files_update = "ask"   # a new worker's .pi/ differing from yours, or a source update changing .piton/ or .pi/
 ```
 
 `create_by_agent` and `delete_by_agent` apply only to an agent's requests: `piton worker` and the Neovim plugin are
 you. Each key can go in any level's `config.toml` or `config.local.toml`; the nearest that sets it wins. A repository's
 committed `"allow"` counts only once you trust the repository.
 
-Creating or deleting a worker fast-forwards its source checkout. The fetch and the fast-forward run in the sandbox a
-session in the source gets, with your hooks on; nothing of it runs outside the sandbox. The fetch authenticates the way
-an agent's Git does: over SSH through your SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the
-`standard` profile's entries), over HTTPS with the keychain readable (`"~/Library/Keychains" = "read"` in
-`[sandbox.filesystem]`). When it can't, creating a worker fails naming that; deleting one leaves the source as it is, with a warning.
+Creating a worker copies your checkout as it is, on any branch and with uncommitted work, and never changes it. In the
+copy, Piton fetches the default branch, checks it out at the remote's commit, deletes the other local branches, and
+runs `git clean -fd`; ignored files such as build caches stay. Deleting a worker fast-forwards your checkout when it's
+clean on its default branch (the worker's shipped changes are upstream), and otherwise leaves it as it is with a
+warning. The fetch, checkout, and fast-forward run in the sandbox a session in that checkout gets, with your hooks on;
+nothing of it runs outside the sandbox. The fetch authenticates the way an agent's Git does: over SSH through your
+SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the `standard` profile's entries), over HTTPS with
+the keychain readable (`"~/Library/Keychains" = "read"` in `[sandbox.filesystem]`). When it can't, creating a worker
+fails naming that; deleting one leaves the source as it is, with a warning.
 
-An update that changes protected files (`.piton/`, `.pi/`) needs your approval, since the sandbox can't write them.
-Piton asks before changing anything, naming the files. Approved, Piton writes exactly those files from the upstream
-commit itself, and the rest of the update, with your hooks, still runs in the sandbox, so a hook can't change any
-other protected file. Declined, nothing changes (when deleting, you can delete without updating the source). The
-Neovim plugin and a session's question ask; `piton worker` refuses (`protected_files_update`) and prints the flag that
-answers it (`--approve-source-update <sha>`, or `--skip-source-update` when deleting). To answer once for all updates,
-set `protected_files_update` in `[workers.permissions]`: `"allow"` applies the files without asking; `"deny"` refuses
+Protected files the sandbox can't write need your approval: a new worker's `.pi/` (or fnox files) that would differ
+from yours, since pi loads them there, and a source update that changes `.piton/` or `.pi/`. Piton asks before
+changing anything, naming the files. Approved, Piton writes exactly those files from the upstream commit itself, and
+the rest, with your hooks, still runs in the sandbox, so a hook can't change any other protected file. Declined,
+nothing is created (when deleting, you can delete without updating the source). The Neovim plugin and a session's
+question ask; `piton worker` refuses (`protected_files_update`) and prints the flag that answers it
+(`--approve-protected-files <sha>`, or `--skip-source-update` when deleting). To answer once for all of them, set
+`protected_files_update` in `[workers.permissions]`: `"allow"` writes the files without asking; `"deny"` refuses
 creating a worker and leaves the source as it is when deleting one.
 
 Operations on one source run one at a time, whoever asks: a second create or delete there waits for the first.

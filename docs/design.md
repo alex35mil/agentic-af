@@ -171,9 +171,9 @@ the real secrets into the requests its rules allow. Before that:
   config links into the workspace. The launch is refused only by a policy that can read
   `~/Library/Keychains` or reopens the keychain services: fnox runs inside the sandbox too, and could read its
   provider credentials from the keychain without a prompt. Project fnox files are protected files ("Agent access").
-- The daemon's Git on a source checkout (`SourceGit`, for worker updates) is resolved through the same
-  `prepare_sandbox`, so fnox's files are closed to it too, it's refused where launches are, and hooks never run in a
-  sandbox that can read the keychain.
+- The daemon's Git on a checkout (`CheckoutGit`: a new worker's checkout, the source's fast-forward after a deletion)
+  is resolved through the same `prepare_sandbox` as a launch in that checkout, so fnox's files are closed to it too,
+  it's refused where launches are, and hooks never run in a sandbox that can read the keychain.
   That Git doesn't run behind the proxy: it authenticates as an agent's Git does without fnox.
 
 fnox starts the command even when a secret can't be resolved, and refuses only the requests that need it. The
@@ -230,10 +230,19 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   settings come from the checkout's source, and deleting a worker stops the sessions in its subfolders too.
 - **`[workers] skip`** in `.piton/config.toml` lists paths not copied into new workers, such as editor indexes that
   break tooling in a clone (`apps/.build/index-build` here). It only removes things from the copy.
-- **`piton worker create <name> [--source <checkout>] [--label] [--item-id <id>] [--approve-source-update <sha>]`:** the
-  source must be clean on its default branch; Piton fast-forwards it (see "Updating the source" below), clones
-  everything except the skip list and `.piton/.local` (one `clonefile(2)` per entry), links `.piton/.local`, and sets `agent.source`, `agent.label`, `agent.itemId` (the stable ID of the work item the
-  worker is for: a tracker issue or Project, an incoming pull request). When mise trusts the
+- **`piton worker create <name> [--source <checkout>] [--label] [--item-id <id>] [--approve-protected-files <sha>]`:**
+  clones the source's working tree as it is, whatever branch it's on and whatever it has uncommitted, so creating a
+  worker never waits on the source and never changes it (no fetch, stash, or fast-forward there). It clones everything
+  except the skip list, `.piton/.local`, and Git's state for an operation in progress there (`rebase-merge`,
+  `rebase-apply`, `sequencer`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, the linked `worktrees`, and
+  `index.lock`), one `clonefile(2)` per entry; links `.piton/.local`; and sets `agent.source`, `agent.label`,
+  `agent.itemId` (the stable ID of the work item the worker is for: a tracker issue or Project, an incoming pull
+  request). Then it brings the clone to the remote's default branch (see "Updating a checkout" below): fetch, check
+  out the default branch at the remote's commit with its upstream set, delete every other local branch (the source's
+  branches stay in the source; in the worker they'd count as unpushed work), and `git clean -fd`. Ignored files, such
+  as build caches, stay. The only refusals left are a source with no known default branch (`unknown_default`), a
+  fetch that fails or a remote with no such branch (`fetch`), protected files the user declines, and Git failures; any
+  of them removes the clone. When mise trusts the
   source's own config, Piton trusts the worker's too (`mise trust <worker>`): its config files are the source's,
   cloned, so this grants nothing the user hasn't. An untrusted source gives an untrusted worker, and a launch there
   reports it (see "Launching pi"). It writes no pi.nvim
@@ -244,33 +253,40 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
 - **`piton worker info [<path>]`:** the worker containing a path (the worker itself or a folder inside it), or
   `not_a_worker`. Read by the CLI itself with the daemon's own resolver, so it works without the daemon. The Neovim
   plugin asks it instead of checking the layout itself.
-- **`piton worker delete <path> [--force] [--approve-source-update <sha> | --skip-source-update]`:** refuses with
+- **`piton worker delete <path> [--force] [--approve-protected-files <sha> | --skip-source-update]`:** refuses with
   the uncommitted changes and unpushed commits unless forced, and plans the source's update, both before changing
   anything; then stops the worker's sessions, drops mise's trust in the folder, unlinks `.piton/.local`, deletes the
-  folder, and fast-forwards the source. A source that isn't clean on its default branch, or can't be fetched, is left
-  as it is, with a warning.
-- **Updating the source.** A sandboxed agent may have worked in the source checkout, so what Git runs there (hooks,
-  `core.fsmonitor`, and the files they read, including ones Git ignores, like husky's `.husky/_/`) may be the agent's.
-  The daemon fetches the default branch and fast-forwards inside the sandbox a launch in the source gets, with every
-  hook on: the user's hooks keep running, contained, and no Git that could run them runs on the host. The fetch
-  authenticates the way the agent's Git does (SSH through the SSH agent with `~/.ssh/config` and `known_hosts`
-  readable, as the `standard` profile grants; HTTPS with the keychain readable, a `"read"` entry in
-  `[sandbox.filesystem]`); when it can't, creation is refused naming that. The target is the commit `git ls-remote`
-  reports, never a remote-tracking ref an agent could have rewritten. Read-only Git commands run on the host with
-  hooks and fsmonitor off.
-  - An update that changes protected files (`.piton/`, `.pi/`) needs the user, since the sandbox can't write them. The
-    daemon refuses with `protected_files_update` (the checkout, `upstream`, the `target` commit, and the `files`) before
-    changing anything. The client asks and retries with `--approve-source-update <target>`; deletion can instead
-    `--skip-source-update`. An approval of a commit the remote has since moved past asks again.
+  folder, and fast-forwards the source, since a shipped worker's changes are now upstream. A source that isn't clean
+  on its default branch, or can't be fetched, is left as it is, with a warning.
+- **Updating a checkout.** Two checkouts are updated: a new worker, checked out at the remote's default branch, and
+  the source, fast-forwarded after a deletion. A sandboxed agent may have worked in either (the worker is a clone of
+  the source's working tree, hooks and all), so what Git runs there (hooks, `core.fsmonitor`, and the files they read,
+  including ones Git ignores, like husky's `.husky/_/`) may be the agent's. The daemon fetches, checks out, cleans,
+  and fast-forwards inside the sandbox a launch in that checkout gets (`CheckoutGit`), with every hook on: the user's
+  hooks keep running, contained, and no Git that could run them runs on the host. The fetch authenticates the way the
+  agent's Git does (SSH through the SSH agent with `~/.ssh/config` and `known_hosts` readable, as the `standard`
+  profile grants; HTTPS with the keychain readable, a `"read"` entry in `[sandbox.filesystem]`); when it can't,
+  creation is refused naming that (`fetch`). The target is the commit `git ls-remote` reports, never a
+  remote-tracking ref an agent could have rewritten. Read-only Git commands and index bookkeeping run on the host
+  with hooks and fsmonitor off.
+  - An update that changes protected files needs the user, since the sandbox can't write them. For a new worker those
+    are its `.pi/` and fnox files that differ from the target on disk or in the index, or are untracked: the worker
+    would get files the user didn't run in the source, and pi loads them there. For the source they're its `.piton/`,
+    `.pi/`, and fnox files the fast-forward changes. The daemon refuses with `protected_files_update` before changing
+    anything (a new worker is removed): `into` names the checkout (`{kind: "new_worker", source, worker}` or
+    `{kind: "source", checkout}`), with `upstream`, the `target` commit, and the `files`. The client asks and retries
+    with `--approve-protected-files <target>`; deletion can instead `--skip-source-update`. An approval of a commit the
+    remote has since moved past asks again.
   - Approved, the daemon writes exactly the approved files itself: each path's blob from the target commit (by hash,
     with its mode), or its removal, through the no-follow writer protected writes use, staged with `git update-index`.
-    Then the merge runs in the sandbox with every rule in place, finding those paths done. Nothing is lifted, so a
-    hook can't write any other protected file (`.piton/config.local.toml`, which no diff shows). A symlink or
-    submodule among them refuses (change it by hand); a merge that fails puts the paths back from `HEAD`.
+    Then the checkout or merge runs in the sandbox with every rule in place, finding those paths done. Nothing is
+    lifted, so a hook can't write any other protected file (`.piton/config.local.toml`, which no diff shows). A
+    symlink or submodule among them refuses (change it by hand); a source merge that fails puts the paths back from
+    `HEAD`.
   - The user's settings can answer before anyone is asked: `protected_files_update` in `[workers.permissions]` of the
-    source checkout's chain. `"allow"` applies the update's protected files without asking, through the same approval
-    path; `"deny"` refuses creation (`update_denied`) and, on deletion, deletes the worker and leaves the source as it
-    is, with a warning; `"ask"` or no setting asks. The nearest level that sets it wins; a repository's committed
+    source checkout's chain. `"allow"` writes the protected files without asking, through the same approval path;
+    `"deny"` refuses creation (`update_denied`) and, on deletion, deletes the worker and leaves the source as it is,
+    with a warning; `"ask"` or no setting asks. The nearest level that sets it wins; a repository's committed
     `"allow"` counts only once the user trusts the repository.
   - An incoming-PR review that the pi package's `/pr` tools left untouched isn't an uncommitted change. Piton reads
     `.piton/.local/pull-requests/<number>/checkout.json`, which pi writes, and checks four fields: `phase`,
@@ -289,8 +305,8 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   trusted revision on disk.
 - **`--json`:** every `piton worker` command prints its response, the daemon's (`info` builds the same shape itself);
   refusals are typed (`kind`: `exists`,
-  `bad_workers_dir`, `source_dirty`, `source_off_default`, `unknown_default`, `invalid_name`, `not_a_repository`, `not_a_worker`,
-  `leftovers`, `outside_project`, `invalid_configuration`, `source_fetch`, `protected_files_update`, `update_denied`,
+  `bad_workers_dir`, `unknown_default`, `invalid_name`, `not_a_repository`, `not_a_worker`, `leftovers`,
+  `outside_project`, `invalid_configuration`, `fetch`, `protected_files_update`, `update_denied`,
   `integration_unavailable`, `failed`) with what a caller needs to explain or answer them, and exit 4.
 - **One at a time per source.** A create or delete holds its source checkout's lock (`daemon/workers.rs`) from its
   first check to its last change, whoever asked (the CLI, nvim, a session), so two operations never race on one
@@ -304,9 +320,9 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   permissions extension leaves these tools to the daemon, so nothing is configured in two places or asked twice.
   - The source is the session's own (its workspace's source); a delete of a checkout that isn't one of that
     source's workers is refused (`not_a_worker`, `outside_project`).
-  - Follow-up questions come after the first answer and before anything changes: a protected-files update (as the
-    CLI's `protected_files_update`, answered in the question), and, on delete, uncommitted or unpushed work, which
-    offers "Delete anyway" every time, whatever the settings say.
+  - Follow-up questions come after the first answer and before anything changes: protected files (as the CLI's
+    `protected_files_update`, answered in the question: the new worker's on create, the source's update on delete),
+    and, on delete, uncommitted or unpushed work, which offers "Delete anyway" every time, whatever the settings say.
   - The questions wait their turn in the session's questions ("Questions" under "The channel to the daemon"); an
     operation the user allowed for this session while its question waited is answered without showing it.
   - Only the wait for the first answer is tied to the agent's connection: closing it withdraws the question. Once

@@ -4,8 +4,8 @@
 // The sandboxed launch is checked here through `piton sandbox show|why`, the daemon's own resolver. Launching it, and
 // what runs in the source's sandbox, need the host: worker-host.mjs.
 import { execFileSync } from "node:child_process";
-import { writeFileSync, readFileSync, existsSync, lstatSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync, readFileSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
 
 import { agentRequest, cli, git, piSession, runTests, sleep, viewClient } from "./worker-fixture.mjs";
@@ -82,20 +82,29 @@ await runTests({
         assert.notEqual(old.code, 0, "--descriptor is gone");
     },
 
-    async "refusals: dirty source, existing name, not a worker"(ctx) {
+    async "refusals: existing name, not a worker; a busy source still gives a clean worker"(ctx) {
         await cli(ctx, ["worker", "create", "one", "--json"]);
         const exists = await cli(ctx, ["worker", "create", "one", "--json"]);
         assert.equal(exists.code, 4);
         assert.equal(exists.json.refusal.kind, "exists");
-        writeFileSync(join(ctx.source, "dirty"), "x");
-        const dirty = await cli(ctx, ["worker", "create", "two", "--json"]);
-        assert.equal(dirty.json.refusal.kind, "source_dirty");
         const notWorker = await cli(ctx, ["worker", "delete", ctx.source, "--json"]);
         assert.equal(notWorker.json.refusal.kind, "not_a_worker");
+
+        // Uncommitted work on another branch: cloned as it is, the clone reset to the default branch.
+        git(ctx.source, "checkout", "-q", "-b", "feature");
+        writeFileSync(join(ctx.source, "dirty"), "x");
+        const status = git(ctx.source, "status", "--porcelain");
+        const busy = await cli(ctx, ["worker", "create", "two", "--json"]);
+        assert.equal(busy.code, 0, busy.err);
+        const worker = busy.json.worker.path;
+        assert.equal(git(worker, "branch", "--show-current"), "main");
+        assert.equal(git(worker, "status", "--porcelain"), "");
+        assert.equal(git(ctx.source, "branch", "--show-current"), "feature", "the source keeps its branch");
+        assert.equal(git(ctx.source, "status", "--porcelain"), status, "and its changes");
     },
 
-    // The fast-forward of the source runs in its sandbox, which can't write protected files: an update that changes
-    // them waits for the user's approval of that exact commit, before anything changes.
+    // A new worker's reset and the source's fast-forward after a deletion run in sandboxes that can't write protected
+    // files: an update that changes them waits for the user's approval of that exact commit, before anything changes.
     async "an update that changes protected files asks first"(ctx) {
         const upstream = join(ctx.dir, "upstream");
         execFileSync("git", ["clone", "-q", join(ctx.dir, "origin.git"), upstream]);
@@ -103,6 +112,7 @@ await runTests({
         git(upstream, "config", "user.name", "t");
         const push = (file, content) => {
             git(upstream, "pull", "-q", "origin", "main");
+            mkdirSync(dirname(join(upstream, file)), { recursive: true });
             writeFileSync(join(upstream, file), content);
             git(upstream, "add", ".");
             git(upstream, "commit", "-q", "-m", file);
@@ -111,41 +121,48 @@ await runTests({
         };
         const head = () => git(ctx.source, "rev-parse", "HEAD");
 
-        // An ordinary update: fast-forwarded without asking.
+        // An ordinary update: the new worker gets it without asking; the source stays where it was.
+        const before = head();
         const ordinary = push("README", "hello");
         const one = await cli(ctx, ["worker", "create", "one", "--json"]);
         assert.equal(one.code, 0, one.err);
-        assert.equal(head(), ordinary);
+        assert.equal(git(one.json.worker.path, "rev-parse", "HEAD"), ordinary);
+        assert.equal(head(), before, "creating never updates the source");
 
-        const before = head();
-        const target = push(".piton/config.toml", '[workers]\nskip = ["apps/.build/index-build"]\n');
+        // The new worker's protected files would differ from the source's: asked first, nothing left behind.
+        const target = push(".pi/settings.json", "{}\n");
         const refused = await cli(ctx, ["worker", "create", "two", "--json"]);
         assert.equal(refused.code, 4, refused.err);
         assert.equal(refused.json.refusal.kind, "protected_files_update");
         assert.equal(refused.json.refusal.target, target);
-        assert.deepEqual(refused.json.refusal.files, [".piton/config.toml"]);
-        assert.equal(head(), before, "the source is unchanged");
+        assert.equal(refused.json.refusal.into.kind, "new_worker");
+        assert.deepEqual(refused.json.refusal.files, [".pi/settings.json"]);
         assert.ok(!existsSync(join(ctx.dir, "repo.workers", "two")));
         const human = await cli(ctx, ["worker", "create", "two"]);
-        assert.match(human.err, new RegExp(`--approve-source-update ${target}`));
+        assert.match(human.err, new RegExp(`--approve-protected-files ${target}`));
         assert.match(human.err, /runs in the sandbox/);
         assert.doesNotMatch(human.err, /outside the sandbox/);
 
-        // Deleting asks too, before deleting.
+        // Approved: the daemon writes the approved file itself. That the checkout's hooks can't write a protected file
+        // needs the worker's sandbox: worker-host.mjs.
+        const approved = await cli(ctx, ["worker", "create", "two", "--approve-protected-files", target, "--json"]);
+        assert.equal(approved.code, 0, approved.err);
+        assert.equal(readFileSync(join(approved.json.worker.path, ".pi/settings.json"), "utf8"), "{}\n");
+        assert.equal(head(), before, "the source still hasn't moved");
+
+        // Deleting fast-forwards the source, which changes its protected files: asked too, before deleting.
         const worker = one.json.worker.path;
         const asked = await cli(ctx, ["worker", "delete", worker, "--json"]);
         assert.equal(asked.json.refusal.kind, "protected_files_update");
+        assert.equal(asked.json.refusal.into.kind, "source");
         assert.ok(existsSync(worker), "nothing deleted before the answer");
-
-        // Approved: the daemon writes the approved file itself. That the merge's hooks can't write a protected file
-        // needs the source's sandbox: worker-host.mjs.
-        const approved = await cli(ctx, ["worker", "create", "two", "--approve-source-update", target, "--json"]);
-        assert.equal(approved.code, 0, approved.err);
-        assert.equal(head(), target);
-        assert.equal(readFileSync(join(ctx.source, ".piton/config.toml"), "utf8"), '[workers]\nskip = ["apps/.build/index-build"]\n');
         const skipped = await cli(ctx, ["worker", "delete", worker, "--skip-source-update", "--json"]);
         assert.equal(skipped.code, 0, skipped.err);
         assert.ok(!existsSync(worker));
+        assert.equal(head(), before);
+        const updated = await cli(ctx, ["worker", "delete", approved.json.worker.path, "--approve-protected-files", target, "--json"]);
+        assert.equal(updated.code, 0, updated.err);
+        assert.equal(head(), target, "deleting updated the source");
     },
 
     // A session's agent asks the daemon over its channel; the daemon decides from `[workers.permissions]` and asks the

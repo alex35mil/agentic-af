@@ -22,22 +22,25 @@
 ---| { kind: "invalid_name", name: string }
 ---| { kind: "exists", path: string }
 ---| { kind: "bad_workers_dir", path: string, what: "not_a_folder" | "symlink" | "checkout" }
----| { kind: "source_dirty", checkout: string, status: string[] }
----| { kind: "source_off_default", checkout: string, branch: string?, default: string }
 ---| { kind: "unknown_default", checkout: string }
 ---| { kind: "not_a_worker", path: string }
 ---| { kind: "leftovers", path: string, lines: string[] }
 ---| { kind: "invalid_configuration", message: string }
----| { kind: "source_fetch", checkout: string, message: string }
----| { kind: "protected_files_update", checkout: string, upstream: string, target: string, files: string[] }
----| { kind: "update_denied", checkout: string, files: string[] }
+---| { kind: "fetch", checkout: string, message: string }
+---| { kind: "protected_files_update", into: PitonUpdateTarget, upstream: string, target: string, files: string[] }
+---| { kind: "update_denied", into: PitonUpdateTarget, files: string[] }
 ---| { kind: "integration_unavailable", integration: string, program: string, message: string }
 ---| { kind: "failed", message: string }
 
+--- The checkout a protected-files update changes.
+---@alias PitonUpdateTarget
+---| { kind: "new_worker", source: string, worker: string } A new agent, which gets the remote's files.
+---| { kind: "source", checkout: string } The source, fast-forwarded after an agent is deleted.
+
 --- The answer to a `protected_files_update` refusal.
----@alias PitonSourceUpdate
+---@alias PitonProtectedUpdate
 ---| { kind: "ask" }
----| { kind: "approve", target: string } Apply this commit's changes to protected files.
+---| { kind: "approve", target: string } Write the protected files at this commit.
 ---| { kind: "skip" } Deletion only: leave the source as it is.
 
 ---@alias PitonCreateResult
@@ -53,7 +56,6 @@
 ---| { kind: "not_a_worker" }
 
 local util = require("piton.util")
-local source = require("piton.source")
 
 local M = {}
 
@@ -62,13 +64,11 @@ local REFUSAL_KINDS = {
     invalid_name = true,
     exists = true,
     bad_workers_dir = true,
-    source_dirty = true,
-    source_off_default = true,
     unknown_default = true,
     not_a_worker = true,
     leftovers = true,
     invalid_configuration = true,
-    source_fetch = true,
+    fetch = true,
     protected_files_update = true,
     update_denied = true,
     integration_unavailable = true,
@@ -131,6 +131,17 @@ local function refusal(value)
     if type(value) ~= "table" or not REFUSAL_KINDS[value.kind] then
         util.refuse("piton refused for a reason this editor doesn't know: " .. vim.inspect(value))
     end
+    if value.kind == "protected_files_update" or value.kind == "update_denied" then
+        local into = value.into
+        local known = type(into) == "table"
+            and (
+                (into.kind == "new_worker" and type(into.source) == "string" and type(into.worker) == "string")
+                or (into.kind == "source" and type(into.checkout) == "string")
+            )
+        if not known then
+            util.refuse("piton named a checkout this editor doesn't know: " .. vim.inspect(value))
+        end
+    end
     return value --[[@as PitonWorkerRefusal]]
 end
 
@@ -153,20 +164,20 @@ local function unexpected(response, command)
 end
 
 --- The CLI arguments for an answer to `protected_files_update`.
----@param update PitonSourceUpdate
+---@param update PitonProtectedUpdate
 ---@return string[]
 local function update_args(update)
     if update.kind == "ask" then
         return {}
     elseif update.kind == "approve" then
-        return { "--approve-source-update", update.target }
+        return { "--approve-protected-files", update.target }
     elseif update.kind == "skip" then
         return { "--skip-source-update" }
     end
     error("unknown source update: " .. vim.inspect(update))
 end
 
----@param request { source: string, name: string, label: string, item_id: string?, update: PitonSourceUpdate? }
+---@param request { source: string, name: string, label: string, item_id: string?, update: PitonProtectedUpdate? }
 ---@return PitonCreateResult
 function M.create(request)
     local args = { "create", request.name, "--source", request.source, "--label", request.label }
@@ -175,7 +186,7 @@ function M.create(request)
     end
     local update = request.update or { kind = "ask" }
     if update.kind == "skip" then
-        error("creating an agent always updates its source")
+        error("creating an agent can't skip its protected files")
     end
     vim.list_extend(args, update_args(update))
     local response = run(args)
@@ -233,7 +244,7 @@ end
 --- unless `force`, and `protected_files_update` unless `update` answers it.
 ---@param path string
 ---@param force boolean
----@param update? PitonSourceUpdate
+---@param update? PitonProtectedUpdate
 ---@return PitonDeleteResult
 function M.delete(path, force, update)
     local args = { "delete", path }
@@ -362,37 +373,38 @@ function M.describe(refusal_value)
             checkout = "is a Git checkout of its own",
         })[r.what] or ("is unusable (" .. tostring(r.what) .. ")")
         return r.path .. " can't hold agents: it " .. what .. "; move it aside"
-    elseif r.kind == "source_dirty" then
-        return source.describe_state({ kind = "dirty", checkout = r.checkout, status = r.status })
-    elseif r.kind == "source_off_default" then
-        return source.describe_state({
-            kind = "off-default",
-            checkout = r.checkout,
-            branch = r.branch,
-            default = r.default,
-        })
     elseif r.kind == "unknown_default" then
-        return source.describe_state({ kind = "unknown-default", checkout = r.checkout })
+        return "can't tell the default branch of " .. r.checkout .. " (run `git remote set-head origin --auto`)"
     elseif r.kind == "not_a_worker" then
         return r.path .. " is not an agent"
     elseif r.kind == "leftovers" then
         return r.path .. " isn't clean:\n" .. table.concat(r.lines, "\n")
     elseif
         r.kind == "invalid_configuration"
-        or r.kind == "source_fetch"
+        or r.kind == "fetch"
         or r.kind == "integration_unavailable"
         or r.kind == "failed"
     then
         return r.message
     elseif r.kind == "protected_files_update" then
+        local files = table.concat(util.head(r.files, 15), "\n")
+        if r.into.kind == "new_worker" then
+            return ("The new agent %s gets %s, whose protected files differ from %s:\n%s"):format(
+                r.into.worker,
+                r.upstream,
+                r.into.source,
+                files
+            )
+        end
         return ("Updating %s to %s changes protected files, which the sandbox can't write:\n%s"):format(
-            r.checkout,
+            r.into.checkout,
             r.upstream,
-            table.concat(util.head(r.files, 15), "\n")
+            files
         )
     elseif r.kind == "update_denied" then
-        return ("Updating %s changes protected files, and `protected_files_update = \"deny\"` in [workers.permissions] refuses it; update it by hand:\n%s"):format(
-            r.checkout,
+        local into = r.into.kind == "new_worker" and ("the new agent " .. r.into.worker) or r.into.checkout
+        return ("Updating %s changes protected files, and `protected_files_update = \"deny\"` in [workers.permissions] refuses it:\n%s"):format(
+            into,
             table.concat(util.head(r.files, 15), "\n")
         )
     end

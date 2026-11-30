@@ -18,7 +18,7 @@ local M = {}
 
 --- What approving a protected update does.
 M.PROTECTED_UPDATE_NOTE =
-    "Piton writes these files from the upstream commit; the rest of the update and your Git hooks run in the sandbox."
+    "The sandbox can't write them, so Piton writes exactly these files from that commit; the rest, your Git hooks included, runs in the sandbox."
 
 ---@class AgentPlan
 ---@field name string The worker's name; piton normalizes it into its folder name.
@@ -55,7 +55,7 @@ function M.create(request)
         end
         ---@cast source string
 
-        log.info("Updating " .. source .. " and creating agent…")
+        log.info("Creating agent from " .. source .. "…")
         local request = { source = source, name = plan.name, label = plan.label, item_id = plan.item_id }
         local result = cli.create(request)
         if result.kind == "refused" and result.refusal.kind == "protected_files_update" then
@@ -63,9 +63,9 @@ function M.create(request)
             local question = cli.describe(refusal)
                 .. "\n\n"
                 .. M.PROTECTED_UPDATE_NOTE
-                .. "\n\nApply these changes and create the agent?"
+                .. "\n\nWrite these files and create the agent?"
             if not config.confirm(question) then
-                log.info("No agent created; " .. source .. " is unchanged")
+                log.info("No agent created")
                 return
             end
             request.update = { kind = "approve", target = refusal.target }
@@ -95,10 +95,8 @@ end
 function M.refusal_message(refusal)
     local kind = refusal.kind
     if
-        kind == "source_dirty"
-        or kind == "source_off_default"
-        or kind == "unknown_default"
-        or kind == "source_fetch"
+        kind == "unknown_default"
+        or kind == "fetch"
         or kind == "protected_files_update"
         or kind == "update_denied"
         or kind == "bad_workers_dir"

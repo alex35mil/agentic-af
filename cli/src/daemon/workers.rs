@@ -7,13 +7,13 @@ use std::{path::PathBuf, sync::Arc};
 use super::{Daemon, protocol::WorkerEntry};
 use crate::{
     project::{
-        CreateRequest, WorkerInfo, WorkerRefusal,
-        source::{DeleteUpdate, SourceGit},
+        CreateRequest, Relation, WorkerInfo, WorkerRefusal, Workspace,
+        update::{DeleteUpdate, SourceGit},
     },
     session::{StopReason, lock},
 };
 
-/// A deleted worker: the sessions that were running in it and got stopped, and a warning when the source couldn't be
+/// A deleted worker: the sessions that were running in it and got stopped, and a warning when the source wasn't
 /// fast-forwarded afterwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deleted {
@@ -50,7 +50,8 @@ impl Daemon {
         self.worker_locks.hold(source).await
     }
 
-    /// Creates a worker of `request.source`'s source.
+    /// Creates a worker of `request.source`'s source: clones its working tree as it is, then brings the clone to the
+    /// remote's default branch with Git in the worker's own sandbox. The source isn't changed.
     pub async fn create_worker(&self, request: CreateRequest) -> Result<WorkerInfo> {
         let source = blocking({
             let from = request.source.clone();
@@ -58,11 +59,28 @@ impl Daemon {
         })
         .await?;
         let _held = self.source_lock(&source).await;
-        let git = self.source_git(&source).await?;
         let mise = self.worker_mise()?;
         let paths = self.config().paths.clone();
         let filter = self.source_filter(&source);
-        blocking(move || crate::project::create_worker(&request, mise.as_ref(), &paths, &filter, &git)).await
+        let cloned = blocking(move || crate::project::clone_worker(&request, mise.as_ref(), &paths, &filter)).await?;
+        // As a launch in the worker resolves it, so the reset's sandbox is that launch's.
+        let workspace = crate::project::resolve(&cloned.worker().path).map_err(WorkerRefusal::from);
+        let git = match workspace {
+            Ok(workspace) => self.checkout_git(&workspace).await,
+            Err(refusal) => Err(refusal),
+        };
+        let git = match git {
+            Ok(git) => git,
+            Err(refusal) => {
+                blocking(move || {
+                    cloned.discard();
+                    Ok(())
+                })
+                .await?;
+                return Err(refusal);
+            }
+        };
+        blocking(move || cloned.reset(&git)).await
     }
 
     /// The live sessions in `worker` or a folder inside it.
@@ -97,8 +115,13 @@ impl Daemon {
         let worker = blocking(move || crate::project::worker_info(&path)).await?;
         let _held = self.source_lock(&worker.source).await;
         // Deletion doesn't depend on the source's sandbox: without it, the source is only left as it is.
-        let git: Arc<std::result::Result<crate::launch::git::SourceGit, String>> = Arc::new(
-            self.source_git(&worker.source)
+        let workspace = Workspace {
+            path: worker.source.clone(),
+            checkout: worker.source.clone(),
+            relation: Relation::Source,
+        };
+        let git: Arc<std::result::Result<crate::launch::git::CheckoutGit, String>> = Arc::new(
+            self.checkout_git(&workspace)
                 .await
                 .map_err(|refusal| refusal.to_string()),
         );
@@ -141,20 +164,26 @@ impl Daemon {
             .map_or(crate::config::GrantFilter::None, |state| state.filter())
     }
 
-    /// Git for a source checkout, run in the sandbox a launch there gets. Creation needs it; deletion goes on without
-    /// it.
-    async fn source_git(&self, source: &std::path::Path) -> Result<crate::launch::git::SourceGit> {
-        let filter = self.source_filter(source);
-        crate::launch::git::SourceGit::for_source(&self.config(), &self.integrations, &self.base_env, source, &filter)
-            .await
-            .map_err(|e| WorkerRefusal::InvalidConfiguration {
-                message: format!("can't sandbox Git for {}: {e}", source.display()),
-            })
+    /// Git for a checkout (a new worker, or a source after a deletion), run in the sandbox a launch there gets, with
+    /// the source's trust decision. Creation needs it; deletion goes on without it.
+    async fn checkout_git(&self, workspace: &Workspace) -> Result<crate::launch::git::CheckoutGit> {
+        let filter = self.source_filter(workspace.source());
+        crate::launch::git::CheckoutGit::for_workspace(
+            &self.config(),
+            &self.integrations,
+            &self.base_env,
+            workspace,
+            &filter,
+        )
+        .await
+        .map_err(|e| WorkerRefusal::InvalidConfiguration {
+            message: format!("can't sandbox Git for {}: {e}", workspace.checkout.display()),
+        })
     }
 }
 
 /// The sandboxed Git a deletion uses, or why there's none.
-fn source_git(git: &std::result::Result<crate::launch::git::SourceGit, String>) -> SourceGit<'_> {
+fn source_git(git: &std::result::Result<crate::launch::git::CheckoutGit, String>) -> SourceGit<'_> {
     match git {
         Ok(git) => SourceGit::Ready(git),
         Err(why) => SourceGit::Unavailable(why.clone()),
