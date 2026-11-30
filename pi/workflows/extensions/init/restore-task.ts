@@ -43,6 +43,10 @@ import { resolveDefaultBranch } from "./entity.js"
 import { restorePublishedPlan } from "../integrations/published-plan.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue, startedTask } from "./route.js"
+import { partBranchPrefix } from "../__lib/parts.js"
+import type { PartPullRequest } from "../integrations/forge/github/task-parts.js"
+import { trackerReference } from "../integrations/records.js"
+import { parseResourceIds, type ResourceIds } from "../integrations/resource-ids.js"
 import { listsParentTasks, parentPlan, plannedTask, requireParent, restoredChildStart } from "../__lib/parent.js"
 
 // Rebuilds a Task started in another clone from what's shared: the tracker issue decides identity, parent,
@@ -68,16 +72,28 @@ export type RestoreTaskInput = Static<typeof RestoreTaskSchema>
 
 export type RestoreTaskResult =
     | { state: "restored"; directory: string; branch: string; plan: "restored" | "none" }
+    /** A Task that ships in parts: its shipped parts, and its open part's branch, or between parts with none. */
+    | {
+          state: "restoredParts"
+          directory: string
+          shipped: number
+          current: { state: "working"; branch: string; pullRequest: number } | { state: "between" }
+          plan: "restored" | "none"
+      }
     /** A parent Task: rebuilt from its published plan alone, with its accepted subtasks and no branch. */
     | { state: "restoredParent"; directory: string; base: string; subtasks: number }
     /** The remote branch isn't known locally yet: run the fetch, then restore again. */
     | { state: "fetchRequired"; command: string[] }
 
+/** Reads a Task's part PRs from the forge, by the tracker's native link; absent when the forge is off. */
+export type PartsReader = (record: TrackerRecord) => Promise<PartPullRequest[]>
+
 export async function restoreTask(
     cwd: string,
     input: RestoreTaskInput,
     tools: McpToolCatalog,
-): Promise<RestoreTaskResult & { resourceIds?: ReturnType<typeof resourceIdsFromTrackerObject> }> {
+    readParts?: PartsReader,
+): Promise<RestoreTaskResult & { resourceIds?: ResourceIds[] }> {
     parse(RestoreTaskValidator, input)
     const root = project.resolveRootDir(cwd)
     const projectConfig = assertArtifactPersistencePrepared(root)
@@ -130,6 +146,23 @@ export async function restoreTask(
     // The branch is a shared fact: find it on the remote, never by a guessed slug.
     if (!Git.succeeds(root, ["remote", "get-url", "origin"]))
         throw new Error("Task restore needs the `origin` remote, where the other clone pushed the branch")
+    // A Task that ships in parts is known by its part PRs, not by one remote branch: merged parts' branches may be gone.
+    const partPullRequests = readParts ? await readParts(record) : []
+    if (partPullRequests.length)
+        return restoreTaskInParts(root, {
+            facts,
+            kind,
+            owner,
+            parent,
+            tracker,
+            record: plan.state === "found" ? plan.tracker : record,
+            plan: plan.state === "found" ? plan.source : undefined,
+            source: projectConfig.branches.format === "tracker" ? "tracker" : "generated",
+            branches: projectConfig.branches,
+            fetched: input.fetched,
+            pullRequests: partPullRequests,
+            forge: loadIntegrationRoles(root).forge,
+        })
     const branch = remoteBranch(root, projectConfig.branches, facts)
     if (branch.state === "fetchRequired") {
         if (input.fetched)
@@ -261,6 +294,149 @@ function restoreParentTask(
         base: owner.start,
         subtasks: accepted.tasks.length,
         resourceIds: resourceIdsFromTrackerObject(facts.object, tracker, directoryName),
+    }
+}
+
+interface PartsRestore {
+    facts: IssueFacts
+    kind: DeliverableKind
+    owner: Owner
+    parent: TaskTrackerParent
+    tracker: TrackerConfig
+    record: TrackerRecord
+    plan: string | undefined
+    source: "generated" | "tracker"
+    branches: Branches
+    fetched: boolean
+    pullRequests: PartPullRequest[]
+    forge: ReturnType<typeof loadIntegrationRoles>["forge"]
+}
+
+/**
+ * Rebuilds a Task that ships in parts from its part PRs. Finished parts, in the order they closed, become the shipped
+ * list; the first part's branch is the Task's. One open part is the current one, with a local branch tracking origin
+ * and its PR's intent and IDs; with none open, the Task is between parts and needs no branch at all.
+ */
+function restoreTaskInParts(root: string, input: PartsRestore): RestoreTaskResult & { resourceIds: ResourceIds[] } {
+    const { facts, owner, pullRequests } = input
+    const forge = input.forge.state === "on" ? input.forge.config : undefined
+    if (!forge) throw new Error("restoring a Task in parts needs the forge its PRs live on")
+    const open = pullRequests.filter((pr) => pr.state === "open")
+    if (open.length > 1)
+        throw new Error(
+            `${facts.label} has ${open.length} open part PRs (${open.map((pr) => `#${pr.number}`).join(", ")}); a Task ships one part at a time, so ask the user which one is current`,
+        )
+    const finished = pullRequests
+        .filter((pr) => pr.state !== "open")
+        .sort((left, right) => (left.closedAt ?? "").localeCompare(right.closedAt ?? "") || left.number - right.number)
+    const ordered = [...finished, ...open]
+    for (const pr of ordered)
+        if (pr.base !== owner.start)
+            throw new Error(
+                `${facts.label}'s part PR #${pr.number} targets ${pr.base}, not the Task's base ${owner.start}; ask the user`,
+            )
+    const taskBranch = ordered[0].head
+    const prefix = partBranchPrefix(taskBranch, trackerReference(input.record))
+    for (const pr of ordered)
+        if (pr.head !== taskBranch && !pr.head.startsWith(prefix))
+            throw new Error(
+                `${facts.label}'s part PR #${pr.number} comes from ${pr.head}, which doesn't start with the Task's prefix ${prefix}; ask the user`,
+            )
+    const current = open[0]
+    if (current && !Git.succeeds(root, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${current.head}`])) {
+        if (input.fetched)
+            throw new Error(`origin has no branch ${current.head} for the open part PR #${current.number}`)
+        return { state: "fetchRequired", command: ["git", "fetch", "origin"], resourceIds: [] }
+    }
+
+    const slug = slugFromBranch(taskBranch, input.branches, facts.label)
+    const directoryName = `${facts.label.replace(/^#/, "")}-${slug}`
+    const relativeDirectory = path.join(owner.directory, directoryName)
+    const directory = path.join(root, relativeDirectory)
+    if (fs.existsSync(directory)) throw new Error(`target directory already exists: ${relativeDirectory}`)
+    if (current && Git.succeeds(root, ["show-ref", "--verify", `refs/heads/${current.head}`]))
+        throw new Error(`a local branch ${current.head} already exists; restore never reuses or overwrites one`)
+
+    const repository = { ...forge.repository }
+    const status = parse(EntityStatusValidator, {
+        entity: "task",
+        slug,
+        title: facts.title.trim(),
+        kind: input.kind,
+        parent: input.parent,
+        branch: readyBranch(taskBranch, owner.start, input.source),
+        tracker: input.record,
+        parts: {
+            shipped: finished.map((pr) => ({
+                branch: pr.head,
+                title: pr.title,
+                pullRequest: { number: pr.number, url: pr.url },
+                outcome: pr.state === "merged" ? "merged" : "dropped",
+            })),
+            current: current
+                ? {
+                      state: "working",
+                      branch: current.head,
+                      forge: {
+                          provider: "github",
+                          repository,
+                          head: current.head,
+                          target: owner.start,
+                          title: current.title,
+                      },
+                  }
+                : { state: "between" },
+        },
+    })
+    fs.mkdirSync(path.dirname(directory), { recursive: true })
+    fs.mkdirSync(directory)
+    let createdBranch: string | undefined
+    try {
+        for (const entry of [LOCAL_REVIEWS_DIR, LOCAL_SCRATCH_DIR, LOCAL_DESIGNS_DIR])
+            fs.mkdirSync(path.join(directory, entry))
+        const request = stripPublicationSignature(facts.body).trim() || facts.title
+        fs.writeFileSync(path.join(directory, "brief.md"), `# Brief\n\n${request}\n`)
+        fs.writeFileSync(
+            path.join(directory, LOCAL_NOTES_FILE),
+            "# Notes\n\nRestored from the tracker and the Task's part PRs. Review rounds, earlier notes, and finished parts' results stay in the clone that wrote them.\n",
+        )
+        fs.writeFileSync(path.join(directory, LOCAL_PENDING_FILE), "# Pending\n")
+        if (input.plan !== undefined) writeTextAtomically(path.join(directory, "plan.md"), input.plan)
+        writeEntityStatus(directory, status)
+        if (current) {
+            Git.run(root, ["branch", "--track", current.head, `origin/${current.head}`])
+            createdBranch = current.head
+        }
+        readEntityStatus(directory)
+    } catch (error) {
+        fs.rmSync(directory, { recursive: true, force: true })
+        if (createdBranch) Git.tryRun(root, ["branch", "-D", createdBranch])
+        throw error
+    }
+    const pullRequestIds = current
+        ? [
+              parseResourceIds({
+                  scope: {
+                      entity: directoryName,
+                      kind: "github-pull-request",
+                      mcpServer: forge.mcpServer,
+                      repository,
+                      head: current.head,
+                      target: owner.start,
+                  },
+                  value: { number: current.number, url: current.url },
+              }),
+          ]
+        : []
+    return {
+        state: "restoredParts",
+        directory: relativeDirectory,
+        shipped: finished.length,
+        current: current
+            ? { state: "working", branch: current.head, pullRequest: current.number }
+            : { state: "between" },
+        plan: input.plan === undefined ? "none" : "restored",
+        resourceIds: [...resourceIdsFromTrackerObject(facts.object, input.tracker, directoryName), ...pullRequestIds],
     }
 }
 

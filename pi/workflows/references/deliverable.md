@@ -20,7 +20,7 @@ Related files, read when the step is reached:
 
    Create missing notes or pending files when continuing local work.
 3. Read lifecycle and Priority fresh from the tracker, when the Deliverable has a tracker item.
-4. Branch: switch to the stored branch `name` and verify its stored `start` and `target`. The branch contract is immutable. Never invent a branch name or base.
+4. Branch: switch to the stored branch `name` and verify its stored `start` and `target`. The branch contract is immutable. Never invent a branch name or base. A Task whose metadata has `parts` works on its current part's branch, or has none between parts: read [parts](./deliverable/parts.md).
 
 ## Integration boundary
 

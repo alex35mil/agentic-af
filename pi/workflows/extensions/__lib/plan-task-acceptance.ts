@@ -189,6 +189,8 @@ async function becomeParent(
         }
     })()
     if (status.forge) throw new Error("the Task has a PR intent: it's submitted, so it can't become a parent")
+    if (status.parts)
+        throw new Error("the Task ships in parts: it delivers its own PRs, so its subtasks can't deliver for it")
     const { root } = options
     const { name, start } = status.branch
     const commit = Git.tryRun(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`])
@@ -202,7 +204,7 @@ async function becomeParent(
         if (Git.tryRun(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) === name) Git.run(root, ["switch", start])
     }
     // Metadata first: once it's a parent Task nothing reads the Task branch, so one left behind is only a leftover.
-    const { branch: _branch, forge: _forge, tracker: _tracker, ...rest } = status
+    const { branch: _branch, forge: _forge, parts: _parts, tracker: _tracker, ...rest } = status
     writeEntityStatus(directory, { ...rest, entity: "parentTask", tracker, parent, base: start, accepted })
     const kept: string[] = []
     if (commit) {

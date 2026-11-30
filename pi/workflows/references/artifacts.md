@@ -155,7 +155,7 @@ Precedence is in [core approvals](./core.md#approvals).
 .piton/.local/epics/<epic>/tasks/<reference>-<slug>/
 .piton/.local/tasks/<reference>-<slug>/
   brief.md             # Approved Request.
-  metadata.json        # Kind, parent, tracker identity, branch contract, PR intent.
+  metadata.json        # Kind, parent, tracker identity, branch contract, PR intent or parts.
   plan.md              # Work plan; absent on the direct path.
   result.md            # Feature, Bugfix, Refactor, Chore: delivered outcome and actual verification.
   report.md            # Research, Audit: the result; kept when the work continues into implementation.
@@ -165,10 +165,12 @@ Precedence is in [core approvals](./core.md#approvals).
   designs/
   scratch/
   reviews/<phase>-NNN/ # Review round files, below.
+  parts/<NN>-<slug>/   # A Task in parts: each finished part's result and review rounds.
 ```
 
 - Every Task shares the Deliverable lifecycle and these meanings. The tracker decides its parent (an Epic, a parent Task, or none); metadata records it, the directory mirrors it (the parent's `tasks/`, or the `tasks/` root), and resume re-checks it. Only a planned Task may update its parent's artifacts; its parent identity is the containing directory plus its exact marker.
 - `metadata.branch` records the branch name, start, target, and whether the name was generated or tracker-provided.
+- A Task that [ships in parts](./deliverable/parts.md) records `parts` instead of PR intent: its finished parts, and the current part's branch and PR intent, or none between parts. The forge's PRs are the shared copy.
 - An Epic Task's stored start and target never change when its Epic's routing later changes.
 - `metadata.json` is authoritative for kind.
 - Completion artifacts follow the [Deliverable lifecycle](./deliverable.md#completion-artifact). Kind-only updates leave plans, results, and reports unchanged.

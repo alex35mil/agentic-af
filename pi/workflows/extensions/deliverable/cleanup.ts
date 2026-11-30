@@ -60,6 +60,15 @@ export async function runDeliveryCleanup(
     const entityDirectory = resolveEntityDirectory(root, root, input.entityDir)
     // The delivered branch: a Task's, or a parent's umbrella branch once it shipped into the base.
     const delivery = requireDelivery(readEntityStatus(entityDirectory), "Branch cleanup")
+    switch (delivery.kind) {
+        case "part":
+            throw new Error(
+                "this Task ships in parts: record the merged part with record_task_part, which returns to the base and deletes the part branch",
+            )
+        case "task":
+        case "umbrella":
+            break
+    }
 
     const branch = delivery.branch
     const target = delivery.target

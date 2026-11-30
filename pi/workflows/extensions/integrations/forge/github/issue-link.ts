@@ -1,4 +1,5 @@
-import type { EntityStatus } from "../../../__lib/entity.js"
+import { type EntityStatus, prDelivery } from "../../../__lib/entity.js"
+import type { EntityTracker } from "../../records.js"
 import { loadIntegrationRoles, type IntegrationRoles } from "../../config.js"
 import { githubApi, type GitHubApiOptions } from "../../github-api.js"
 import { sameRepository } from "../../policy.js"
@@ -20,16 +21,73 @@ interface LinkRead {
     }
 }
 
-/** The entity's GitHub issue in the forge's repository: the issue its PR closes, when there is one. */
-export function closingIssueNumber(roles: IntegrationRoles, status: EntityStatus): number | undefined {
+/**
+ * How a delivery's PR refers to its tracker issue, the one place that decides it:
+ * - a whole Task's or an umbrella's PR closes its same-repository GitHub issue (`Closes #N`), and has no reference
+ *   otherwise;
+ * - a part's PR never closes the issue: it says `Part of #N` (`owner/repo#N` from another repository) or
+ *   `Part of ENG-N`, which both trackers record as a link that doesn't close on merge.
+ * A local Task, or a tracker that's off, has no issue to refer to.
+ */
+export type PullRequestIssueReference =
+    | { kind: "closes"; issueNumber: number }
+    | { kind: "partOf"; reference: string }
+    | { kind: "none" }
+
+export function pullRequestIssueReference(roles: IntegrationRoles, status: EntityStatus): PullRequestIssueReference {
     const tracker = status.tracker
-    return roles.forge.state === "on" &&
-        roles.tracker.state === "on" &&
-        roles.tracker.config.provider === "github" &&
-        tracker.provider === "github" &&
-        sameRepository(tracker.repository, roles.forge.config.repository)
-        ? tracker.external.issueNumber
-        : undefined
+    if (roles.forge.state !== "on" || roles.tracker.state !== "on") return { kind: "none" }
+    const forgeRepository = roles.forge.config.repository
+    switch (prDelivery(status)) {
+        case "part": {
+            const reference = partOfReference(tracker, forgeRepository)
+            return reference === undefined ? { kind: "none" } : { kind: "partOf", reference }
+        }
+        case "whole":
+            switch (tracker.provider) {
+                case "github":
+                    return roles.tracker.config.provider === "github" &&
+                        sameRepository(tracker.repository, forgeRepository)
+                        ? { kind: "closes", issueNumber: tracker.external.issueNumber }
+                        : { kind: "none" }
+                case "linear":
+                case "local":
+                    return { kind: "none" }
+            }
+    }
+}
+
+/**
+ * What a part's PR names after `Part of`: `#N` for a same-repository GitHub issue, `owner/repo#N` from another
+ * repository, a Linear issue's identifier; nothing for a Linear Project or a local Task. Restore finds a Task's parts
+ * by this same line.
+ */
+export function partOfReference(
+    tracker: EntityTracker,
+    forgeRepository: { owner: string; repo: string },
+): string | undefined {
+    switch (tracker.provider) {
+        case "github":
+            return sameRepository(tracker.repository, forgeRepository)
+                ? `#${tracker.external.issueNumber}`
+                : `${tracker.repository.owner}/${tracker.repository.repo}#${tracker.external.issueNumber}`
+        case "linear":
+            return tracker.resource === "issue" ? tracker.external.identifier : undefined
+        case "local":
+            return undefined
+    }
+}
+
+/** The entity's GitHub issue in the forge's repository that its PR closes, when it closes one. */
+export function closingIssueNumber(roles: IntegrationRoles, status: EntityStatus): number | undefined {
+    const reference = pullRequestIssueReference(roles, status)
+    switch (reference.kind) {
+        case "closes":
+            return reference.issueNumber
+        case "partOf":
+        case "none":
+            return undefined
+    }
 }
 
 /**

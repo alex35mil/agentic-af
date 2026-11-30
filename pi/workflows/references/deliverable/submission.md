@@ -9,6 +9,7 @@ Submission means committing the work, pushing the stored branch, creating or rec
 - Submission starts only on an explicit request, such as "submit" or "commit and open the PR". It needs no prior acceptance of `result.md` or `report.md`. Once requested, don't ask again about delivery, title, or body.
 - An explicit request to ship ("ship it", "ship this", "finish it") covers submission and then shipping. When you reach that point, read [shipping](./shipping.md).
 - When the user asks for commit-only, no push, or no PR, stop after committing.
+- When the Task ships in parts, read [parts](./parts.md): a part's PR has its own title and never closes the issue.
 
 ## Commits
 

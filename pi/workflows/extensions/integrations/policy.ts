@@ -19,8 +19,17 @@ export function assertEntityTracker(status: EntityStatus, configured: TrackerCon
 export function assertEntityForge(status: EntityStatus, forge: GitHubForge): void {
     const saved = (() => {
         switch (status.entity) {
-            case "task":
-                return status.forge
+            // A Task in parts keeps the current part's intent; between parts there's none.
+            case "task": {
+                const current = status.parts?.current
+                if (!current) return status.forge
+                switch (current.state) {
+                    case "working":
+                        return current.forge
+                    case "between":
+                        return undefined
+                }
+            }
             // A parent's PR ships its umbrella branch, so its intent lives there.
             case "epic":
             case "parentTask":

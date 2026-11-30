@@ -37,7 +37,15 @@ export const ResourceIdsToolSchema = Type.Union([
             evidence: Type.Optional(
                 Type.Union([EvidenceSchema], {
                     description:
-                        "A fresh read of the entity's tracker issue, for the PR title: GitHub issue_read get, or Linear get_issue by the stored issue UUID. Required when the entity has a tracker issue and the tracker is on; omit it for a local Task or with the tracker off.",
+                        "A fresh read of the entity's tracker issue, for the PR title: GitHub issue_read get, or Linear get_issue by the stored issue UUID. Required when the entity has a tracker issue and the tracker is on; omit it for a local Task, with the tracker off, and for a part of a Task that ships in parts.",
+                }),
+            ),
+            partTitle: Type.Optional(
+                Type.String({
+                    minLength: 1,
+                    pattern: "^[^\\r\\n]+$",
+                    description:
+                        "Only for a part of a Task that ships in parts, and required there: the part's PR title, saying what this part does.",
                 }),
             ),
         },
@@ -104,7 +112,15 @@ export function registerResourceIds(pi: ExtensionAPI, memo: OperationResourceIds
                 const entityDir = input.entityDir.replace(/^@/, "")
                 const result = await (async () => {
                     if (input.action === "beginCreation")
-                        return beginPullRequestCreation(ctx.cwd, entityDir, input.evidence, tools)
+                        return beginPullRequestCreation(
+                            ctx.cwd,
+                            entityDir,
+                            {
+                                ...(input.evidence ? { evidence: input.evidence } : {}),
+                                ...(input.partTitle !== undefined ? { partTitle: input.partTitle } : {}),
+                            },
+                            tools,
+                        )
                     if (input.action === "recordCreation") {
                         const recorded = await recordPullRequestCreation(ctx.cwd, entityDir, input.evidence, tools)
                         for (const ids of recorded.resourceIds) memo.record(ids)

@@ -52,6 +52,7 @@ import {
     RouteTaskValidator,
 } from "../workflows/extensions/init/route.ts"
 import { restoreTask, RestoreTaskValidator } from "../workflows/extensions/init/restore-task.ts"
+import type { PartPullRequest } from "../workflows/extensions/integrations/forge/github/task-parts.ts"
 import {
     convertGitHubTask,
     convertLinearIssue,
@@ -867,6 +868,58 @@ describe("workflow domain", () => {
         }
     })
 
+    it("holds a Task that ships in parts to its parts invariants", async () => {
+        const cwd = temporaryRepository()
+        try {
+            const created = await init(cwd, standalone("In parts", issue(52)))
+            const directory = path.join(cwd, created.directory)
+            const status = created.status
+            if (status.entity !== "task") assert.fail("expected Task")
+            const intent = { provider: "github", repository, head: status.branch.name, target: "main" }
+            const working = { state: "working", branch: status.branch.name }
+            writeMetadata(cwd, created.directory, { ...status, parts: { shipped: [], current: working } })
+            assert.equal(readEntityStatus(directory).entity, "task")
+            const cases: Array<[unknown, RegExp]> = [
+                // A Task in parts keeps each part's intent in parts, never a whole-Task intent.
+                [
+                    { ...status, forge: intent, parts: { shipped: [], current: working } },
+                    /keeps its PR intent in parts/,
+                ],
+                [
+                    { ...status, parts: { shipped: [], current: { state: "working", branch: "52-other" } } },
+                    /first part works on the Task's branch/,
+                ],
+                [
+                    {
+                        ...status,
+                        parts: {
+                            shipped: [
+                                {
+                                    branch: status.branch.name,
+                                    title: "First",
+                                    pullRequest: { number: 1, url: "https://github.com/example/project/pull/1" },
+                                    outcome: "merged",
+                                },
+                            ],
+                            current: { state: "working", branch: "53-elsewhere" },
+                        },
+                    },
+                    /doesn't start with the Task's prefix 52-/,
+                ],
+                [
+                    { ...status, parts: { shipped: [], current: { ...working, forge: { ...intent } } } },
+                    /invalid entity metadata/,
+                ],
+            ]
+            for (const [candidate, error] of cases) {
+                writeMetadata(cwd, created.directory, candidate)
+                assert.throws(() => readEntityStatus(directory), error)
+            }
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true })
+        }
+    })
+
     it("rejects metadata that disagrees with its directory, branch, or PR intent", async () => {
         const cwd = temporaryRepository()
         try {
@@ -1285,6 +1338,109 @@ describe("Task routing, parent checks, and restore", () => {
         }
     })
 
+    it("restores a Task that ships in parts from its part PRs, open or between parts", async () => {
+        const cwd = temporaryRepository()
+        const { origin, other } = withRemote(cwd)
+        try {
+            labelled(cwd)
+            const reads = githubReads({ number: 60, title: "Ship in steps", labels: ["Kind: Feature"] })
+            const part = (number: number, head: string, state: PartPullRequest["state"], closedAt?: string) => ({
+                number,
+                url: `https://github.com/example/project/pull/${number}`,
+                title: `Part ${number}`,
+                head,
+                base: "main",
+                state,
+                ...(closedAt ? { closedAt } : {}),
+            })
+            const restore = (parts: PartPullRequest[], fetched = true) =>
+                restoreTask(
+                    cwd,
+                    parse(RestoreTaskValidator, { reads, fetched, pages: [comments(60)] }),
+                    catalog,
+                    async () => parts,
+                )
+            const metadata = (directory: string) => readEntityStatus(path.join(cwd, directory))
+            const remove = (directory: string) => fs.rmSync(path.join(cwd, directory), { recursive: true })
+
+            // Between parts: both head branches were deleted on merge, and nothing on origin is needed.
+            const between = await restore([
+                part(12, "60-second", "merged", "2026-11-29T12:00:00Z"),
+                part(11, "60-ship-in-steps", "merged", "2026-11-28T12:00:00Z"),
+                part(13, "60-dropped", "closed", "2026-11-29T13:00:00Z"),
+            ])
+            assert.equal(between.state, "restoredParts")
+            if (between.state !== "restoredParts") return
+            assert.deepEqual(between.current, { state: "between" })
+            const restored = metadata(between.directory)
+            assert.ok(restored.entity === "task" && restored.parts)
+            assert.equal(between.directory, ".piton/.local/tasks/60-ship-in-steps")
+            assert.equal(restored.branch.name, "60-ship-in-steps")
+            assert.equal("forge" in restored, false)
+            assert.deepEqual(
+                restored.parts.shipped.map((shipped) => [shipped.branch, shipped.outcome, shipped.pullRequest.number]),
+                [
+                    ["60-ship-in-steps", "merged", 11],
+                    ["60-second", "merged", 12],
+                    ["60-dropped", "dropped", 13],
+                ],
+            )
+            assert.deepEqual(restored.parts.current, { state: "between" })
+            remove(between.directory)
+
+            // One open part: its branch must be on origin, then it's the current part with its PR's intent and IDs.
+            const parts = [part(11, "60-ship-in-steps", "merged", "2026-11-28T12:00:00Z"), part(14, "60-next", "open")]
+            assert.deepEqual(await restore(parts, false), {
+                state: "fetchRequired",
+                command: ["git", "fetch", "origin"],
+                resourceIds: [],
+            })
+            await assert.rejects(() => restore(parts), /origin has no branch 60-next/)
+            pushBranch(other, "60-next")
+            git(cwd, ["fetch", "-q", "origin"])
+            const working = await restore(parts)
+            if (working.state !== "restoredParts") assert.fail("expected a parts restore")
+            assert.deepEqual(working.current, { state: "working", branch: "60-next", pullRequest: 14 })
+            const current = metadata(working.directory)
+            assert.ok(current.entity === "task" && current.parts)
+            assert.deepEqual(current.parts.current, {
+                state: "working",
+                branch: "60-next",
+                forge: { provider: "github", repository, head: "60-next", target: "main", title: "Part 14" },
+            })
+            assert.equal(git(cwd, ["rev-parse", "60-next"]), git(cwd, ["rev-parse", "origin/60-next"]))
+            assert.deepEqual(
+                working.resourceIds?.map((ids) => [
+                    ids.scope.kind,
+                    "number" in ids.value ? ids.value.number : undefined,
+                ]),
+                [["github-pull-request", 14]],
+            )
+            remove(working.directory)
+            git(cwd, ["branch", "-D", "60-next"])
+
+            // Several open parts, a part from another prefix, or another base: the user decides.
+            await assert.rejects(
+                () => restore([part(14, "60-next", "open"), part(15, "60-other", "open")]),
+                /2 open part PRs \(#14, #15\)/,
+            )
+            await assert.rejects(
+                () =>
+                    restore([
+                        part(11, "60-ship-in-steps", "merged", "2026-11-28"),
+                        part(16, "61-stray", "merged", "2026-11-29"),
+                    ]),
+                /doesn't start with the Task's prefix 60-/,
+            )
+            await assert.rejects(
+                () => restore([{ ...part(11, "60-ship-in-steps", "merged", "2026-11-28"), base: "develop" }]),
+                /targets develop, not the Task's base main/,
+            )
+        } finally {
+            for (const directory of [cwd, origin, other]) fs.rmSync(directory, { recursive: true, force: true })
+        }
+    })
+
     it("restores an Epic Task under its local Epic with its published plan", async () => {
         const cwd = temporaryRepository()
         const { origin, other } = withRemote(cwd)
@@ -1465,6 +1621,11 @@ describe("Task to Epic conversion", () => {
                 forge: { provider: "github", repository, head: status.branch.name, target: "main" },
             })
             assert.throws(() => preflightTaskConversion(cwd, started.directory), /PR intent/)
+            writeEntityStatus(taskDir, {
+                ...status,
+                parts: { shipped: [], current: { state: "working", branch: status.branch.name } },
+            })
+            assert.throws(() => preflightTaskConversion(cwd, started.directory), /ships in parts/)
             writeEntityStatus(taskDir, status)
 
             git(cwd, ["switch", status.branch.name])
@@ -1833,6 +1994,11 @@ describe("Parent Tasks", () => {
             fs.writeFileSync(path.join(taskDir, "plan.md"), plan)
             reviewed(taskDir, 1, plan)
             await assert.rejects(accept(cwd, taskDir), /it's submitted/)
+            writeEntityStatus(taskDir, {
+                ...status,
+                parts: { shipped: [], current: { state: "working", branch: status.branch.name } },
+            })
+            await assert.rejects(accept(cwd, taskDir), /ships in parts/)
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }

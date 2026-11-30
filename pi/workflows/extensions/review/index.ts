@@ -8,7 +8,7 @@ import { workflowTools } from "../__lib/tools.js"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { PITON_DIR } from "../../../extensions/__lib/settings.js"
-import { EPIC_ROOT, TASK_ROOT, type DeliverableKind } from "../__lib/domain.js"
+import { completionArtifact, EPIC_ROOT, TASK_ROOT, type DeliverableKind } from "../__lib/domain.js"
 import {
     entityLabel,
     LOCAL_REVIEWS_DIR,
@@ -16,7 +16,7 @@ import {
     type ParentEntityStatus,
     readEntityStatus,
     readPendingEntries,
-    requireDeliverable,
+    type DeliverableStatus,
     requireDelivery,
     resolveEntityPath,
     taskParent,
@@ -647,20 +647,6 @@ export function formatFailedReviewPause(failedRounds: readonly number[]): string
     ].join("\n")
 }
 
-/** The kind's completion artifact, written directly and copied into each final round's `candidate.md`. */
-export function completionArtifact(kind: DeliverableKind): "report.md" | "result.md" {
-    switch (kind) {
-        case "research":
-        case "audit":
-            return "report.md"
-        case "feature":
-        case "bugfix":
-        case "refactor":
-        case "chore":
-            return "result.md"
-    }
-}
-
 /** The Task under a Task review: a deliverable Task, or a parent Task (plan rounds only). */
 function reviewedTaskStatus(entityDir: string) {
     const status = readEntityStatus(entityDir)
@@ -673,28 +659,30 @@ function reviewedTaskStatus(entityDir: string) {
     }
 }
 
-/** The Task branch a branch round reviews; a parent Task has none. */
-function deliverableStatus(entityDir: string) {
-    return requireDeliverable(readEntityStatus(entityDir), "A branch review")
+/**
+ * The branch a Task's review is about: its delivered branch (a whole Task's, or the current part's), or none between
+ * parts, when only a plan review can run.
+ */
+function deliverableBranches(
+    status: DeliverableStatus,
+): { state: "branch"; name: string; target: string; part: boolean } | { state: "between"; target: string } {
+    const current = status.parts?.current
+    if (!current) return { state: "branch", name: status.branch.name, target: status.branch.target, part: false }
+    switch (current.state) {
+        case "working":
+            return { state: "branch", name: current.branch, target: status.branch.target, part: true }
+        case "between":
+            return { state: "between", target: status.branch.target }
+    }
 }
 
 /**
- * The branch a conflict round merges into and the target it merges: a deliverable Task's branch and target, or a
- * parent's umbrella branch and base.
+ * The branch a conflict round merges into and the target it merges: the delivered branch, which is a whole Task's
+ * branch, the current part's branch for a Task in parts, or a parent's umbrella branch, into its target or base.
  */
 export function conflictBranches(entityDir: string): { name: string; target: string } {
-    const status = readEntityStatus(entityDir)
-    switch (status.entity) {
-        case "task":
-            return { name: status.branch.name, target: status.branch.target }
-        case "epic":
-        case "parentTask":
-            if (!status.umbrella)
-                throw new Error(
-                    "a conflict review merges a parent's base into its umbrella branch, and this parent has none",
-                )
-            return { name: status.umbrella.name, target: status.base }
-    }
+    const delivery = requireDelivery(readEntityStatus(entityDir), "A conflict review")
+    return { name: delivery.branch, target: delivery.target }
 }
 
 /** A Deliverable round's checked inputs, resolved before its directory exists so a refusal consumes no round. */
@@ -1107,14 +1095,25 @@ export async function buildDeliverableReviewPrompt(
     const branchLine = (() => {
         switch (entityStatus.entity) {
             case "task": {
-                const { branch } = entityStatus
-                return `The Deliverable branch is ${branch.name}; its target is ${branch.target}. For example, git_read log with ["--oneline", "${branch.target}..${branch.name}"] lists the branch's commits.`
+                const branches = deliverableBranches(entityStatus)
+                switch (branches.state) {
+                    case "between":
+                        return `This Task ships in parts and is between parts: it has no branch now. Its parts start from and target ${branches.target}.`
+                    case "branch": {
+                        const { name, target, part } = branches
+                        const noun = part ? "current part's branch" : "Deliverable branch"
+                        return `The ${noun} is ${name}; its target is ${target}. For example, git_read log with ["--oneline", "${target}..${name}"] lists the branch's commits.`
+                    }
+                }
             }
             case "parentTask":
                 return `This is a parent Task: it has no branch of its own. Its subtasks start from and target ${entityStatus.base}.`
         }
     })()
-    const diff = phase === "final" ? await branchDiff(ctx.cwd, deliverableStatus(deliverableDir).branch.target) : ""
+    const diff =
+        phase === "final"
+            ? await branchDiff(ctx.cwd, requireDelivery(readEntityStatus(deliverableDir), "A final review").target)
+            : ""
     // A plan that lists subtasks gets the parent checks an Epic plan gets, with the last reviewed copy as the
     // reference for markers that must survive.
     const listsSubtasks = phase === "plan" && listsParentTasks(plan, "parentTask")

@@ -40,6 +40,9 @@ import {
     RouteTaskValidator,
 } from "./route.js"
 import { restoreTask, RestoreTaskSchema, RestoreTaskValidator } from "./restore-task.js"
+import { loadIntegrationRoles } from "../integrations/config.js"
+import { readTaskPartPullRequests } from "../integrations/forge/github/task-parts.js"
+import type { TrackerRecord } from "../integrations/records.js"
 import { recordResourceIds } from "../integrations/resource-ids.js"
 import {
     convertGitHubTask,
@@ -175,11 +178,26 @@ export default function (pi: ExtensionAPI): void {
         name: "restore_task",
         label: "restore_task",
         description:
-            "Recreate a Task that started in another clone, when route_task returns restoreTask or restoreParentTask: from the issue's reads (they decide its parent and Kind), its published plan as plan.md when it has one, and its pushed branch on origin, found by its reference, not a guessed slug. A published plan that lists `## Subtasks` restores a parent Task from the tracker alone, with no branch (`restoredParent`). Returns `fetchRequired` with the git fetch to run first. Never runs over an existing Task, folder, or local branch; writes no review rounds.",
+            "Recreate a Task that started in another clone, when route_task returns restoreTask or restoreParentTask: from the issue's reads (they decide its parent and Kind), its published plan as plan.md when it has one, and its pushed branch on origin, found by its reference, not a guessed slug. A published plan that lists `## Subtasks` restores a parent Task from the tracker alone, with no branch (`restoredParent`). A Task whose issue has part PRs (they say Part of the issue) restores as a Task that ships in parts (`restoredParts`): finished parts become its shipped list, one open part its current branch, none open puts it between parts. Returns `fetchRequired` with the git fetch to run first. Never runs over an existing Task, folder, or local branch; writes no review rounds.",
         parameters: RestoreTaskSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = await restoreTask(ctx.cwd, parse(RestoreTaskValidator, params), mcpTools)
-            if ((result.state === "restored" || result.state === "restoredParent") && result.resourceIds)
+            const root = project.resolveRootDir(ctx.cwd)
+            const roles = loadIntegrationRoles(root)
+            // Part PRs live on the forge; with it off, a Task can only restore from one pushed branch.
+            const readParts = (() => {
+                if (roles.tracker.state !== "on" || roles.forge.state !== "on") return undefined
+                const tracker = roles.tracker.config
+                const forge = roles.forge.config
+                return (record: TrackerRecord) =>
+                    readTaskPartPullRequests(root, tracker, record, forge, { projectTrusted: ctx.isProjectTrusted() })
+            })()
+            const result = await restoreTask(ctx.cwd, parse(RestoreTaskValidator, params), mcpTools, readParts)
+            if (
+                (result.state === "restored" ||
+                    result.state === "restoredParent" ||
+                    result.state === "restoredParts") &&
+                result.resourceIds
+            )
                 await recordResourceIds(
                     path.join(project.resolveRootDir(ctx.cwd), result.directory),
                     result.resourceIds,

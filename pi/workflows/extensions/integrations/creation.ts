@@ -10,6 +10,8 @@ import {
 } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
 import {
+    type Delivery,
+    deliveryTitle,
     type EntityStatus,
     ENTITY_METADATA_FILE,
     readEntityStatus,
@@ -74,16 +76,61 @@ function currentTitle(
     return trackerItemTitle(record, tracker, evidence, tools, "tracker item")
 }
 
+/** What the PR title comes from: the tracker item (a whole Task, an umbrella branch), or the part's own title. */
+export interface PullRequestTitleInput {
+    /** A fresh read of the tracker item, for a whole Task's or umbrella's title. */
+    evidence?: ProviderEvidence
+    /** A part's PR title: what this part does. */
+    partTitle?: string
+}
+
+// The title a delivery's PR gets, and whether a whole Task's stored title changed with it. A part names itself and
+// takes no tracker read; a whole Task and an umbrella follow the tracker item and take no part title.
+function deliveryPullRequestTitle(
+    delivery: Delivery,
+    roles: IntegrationRoles,
+    input: PullRequestTitleInput,
+    tools: McpToolCatalog,
+): { title: string; sync: PullRequestTitleSync } {
+    switch (delivery.kind) {
+        case "part": {
+            if (input.evidence)
+                throw new Error("a part's PR is titled for what it does: pass partTitle, not a tracker issue read")
+            const title = input.partTitle?.trim()
+            if (!title || /[\r\n]/.test(title))
+                throw new Error("a part's PR needs partTitle: one line saying what this part does")
+            return { title, sync: { state: "unchanged" } }
+        }
+        case "task":
+        case "umbrella": {
+            if (input.partTitle !== undefined)
+                throw new Error(
+                    "partTitle is for a Task that ships in parts; this PR takes its title from the tracker item",
+                )
+            const status = delivery.status
+            const title = currentTitle(status, roles, input.evidence, tools)
+            return {
+                title,
+                sync:
+                    title === status.title
+                        ? { state: "unchanged" }
+                        : { state: "updated", from: status.title, to: title },
+            }
+        }
+    }
+}
+
 // PR creation: save the immutable repository, head, and target intent and return the exact
 // create call, then record the created PR's number and URL. Tracker objects are created
 // before the entity exists. A new PR needs the newest final review cycle finished; an existing
 // PR needs no local review state, so a fresh clone can still update and merge it. The title
-// follows the tracker item and is saved with the intent, so recording and shipping use it too.
-// The delivery is a Task's branch into its target, or a parent's umbrella branch into its base.
+// is saved with the intent, so recording and shipping use it too: a whole Task's and an umbrella's follows the
+// tracker item, a part's is its own. The delivery is a Task's branch into its target, the current part's branch
+// into the Task's base, or a parent's umbrella branch into its base.
 export async function beginPullRequestCreation(
     cwd: string,
     entityDir: string,
-    evidence: ProviderEvidence | undefined,
+    input: PullRequestTitleInput,
     tools: McpToolCatalog,
 ) {
     const root = project.resolveRootDir(cwd)
@@ -93,7 +140,6 @@ export async function beginPullRequestCreation(
     const directory = resolveEntityDirectory(root, cwd, entityDir)
     return withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), async () => {
         const delivery = requireDelivery(readEntityStatus(directory), "PR creation")
-        const status = delivery.status
         if (delivery.forge) throw new Error("PR intent already exists; reconcile it instead of creating a replacement")
         const cycle = readReviewCycle(directory, "final")
         switch (cycle.state) {
@@ -104,16 +150,13 @@ export async function beginPullRequestCreation(
                 break
         }
         const tool = getMcpToolName(forge.mcpServer, CREATE_OPERATION, tools)
-        const title = currentTitle(status, roles, evidence, tools)
-        const titleSync: PullRequestTitleSync =
-            title === status.title ? { state: "unchanged" } : { state: "updated", from: status.title, to: title }
-        const intent = withForgeIntent(delivery, {
-            provider: "github",
-            repository: { ...forge.repository },
-            head: delivery.branch,
-            target: delivery.target,
-        })
-        writeEntityStatus(directory, { ...intent, title })
+        const { title, sync: titleSync } = deliveryPullRequestTitle(delivery, roles, input, tools)
+        const intent = withForgeIntent(
+            delivery,
+            { provider: "github", repository: { ...forge.repository }, head: delivery.branch, target: delivery.target },
+            title,
+        )
+        writeEntityStatus(directory, intent)
         return {
             entity: path.basename(directory),
             state: "intent" as const,
@@ -138,7 +181,8 @@ export async function recordPullRequestCreation(
     if (scope.kind !== "github-pull-request") throw new Error("PR recording requires prepared forge intent")
     const response = mcpResponsePayload(evidence.response)
     requireMcpTool(evidence.tool, scope.mcpServer, CREATE_OPERATION, tools, "PR creation evidence")
-    const expected = pullRequestCreateArguments(scope.repository, scope.head, scope.target, status.title)
+    const title = deliveryTitle(requireDelivery(status, "PR recording"))
+    const expected = pullRequestCreateArguments(scope.repository, scope.head, scope.target, title)
     for (const [key, value] of Object.entries(expected))
         if (JSON.stringify(evidence.arguments[key]) !== JSON.stringify(value))
             throw new Error(`creation evidence ${key} does not match the intended request`)

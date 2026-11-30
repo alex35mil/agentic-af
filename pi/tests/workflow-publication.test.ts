@@ -248,7 +248,10 @@ describe("workflow publication policy", () => {
 
     it("retains PR dividers, folds, and closing references without changing source", () => {
         const source = "# Result\n\n## Overview\n\nSummary.\n\n## Verification\n\nChecked.\n"
-        const rendered = renderProviderBody(source, { kind: "github-pull-request", githubIssueNumber: 65 })
+        const rendered = renderProviderBody(source, {
+            kind: "github-pull-request",
+            issueReference: { kind: "closes", issueNumber: 65 },
+        })
         const signed = preparePublication(operation("github", "create_pull_request"), { body: rendered }, readIdentity)
             .body as string
         assert.equal(signed, `${rendered}\n\n${githubFooter}`)

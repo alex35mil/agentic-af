@@ -26,6 +26,7 @@ import {
 } from "../workflows/extensions/integrations/issue-read.ts"
 import { linkPullRequestIssue } from "../workflows/extensions/integrations/forge/github/issue-link.ts"
 import { findPullRequest } from "../workflows/extensions/integrations/forge/github/find-pull-request.ts"
+import { readTaskPartPullRequests } from "../workflows/extensions/integrations/forge/github/task-parts.ts"
 import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import {
     evidenceResourceKind,
@@ -48,7 +49,8 @@ const prScope = {
     ...common,
     kind: "github-pull-request" as const,
     repository: repo,
-    head: "task-branch",
+    // Task branches carry their issue reference, which a Task that ships in parts derives its part branches from.
+    head: "23-example",
     target: "main",
 }
 const itemScope = {
@@ -63,7 +65,7 @@ const pr = {
     state: "open",
     draft: false,
     html_url: "https://github.com/alex/example/pull/7",
-    head: { ref: "task-branch", repo: { full_name: "alex/example" } },
+    head: { ref: "23-example", repo: { full_name: "alex/example" } },
     base: { ref: "main", repo: { full_name: "alex/example" } },
 }
 const evidence = {
@@ -559,7 +561,7 @@ describe("resource ID operations", () => {
         const f = fixture()
         try {
             await assert.rejects(
-                beginPullRequestCreation(f.root, f.directory, issueRead(), mcpTools),
+                beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools),
                 /PR intent already exists/,
             )
             const epicDir = path.join(f.root, ".piton/.local/epics/9-rollout")
@@ -580,7 +582,7 @@ describe("resource ID operations", () => {
                 }),
             )
             await assert.rejects(
-                beginPullRequestCreation(f.root, epicDir, undefined, mcpTools),
+                beginPullRequestCreation(f.root, epicDir, {}, mcpTools),
                 /this Epic has no umbrella branch/,
             )
             // A parent Task without an umbrella branch has nothing to deliver either: its subtasks deliver.
@@ -605,7 +607,7 @@ describe("resource ID operations", () => {
                 }),
             )
             await assert.rejects(
-                beginPullRequestCreation(f.root, parentDir, undefined, mcpTools),
+                beginPullRequestCreation(f.root, parentDir, {}, mcpTools),
                 /this parent Task has no umbrella branch/,
             )
         } finally {
@@ -618,7 +620,7 @@ describe("resource ID operations", () => {
         try {
             delete f.metadata.forge
             const reset = () => fs.writeFileSync(f.file, JSON.stringify(f.metadata))
-            const begin = () => beginPullRequestCreation(f.root, f.directory, issueRead(), mcpTools)
+            const begin = () => beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools)
             reset()
             await assert.rejects(begin(), /no final review has run/)
             f.finalRound(1, "blocked")
@@ -649,7 +651,7 @@ describe("resource ID operations", () => {
             f.finalRound(1, "approved")
             const before = fs.readFileSync(f.file, "utf8")
             await assert.rejects(
-                beginPullRequestCreation(f.root, f.directory, issueRead(), new Map()),
+                beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, new Map()),
                 /create_pull_request/,
             )
             assert.equal(fs.readFileSync(f.file, "utf8"), before)
@@ -667,17 +669,25 @@ describe("resource ID operations", () => {
             f.finalRound(1, "approved")
             const before = fs.readFileSync(f.file, "utf8")
             // Without a read, or with a read of another issue, nothing is written.
-            await assert.rejects(beginPullRequestCreation(f.root, f.directory, undefined, mcpTools), /fresh read/)
+            await assert.rejects(beginPullRequestCreation(f.root, f.directory, {}, mcpTools), /fresh read/)
             await assert.rejects(
-                beginPullRequestCreation(f.root, f.directory, issueRead("Retitled", 24), mcpTools),
+                beginPullRequestCreation(f.root, f.directory, { evidence: issueRead("Retitled", 24) }, mcpTools),
                 /issue_number must be 23/,
             )
             const untitled = { ...issueRead(), response: { number: 23, title: "" } }
-            await assert.rejects(beginPullRequestCreation(f.root, f.directory, untitled, mcpTools), /one-line title/)
+            await assert.rejects(
+                beginPullRequestCreation(f.root, f.directory, { evidence: untitled }, mcpTools),
+                /one-line title/,
+            )
             assert.equal(fs.readFileSync(f.file, "utf8"), before)
 
             // The issue was retitled after initialization: the PR and metadata follow it.
-            const begun = await beginPullRequestCreation(f.root, f.directory, issueRead("Retitled"), mcpTools)
+            const begun = await beginPullRequestCreation(
+                f.root,
+                f.directory,
+                { evidence: issueRead("Retitled") },
+                mcpTools,
+            )
             assert.equal(begun.mutation.arguments.title, "Retitled")
             assert.deepEqual(begun.title, { state: "updated", from: "Example", to: "Retitled" })
             const saved = JSON.parse(fs.readFileSync(f.file, "utf8"))
@@ -696,8 +706,86 @@ describe("resource ID operations", () => {
 
             // An unchanged title reports unchanged.
             reset()
-            const same = await beginPullRequestCreation(f.root, f.directory, issueRead(), mcpTools)
+            const same = await beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools)
             assert.deepEqual(same.title, { state: "unchanged" })
+        } finally {
+            f.cleanup()
+        }
+    })
+
+    it("opens a part's PR with its own title, never the tracker issue's", async () => {
+        const f = fixture()
+        try {
+            const { forge: _forge, ...whole } = f.metadata
+            const working = { ...whole, parts: { shipped: [], current: { state: "working", branch: prScope.head } } }
+            fs.writeFileSync(f.file, JSON.stringify(working))
+            f.finalRound(1, "approved")
+            const before = fs.readFileSync(f.file, "utf8")
+            await assert.rejects(beginPullRequestCreation(f.root, f.directory, {}, mcpTools), /needs partTitle/)
+            await assert.rejects(
+                beginPullRequestCreation(f.root, f.directory, { evidence: issueRead(), partTitle: "Part" }, mcpTools),
+                /pass partTitle, not a tracker issue read/,
+            )
+            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+
+            const begun = await beginPullRequestCreation(
+                f.root,
+                f.directory,
+                { partTitle: "Split the start tool" },
+                mcpTools,
+            )
+            assert.equal(begun.mutation.arguments.title, "Split the start tool")
+            assert.deepEqual(begun.title, { state: "unchanged" })
+            const saved = JSON.parse(fs.readFileSync(f.file, "utf8"))
+            // The Task's own title and top-level intent stay untouched: the part keeps its own.
+            assert.equal(saved.title, "Example")
+            assert.equal("forge" in saved, false)
+            assert.deepEqual(saved.parts.current, {
+                state: "working",
+                branch: prScope.head,
+                forge: {
+                    provider: "github",
+                    repository: repo,
+                    head: prScope.head,
+                    target: "main",
+                    title: "Split the start tool",
+                },
+            })
+            await assert.rejects(
+                beginPullRequestCreation(f.root, f.directory, { partTitle: "Again" }, mcpTools),
+                /PR intent already exists/,
+            )
+            // Recording checks the create against the part's title.
+            const created = (title: string) => ({
+                tool: begun.mutation.tool,
+                arguments: { ...begun.mutation.arguments, title, body: "Approved" },
+                response: { url: pr.html_url },
+            })
+            await assert.rejects(
+                recordPullRequestCreation(f.root, f.directory, created("Example"), mcpTools),
+                /title does not match/,
+            )
+            assert.deepEqual(
+                (await recordPullRequestCreation(f.root, f.directory, created("Split the start tool"), mcpTools))
+                    .resourceIds[0].value,
+                { number: 7, url: pr.html_url },
+            )
+
+            // A whole Task refuses a part title.
+            fs.writeFileSync(f.file, JSON.stringify(whole))
+            await assert.rejects(
+                beginPullRequestCreation(f.root, f.directory, { evidence: issueRead(), partTitle: "Part" }, mcpTools),
+                /partTitle is for a Task that ships in parts/,
+            )
+            // Between parts there's no branch to open a PR for.
+            fs.writeFileSync(
+                f.file,
+                JSON.stringify({ ...whole, parts: { shipped: [], current: { state: "between" } } }),
+            )
+            await assert.rejects(
+                beginPullRequestCreation(f.root, f.directory, { partTitle: "Part" }, mcpTools),
+                /between parts/,
+            )
         } finally {
             f.cleanup()
         }
@@ -777,7 +865,7 @@ describe("resource ID operations", () => {
             fs.writeFileSync(metadataFile, JSON.stringify(epic))
             // Like a Task, a new PR needs the parent's finished final review.
             await assert.rejects(
-                beginPullRequestCreation(f.root, epicDir, issueRead("Rollout", 9), mcpTools),
+                beginPullRequestCreation(f.root, epicDir, { evidence: issueRead("Rollout", 9) }, mcpTools),
                 /no final review has run/,
             )
             const roundDir = path.join(epicDir, "reviews", "final-001")
@@ -785,7 +873,12 @@ describe("resource ID operations", () => {
             fs.writeFileSync(path.join(roundDir, "pass.json"), JSON.stringify({ kind: "review" }))
             fs.writeFileSync(path.join(roundDir, "outcome.json"), JSON.stringify({ exitCode: 0, signoff: "approved" }))
 
-            const begun = await beginPullRequestCreation(f.root, epicDir, issueRead("Rollout, retitled", 9), mcpTools)
+            const begun = await beginPullRequestCreation(
+                f.root,
+                epicDir,
+                { evidence: issueRead("Rollout, retitled", 9) },
+                mcpTools,
+            )
             assert.deepEqual(begun.mutation.arguments, {
                 ...repo,
                 head: branch,
@@ -799,7 +892,7 @@ describe("resource ID operations", () => {
                 forge: { provider: "github", repository: repo, head: branch, target: "main" },
             })
             await assert.rejects(
-                beginPullRequestCreation(f.root, epicDir, issueRead("Rollout", 9), mcpTools),
+                beginPullRequestCreation(f.root, epicDir, { evidence: issueRead("Rollout", 9) }, mcpTools),
                 /PR intent already exists/,
             )
 
@@ -864,7 +957,7 @@ describe("resource ID operations", () => {
                 directory = f.directory,
             ) => {
                 fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata))
-                return beginPullRequestCreation(f.root, directory, read, mcpTools)
+                return beginPullRequestCreation(f.root, directory, read ? { evidence: read } : {}, mcpTools)
             }
             // A local Task has no issue: a read is refused, and the stored title stands.
             const localDir = path.join(f.root, ".piton/.local/tasks/20261001-example")
@@ -896,7 +989,7 @@ describe("resource ID operations", () => {
                 f.finalRound(1, "approved")
                 f.git(["add", "."])
                 f.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Submission"])
-                const begun = await beginPullRequestCreation(f.root, f.directory, issueRead(), mcpTools)
+                const begun = await beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools)
                 assert.deepEqual(begun.mutation, {
                     tool: "mcp__github__create_pull_request",
                     arguments: { ...repo, head: prScope.head, base: prScope.target, title: "Example" },
@@ -962,6 +1055,164 @@ describe("resource ID operations", () => {
         })
     }
 
+    it("finds a Task's part PRs by the tracker's native link, never by title", async () => {
+        const f = fixture()
+        try {
+            fs.writeFileSync(
+                path.join(f.root, ".piton/mcp.json"),
+                JSON.stringify({
+                    mcpServers: {
+                        github: {
+                            url: "https://api.githubcopilot.com/mcp/",
+                            headers: { Authorization: "Bearer ${LINK_TOKEN}" },
+                        },
+                        linear: {
+                            url: "https://mcp.linear.app/mcp",
+                            headers: { Authorization: "Bearer ${LINEAR_KEY}" },
+                        },
+                    },
+                }),
+            )
+            const forge = { provider: "github" as const, mcpServer: "github", repository: repo }
+            const env = { LINK_TOKEN: "secret", LINEAR_KEY: "key" }
+            const github = { provider: "github", mcpServer: "github", repository: repo } as never
+            const record = {
+                provider: "github" as const,
+                repository: repo,
+                external: { issueNumber: 23 },
+                planComment: { state: "unpublished" as const },
+            }
+            const source = (number: number, body: string, overrides: Record<string, unknown> = {}) => ({
+                source: {
+                    __typename: "PullRequest",
+                    number,
+                    url: `https://github.com/alex/example/pull/${number}`,
+                    title: `PR ${number}`,
+                    body,
+                    state: "MERGED",
+                    headRefName: `23-part-${number}`,
+                    baseRefName: "main",
+                    mergedAt: `2026-11-2${number % 10}T10:00:00Z`,
+                    closedAt: null,
+                    repository: { nameWithOwner: "alex/example" },
+                    ...overrides,
+                },
+            })
+            // Two timeline pages: the parts, a mention that isn't the line, another repository, an issue, and a repeat.
+            const pages = [
+                [
+                    source(1, "Summary.\n\n---\n\nPart of #23"),
+                    source(2, "Related to Part of #23 in prose"),
+                    source(3, "---\n\nPart of #23", { repository: { nameWithOwner: "alex/fork" } }),
+                ],
+                [
+                    { source: { __typename: "Issue" } },
+                    source(4, "Part of #23", { state: "OPEN", mergedAt: null }),
+                    source(1, "Part of #23"),
+                ],
+            ]
+            const requests: unknown[] = []
+            const fetchImpl = (async (url: string, init: RequestInit) => {
+                const { query, variables } = JSON.parse(String(init.body))
+                if (String(url).includes("linear")) {
+                    requests.push(["linear", variables])
+                    const node = (number: number, linkKind: string, status: string) => ({
+                        url: `https://github.com/alex/example/pull/${number}`,
+                        sourceType: "github",
+                        metadata: {
+                            number,
+                            title: `PR ${number}`,
+                            branch: `alex/eng-5-part-${number}`,
+                            targetBranch: "main",
+                            status,
+                            linkKind,
+                            mergedAt: status === "merged" ? "2026-11-29T10:00:00Z" : null,
+                        },
+                    })
+                    return Response.json({
+                        data: {
+                            issue: {
+                                attachments: {
+                                    nodes: [
+                                        node(7, "contributes", "merged"),
+                                        node(8, "closes", "open"),
+                                        {
+                                            url: "https://github.com/someone/else/pull/9",
+                                            metadata: { linkKind: "contributes" },
+                                        },
+                                        node(10, "contributes", "open"),
+                                    ],
+                                    pageInfo: { hasNextPage: false, endCursor: null },
+                                },
+                            },
+                        },
+                    })
+                }
+                assert.ok(query.includes("CROSS_REFERENCED_EVENT"))
+                requests.push(["github", variables])
+                const index = variables.after === null ? 0 : 1
+                return Response.json({
+                    data: {
+                        repository: {
+                            issue: {
+                                timelineItems: {
+                                    nodes: pages[index],
+                                    pageInfo: { hasNextPage: index === 0, endCursor: index === 0 ? "page-2" : null },
+                                },
+                            },
+                        },
+                    },
+                })
+            }) as unknown as typeof fetch
+            const options = { projectTrusted: true, fetch: fetchImpl, env }
+
+            const githubParts = await readTaskPartPullRequests(f.root, github, record, forge, options)
+            assert.deepEqual(
+                githubParts.map((part) => [part.number, part.state, part.head]),
+                [
+                    [1, "merged", "23-part-1"],
+                    [4, "open", "23-part-4"],
+                ],
+            )
+            assert.deepEqual(requests, [
+                ["github", { ...repo, issue: 23, after: null }],
+                ["github", { ...repo, issue: 23, after: "page-2" }],
+            ])
+
+            // Linear: only contributes links from the forge repository; a branch-name link closes, so it isn't a part.
+            const linear = { provider: "linear", mcpServer: "linear" } as never
+            const linearRecord = {
+                provider: "linear" as const,
+                resource: "issue" as const,
+                external: { issueId: "issue-uuid", identifier: "ENG-5" },
+                parent: { kind: "none" as const },
+                planDocument: { state: "unpublished" as const },
+            }
+            const linearParts = await readTaskPartPullRequests(f.root, linear, linearRecord, forge, options)
+            assert.deepEqual(
+                linearParts.map((part) => [part.number, part.state, part.head, part.base]),
+                [
+                    [7, "merged", "alex/eng-5-part-7", "main"],
+                    [10, "open", "alex/eng-5-part-10", "main"],
+                ],
+            )
+            assert.deepEqual(requests.at(-1), ["linear", { id: "issue-uuid", after: null }])
+            // A local Task has no issue to be part of.
+            assert.deepEqual(
+                await readTaskPartPullRequests(
+                    f.root,
+                    github,
+                    { provider: "local", createdAt: "2026-11-29T00:00:00Z" } as never,
+                    forge,
+                    options,
+                ),
+                [],
+            )
+        } finally {
+            f.cleanup()
+        }
+    })
+
     it("links the recorded PR to its issue and confirms it from GitHub's closing references", async () => {
         const f = fixture()
         try {
@@ -1026,6 +1277,22 @@ describe("resource ID operations", () => {
             assert.deepEqual(await linkPullRequestIssue(f.root, local, 7, { projectTrusted: true }), {
                 state: "not-applicable",
             })
+            // A part never gets a closing link: nothing is read or written.
+            const { forge: _forge, ...whole } = status
+            const part = {
+                ...whole,
+                parts: { shipped: [], current: { state: "working" as const, branch: prScope.head } },
+            }
+            const untouched = github(false, "applies")
+            assert.deepEqual(
+                await linkPullRequestIssue(f.root, part, 7, {
+                    projectTrusted: true,
+                    fetch: untouched.fetchImpl,
+                    env: { LINK_TOKEN: "secret" },
+                }),
+                { state: "not-applicable" },
+            )
+            assert.deepEqual(untouched.calls, [])
         } finally {
             f.cleanup()
         }
@@ -1139,6 +1406,23 @@ describe("resource ID operations", () => {
             const listing = github([], [node(9)])
             assert.equal((await find(listing.fetchImpl, local)).state, "found")
             assert.deepEqual(listing.calls, ["head-base"])
+            // A part's PR doesn't close the issue, so only the head and base listing finds it.
+            const { forge: savedForge, ...whole } = status
+            if (!savedForge) assert.fail("fixture has PR intent")
+            const part = {
+                ...whole,
+                parts: {
+                    shipped: [],
+                    current: {
+                        state: "working" as const,
+                        branch: prScope.head,
+                        forge: { ...savedForge, title: "Part" },
+                    },
+                },
+            }
+            const partListing = github([node(7)], [node(9)])
+            assert.equal((await find(partListing.fetchImpl, part)).state, "found")
+            assert.deepEqual(partListing.calls, ["head-base"])
         } finally {
             f.cleanup()
         }

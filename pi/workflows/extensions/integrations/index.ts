@@ -8,7 +8,14 @@ import { workflowTools } from "../__lib/tools.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { getMcpToolName, observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import { acceptPlanTasks } from "../__lib/plan-task-acceptance.js"
-import { type EntityStatus, readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
+import {
+    type EntityStatus,
+    prDelivery,
+    readEntityStatus,
+    requireDelivery,
+    resolveEntityDirectory,
+} from "../__lib/entity.js"
+import { partsDoneRefusal } from "../__lib/parts.js"
 import { type EntityTracker, requireTrackerItem } from "./records.js"
 import {
     loadIntegrationRoles,
@@ -60,7 +67,8 @@ import {
     loadSessionAnalysis,
 } from "../__lib/project-config.js"
 import * as Git from "../__lib/git.js"
-import { assertEntityForge, assertEntityTracker, sameRepository } from "./policy.js"
+import { assertEntityForge, assertEntityTracker } from "./policy.js"
+import { pullRequestIssueReference } from "./forge/github/issue-link.js"
 import { renderProviderBody, verifyMarkdownProjection } from "./projection.js"
 import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids.js"
 import { shippingReadDecision, resolveResourceIdsContext } from "./resource-id-operations.js"
@@ -851,12 +859,11 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
         case "pullRequest":
             return { ...base(input.operation), roles: { forge: forge() }, entity: entity! }
         case "shippingRead":
-            // After Done, before cleanup: a failed cleanup must not skip the report.
             return {
                 ...base(input.operation),
                 roles: { forge: forge() },
                 entity: entity!,
-                afterDone: blockerStep("finish", entityTracker ? entity!.status.tracker : "trackerOff"),
+                ...afterShippedMerge(entity!.status, entityTracker),
             }
         case "shippingMerge":
             // A forge operation already required the forge, so shipping always comes with an enabled forge.
@@ -878,9 +885,9 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                           (server, operation) => getMcpToolName(server, operation, tools),
                       )
                     : {}),
-                // Completing a parent (an Epic or a parent Task) is a lifecycle change with no tool of its own, so
-                // its report rides here. A deliverable Task reports through shipping.
-                ...(input.change === "lifecycle" ? parentCompletion(entity!.status) : {}),
+                // Completing a parent (an Epic or a parent Task), or a Task that ships in parts, is a lifecycle change
+                // with no tool of its own, so its report rides here. A whole Task reports through shipping.
+                ...(input.change === "lifecycle" ? lifecycleCompletion(entity!.status, configuredTracker!, tools) : {}),
                 roles: { tracker: tracker(trackerBoard) },
                 entity: entity!,
             }
@@ -896,14 +903,73 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
     }
 }
 
-/** The unblocking report for completing a parent by a lifecycle change; a deliverable Task reports at shipping. */
-function parentCompletion(status: EntityStatus) {
+/**
+ * What follows a delivery's merge. A whole Task or umbrella goes to Done, the unblocking report (after Done, before
+ * cleanup, so a failed cleanup can't skip it), and cleanup. A part goes to `record_task_part` and the user's choice of
+ * another part or Done, which reports through `prepare_tracker_mutation`.
+ */
+function afterShippedMerge(status: EntityStatus, tracker: TrackerConfig | undefined) {
+    const finish = blockerStep("finish", tracker ? status.tracker : "trackerOff")
+    switch (prDelivery(status)) {
+        case "whole":
+            return { afterDone: finish }
+        case "part":
+            return {
+                afterMerge: {
+                    tool: "record_task_part",
+                    then: "Don't set Done or run cleanup_delivery_branch. Record the part with record_task_part, set native Status to In Progress and Phase to Execution, and ask the user: another part, or is the Task done? 'Ship it and finish' already answered done.",
+                },
+            }
+    }
+}
+
+/**
+ * The report for completing an entity by a lifecycle change: a parent (an Epic or a parent Task), or a Task that ships
+ * in parts, which must be between parts with a merged part. A GitHub issue is also closed as completed, since no PR
+ * of a Task in parts closes it. A whole Task completes through shipping and gets nothing here.
+ */
+function lifecycleCompletion(status: EntityStatus, tracker: TrackerConfig, tools: McpToolCatalog) {
     switch (status.entity) {
         case "epic":
         case "parentTask":
             return { afterDone: blockerStep("finish", status.tracker) }
-        case "task":
-            return {}
+        case "task": {
+            const parts = status.parts
+            if (!parts) return {}
+            const refusal = partsDoneRefusal(parts)
+            const record = status.tracker
+            const close = (() => {
+                switch (record.provider) {
+                    case "github":
+                        if (tracker.provider !== "github") return undefined
+                        return {
+                            tool: getMcpToolName(tracker.mcpServer, "issue_write", tools),
+                            arguments: {
+                                method: "update",
+                                owner: record.repository.owner,
+                                repo: record.repository.repo,
+                                issue_number: record.external.issueNumber,
+                                state: "closed",
+                                state_reason: "completed",
+                            },
+                        }
+                    // Linear's completed status closes the issue; there's nothing more to call.
+                    case "linear":
+                    case "local":
+                        return undefined
+                }
+            })()
+            return {
+                partsCompletion: refusal
+                    ? { state: "blocked" as const, reason: refusal }
+                    : {
+                          state: "ready" as const,
+                          ...(close ? { closeIssue: close } : {}),
+                          then: "Only when the user said the Task is done: set Done, run closeIssue when present, clear Phase, then the afterDone report.",
+                      },
+                afterDone: blockerStep("finish", record),
+            }
+        }
     }
 }
 
@@ -1015,7 +1081,8 @@ function planLabelMutation(
 
 /**
  * Renders a provider body. A tracker body is an entity's plan, so it needs the entity and the tracker. A PR body needs
- * only the forge; with an entity, it's checked against the entity and closes the entity's same-repository issue.
+ * only the forge; with an entity, it's checked against the entity and ends in its issue line: `Closes #N` for the
+ * entity's same-repository issue, or `Part of <issue>` for a part of a Task that ships in parts.
  */
 export function renderEntityProviderBody(
     ctx: ExtensionContext,
@@ -1039,18 +1106,14 @@ export function renderEntityProviderBody(
     }
     const forge = requireForge(roles, "PR body rendering")
     assertEntityForge(entity.status, forge)
-    const tracker = entity.status.tracker
-    const configured = roles.tracker.state === "on" ? roles.tracker.config : undefined
-    const closes =
-        tracker.provider === "github" &&
-        configured?.provider === "github" &&
-        sameRepository(configured.repository, forge.repository)
-            ? tracker.external.issueNumber
-            : undefined
-    return renderProviderBody(input.source, {
-        kind: "github-pull-request",
-        ...(closes ? { githubIssueNumber: closes } : {}),
-    })
+    const reference = pullRequestIssueReference(roles, entity.status)
+    switch (reference.kind) {
+        case "none":
+            return renderProviderBody(input.source, { kind: "github-pull-request" })
+        case "closes":
+        case "partOf":
+            return renderProviderBody(input.source, { kind: "github-pull-request", issueReference: reference })
+    }
 }
 
 function readWorkflowEntity(cwd: string, raw: string) {
