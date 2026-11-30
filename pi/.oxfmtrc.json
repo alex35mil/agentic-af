@@ -4,5 +4,6 @@
     "printWidth": 120,
     "singleQuote": false,
     "semi": false,
-    "trailingComma": "all"
+    "trailingComma": "all",
+    "ignorePatterns": ["**/*.md"]
 }
