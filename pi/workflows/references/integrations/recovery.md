@@ -35,6 +35,8 @@ Still run every prepared mutation in the same step and never call prepare just t
 
 For a published comment, document, or PR body, read the exact saved body and compare it with the complete intended content. Retry only confirmed non-application.
 
+A `parts-update` saves nothing, so publish the plan again: `prepare_tracker_publication_update` returns `unchanged` when it landed, and the same update otherwise.
+
 ## Pending plan-update note
 
 A [plan-update note](./shared.md#plan-update-notes) carries an opaque token: a hidden marker on GitHub, the plan link's query on Linear. Its saved state decides recovery:
