@@ -18,7 +18,7 @@ Upgrading from an older version? See the [upgrade guide](UPGRADING.md).
 - [**fetch**](extensions/fetch/) — `fetch` tool for retrieving URLs as markdown
 - [**mcp**](extensions/mcp/) — MCP server integration
 - [**permissions**](extensions/permissions/) — tool execution control with allow/deny/ask rules
-- [**rules**](extensions/rules/) — rule files injected into system prompt
+- [**rules**](extensions/rules/) — rule files injected into system prompt, starting with the package's base rules (`rules/`); turn one off with `[rules] <name> = false` in `config.toml`
 - [**status**](extensions/status/) — runtime and rate-limit status entries for pi.nvim
 - [**web-search**](extensions/web-search/) — `web_search` tool via Brave Search API
 - [**workers**](extensions/workers/) — `create_worker`, `list_workers`, `delete_worker`: worker operations through piton's daemon, which asks the user

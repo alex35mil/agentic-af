@@ -831,7 +831,7 @@ $XDG_CONFIG_HOME/piton/          # global tier (default ~/.config/piton/)
 <ancestor>/.piton/, .agents/     # shared by every repository below
 <repo>/
   .piton/
-    config.toml                  # committed: [sandbox] [workers] [tools] [branches] [tracker] [forge]; grants gated by trust
+    config.toml                  # committed: [sandbox] [workers] [tools] [branches] [tracker] [forge] [rules]; grants gated by trust
     config.local.toml            # not committed: the same tables, plus [branches] username, [web_search] api_key, [trust]
     mcp[.local].json, policies.md
     .local/                      # workflow artifacts (gitignored); a worker links its source's
@@ -929,10 +929,14 @@ file or placement rules involved.
     rules union, deny and ask beat allow; `default_mode` and `skill_grants` from the nearest table that sets them.
   - `mcp.json`: the nearer entry replaces the whole entry of the same server.
   - `[branches]`, `[web_search]`, the host file's keys: the nearer value per key.
+  - `[rules]`: switches for the pi package's base rules, by name (`code-structure = false`); the nearer value per name.
+    Only the pi package knows its rules, so the resolver doesn't check names; the rules extension reports one that
+    matches none.
   - `[tracker]` and `[forge]`: each the nearest table, whole. Both are optional; `provider = "none"` turns one off,
     including one a farther level sets. Each resolves to a role: `on` with its file and validated config, or `off`
     because no level has the table (`absent`) or the nearest says `provider = "none"` (`disabled`, with its file).
-  - `policies.md` and rules: combined, farthest first.
+  - `policies.md` and rules: combined, farthest first. The pi package's base rules come before every level, and a
+    file at the top of a level's rules folder with a base rule's name replaces it.
 - **Writes.** The apps and `piton config set` change keys with `toml_edit`, keeping comments and layout
   (`--global` for the global `config.toml`, `--scope host|client` for the host and client files). The pi package
   writes through `piton config set --dry-run`, which returns the file's new text; a protected file then goes through

@@ -7,49 +7,30 @@
  * Glob matching supports *, **, ?, and brace expansion ({a,b}).
  */
 
-import { createHash } from "node:crypto"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
 import {
     convertToLlm,
-    parseFrontmatter,
     type ExtensionAPI,
     type ExtensionContext,
     type ContextWithSystemEvent,
 } from "@earendil-works/pi-coding-agent"
 import type { TextContent, ImageContent } from "@earendil-works/pi-ai"
 
-import { type LevelKind, resolveSettings, section } from "../__lib/settings.js"
+import {
+    describeIssue,
+    matchesRule,
+    normalizePosixPath,
+    type RuleFile,
+    type RuleInventory,
+    scanRules,
+} from "../__lib/rules.js"
+import { resolveSettings, section } from "../__lib/settings.js"
 
 const EXTENSION = "rules"
 
 const RULES_STATE_ENTRY = "rules-state"
-
-/** The level of piton's configuration chain a rule file comes from. */
-type RuleSource = LevelKind
-
-type RuleFrontmatter = {
-    paths?: string | string[]
-}
-
-interface RuleFile {
-    id: string
-    source: RuleSource
-    filePath: string
-    displayPath: string
-    patterns: string[]
-    body: string
-}
-
-interface RuleInventory {
-    repoRoot: string
-    /** Rule folders, farthest first, with their levels. */
-    ruleDirs: { dir: string; level: RuleSource }[]
-    rules: RuleFile[]
-    /** Why the configuration couldn't be resolved; no rules apply until it's fixed. */
-    error?: string
-}
 
 interface RuntimeState extends RuleInventory {
     pendingRuleIds: Set<string>
@@ -74,25 +55,26 @@ export default function (pi: ExtensionAPI) {
     }
 
     const announceStartup = (ctx: ExtensionContext) => {
-        if (runtime.error) {
-            ctx.ui.setWidget(`${EXTENSION}:startup`, ["Rules can't be loaded:", runtime.error])
-            return
-        }
         const alwaysOn = runtime.rules.filter((r) => r.patterns.length === 0)
         const conditional = runtime.rules.filter((r) => r.patterns.length > 0)
-        if (alwaysOn.length === 0 && conditional.length === 0) {
+        if (alwaysOn.length === 0 && conditional.length === 0 && runtime.issues.length === 0) {
             ctx.ui.setWidget(`${EXTENSION}:startup`, undefined)
             return
         }
         const lines: string[] = []
+        if (runtime.issues.length > 0) {
+            lines.push("Rules:")
+            for (const issue of runtime.issues) lines.push(`- ${describeIssue(issue)}`)
+        }
         if (alwaysOn.length > 0) {
+            if (lines.length > 0) lines.push("")
             lines.push("Always-on:")
-            for (const rule of alwaysOn) lines.push(`- ${rule.displayPath}`)
+            for (const rule of alwaysOn) lines.push(`- ${ruleLabel(rule)}`)
         }
         if (conditional.length > 0) {
-            if (alwaysOn.length > 0) lines.push("")
+            if (lines.length > 0) lines.push("")
             lines.push("Conditional:")
-            for (const rule of conditional) lines.push(`- ${rule.displayPath}`)
+            for (const rule of conditional) lines.push(`- ${ruleLabel(rule)}`)
         }
         ctx.ui.setWidget(`${EXTENSION}:startup`, lines)
     }
@@ -328,78 +310,15 @@ function getConditionalRulesForTarget(runtime: RuntimeState, targetPath: string)
     return runtime.rules.filter((rule) => rule.patterns.length > 0 && matchesRule(rule, targetPath, runtime.repoRoot))
 }
 
-/** The rules of piton's configuration chain: `agents/rules` in the global tier, then `.agents/rules` in each parent
- * folder and the workspace's checkout. Farthest first; within a folder, by path. */
-function scanRules(cwd: string): RuleInventory {
-    let resolved
-    let folders
-    try {
-        resolved = resolveSettings(cwd)
-        folders = section(resolved.instructions).rules
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        return { repoRoot: path.resolve(cwd), ruleDirs: [], rules: [], error: message }
+/** A rule as the widget and `/rules` name it, with the base rule a user's file replaces. */
+function ruleLabel(rule: RuleFile): string {
+    switch (rule.role.kind) {
+        case "replacement":
+            return `${rule.displayPath} (replaces base: ${rule.role.name})`
+        case "base":
+        case "own":
+            return rule.displayPath
     }
-    const repoRoot = resolved.checkout
-    const global = resolved.global
-    const ruleDirs = folders.map((dir) => ({ dir, level: ruleLevel(dir, global, repoRoot) }))
-    const rules = ruleDirs.flatMap(({ dir, level }) =>
-        findMarkdownFiles(dir)
-            .map((filePath) => parseRuleFile(filePath, level, repoRoot))
-            .filter((rule): rule is RuleFile => Boolean(rule))
-            .sort((a, b) => a.displayPath.localeCompare(b.displayPath)),
-    )
-    return { repoRoot, ruleDirs, rules }
-}
-
-function ruleLevel(dir: string, global: string, repoRoot: string): RuleSource {
-    if (isWithinDir(dir, global)) return "global"
-    if (isWithinDir(dir, repoRoot)) return "repository"
-    return "parent"
-}
-
-function parseRuleFile(filePath: string, source: RuleSource, repoRoot: string): RuleFile | undefined {
-    const raw = fs.readFileSync(filePath, "utf-8")
-    const { frontmatter, body } = parseFrontmatter<RuleFrontmatter>(raw)
-    const trimmedBody = body.trim()
-    if (!trimmedBody) return undefined
-
-    const patterns = normalizeRulePatterns(frontmatter.paths)
-    return {
-        id: createHash("sha256")
-            .update(JSON.stringify([path.resolve(filePath), patterns, trimmedBody]))
-            .digest("hex"),
-        source,
-        filePath: path.resolve(filePath),
-        displayPath: formatDisplayPath(path.resolve(filePath), source, repoRoot),
-        patterns,
-        body: trimmedBody,
-    }
-}
-
-function findMarkdownFiles(dir: string): string[] {
-    if (!fs.existsSync(dir)) return []
-
-    const results: string[] = []
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const fullPath = path.join(dir, entry.name)
-        if (entry.isDirectory()) {
-            results.push(...findMarkdownFiles(fullPath))
-            continue
-        }
-        if (entry.isFile() && entry.name.endsWith(".md")) {
-            results.push(path.resolve(fullPath))
-        }
-    }
-
-    return results.sort((a, b) => a.localeCompare(b))
-}
-
-function normalizeRulePatterns(input: unknown): string[] {
-    const values = Array.isArray(input) ? input : typeof input === "string" ? [input] : []
-    return values
-        .map((value) => normalizePosixPath(String(value).trim()).replace(/^\.\//, "").replace(/^\/+/, ""))
-        .filter(Boolean)
 }
 
 function buildRulesSystemPrompt(runtime: RuntimeState): string {
@@ -452,7 +371,7 @@ function formatRulesReport(runtime: RuntimeState): string {
 
     const lines: string[] = []
     lines.push(`Repo root: ${runtime.repoRoot}`)
-    if (runtime.error) lines.push(`Configuration error: ${runtime.error}`)
+    for (const issue of runtime.issues) lines.push(describeIssue(issue))
     for (const { dir, level } of runtime.ruleDirs) lines.push(`Rules dir (${level}): ${dir}`)
     lines.push("")
 
@@ -468,7 +387,7 @@ function formatRulesReport(runtime: RuntimeState): string {
     } else {
         for (const rule of getActiveRules(runtime)) {
             const applies = rule.patterns.length > 0 ? ` [${rule.patterns.join(", ")}]` : ""
-            lines.push(`  - ${rule.displayPath}${applies}`)
+            lines.push(`  - ${ruleLabel(rule)}${applies}`)
             lines.push(`    ${rule.filePath}`)
         }
     }
@@ -479,7 +398,7 @@ function formatRulesReport(runtime: RuntimeState): string {
         lines.push("  (none)")
     } else {
         for (const rule of unloadedRules) {
-            lines.push(`  - ${rule.displayPath} [${rule.patterns.join(", ")}]`)
+            lines.push(`  - ${ruleLabel(rule)} [${rule.patterns.join(", ")}]`)
             lines.push(`    ${rule.filePath}`)
         }
     }
@@ -487,17 +406,8 @@ function formatRulesReport(runtime: RuntimeState): string {
     return lines.join("\n")
 }
 
-function normalizePosixPath(value: string): string {
-    return value.replace(/\\/g, "/")
-}
-
 function stripLeadingAt(value: string): string {
     return value.startsWith("@") ? value.slice(1) : value
-}
-
-function isWithinDir(target: string, dir: string): boolean {
-    const relativePath = path.relative(dir, target)
-    return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath))
 }
 
 // Tool paths are matched against the resolver's canonical repository root (`/private/var/...`, not `/var/...`), so
@@ -526,80 +436,6 @@ function canonicalPath(absolute: string): string {
     } catch {
         return absolute
     }
-}
-
-function formatDisplayPath(filePath: string, source: RuleSource, repoRoot: string): string {
-    if (source === "repository") {
-        const relativePath = normalizePosixPath(path.relative(repoRoot, filePath))
-        return relativePath || path.basename(filePath)
-    }
-    return filePath
-}
-
-function getMatchCandidate(targetPath: string, repoRoot: string): string | undefined {
-    if (!isWithinDir(targetPath, repoRoot)) return undefined
-    return normalizePosixPath(path.relative(repoRoot, targetPath))
-}
-
-function matchesRule(rule: RuleFile, targetPath: string, repoRoot: string): boolean {
-    const candidate = getMatchCandidate(targetPath, repoRoot)
-    if (!candidate) return false
-    return rule.patterns.some((pattern) => matchesGlob(pattern, candidate))
-}
-
-function matchesGlob(pattern: string, value: string): boolean {
-    return expandBraces(pattern).some((candidate) => globToRegExp(candidate).test(value))
-}
-
-function expandBraces(pattern: string): string[] {
-    const match = pattern.match(/\{([^{}]+)\}/)
-    if (!match || match.index === undefined) return [pattern]
-
-    const [token, body] = match
-    const idx = match.index
-    return body
-        .split(",")
-        .map((part) => part.trim())
-        .flatMap((part) => expandBraces(pattern.slice(0, idx) + part + pattern.slice(idx + token.length)))
-}
-
-function globToRegExp(pattern: string): RegExp {
-    const normalized = normalizePosixPath(pattern).replace(/^\.\//, "").replace(/^\/+/, "")
-    let regex = "^"
-
-    for (let i = 0; i < normalized.length; i++) {
-        const char = normalized[i]
-
-        if (char === "*") {
-            const next = normalized[i + 1]
-            if (next === "*") {
-                i += 1
-                if (normalized[i + 1] === "/") {
-                    regex += "(?:.*\\/)?"
-                    i += 1
-                } else {
-                    regex += ".*"
-                }
-            } else {
-                regex += "[^/]*"
-            }
-            continue
-        }
-
-        if (char === "?") {
-            regex += "[^/]"
-            continue
-        }
-
-        regex += escapeRegex(char)
-    }
-
-    regex += "$"
-    return new RegExp(regex)
-}
-
-function escapeRegex(value: string): string {
-    return value.replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
 }
 
 function appendTextContent(content: unknown, text: string): ContentPart[] {

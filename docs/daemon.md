@@ -220,6 +220,20 @@ environment and use the credential proxy (below).
 
 Everything in pi's environment is visible to the agent and every command it runs. `[tools.permissions]` rules steer the
 agent; in sandboxed sessions they aren't the boundary, the sandbox is.
+
+The pi package ships base rules (`pi/rules/`: `coherent-design`, `domain-modeling`, `claims`, and others), loaded
+before your own. `[rules]` turns one off by name, in any `config.toml` or `config.local.toml` at any level:
+
+```toml
+[rules]
+claims = false            # an absent name is on
+```
+
+Each name merges on its own, the nearest level winning, so a repository can turn back on a rule you turned off
+globally (`piton config set rules.claims true --local`). A name that matches no base rule is reported by `/rules` and
+the rules widget; it fails nothing. A file of the same name at the top of your rules folder (`agents/rules/claims.md`)
+replaces the base rule under the same switch; `pi/extensions/rules/README.md` has the details.
+
 ### Integrations
 
 Piton runs mise, fnox, and tailscale when they're there and works without them. Each has an `[integrations.<name>]`

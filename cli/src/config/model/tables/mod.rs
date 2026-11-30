@@ -8,6 +8,7 @@ pub mod branches;
 pub mod forge;
 pub mod integration;
 pub mod permissions;
+pub mod rules;
 pub mod sandbox;
 pub mod tools;
 pub mod tracker;
@@ -22,6 +23,7 @@ pub use self::{
     forge::ForgeTable,
     integration::RoleTable,
     permissions::{PermissionMode, PermissionSettings},
+    rules::RulesTable,
     sandbox::{
         AllGrant, ClaudeCodeOptions, ClaudeLogin, CommandGrant, CommandPattern, CommandRuntime, Effect, FileAccess,
         Grant, GrantEntries, Listed, NetworkTarget, Origin, PathKey, Preset, Profile, SandboxSettings, SandboxTable,
@@ -46,10 +48,11 @@ pub enum Table {
     Forge,
     WebSearch,
     Trust,
+    Rules,
 }
 
 impl Table {
-    pub const ALL: [Table; 8] = [
+    pub const ALL: [Table; 9] = [
         Table::Sandbox,
         Table::Workers,
         Table::Tools,
@@ -58,6 +61,7 @@ impl Table {
         Table::Forge,
         Table::WebSearch,
         Table::Trust,
+        Table::Rules,
     ];
 
     /// The table's name in the file.
@@ -71,6 +75,7 @@ impl Table {
             Table::Forge => "forge",
             Table::WebSearch => "web_search",
             Table::Trust => "trust",
+            Table::Rules => "rules",
         }
     }
 
@@ -85,7 +90,13 @@ impl Table {
         match self {
             // Project only: a global one would become the role of every repository that has none.
             Table::Tracker | Table::Forge => Some(Rule::PROJECT),
-            Table::Sandbox | Table::Workers | Table::Tools | Table::Branches | Table::WebSearch | Table::Trust => None,
+            Table::Sandbox
+            | Table::Workers
+            | Table::Tools
+            | Table::Branches
+            | Table::WebSearch
+            | Table::Trust
+            | Table::Rules => None,
         }
     }
 }

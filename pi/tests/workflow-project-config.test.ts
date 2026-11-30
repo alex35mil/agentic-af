@@ -368,7 +368,7 @@ describe("workflow project configuration", () => {
                     existing: [],
                     // piton validates the tracker: a GitHub tracker with only its provider is incomplete.
                     incompatible: ["branches", "tracker"],
-                    malformed: ["tools", "web_search", "branches", "tracker", "forge"],
+                    malformed: ["tools", "web_search", "branches", "tracker", "forge", "rules"],
                 }
                 assert.deepEqual(
                     broken.map((error) => error.part),
