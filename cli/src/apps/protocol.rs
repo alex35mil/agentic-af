@@ -75,6 +75,17 @@ pub enum ViewRequest {
         #[serde(default)]
         prompt: Option<String>,
     },
+    /// One list of the workspace's tracker's open items that no worker is for yet, for the creation route's tabs:
+    /// `priority` or `recent`. Replies `workflows_off`, `no_tracker`, or `ready` with the items.
+    #[serde(rename = "tracker.issues")]
+    TrackerIssues {
+        workspace: PathBuf,
+        list: crate::tracker::List,
+    },
+    /// The open items of the workspace's tracker that `query` finds: the item a reference (`#12`, `ENG-12`) names, or
+    /// a text search.
+    #[serde(rename = "tracker.search")]
+    TrackerSearch { workspace: PathBuf, query: String },
     /// The user's answer to a start refused with `trust_needed`: `trusted` or `declined`, for the grants they were shown
     /// (refused when the repository's grants changed since). Replies with the repository's trust state.
     #[serde(rename = "trust.decide")]

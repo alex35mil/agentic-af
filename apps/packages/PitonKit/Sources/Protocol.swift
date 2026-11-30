@@ -931,6 +931,176 @@ public enum WorkspaceEntry: Sendable, Hashable, Identifiable, Decodable {
     }
 }
 
+// MARK: Tracker
+
+/// Which tracker list the creation route shows: each is a tab, asked for when it opens.
+public enum TrackerList: String, Sendable, Hashable {
+    /// By Priority, then the tracker's manual order.
+    case priority
+    /// Newest first.
+    case recent
+}
+
+/// What a workspace's tracker returned for a list (`tracker.issues`) or a search (`tracker.search`). Items a worker of
+/// the project is already for are left out.
+public enum TrackerListing: Sendable, Hashable, Decodable {
+    /// The workspace doesn't use workflows: no tracker step. `path` is the file that turned them off.
+    case workflowsOff(path: String)
+    /// Workflows are on, but there's no tracker to read.
+    case noTracker(TrackerOff)
+    /// The items, in the list's or the search's order.
+    case ready(provider: TrackerProvider, items: [TrackerItem])
+
+    private enum Keys: String, CodingKey { case state, path, provider, items }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let state = try c.decode(String.self, forKey: .state)
+        switch state {
+        case "workflows_off": self = .workflowsOff(path: try c.decode(String.self, forKey: .path))
+        case "no_tracker": self = .noTracker(try TrackerOff(from: decoder))
+        case "ready":
+            self = .ready(
+                provider: try c.decode(TrackerProvider.self, forKey: .provider),
+                items: try c.decode([TrackerItem].self, forKey: .items))
+        default: throw UnknownVariant(kind: "tracker listing", value: state)
+        }
+    }
+}
+
+/// Why a workspace with workflows on has no tracker.
+public enum TrackerOff: Sendable, Hashable, Decodable {
+    /// No `[tracker]` in its configuration chain.
+    case absent
+    /// `provider = "none"` in the nearest `[tracker]`, at `path`.
+    case disabled(path: String)
+
+    private enum Keys: String, CodingKey { case reason, path }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let reason = try c.decode(String.self, forKey: .reason)
+        switch reason {
+        case "absent": self = .absent
+        case "disabled": self = .disabled(path: try c.decode(String.self, forKey: .path))
+        default: throw UnknownVariant(kind: "tracker off reason", value: reason)
+        }
+    }
+}
+
+public enum TrackerProvider: String, Sendable, Hashable, Decodable {
+    case github
+    case linear
+}
+
+/// One open item: a GitHub issue, or a Linear issue or Project.
+public struct TrackerItem: Sendable, Hashable, Identifiable, Decodable {
+    /// Stable identity (`github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`, `linear:project:<uuid>`).
+    public let id: String
+    /// `#12` or `ENG-12`; nil for a Linear Project.
+    public let reference: String?
+    public let title: String
+    public let url: String
+    public let kind: TrackerItemKind
+    public let status: TrackerStatus
+    /// The Priority's name; nil when unset.
+    public let priority: String?
+    /// ISO 8601, as the tracker reports it.
+    public let createdAt: String
+
+    private enum Keys: String, CodingKey {
+        case id, reference, title, url, kind, status, priority
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decode(String.self, forKey: .id)
+        reference = try c.decodeIfPresent(String.self, forKey: .reference)
+        title = try c.decode(String.self, forKey: .title)
+        url = try c.decode(String.self, forKey: .url)
+        kind = try c.decode(TrackerItemKind.self, forKey: .kind)
+        status = try c.decode(TrackerStatus.self, forKey: .status)
+        priority = try c.decodeIfPresent(String.self, forKey: .priority)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+    }
+}
+
+/// What starting an item makes.
+public enum TrackerItemKind: Sendable, Hashable, Decodable {
+    case epic
+    case task(parent: TrackerParent)
+    /// Top-level work on a tracker with no Epic Kind label to tell an Epic from a standalone Task.
+    case unclassified
+
+    private enum Keys: String, CodingKey { case kind, parent }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "epic": self = .epic
+        case "task": self = .task(parent: try c.decode(TrackerParent.self, forKey: .parent))
+        case "unclassified": self = .unclassified
+        default: throw UnknownVariant(kind: "tracker item kind", value: kind)
+        }
+    }
+}
+
+public enum TrackerParent: Sendable, Hashable, Decodable {
+    /// An Epic's Task; `reference` is nil for a Linear Project.
+    case epic(reference: String?, title: String)
+    /// A standalone Task.
+    case none
+
+    private enum Keys: String, CodingKey { case kind, reference, title }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "epic":
+            self = .epic(
+                reference: try c.decodeIfPresent(String.self, forKey: .reference),
+                title: try c.decode(String.self, forKey: .title))
+        case "none": self = .none
+        default: throw UnknownVariant(kind: "tracker parent", value: kind)
+        }
+    }
+}
+
+/// An item's Status.
+public enum TrackerStatus: Sendable, Hashable, Decodable {
+    /// The tracker's own name, and the open lifecycle it maps to in the configuration (nil when the configuration
+    /// doesn't name it).
+    case set(name: String, lifecycle: TrackerLifecycle?)
+    /// A GitHub Project item with no Status.
+    case unset
+
+    private enum Keys: String, CodingKey { case state, name, lifecycle }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let state = try c.decode(String.self, forKey: .state)
+        switch state {
+        case "set":
+            self = .set(
+                name: try c.decode(String.self, forKey: .name),
+                lifecycle: try c.decodeIfPresent(TrackerLifecycle.self, forKey: .lifecycle))
+        case "unset": self = .unset
+        default: throw UnknownVariant(kind: "tracker status", value: state)
+        }
+    }
+}
+
+/// The lifecycle values an open item can have: adopting queued work differs from resuming started work.
+public enum TrackerLifecycle: String, Sendable, Hashable, Decodable {
+    case backlog
+    case todo
+    case inProgress = "in_progress"
+    case inReview = "in_review"
+}
+
 public enum SendMode: String, Sendable {
     /// A prompt when idle; a follow-up while the agent works.
     case prompt
@@ -1028,6 +1198,10 @@ public enum Request: Sendable, Hashable {
     case daemonLogging(LoggingPolicy)
     /// Folders under the daemon's roots, one level (the roots when `path` is nil).
     case workspacesBrowse(path: String?)
+    /// One list of the workspace's tracker's open items that no worker is for yet, for a creation route tab.
+    case trackerIssues(workspace: String, list: TrackerList)
+    /// The open items of the workspace's tracker that `query` finds: the item a reference names, or a text search.
+    case trackerSearch(workspace: String, query: String)
     case sessionStart(workspace: String, mode: LaunchMode, prompt: String?)
     /// The user's answer to a start that came back `trustNeeded`, for the grants they were shown.
     case trustDecide(workspace: String, decision: TrustDecision, grants: [String])
@@ -1087,6 +1261,14 @@ public enum Request: Sendable, Hashable {
         case .workspacesBrowse(let path):
             fields["type"] = .string("workspaces.browse")
             if let path { fields["path"] = .string(path) }
+        case .trackerIssues(let workspace, let list):
+            fields["type"] = .string("tracker.issues")
+            fields["workspace"] = .string(workspace)
+            fields["list"] = .string(list.rawValue)
+        case .trackerSearch(let workspace, let query):
+            fields["type"] = .string("tracker.search")
+            fields["workspace"] = .string(workspace)
+            fields["query"] = .string(query)
         case .sessionStart(let workspace, let mode, let prompt):
             fields["type"] = .string("session.start")
             fields["workspace"] = .string(workspace)

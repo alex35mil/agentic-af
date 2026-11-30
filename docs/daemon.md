@@ -275,6 +275,36 @@ pi's agent directory), or a session loads it twice; Piton never writes pi's sett
   applies to the next session; a running one drops the workflow rule and Project Policies on its next run but keeps
   the workflow tools until it restarts.
 
+### Tracker issues in the apps
+
+With workflows on and a `[tracker]`, the apps' creation route lists the project's open issues (and Linear Projects)
+that none of its workers is for yet, in two tabs (by Priority, and most recent) and a search, read by the daemon with
+the credential your sessions use there: the variable the tracker's MCP server names in its
+`Authorization: Bearer ${VAR}` header.
+
+- **Behind fnox:** add a `[[proxy.rules]]` secret rule for the tracker's API host, not only its MCP host. The daemon
+  runs `fnox get` for the secret of the rule that fills `VAR` for that host:
+
+  ```toml
+  [[proxy.rules]]
+  secret = "GITHUB_PERSONAL_ACCESS_TOKEN"
+  domain = "api.github.com"      # Linear: "api.linear.app"
+  header = "authorization"
+  ```
+
+  A variable fnox fills only for other hosts, or from a lease, holds a placeholder: the list fails and names the rule
+  to add.
+- **Without fnox:** `VAR` must be in the environment a session gets in the project (your login shell's, or the
+  project's mise environment). A missing variable fails with its name.
+
+The daemon itself connects to the tracker's API (`api.github.com` or `api.linear.app`): a network filter such as
+Little Snitch must allow `piton` to reach it, or each request fails after the connection is reset. The value is used
+for the request only; it's never cached, stored, or logged. Behind fnox, every list and search
+waits for fnox to read the secret: about 2 s from 1Password, against tens of milliseconds from the keychain. To pay
+that once per session of fnox's own daemon instead, turn it on in your fnox config (`[daemon] enabled = true`); it
+keeps read secrets in its memory until it stops (8 h idle by default). The daemon's log names each request's steps
+with their times (`tracker priority list in <project>: 10 items in …ms (config …, workers …, credential …, tracker …)`).
+
 ### Integrations
 
 Piton runs mise, fnox, and tailscale when they're there and works without them. Each has an `[integrations.<name>]`

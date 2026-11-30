@@ -149,6 +149,18 @@ public actor Connection {
         try decode(try await send(.workspacesBrowse(path: path))["entries"], as: [WorkspaceEntry].self)
     }
 
+    /// One list (a creation route tab) of `workspace`'s tracker's open items that no worker is for yet, or why it offers
+    /// none.
+    public func trackerIssues(workspace: String, list: TrackerList) async throws -> TrackerListing {
+        try decode(try await send(.trackerIssues(workspace: workspace, list: list)), as: TrackerListing.self)
+    }
+
+    /// The open items of `workspace`'s tracker that `query` finds: the item a reference (`#12`, `ENG-12`) names, or a
+    /// text search.
+    public func searchTracker(workspace: String, query: String) async throws -> TrackerListing {
+        try decode(try await send(.trackerSearch(workspace: workspace, query: query)), as: TrackerListing.self)
+    }
+
     /// Starts a session, or says the repository needs the user's trust first (nothing is launched then).
     public func start(workspace: String, mode: LaunchMode = .sandbox, prompt: String? = nil) async throws
         -> StartOutcome

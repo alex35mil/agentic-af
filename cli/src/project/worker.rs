@@ -709,7 +709,12 @@ fn link_shared(source: &Path, worker: &Path) -> Result<()> {
 
 /// The workers of `from`'s source: the folders in its `<repo>.workers` that resolve to it. No such folder, no workers.
 pub fn list(from: &Path) -> Result<Vec<WorkerInfo>> {
-    let source = source_of(from)?;
+    workers_of(&source_of(from)?)
+}
+
+/// The workers of the source checkout `source`.
+fn workers_of(source: &Path) -> Result<Vec<WorkerInfo>> {
+    let source = source.to_path_buf();
     let container = project::workers_dir(&source).ok_or_else(|| failed("source has no parent"))?;
     let entries = match workers_dir_state(&container) {
         Ok(WorkersDir::Missing) => return Ok(Vec::new()),
@@ -733,6 +738,15 @@ pub fn list(from: &Path) -> Result<Vec<WorkerInfo>> {
     }
     workers.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(workers)
+}
+
+/// The work items `source`'s workers are for (`agent.itemId`), each once: what's already active in Piton. `source` is
+/// a resolved source checkout (`Workspace::source`), so no Git call is needed to find it.
+pub fn item_ids(source: &Path) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = workers_of(source)?.into_iter().filter_map(|w| w.item_id).collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// The worker containing `path`: the worker itself, or the worker a folder inside it belongs to. `NotAWorker` when it's

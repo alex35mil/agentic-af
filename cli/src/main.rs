@@ -11,6 +11,7 @@ mod project;
 mod session;
 mod setup;
 mod state;
+mod tracker;
 mod trust;
 
 use std::process::ExitCode;

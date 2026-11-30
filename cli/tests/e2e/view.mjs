@@ -14,16 +14,17 @@ const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/// `options.roots: false` leaves `roots` out of the config, as for a user who hasn't set any.
+/// `options.roots: false` leaves `roots` out of the config, as for a user who hasn't set any. `options.agentApart` puts pi's
+/// agent folder outside the daemon's state folder, as a sandboxed launch needs.
 function setup(options = {}) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "piton-view-")));
     // Native apps start sessions only in checkouts under a root.
     const root = join(dir, "Projects");
     const ws = join(root, "ws");
-    const agent = join(dir, "agent");
+    const agent = options.agentApart ? realpathSync(mkdtempSync(join(tmpdir(), "piton-view-agent-"))) : join(dir, "agent");
     mkdirSync(join(ws, ".git"), { recursive: true });
     mkdirSync(join(root, "group", "inner", ".git"), { recursive: true });
-    mkdirSync(agent);
+    if (!options.agentApart) mkdirSync(agent);
     const socket = join(dir, "piton.sock");
     const config = writeConfig(dir, {
         daemon: {
@@ -31,7 +32,8 @@ function setup(options = {}) {
             log: join(dir, "piton.log"),
             pi: { args: ["-e", ext, "--model", "faux/faux-1"] },
             env: { login_shell: false },
-            integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
+            // fnox off: no test resolves the user's secrets (the tracker test's credential lookup stops at the environment).
+            integrations: { mise: { enabled: false }, fnox: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
         host: { default_attach_mode: "host", stop_empty_session_after: "60s", ...(options.roots === false ? {} : { roots: [root] }) },
@@ -296,6 +298,34 @@ const tests = {
         const ended = await agentRequest(socket, token, { type: "write", path: target, content: "{}" });
         assert.deepEqual([ended.type, ended.reason], ["refused", "unknown_token"]);
         c.close();
+    },
+
+    "tracker: the creation route's issues say why there are none, and a missing credential is named, never sent": {
+        setup: { agentApart: true },
+        async run(ctx) {
+        const c = viewClient(ctx, "mac");
+        assert.deepEqual(await c.req("tracker.issues", { workspace: ctx.ws, list: "priority" }), { state: "no_tracker", reason: "absent" });
+        mkdirSync(join(ctx.ws, ".piton"), { recursive: true });
+        const config = join(ctx.ws, ".piton/config.toml");
+        writeFileSync(config, "[workflows]\nenabled = false\n");
+        assert.deepEqual(await c.req("tracker.search", { workspace: ctx.ws, query: "#1" }), { state: "workflows_off", path: config });
+        const status = '{ backlog = "Backlog", todo = "Todo", in_progress = "In Progress", in_review = "In Review", done = "Done", canceled = "Canceled" }';
+        writeFileSync(
+            config,
+            `[tracker]\nprovider = "linear"\nmcp_server = "linear"\nteam = "ENG"\nstatuses = { issues = ${status}, projects = ${status} }\n`,
+        );
+        // The user's own file: a committed `mcp.json` would need the repository's trust first.
+        writeFileSync(
+            join(ctx.ws, ".piton/mcp.local.json"),
+            JSON.stringify({ mcpServers: { linear: { url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${PITON_E2E_TRACKER_TOKEN}" } } } }),
+        );
+        const missing = await c.reqRaw("tracker.issues", { workspace: ctx.ws, list: "recent" });
+        assert.equal(missing.ok, false);
+        assert.match(missing.error, /PITON_E2E_TRACKER_TOKEN isn't set/);
+        const outside = await c.reqRaw("tracker.issues", { workspace: ctx.dir, list: "priority" });
+        assert.equal(outside.ok, false);
+        c.close();
+        },
     },
 
     async "trust: a repository with grants is asked about first; the answer is for the grants shown"(ctx) {

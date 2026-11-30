@@ -13,6 +13,7 @@ mod refusals;
 mod rpc;
 mod socket;
 mod titles;
+mod tracker;
 mod watch;
 mod workers;
 

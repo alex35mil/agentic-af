@@ -32,6 +32,7 @@ toml_edit = "0.25"
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25.1"
 usage-rs = { version = "7", features = ["completions"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 
 [lints.rust]
 # Denied everywhere; the one exception (clonefile(2) in worker.rs) is allowed locally with a SAFETY comment.

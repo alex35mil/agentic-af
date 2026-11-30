@@ -456,6 +456,51 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.closed) == "websocket_closed")
 }
 
+@Test func decodesTrackerReplies() throws {
+    let replies = try lines("tracker.jsonl")
+    guard case .ready(.github, let items) = try decoder.decode(TrackerListing.self, from: replies[0]) else {
+        Issue.record("not a ready GitHub listing")
+        return
+    }
+    #expect(items.map(\.reference) == ["#473", "#208", "#9", nil, "#10"])
+    #expect(items[0].kind == .task(parent: .epic(reference: "#208", title: "Sessions")))
+    #expect(items[0].status == .set(name: "In Progress", lifecycle: .inProgress))
+    #expect(items[0].priority == "High")
+    #expect(items[0].createdAt == "2026-11-30T09:50:59Z")
+    #expect(items[1].kind == .epic)
+    #expect(items[1].priority == nil)
+    #expect(items[2].kind == .task(parent: .none))
+    #expect(items[2].status == .unset)
+    #expect(items[3].kind == .unclassified)
+    #expect(items[4].status == .set(name: "Triage", lifecycle: nil))
+
+    #expect(
+        try decoder.decode(TrackerListing.self, from: replies[1])
+            == .workflowsOff(path: "/h/.config/piton/config.toml"))
+    #expect(try decoder.decode(TrackerListing.self, from: replies[2]) == .noTracker(.absent))
+    #expect(
+        try decoder.decode(TrackerListing.self, from: replies[3])
+            == .noTracker(.disabled(path: "/r/.piton/config.toml")))
+    guard case .ready(.linear, let found) = try decoder.decode(TrackerListing.self, from: replies[4]) else {
+        Issue.record("not a ready Linear search")
+        return
+    }
+    #expect(found.map(\.reference) == ["ALE-7"])
+    #expect(found[0].kind == .task(parent: .epic(reference: nil, title: "Probes")))
+    #expect(found[0].status == .set(name: "In Progress", lifecycle: .inReview))
+}
+
+@Test func encodesTrackerRequests() {
+    let priority = Request.trackerIssues(workspace: "/p/r", list: .priority).json(id: "1")
+    #expect(priority["type"]?.string == "tracker.issues")
+    #expect(priority["workspace"]?.string == "/p/r")
+    #expect(priority["list"]?.string == "priority")
+    #expect(Request.trackerIssues(workspace: "/p/r", list: .recent).json(id: "2")["list"]?.string == "recent")
+    let search = Request.trackerSearch(workspace: "/p/r", query: "#473").json(id: "3")
+    #expect(search["type"]?.string == "tracker.search")
+    #expect(search["query"]?.string == "#473")
+}
+
 @Test func diagnosticsBoundUnderlyingErrorChains() {
     var error = NSError(domain: NSPOSIXErrorDomain, code: 60)
     for _ in 0..<10 {
