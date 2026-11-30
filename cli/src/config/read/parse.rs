@@ -22,7 +22,7 @@ use crate::config::{
         paths::{Scope, Sharing},
         tables::{
             BranchesTable, Files, ForgeTable, Levels, ReadError, Rule, RulesTable, SandboxTable, Table, TableValue,
-            ToolsTable, TrackerTable, TrustTable, WebSearchTable, WorkersTable,
+            ToolsTable, TrackerTable, TrustTable, WebSearchTable, WorkersTable, WorkflowsTable,
         },
     },
 };
@@ -203,6 +203,7 @@ impl ConfigDoc {
                 Table::WebSearch => self.part::<WebSearchTable>(table).map(drop_value)?,
                 Table::Trust => self.part::<TrustTable>(table).map(drop_value)?,
                 Table::Rules => self.part::<RulesTable>(table).map(drop_value)?,
+                Table::Workflows => self.part::<WorkflowsTable>(table).map(drop_value)?,
             }
         }
         Ok(())
@@ -236,6 +237,7 @@ pub fn validate_table(table: &str, value: &serde_json::Value) -> Result<serde_js
         Table::WebSearch => back::<WebSearchTable>(&doc, table),
         Table::Trust => back::<TrustTable>(&doc, table),
         Table::Rules => back::<RulesTable>(&doc, table),
+        Table::Workflows => back::<WorkflowsTable>(&doc, table),
     }
 }
 
@@ -520,6 +522,7 @@ mod tests {
                 Table::Forge => d.part::<ForgeTable>(table).map(drop),
                 Table::Trust => d.part::<TrustTable>(table).map(drop),
                 Table::Rules => d.part::<RulesTable>(table).map(drop),
+                Table::Workflows => d.part::<WorkflowsTable>(table).map(drop),
                 Table::Workers | Table::Tools => Ok(()),
             }
         };
@@ -583,6 +586,13 @@ mod tests {
         for level in [Global, Parent, Repository] {
             for sharing in [Shared, Local] {
                 assert!(part(switch, level, sharing, Table::Rules).is_ok());
+            }
+        }
+        // The workflows switch: any file at any level, so the global tier can hold the user's default.
+        let workflows = "[workflows]\nenabled = false\n";
+        for level in [Global, Parent, Repository] {
+            for sharing in [Shared, Local] {
+                assert!(part(workflows, level, sharing, Table::Workflows).is_ok());
             }
         }
     }

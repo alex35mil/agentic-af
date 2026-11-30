@@ -96,9 +96,14 @@ Piton.app/Contents/
   MacOS/Piton                          SwiftUI app
   MacOS/piton                          Rust daemon + CLI
   MacOS/piton-sleepd                   privileged helper
+  Resources/pi/                        the pi package, with its dependencies
   Library/LaunchAgents/…piton.plist    daemon, user login agent
   Library/LaunchDaemons/…sleepd.plist
 ```
+
+The pi package ships beside the binary that runs the daemon, so every install loads the package matching its daemon
+("Launching pi"). Bundling it, its Node dependencies included, goes with the DMG packaging below. A development
+install points `[pi] package` in `config.host.toml` at its checkout's `pi/` instead.
 
 The app registers both through `SMAppService` and offers a "Start at login" toggle. launchd restarts a crashed
 daemon. Quitting the app leaves the daemon and sessions running. `piton service install|uninstall` writes the same
@@ -133,7 +138,13 @@ For every pi it starts, Piton:
 2. reports an untrusted or failing mise config instead of launching. In a sandboxed launch that includes a config
    that reads a secret manager while `mise env` runs (`exec(op read …)`): the manager isn't reachable from the
    sandbox;
-3. runs pi in the workspace, in the launch's mode (below).
+3. decides which of the pi package's parts pi loads (`launch/package.rs`): `--extension <package>` always (the
+   general extensions and skills its `package.json` declares), and `--extension <package>/workflows` when the
+   workspace uses workflows (`[workflows] enabled`, on unless the nearest level sets `false`; an unreadable value
+   counts as on, and the workflow rule reports it). The package is `[pi] package`, else the copy bundled beside the
+   binary; a launch without one is refused, since pi would run without the permissions extension. The package
+   doesn't load through pi's own `packages` setting, which Piton never writes;
+4. runs pi in the workspace, in the launch's mode (below).
 
 The environment tools are one enum (`launch/env.rs`) matched exhaustively, and a sandboxed launch's environment is a
 type only the sandboxed runner builds, carrying the file each value came from (mise reports it), so a later tool
@@ -932,6 +943,10 @@ file or placement rules involved.
   - `[rules]`: switches for the pi package's base rules, by name (`code-structure = false`); the nearer value per name.
     Only the pi package knows its rules, so the resolver doesn't check names; the rules extension reports one that
     matches none.
+  - `[workflows]`: `enabled`, any file at any level, the nearest value wins. It resolves to `on` (no level sets it,
+    or the nearest sets `true`) or `off` with the file whose `false` decided it. A launch loads the workflows only
+    when it's on ("Launching pi"); `piton config check` prints it. It's independent of `[tracker]` and `[forge]`: on
+    without either, the workflows load so `/project-setup` can add them.
   - `[tracker]` and `[forge]`: each the nearest table, whole. Both are optional; `provider = "none"` turns one off,
     including one a farther level sets. Each resolves to a role: `on` with its file and validated config, or `off`
     because no level has the table (`absent`) or the nearest says `provider = "none"` (`disabled`, with its file).
@@ -1852,7 +1867,9 @@ are designed for the runtime to be replaced:
   stay together behind one adapter; nothing else in the daemon reads pi records.
 - **Configuration is Piton's.** The resolver's parts (permissions, MCP, rules, skills, policies, workflows,
   settings) are runtime-neutral; only their delivery is pi-specific (a pi extension today, hooks and sections in a
-  pi-durable runner). Settings Piton adds (daemon, sandbox, host and client preferences, and what Piton's
+  pi-durable runner). Which of Piton's parts a session gets is Piton's decision at launch too: the daemon passes
+  the pi package's enabled parts on pi's command line (workflows only where `[workflows]` is on). Turning each
+  area of Piton on or off, and how cleanly each is isolated, is #482. Settings Piton adds (daemon, sandbox, host and client preferences, and what Piton's
   extensions read) live in Piton's files, never in pi's `settings.json`. pi's own configuration (its
   `settings.json`: default model, theme, packages; `auth.json`, keybindings, sessions, a project's `.pi/`) stays
   pi's, and Piton doesn't write it. If the apps ever change something pi owns (the default model, say), it's a

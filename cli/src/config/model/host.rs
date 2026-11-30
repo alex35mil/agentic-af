@@ -55,6 +55,9 @@ pub struct PiTable {
     pub command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// The pi package's folder, instead of the one bundled with Piton: a development install's checkout `pi/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -205,6 +208,7 @@ impl HostFile {
         nearer(&mut self.keep_awake, n.keep_awake);
         nearer(&mut self.pi.command, n.pi.command);
         nearer(&mut self.pi.args, n.pi.args);
+        nearer(&mut self.pi.package, n.pi.package);
         nearer(&mut self.env.login_shell, n.env.login_shell);
         nearer(&mut self.stop.terminate_after, n.stop.terminate_after);
         nearer(&mut self.stop.kill_after, n.stop.kill_after);

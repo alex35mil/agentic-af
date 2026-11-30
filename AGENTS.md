@@ -5,7 +5,8 @@ Piton: the user's setup for running pi coding agents on macOS.
 ## Areas
 
 - `pi/`: the pi package (TypeScript): extensions, skills, and the Epic and Task workflows. Rules for it are in
-  `.agents/rules/` and load by path.
+  `.agents/rules/` and load by path. The workflows (`pi/workflows/`) are optional per project: nothing outside them
+  imports from them (`pi/tests/package-boundaries.test.ts`); shared code lives in `pi/extensions/`.
 - `cli/`: the Rust crate for the `piton` binary (daemon + CLI). Owns `pi --mode rpc` processes so sessions outlive their clients, creates
   and deletes worker clones, and serves the apps. pi.nvim (public) attaches through `piton attach`.
 - `apps/`: the Swift side (iOS, iPadOS, macOS). All code lives in Swift packages under `apps/packages/`; app targets

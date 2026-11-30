@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url"
 import { parseReviewReport, renderReviewDocument } from "./findings.js"
 import { resolveReviewerLaunch, type ReviewerEnvironment, type ReviewerLaunch } from "./model.js"
 
-const SHARED_EXTENSIONS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../extensions")
-const RULES_EXTENSION_PATH = path.join(SHARED_EXTENSIONS_ROOT, "rules/index.ts")
-const PERMISSIONS_EXTENSION_PATH = path.join(SHARED_EXTENSIONS_ROOT, "permissions/index.ts")
+// The package's general extensions, from this file's place: `extensions/review/engine/`.
+const EXTENSIONS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+const RULES_EXTENSION_PATH = path.join(EXTENSIONS_ROOT, "rules/index.ts")
+const PERMISSIONS_EXTENSION_PATH = path.join(EXTENSIONS_ROOT, "permissions/index.ts")
 const GIT_READ_EXTENSION_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "git-read.ts")
 
 /**

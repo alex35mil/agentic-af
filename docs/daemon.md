@@ -136,6 +136,7 @@ keep_awake = true         # hold the Mac awake while sessions are live; toggled 
 [pi]
 command = ["pi"]
 args = []                 # added after `--mode rpc`
+# package = "~/Projects/piton/pi"  # the pi package; unset: the copy bundled with Piton (below)
 
 [env]
 login_shell = true        # base environment from `$SHELL -l`
@@ -233,6 +234,32 @@ Each name merges on its own, the nearest level winning, so a repository can turn
 globally (`piton config set rules.claims true --local`). A name that matches no base rule is reported by `/rules` and
 the rules widget; it fails nothing. A file of the same name at the top of your rules folder (`agents/rules/claims.md`)
 replaces the base rule under the same switch; `pi/extensions/rules/README.md` has the details.
+
+### The pi package and workflows
+
+Every pi the daemon launches gets Piton's pi package on its command line, not through pi's own `packages` setting:
+`--extension <package>` for the general extensions and skills, and `--extension <package>/workflows` for the Epic
+and Task workflows when the project uses them. Remove the package from pi's `packages` setting (`settings.json` in
+pi's agent directory), or a session loads it twice; Piton never writes pi's settings.
+
+- **Where the package is:** `[pi] package` in `config.host.toml`, else the copy bundled with Piton
+  (`Piton.app/Contents/Resources/pi/`, beside the bundled `piton`). A development install sets `[pi] package` to its
+  checkout's `pi/`. A launch is refused when neither exists, or the folder lacks `extensions/`, `skills/`, or the
+  same under `workflows/`: a session without the package would run without the permissions extension. `piton setup
+  check` reports it under prerequisites.
+- **Whether a project uses workflows:** `[workflows] enabled`, in any `config.toml` or `config.local.toml` at any
+  level; the nearest value wins, and unset is on. Set it globally for your default, and in a project to override it:
+
+  ```toml
+  [workflows]
+  enabled = false           # no workflow commands, skills, tools, rule, or Project Policies
+  ```
+
+  It doesn't depend on `[tracker]` or `[forge]`: with workflows on and neither set, `/project-setup` is how a project
+  gets them. An invalid value loads the workflows and the session reports the error. `piton config check` prints
+  `workflows: on` or `workflows: off (<file>)`, and `piton config resolve` has it as the `workflows` part. A change
+  applies to the next session; a running one drops the workflow rule and Project Policies on its next run but keeps
+  the workflow tools until it restarts.
 
 ### Integrations
 

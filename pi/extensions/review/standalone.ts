@@ -5,23 +5,21 @@ import * as path from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
 
-import { compile, parse } from "../../../extensions/__lib/schema.js"
-import * as project from "../../../extensions/__lib/project.js"
 import * as Git from "../__lib/git.js"
-import { readProjectPolicies } from "../__lib/project-config.js"
-import { workflowTools } from "../__lib/tools.js"
+import * as project from "../__lib/project.js"
+import { compile, parse } from "../__lib/schema.js"
+import { commitDiff, commitRangeDiff, workingTreeDiff } from "./engine/diff.js"
+import { reviewAgentOutputInstructions, renderReviewDocument } from "./engine/findings.js"
+import { reviewerEnvironment } from "./engine/model.js"
 import {
     fence,
     MAX_EMBEDDED_FILE_BYTES,
-    REVIEW_AUTHORITY_INSTRUCTIONS,
+    REVIEW_AUTHORITY_INSTRUCTION,
     REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
     REVIEW_GIT_INSTRUCTIONS,
     truncate,
-} from "./context.js"
-import { commitDiff, commitRangeDiff, workingTreeDiff } from "./diff.js"
-import { reviewAgentOutputInstructions, renderReviewDocument } from "./findings.js"
-import { reviewerEnvironment } from "./model.js"
-import { executeReviewRound } from "./round.js"
+} from "./engine/prompt.js"
+import { executeReviewRound } from "./engine/round.js"
 
 const RefSchema = Type.String({
     minLength: 1,
@@ -161,7 +159,6 @@ async function targetChanges(root: string, target: ResolvedTarget): Promise<{ ch
 export async function buildStandaloneReviewPrompt(root: string, input: StandaloneReviewInput): Promise<string> {
     const target = resolveReviewTarget(root, input.target)
     const { changes, untracked } = await targetChanges(root, target)
-    const policies = readProjectPolicies(root)
     return [
         "# Review request",
         "",
@@ -170,8 +167,8 @@ export async function buildStandaloneReviewPrompt(root: string, input: Standalon
         "You are an independent senior code review agent running in a fresh context.",
         "You are read-only. Do not modify files. Do not ask the user questions directly.",
         "Follow all rules supplied by the rules extension. If reviewing files that may match path-scoped rules, read those files first so the rules extension can load applicable rules. A violated rule is a broken requirement.",
-        ...REVIEW_AUTHORITY_INSTRUCTIONS,
-        "This review isn't part of an Epic or Task. Don't ask for plans, results, branches, or workflow artifacts.",
+        REVIEW_AUTHORITY_INSTRUCTION,
+        "This review isn't part of a planned piece of work. Don't ask for plans, results, branches, or other artifacts.",
         REVIEW_GIT_INSTRUCTIONS,
         untracked
             ? "The diff leaves out untracked files. Read each untracked file that git status lists (`??`) with read; they are part of the change."
@@ -188,7 +185,6 @@ export async function buildStandaloneReviewPrompt(root: string, input: Standalon
         input.instructions ? `\nExtra instructions:\n${input.instructions}` : "",
         "",
         reviewAgentOutputInstructions(),
-        policies ? ["", "# Project Policies (policies.md)", "", policies].join("\n") : "",
         input.context
             ? ["", "# Stated context", "", fence(truncate(input.context, MAX_EMBEDDED_FILE_BYTES), "markdown")].join(
                   "\n",
@@ -241,13 +237,21 @@ export async function runStandaloneReview(
     }
 }
 
+/** How the agent uses the review tool: the tool carries its own guidance, so it needs no other instructions loaded. */
+export const REVIEW_GUIDELINES = [
+    "Use review when the user asks for a review of a change: uncommitted work, a commit, a range, the current branch against a base, or a set of paths.",
+    "Pass what the change must do as context (requirements, decisions, project policies that apply, or earlier findings to verify); without it the reviewer checks correctness, regressions, and security.",
+    "review saves nothing: show the user the returned findings and signoff, and to verify fixes run it again with the earlier findings in context.",
+    "Check each blocking finding against the code before acting on it; accept it when evidence confirms it, reject it with the reason when evidence disproves it, and ask the user when fixing it needs their decision. A signoff is only critique and authorizes nothing.",
+]
+
 export function registerStandaloneReview(pi: ExtensionAPI): void {
-    const tools = workflowTools(pi, "reviews")
-    tools.registerTool({
+    pi.registerTool({
         name: "review",
         label: "review",
         description:
-            "Run one independent read-only review of uncommitted work, one commit, a commit range, the current branch against a base, or a set of paths, optionally against stated requirements. Needs no Epic or Task, and no tracker or forge. Returns the findings and signoff; saves nothing.",
+            "Run one independent read-only review of uncommitted work, one commit, a commit range, the current branch against a base, or a set of paths, optionally against stated requirements. Returns the findings and signoff; saves nothing.",
+        promptGuidelines: REVIEW_GUIDELINES,
         parameters: StandaloneReviewSchema,
         async execute(_id, params, signal, onUpdate, ctx) {
             const input = parse(StandaloneReviewValidator, params)

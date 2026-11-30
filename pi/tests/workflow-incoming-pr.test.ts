@@ -29,9 +29,9 @@ import {
     registerPullRequestReview,
     ReviewPullRequestValidator,
 } from "../workflows/extensions/review/pull-request.ts"
-import { executeReviewRound, recordRoundResponse } from "../workflows/extensions/review/round.ts"
-import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../workflows/extensions/review/context.ts"
-import { buildReviewerArgs } from "../workflows/extensions/review/agent.ts"
+import { executeReviewRound, recordRoundResponse } from "../extensions/review/engine/round.ts"
+import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../extensions/review/engine/prompt.ts"
+import { buildReviewerArgs } from "../extensions/review/engine/agent.ts"
 import registerPr from "../workflows/extensions/pr/index.ts"
 import { INCOMING_CHECKOUT_TOOLS } from "../workflows/extensions/pr/operations.ts"
 import { withToolExecution } from "./extension-context-fixture.ts"

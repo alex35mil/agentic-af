@@ -10,9 +10,14 @@ import {
     type ValidReviewRound,
 } from "../__lib/review-rounds.js"
 import { unifiedDiff } from "../integrations/plan-diff.js"
-import { fence, MAX_EMBEDDED_FILE_BYTES, readOptional, truncate } from "./context.js"
-import { renderReviewFindings, type ReviewReport, type ReviewResponse, type ReviewSignoff } from "./findings.js"
-import { readEntityResponses, readRoundReport, REVIEW_REPORT_FILE } from "./round.js"
+import {
+    renderReviewFindings,
+    type ReviewReport,
+    type ReviewResponse,
+    type ReviewSignoff,
+} from "../../../extensions/review/engine/findings.js"
+import { fence, MAX_EMBEDDED_FILE_BYTES, readOptional, truncate } from "../../../extensions/review/engine/prompt.js"
+import { readEntityResponses, readRoundReport, REVIEW_REPORT_FILE } from "../../../extensions/review/engine/round.js"
 
 /** The pass a review call runs: a full review, or the verification of a blocked review's fixes. */
 export type RoundPass = { kind: "review"; newReview?: string } | { kind: "verification"; of: ValidReviewRound }

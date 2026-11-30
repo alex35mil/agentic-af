@@ -36,7 +36,7 @@ pub use self::{
         tables::{
             AllGrant, ClaudeCodeOptions, ClaudeLogin, CommandGrant, CommandPattern, CommandRuntime, Effect, FileAccess,
             Grant, GrantEntries, Listed, NetworkTarget, Origin, PathKey, PermissionMode, Preset, Profile, Reconfirm,
-            ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions,
+            ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions, Workflows,
         },
     },
     read::{
@@ -45,7 +45,10 @@ pub use self::{
             resolve_global,
         },
         parse::validate_table,
-        resolve::{LaunchConfig, Resolved, Runtime, TrustInputs, launch_levels, resolve, resolve_launch, trust_inputs},
+        resolve::{
+            LaunchConfig, Resolved, Runtime, TrustInputs, launch_levels, resolve, resolve_launch, resolve_workflows,
+            trust_inputs,
+        },
     },
     write::{
         edit::{EditError, Placement},

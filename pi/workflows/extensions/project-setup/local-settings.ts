@@ -1,7 +1,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { LOCAL_SETTINGS_EXCLUDE } from "../__lib/project-config.js"
 
 /**

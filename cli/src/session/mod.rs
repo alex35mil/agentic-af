@@ -406,6 +406,8 @@ pub struct LaunchSpec {
     pub network: Option<NetworkSpec>,
     /// Whether pi loads the project's own resources (`--approve`), from the user's trust decision.
     pub project_trusted: bool,
+    /// The pi package's parts pi loads.
+    pub package: launch::package::PackageLoad,
 }
 
 /// What a session with a filtered network starts its gate with.
@@ -452,7 +454,14 @@ fn start_gate(spec: NetworkSpec, tx: &mpsc::UnboundedSender<SessionCmd>) -> Resu
 
 pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> Result<SessionHandle, LaunchError> {
     let helper = launch::helper()?;
-    let argv = launch::command_line(&config, spec.mode, &spec.session, spec.project_trusted, &helper);
+    let argv = launch::command_line(
+        &config,
+        spec.mode,
+        &spec.session,
+        spec.project_trusted,
+        &spec.package,
+        &helper,
+    );
     let encoding = |e: serde_json::Error| LaunchError::Spawn {
         program: "launch environment".into(),
         source: std::io::Error::other(e),

@@ -4,7 +4,7 @@ import { Type } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import { observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { workflowTools } from "../__lib/tools.js"
 import {
     pullRequestState,

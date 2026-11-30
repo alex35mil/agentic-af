@@ -4,15 +4,14 @@ import * as path from "node:path"
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 
-import { compile, parse } from "../../../extensions/__lib/schema.js"
-
+import { compile, parse } from "../../__lib/schema.js"
 import {
     runReviewAgent,
     renderReviewTranscript,
     type ReviewAgentRunOptions,
     type ReviewAgentRunResult,
 } from "./agent.js"
-import { fence } from "./context.js"
+import { fence } from "./prompt.js"
 import {
     parseReviewReport,
     renderReviewDocument,

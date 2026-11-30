@@ -36,12 +36,10 @@
     },
     "pi": {
         "extensions": [
-            "./extensions",
-            "./workflows/extensions"
+            "./extensions"
         ],
         "skills": [
-            "./skills",
-            "./workflows/skills"
+            "./skills"
         ],
         "prompts": [
             "./prompts"

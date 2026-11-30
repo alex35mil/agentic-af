@@ -67,6 +67,8 @@ pub struct PiConfig {
     /// pi executable and leading arguments; piton adds `--mode rpc`, then `args`, then session arguments.
     pub command: Vec<String>,
     pub args: Vec<String>,
+    /// `[pi] package`, `~` expanded: the pi package's folder instead of the bundled one.
+    pub package: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +177,7 @@ impl DaemonConfig {
             pi: PiConfig {
                 command: host.pi.command.unwrap_or_else(|| vec!["pi".into()]),
                 args: host.pi.args.unwrap_or_default(),
+                package: host.pi.package.map(|p| expand_home(&p, &home)),
             },
             env: EnvConfig {
                 login_shell: host.env.login_shell.unwrap_or(true),

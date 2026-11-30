@@ -12,12 +12,19 @@ The [pi](https://pi.dev) package of [Piton](../README.md): extensions, skills, a
 
 Upgrading from an older version? See the [upgrade guide](UPGRADING.md).
 
+## Loading
+
+Piton's daemon loads the package into every pi it launches, on pi's command line, not through pi's `packages` setting: `--extension <package>` for the extensions and skills below (this folder's `package.json` declares them), and `--extension <package>/workflows` for the workflows, only in a project that uses them (`[workflows] enabled`, on unless set to `false`). Remove the package from pi's `packages` setting, or it loads twice. The package ships with Piton; a development install sets `[pi] package` in `config.host.toml` to this folder ([daemon docs](../docs/daemon.md)). A pi started outside Piton gets none of it.
+
+Nothing outside [`workflows/`](workflows/) imports from it (`tests/package-boundaries.test.ts`), so everything else works with the workflows off.
+
 ## Extensions
 
 - [**context**](extensions/context/) — `/context` command for session introspection
 - [**fetch**](extensions/fetch/) — `fetch` tool for retrieving URLs as markdown
 - [**mcp**](extensions/mcp/) — MCP server integration
 - [**permissions**](extensions/permissions/) — tool execution control with allow/deny/ask rules
+- [**review**](extensions/review/) — `review` tool: an independent read-only review of uncommitted work, a commit, a range, a branch, or files; its engine also runs the workflows' reviews
 - [**rules**](extensions/rules/) — rule files injected into system prompt, starting with the package's base rules (`rules/`); turn one off with `[rules] <name> = false` in `config.toml`
 - [**status**](extensions/status/) — runtime and rate-limit status entries for pi.nvim
 - [**web-search**](extensions/web-search/) — `web_search` tool via Brave Search API
@@ -29,7 +36,7 @@ Upgrading from an older version? See the [upgrade guide](UPGRADING.md).
 
 ## Project workflows
 
-Workflow operations are discovered on demand through the existing permission-aware Codemode instead of declaring the full catalog in every request. See [tool discovery](workflows/references/tools.md). Reviewer subprocesses load the selected Claude Code provider only when needed, while retaining their read-only isolation.
+Optional, per project: `[workflows] enabled = false` in any `config.toml` (the global one for a default) leaves them out entirely, with no commands, skills, tools, or system-prompt sections. Workflow operations are discovered on demand through the existing permission-aware Codemode instead of declaring the full catalog in every request. See [tool discovery](workflows/references/tools.md). Reviewer subprocesses load the selected Claude Code provider only when needed, while retaining their read-only isolation.
 
 [`workflows/`](workflows/) contains reusable workflows for Epics and Tasks:
 
@@ -42,7 +49,7 @@ Workflow operations are discovered on demand through the existing permission-awa
 
 Say “Report this workflow issue” to prepare a sanitized report of a Piton problem. The agent drafts it, you approve it, and it gives you a link that opens a pre-filled GitHub issue on Piton for you to submit. See [workflow reporting](workflows/README.md#report-a-workflow-problem).
 
-Every project uses a tracker (GitHub or Linear) and a GitHub forge. The tracker object is each Epic and Task's identity, and every Deliverable ships through a merged PR. Workflow artifacts live under `.piton/.local/` and never enter Git. Runtime provider operations use Pi-registered MCP tools through the same permission extension as every other agent. Guided setup may additionally inspect Linear and provision an explicitly approved GitHub Project through credential-isolated direct APIs. See the [workflow setup and artifact guide](workflows/README.md).
+A project that uses workflows has a tracker (GitHub or Linear) and a GitHub forge, each optional. The tracker object is each Epic and Task's identity, and every Deliverable ships through a merged PR. Workflow artifacts live under `.piton/.local/` and never enter Git. Runtime provider operations use Pi-registered MCP tools through the same permission extension as every other agent. Guided setup may additionally inspect Linear and provision an explicitly approved GitHub Project through credential-isolated direct APIs. See the [workflow setup and artifact guide](workflows/README.md).
 
 ## Parallel workers
 

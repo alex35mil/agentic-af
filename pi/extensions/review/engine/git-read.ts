@@ -5,8 +5,13 @@ import { promisify } from "node:util"
 import { DEFAULT_MAX_BYTES, formatSize, truncateHead, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type, type Static } from "typebox"
 
-import { compile, parse } from "../../../extensions/__lib/schema.js"
-import { FAILING_PROGRAM, GIT_HELPER_CONFIG_PATTERN, gitHelperOverride, inheritedGitRelocation } from "../__lib/git.js"
+import {
+    FAILING_PROGRAM,
+    GIT_HELPER_CONFIG_PATTERN,
+    gitHelperOverride,
+    inheritedGitRelocation,
+} from "../../__lib/git.js"
+import { compile, parse } from "../../__lib/schema.js"
 
 // The reviewer subprocess's read-only Git access. Only reviewer launches load this extension
 // (`--extension`), so normal sessions never see the tool. It runs Git directly, never a shell, and

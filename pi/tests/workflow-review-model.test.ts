@@ -16,12 +16,12 @@ import {
     SettingsManager,
     type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent"
-import { buildReviewerArgs, runReviewAgent } from "../workflows/extensions/review/agent.ts"
+import { buildReviewerArgs, runReviewAgent } from "../extensions/review/engine/agent.ts"
 import {
     resolveReviewerLaunch,
     reviewerEnvironment,
     type ReviewerEnvironment,
-} from "../workflows/extensions/review/model.ts"
+} from "../extensions/review/engine/model.ts"
 
 const fixtureModel: Model<"review-fixture"> = {
     id: "review-fixture",
