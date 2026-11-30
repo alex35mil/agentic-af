@@ -1195,7 +1195,7 @@ describe("workflow reviewer isolation", () => {
                 )
             await assert.rejects(
                 runEpic({ phase: "conflict-plan", resolution: "Keep both lines." }),
-                /this parent has none/,
+                /this Epic has no umbrella branch/,
             )
             // With an umbrella branch, the round records it against the base, and the parent prompt reviews it.
             fs.writeFileSync(
@@ -1279,6 +1279,54 @@ describe("workflow reviewer isolation", () => {
             changeTarget("a\nnewer target\nc\n")
             mergeTarget("a\nnewer target\nc\n")
             await assert.rejects(run({ phase: "conflict-merge" }), /parents don't match conflict-plan-003/)
+
+            // A Task in parts: conflict rounds and the reviewer's branch line follow the current part's branch, not
+            // the Task's first branch, which the first part's merge deleted.
+            const metadataPath = path.join(directory, "metadata.json")
+            const whole = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
+            const shipped = {
+                branch,
+                title: "First part",
+                pullRequest: { number: 3, url: "https://github.com/example/project/pull/3" },
+                outcome: "merged",
+            }
+            const writeParts = (current: unknown) =>
+                fs.writeFileSync(metadataPath, JSON.stringify({ ...whole, parts: { shipped: [shipped], current } }))
+            fs.rmSync(path.join(directory, "reviews"), { recursive: true })
+            git("switch", "-q", "main")
+            git("pull", "-q", "--ff-only", "origin", "main")
+            git("switch", "-q", "-c", "7-second")
+            write("a\nsecond part\nc\n")
+            git("commit", "-q", "-am", "second part")
+            const partHead = git("rev-parse", "HEAD")
+            const partTarget = changeTarget("a\nmoved again\nc\n")
+            git("switch", "-q", "7-second")
+            git("branch", "-q", "-D", branch)
+            writeParts({ state: "working", branch: "7-second" })
+            await reachesReviewer({ phase: "conflict-plan", resolution: "Keep the part's line." })
+            assert.deepEqual(recorded("conflict-plan", 1, "conflict.json"), {
+                branch: "7-second",
+                target: "main",
+                preMergeBase: partHead,
+                targetSha: partTarget,
+                resolution: "Keep the part's line.",
+            })
+            const partPlan = await buildDeliverableReviewPrompt(ctx, directory, {
+                phase: "plan",
+                planSnapshot: path.join(directory, "plan.md"),
+            })
+            assert.match(partPlan, /current part's branch is 7-second; its target is main/)
+            // Between parts there's no branch: conflict rounds refuse, and a plan review says so.
+            writeParts({ state: "between" })
+            await assert.rejects(
+                run({ phase: "conflict-plan", resolution: "Keep both lines." }),
+                /this Task is between parts/,
+            )
+            const betweenPlan = await buildDeliverableReviewPrompt(ctx, directory, {
+                phase: "plan",
+                planSnapshot: path.join(directory, "plan.md"),
+            })
+            assert.match(betweenPlan, /between parts: it has no branch now/)
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }
