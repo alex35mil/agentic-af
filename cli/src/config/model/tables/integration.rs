@@ -170,6 +170,12 @@ impl<'de> Deserialize<'de> for Line {
 #[serde(transparent)]
 pub struct McpServerName(String);
 
+impl McpServerName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl<'de> Deserialize<'de> for McpServerName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;

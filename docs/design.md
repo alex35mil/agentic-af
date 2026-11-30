@@ -85,6 +85,7 @@ The binary's crate (`cli/`) is one module per concept. Each module's `mod.rs` is
   question (`block`, `question`), and `open` (`open`).
 - `project/`: a workspace's source or worker relation, and worker clones.
 - `integrations/`: the external programs piton runs (mise, fnox, tailscale) and whether each is used.
+- `tracker/`: a workspace's tracker read for the creation route ("Tracker issues").
 - `setup/`: `piton setup` and the launchd agent. `logging/`: Piton's own logs, the logging policy, the collector.
 
 ### Packaging
@@ -214,6 +215,40 @@ the pattern with pi's resolver. The run then loads only that extension (`pi --pr
 never expands `@file` in it. Loading every extension takes seconds, so lookups are cached per pi installation,
 checkout, trust decision, and pattern until pi's settings, `models.json`, packages, or extensions, or the project's
 `.pi/settings.json` or `.pi/extensions/`, change.
+
+**Tracker issues** (`tracker/`): the creation route offers a workspace's open tracker items that no worker of the
+project is for yet (`agent.itemId` of its workers), read by the daemon over HTTPS (`reqwest`), fresh on each request.
+Nothing is read when the workspace doesn't use workflows or has no `[tracker]`; the reply says which, so the apps show
+the tracker step only when there is one. Open means not the configured Done or Canceled Status and not closed (on
+Linear, no `completed` or `canceled` state type, which also leaves out Duplicate). Items carry their Status (its name
+and the lifecycle value it maps to, when it maps to one; unset for a GitHub Project item without one), Priority, kind
+(Epic, Task with its parent, or unclassified, decided as the Neovim queue decides it), and creation time.
+
+Each request is one round trip whose pages the tracker's server filters, sorts, and limits; nothing is read in full.
+The apps show two lists as tabs and ask for each when its tab opens, 10 items each: by Priority (unset last), then the
+tracker's manual order, and most recently created. A search takes a reference (`#12`, `ENG-12`: the item alone) or text,
+20 at most.
+
+- **GitHub:** by Priority is one Project items page per configured Priority value and one for none, each in Project
+  position, requested in parallel (faster than one query aliasing them all); recent is the issue search (`project:<owner>/<number> sort:created-desc`)
+  with each issue's board Status (open issues Done or Canceled on the board are dropped here, and another page read
+  only if that leaves the list short); search is the Project items filter with the text. GitHub can't exclude given
+  issues from a search, so each page asks for as many more as the repository has worker items and drops them.
+- **Linear:** one query returns Projects and issues together, filtered (team, open states, worker items with
+  `id: {nin}`) and sorted (`priority` then manual order, or `createdAt`) by the server; the daemon merges the two
+  pages, Projects first within a Priority. Search is Projects by name and `searchIssues`, also in one query.
+
+The daemon logs each request's steps and their times (configuration, workers, credential, tracker).
+
+The credential is the one a session in the workspace would send, read under the user's trust decision (never a new
+question): the variable the tracker's MCP registration authorizes with (`Authorization: Bearer ${VAR}`, from all MCP
+files when pi trusts the project, the global ones otherwise). Behind fnox, when a `[[proxy.rules]]` secret rule for the
+tracker's API host (`api.github.com`, `api.linear.app`) fills that variable, `fnox get <secret>` resolves it, run as
+the launch runs fnox; a variable fnox fills only for other hosts or from a lease holds a placeholder, which is an error
+naming the missing rule. Otherwise the variable comes from the environment a sandboxed session gets there (prepared only
+then: fnox's rules are read first). The value lives only for the request: never cached, stored, logged, or in an error
+or reply. With fnox, each request pays fnox's own read of the secret (about 2 s from 1Password; fnox's daemon caches it
+if the user enables it).
 
 ### Launch mode: sandbox or host
 
@@ -618,6 +653,8 @@ arrive out of request order.
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
 | `daemon.logging {policy}` | `{state}`; until it expires or the daemon restarts |
 | `workspaces.browse {path?}` | `{entries}`; see "Workspace roots" |
+| `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider, items}`, items (`id`, `reference?`, `title`, `url`, `kind`, `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`); see "Tracker issues". `workspace` is checked as for `session.start` |
+| `tracker.search {workspace, query}` | The same reply: the item a reference names, or a text search |
 | `session.start {workspace, mode?, prompt?}` | `{session}`, or `{trust_needed: {source, grants, added, resources: {pi, mcp_servers}}}` when the repository needs the user's trust first (nothing launched); mode defaults to `sandbox`; `workspace` must be a checkout under a root |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |

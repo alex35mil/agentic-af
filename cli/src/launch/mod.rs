@@ -238,7 +238,7 @@ fn launch_warnings(resolution: &sandbox::Resolution, env: &Env, proxy: Option<&f
     match claude_code.login {
         ClaudeLogin::Token => {
             let in_env = env.get(CLAUDE_CODE_TOKEN).is_some_and(|v| !v.trim().is_empty());
-            let from_proxy = proxy.is_some_and(|p| p.variables.iter().any(|v| v == CLAUDE_CODE_TOKEN));
+            let from_proxy = proxy.is_some_and(|p| p.variables().any(|v| v == CLAUDE_CODE_TOKEN));
             if !in_env && !from_proxy {
                 warnings.push(LaunchWarning::NoClaudeToken);
             }
@@ -803,7 +803,14 @@ mod tests {
             },
             files: vec![],
             env: Env::new(),
-            variables,
+            rules: variables
+                .into_iter()
+                .map(|variable| fnox::ProxyRule {
+                    source: fnox::RuleSource::Secret { name: variable.clone() },
+                    domain: "api.anthropic.com".into(),
+                    variable,
+                })
+                .collect(),
         };
 
         assert!(launch_warnings(&resolution(None), &Env::new(), None).is_empty());

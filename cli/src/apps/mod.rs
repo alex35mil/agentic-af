@@ -197,6 +197,38 @@ fn handle(
                 .map_err(|e| e.to_string())
                 .into()
         }
+        ViewRequest::TrackerIssues { workspace, list } => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let roots = crate::apps::workspaces::roots(&daemon.config().roots);
+                    let workspace =
+                        crate::apps::workspaces::check_start(&roots, &workspace).map_err(|e| e.to_string())?;
+                    let listing = daemon
+                        .tracker_issues(&workspace, list)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    serde_json::to_value(listing).map_err(|e| e.to_string())
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::TrackerSearch { workspace, query } => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let roots = crate::apps::workspaces::roots(&daemon.config().roots);
+                    let workspace =
+                        crate::apps::workspaces::check_start(&roots, &workspace).map_err(|e| e.to_string())?;
+                    let found = daemon
+                        .tracker_search(&workspace, &query)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    serde_json::to_value(found).map_err(|e| e.to_string())
+                }
+                .boxed(),
+            )
+        }
         ViewRequest::TrustDecide {
             workspace,
             decision,
