@@ -297,6 +297,39 @@ describe("managed Linear plan documents", () => {
             }
         })
 
+    it("updates a Task's parts in its plan document without a note, as Linear stores them", async () => {
+        const f = await fixture("standalone")
+        try {
+            const prepared = await f.prepare()
+            assert.ok(prepared.state === "mutation-needed")
+            await f.record({ ...prepared.mutation, response: { id: documentId, url } })
+            const metadata = f.saved()
+            metadata.parts = {
+                shipped: [
+                    {
+                        branch: metadata.branch.name,
+                        title: "First part",
+                        pullRequest: { number: 7, url: "https://github.com/example/project/pull/7" },
+                        outcome: "merged",
+                    },
+                ],
+                current: { state: "between" },
+            }
+            fs.writeFileSync(f.file, `${JSON.stringify(metadata, null, 2)}\n`)
+            const parts = await f.update(f.read(String(prepared.mutation.arguments.content)))
+            assert.ok(parts.state === "parts-update")
+            const content = String(parts.mutation.arguments.content)
+            assert.match(
+                content,
+                /\n## Parts\n\n- \[#7\]\(https:\/\/github\.com\/example\/project\/pull\/7\) merged: First part\n\n>>> Full plan/,
+            )
+            assert.equal((await f.update(f.read(linearStored(content)))).state, "unchanged")
+            assert.equal("planAnnouncement" in f.saved().tracker, false)
+        } finally {
+            f.dispose()
+        }
+    })
+
     it("validates tools and layout before consuming creation, and serializes concurrent preparation", async () => {
         const f = await fixture()
         try {

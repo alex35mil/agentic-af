@@ -15,8 +15,13 @@ import {
     type PlanCommentPending,
     type PlanCommentPublished,
 } from "./plan-comment.js"
-import { hasPublicationMarker, planPublicationMarker, type PublicationAdapter } from "./plan-publication.js"
-import { publicationMarkerTokens, renderProviderBody, restoreProviderSource } from "./projection.js"
+import {
+    hasPublicationMarker,
+    type PlanBody,
+    planPublicationMarker,
+    type PublicationAdapter,
+} from "./plan-publication.js"
+import { publicationMarkerTokens, publishedPlanParts, renderProviderBody, restoreProviderSource } from "./projection.js"
 import { requireProviderCall } from "./provider-evidence.js"
 import type { GitHubTrackerRecord } from "./records.js"
 import type { ProviderEvidence } from "./resource-id-operations.js"
@@ -62,8 +67,8 @@ export function githubPublication(
     })
     const requireCall = (evidence: ProviderEvidence, operation: string, args: Record<string, unknown>) =>
         requireProviderCall(evidence, { server, operation, expected: args }, tools, "plan publication")
-    const render = (source: string, token: string) =>
-        `${renderProviderBody(source, { kind: "github-plan-comment" })}\n\n${planPublicationMarker(token)}`
+    const render = ({ source, parts }: PlanBody, token: string) =>
+        `${renderProviderBody(source, { kind: "github-plan-comment", parts })}\n\n${planPublicationMarker(token)}`
     const identity = (id: unknown, url: unknown) => {
         if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || typeof url !== "string")
             throw new Error(
@@ -108,15 +113,15 @@ export function githubPublication(
     return {
         state: tracker.planComment,
         save,
-        create(source, retry) {
+        create(plan, retry) {
             const pending = retry ?? { state: "pending" as const, token: randomUUID() }
-            return { mutation: call("add_issue_comment", { ...address, body: render(source, pending.token) }), pending }
+            return { mutation: call("add_issue_comment", { ...address, body: render(plan, pending.token) }), pending }
         },
-        update: (saved, source) =>
+        update: (saved, plan) =>
             call("update_issue_comment", {
                 ...tracker.repository,
                 comment_id: saved.id,
-                body: render(source, saved.token),
+                body: render(plan, saved.token),
             }),
         recordUpdate(evidence, saved) {
             requireCall(evidence, "update_issue_comment", { ...tracker.repository, comment_id: saved.id })
@@ -126,7 +131,8 @@ export function githubPublication(
             mcpResponseValue(evidence.response)
             return evidence.arguments.body
         },
-        restore: (body, title) => restoreProviderSource(body, { kind: "github-plan-comment" }, title),
+        restore: (body, title) => restoreProviderSource(body, "github-plan-comment", title),
+        publishedParts: (body) => publishedPlanParts(body, "github-plan-comment"),
         currentReads: () => commentPages(),
         currentBody(reads, saved) {
             const matches = marked(reads, saved.token)

@@ -10,6 +10,7 @@ import { getMcpToolName, observeMcpTools, type McpToolCatalog } from "../../../e
 import { acceptPlanTasks } from "../__lib/plan-task-acceptance.js"
 import {
     type EntityStatus,
+    planParts,
     prDelivery,
     readEntityStatus,
     requireDelivery,
@@ -917,7 +918,7 @@ function afterShippedMerge(status: EntityStatus, tracker: TrackerConfig | undefi
             return {
                 afterMerge: {
                     tool: "record_task_part",
-                    then: "Don't set Done or run cleanup_delivery_branch. Record the part with record_task_part, set native Status to In Progress and Phase to Execution, and ask the user: another part, or is the Task done? 'Ship it and finish' already answered done.",
+                    then: "Don't set Done or run cleanup_delivery_branch. Record the part with record_task_part, post its partComment, republish the plan when its plan step says so, set native Status to In Progress and Phase to Execution, and ask the user: another part, or is the Task done? 'Ship it and finish' already answered done.",
                 },
             }
     }
@@ -1102,6 +1103,7 @@ export function renderEntityProviderBody(
         assertEntityTracker(entity.status, configured)
         return renderProviderBody(input.source, {
             kind: configured.provider === "github" ? "github-plan-comment" : "linear-plan-document",
+            parts: planParts(entity.status),
         })
     }
     const forge = requireForge(roles, "PR body rendering")
