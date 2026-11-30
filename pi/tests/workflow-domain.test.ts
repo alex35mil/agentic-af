@@ -1453,7 +1453,7 @@ describe("Task routing, parent checks, and restore", () => {
             pushBranch(other, "5-build")
             git(cwd, ["fetch", "-q", "origin"])
             const plan = "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n"
-            const source = `${renderProviderBody(plan, { kind: "github-plan-comment" })}\n\n${planPublicationMarker("5b2c8f0e-1d3a-4c6b-9e7f-2a4d6c8e0b1f")}`
+            const source = `${renderProviderBody(plan, { kind: "github-plan-comment", parts: [] })}\n\n${planPublicationMarker("5b2c8f0e-1d3a-4c6b-9e7f-2a4d6c8e0b1f")}`
             const reads = githubReads({ number: 5, parent: 9 })
             const restored = await restoreTask(
                 cwd,

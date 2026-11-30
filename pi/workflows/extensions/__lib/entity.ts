@@ -22,6 +22,7 @@ import {
     type PartIntent,
     partBranchPrefix,
     partsProblems,
+    type ShippedPart,
     type TaskParts,
     TaskPartsSchema,
 } from "./parts.js"
@@ -209,6 +210,17 @@ export type DeliverableStatus = Extract<EntityStatus, { entity: "task" }>
 
 /** A parent's metadata: an Epic or a parent Task. */
 export type ParentEntityStatus = Extract<EntityStatus, { entity: "epic" | "parentTask" }>
+
+/** The finished parts an entity's published plan lists: a Task's that ships in parts, and none otherwise. */
+export function planParts(status: EntityStatus): readonly ShippedPart[] {
+    switch (status.entity) {
+        case "task":
+            return status.parts?.shipped ?? []
+        case "epic":
+        case "parentTask":
+            return []
+    }
+}
 
 /**
  * A branch being delivered through a PR: a whole Task's branch into its target, the current part of a Task that ships

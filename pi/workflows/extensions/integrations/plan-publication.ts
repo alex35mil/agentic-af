@@ -1,5 +1,6 @@
 import { type TProperties, Type } from "typebox"
 
+import type { ShippedPart } from "../__lib/parts.js"
 import type { AnnouncementPlan } from "./plan-announcement.js"
 import type { ProviderEvidence } from "./resource-id-operations.js"
 
@@ -26,6 +27,8 @@ export type Published<Q> = { state: "published" } & Q
 export type PublicationPhase = PublicationState<object, object>["state"]
 export type NativePublicationCall = { tool: string; arguments: Record<string, unknown> }
 export type RecoveryReads = { state: "recovery-read-required"; lookups: NativePublicationCall[] }
+// What a published plan shows: the reviewed source and the Task's finished parts, which render as its Parts section.
+export type PlanBody = { source: string; parts: readonly ShippedPart[] }
 // A published plan found on the tracker item, with its full body.
 export type FoundPublication<Q> = { published: Published<Q>; body: string }
 
@@ -52,12 +55,14 @@ export interface PublicationAdapter<I, P, Q extends PublicationIdentity<I>> {
     save(state: PublicationState<P, Q>): void
     // The create for the source, and the pending state to save before it runs. A retry after
     // confirmed absence passes the saved pending state.
-    create(source: string, retry?: Pending<P>): { mutation: NativePublicationCall; pending: Pending<P> }
-    update(saved: Published<Q>, source: string): NativePublicationCall
+    create(plan: PlanBody, retry?: Pending<P>): { mutation: NativePublicationCall; pending: Pending<P> }
+    update(saved: Published<Q>, plan: PlanBody): NativePublicationCall
     // Validates clear-success evidence of an update to the published plan; returns the sent body.
     recordUpdate(evidence: ProviderEvidence, saved: Published<Q>): string
     // The reviewed source rebuilt from a published body; the root title comes from the tracker item.
     restore(body: string, title: string): string
+    // A published body's Parts section, as published; empty when it has none.
+    publishedParts(body: string): string
     // The reads that prove the published plan's identity and current content.
     currentReads(saved: Published<Q>): NativePublicationCall[]
     // The published plan's current body, from those reads, after checking its identity.

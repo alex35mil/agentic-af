@@ -629,12 +629,67 @@ describe("managed GitHub plan comments", () => {
                     reads: [f.page([f.remote(prepared.mutation.arguments.body as string)])],
                     ...(announcement ? { announcement } : {}),
                 } as TrackerPublicationInput)
-            await assert.rejects(update(), /announcement/)
+            await assert.rejects(update(), /source changed: pass announcement\.summary/)
             await assert.rejects(
                 update({ origin: { kind: "task", entityDir: f.directory }, summary: "Revised." }),
                 /Task plan update has no Task origin/,
             )
             assert.equal("planAnnouncement" in f.saved().tracker, false)
+        } finally {
+            f.dispose()
+        }
+    })
+
+    it("shows a Task's finished parts in its plan, updating them without a note", async () => {
+        const f = await fixture("standalone")
+        try {
+            const prepared = await f.prepare()
+            assert.ok(prepared.state === "mutation-needed" && typeof prepared.mutation.arguments.body === "string")
+            await f.record({ ...prepared.mutation, response: f.remote(prepared.mutation.arguments.body) })
+            let published = prepared.mutation.arguments.body
+            assert.doesNotMatch(published, /## Parts/)
+            const metadata = f.saved()
+            metadata.parts = {
+                shipped: [
+                    {
+                        branch: metadata.branch.name,
+                        title: "First part",
+                        pullRequest: { number: 7, url: "https://github.com/example/project/pull/7" },
+                        outcome: "merged",
+                    },
+                ],
+                current: { state: "between" },
+            }
+            fs.writeFileSync(f.file, `${JSON.stringify(metadata, null, 2)}\n`)
+            const update = (body: string, content = source, announcement?: { summary: string }) =>
+                f.publish({
+                    action: "prepareUpdate",
+                    entityDir: f.directory,
+                    source: content,
+                    reads: [f.page([f.remote(body)])],
+                    ...(announcement ? { announcement } : {}),
+                })
+
+            // Only the parts changed: the update needs no note and records nothing.
+            const parts = await update(published)
+            assert.equal(parts.state, "parts-update")
+            assert.ok(parts.state === "parts-update")
+            published = String(parts.mutation.arguments.body)
+            assert.match(
+                published,
+                /## Parts\n\n- \[#7\]\(https:\/\/github\.com\/example\/project\/pull\/7\) merged: First part\n\n<details>/,
+            )
+            assert.equal("planAnnouncement" in f.saved().tracker, false)
+            assert.equal((await update(published)).state, "unchanged")
+
+            // A plan change keeps the parts and announces a diff without them.
+            const revised = await update(published, source.replace("Update the plan.", "Revised."), {
+                summary: "Revised.",
+            })
+            assert.ok(revised.state === "mutation-needed" && "announcement" in revised)
+            assert.match(String(revised.mutation.arguments.body), /## Parts\n\n- \[#7\]/)
+            assert.match(String(revised.announcement), /\+Revised\./)
+            assert.doesNotMatch(String(revised.announcement), /First part/)
         } finally {
             f.dispose()
         }

@@ -1,6 +1,14 @@
+import type { ShippedPart } from "../__lib/parts.js"
+
+/** How a plan is published: a GitHub issue comment or a Linear document. */
+export type PlanPresentationKind = "github-plan-comment" | "linear-plan-document"
+
+/**
+ * A plan carries the Task's finished parts, in shipped order, which render as a code-owned Parts section; every other
+ * entity, and a Task that doesn't ship in parts, passes none.
+ */
 export type ProviderBodyPresentation =
-    | { kind: "github-plan-comment" }
-    | { kind: "linear-plan-document" }
+    | { kind: PlanPresentationKind; parts: readonly ShippedPart[] }
     | { kind: "github-pull-request"; issueReference?: PullRequestIssueLine }
 
 /** The issue line under a PR body: `Closes #N`, or `Part of <reference>` for a part of a Task that ships in parts. */
@@ -43,7 +51,8 @@ export function renderProviderBody(source: string, presentation: ProviderBodyPre
         body = `${overview}${separation}<hr />${separation}${folds.join(separation)}`
     } else {
         const details = trimSectionEnd(sections.map((section) => section.heading + section.content).join(""))
-        const visible = renderPlanOverview(overview, newline, presentation.kind)
+        const parts = renderPlanParts(presentation.parts, newline)
+        const visible = renderPlanOverview(overview, newline, presentation.kind) + (parts && separation + parts)
         if (presentation.kind === "linear-plan-document") {
             assertNoLinearFoldLines(visible, "plan overview")
             assertNoLinearFoldLines(details, "plan details")
@@ -63,8 +72,12 @@ export function renderProviderBody(source: string, presentation: ProviderBodyPre
 // starting with `>>>` as a fold boundary, even inside fenced code, so content must not have one.
 export const LINEAR_FOLD_OPEN = ">>>"
 
+export function hasLinearFoldLine(text: string): boolean {
+    return /^[ \t]*>>>/m.test(text)
+}
+
 export function assertNoLinearFoldLines(text: string, label: string): void {
-    if (/^[ \t]*>>>/m.test(text))
+    if (hasLinearFoldLine(text))
         throw new Error(
             `Linear reads a line starting with \`>>>\` as a fold boundary, even inside code blocks; rewrite that line in the ${label} before publishing`,
         )
@@ -184,33 +197,78 @@ export function publicationMarkerTokens(body: string): string[] {
     return body.split(/\r?\n/).flatMap((line) => PUBLICATION_MARKER.exec(line.trim())?.[1] ?? [])
 }
 
-// The inverse of tracker plan rendering: rebuilds the reviewed source from a published
-// GitHub comment or Linear document body, without its publication marker and attribution.
-// The root title comes from the tracker item.
-export function restoreProviderSource(
-    body: string,
-    presentation: Extract<ProviderBodyPresentation, { kind: "github-plan-comment" | "linear-plan-document" }>,
-    title: string,
-): string {
-    const newline = body.includes("\r\n") ? "\r\n" : "\n"
+const PARTS_HEADING = "Parts"
+
+/**
+ * A plan's Parts section: one line per finished part, linking its PR (Linear doesn't autolink `#N`), with its outcome
+ * and title. Empty when nothing has shipped.
+ */
+export function renderPlanParts(parts: readonly ShippedPart[], newline = "\n"): string {
+    if (parts.length === 0) return ""
+    const lines = parts.map(
+        (part) => `- [#${part.pullRequest.number}](${part.pullRequest.url}) ${part.outcome}: ${part.title}`,
+    )
+    return [`## ${PARTS_HEADING}`, "", ...lines].join(newline)
+}
+
+/**
+ * A published plan split into its visible overview, its Parts section (empty when it has none), and its folded
+ * details, without the publication marker and attribution, with `\n` newlines. The source overview can't hold a
+ * level-two heading (one would end it), so the only level-two `Parts` heading outside a fence is the section, which
+ * runs to the fold.
+ */
+function splitPublishedPlan(body: string, kind: PlanPresentationKind) {
     const lines = body.split(/\r?\n/)
     const kept = lines.filter((line) => !PUBLICATION_MARKER.test(line.trim()) && !ATTRIBUTION.test(line.trim()))
-    let text = kept.join("\n").replace(/\s+$/, "")
+    const text = kept.join("\n").replace(/\s+$/, "")
 
     // Linear stores the fold as `>>>`, sometimes with trailing spaces on its boundary lines.
     const fold =
-        presentation.kind === "github-plan-comment"
+        kind === "github-plan-comment"
             ? /\n*<details>\n<summary>Full plan<\/summary>\n\n([\s\S]*?)\n\n<\/details>$/.exec(text)
             : /\n*>>> Full plan[ \t]*\n\n([\s\S]*?)\n\n>>>[ \t]*$/.exec(text)
     if (!fold) throw new Error("published plan has no Full plan fold to restore from")
-    let overview = text.slice(0, fold.index)
-    const details = fold[1]
-    if (presentation.kind === "github-plan-comment") {
+    const visible = text.slice(0, fold.index)
+    const heading = [...providerHeadings(visible)].find((found) => found.level === 2 && found.title === PARTS_HEADING)
+    return {
+        overview: heading ? visible.slice(0, heading.start) : visible,
+        parts: heading ? visible.slice(heading.start).replace(/\s+$/, "") : "",
+        details: fold[1],
+    }
+}
+
+/**
+ * The text of a reviewed document's `## Overview` section, without its heading, up to the next level-two heading;
+ * undefined when it has none or it's empty.
+ */
+export function overviewText(source: string): string | undefined {
+    const body = removeRootHeading(source)
+    const headings = [...providerHeadings(body)].filter((heading) => heading.level === 2)
+    const index = headings.findIndex((heading) => heading.title === "Overview")
+    if (index < 0) return undefined
+    const text = body.slice(headings[index].content, headings[index + 1]?.start ?? body.length).trim()
+    return text || undefined
+}
+
+/** The Parts section of a published plan, as published; empty when it has none. */
+export function publishedPlanParts(body: string, kind: PlanPresentationKind): string {
+    return splitPublishedPlan(body, kind).parts
+}
+
+// The inverse of tracker plan rendering: rebuilds the reviewed source from a published
+// GitHub comment or Linear document body, without its publication marker, attribution, and
+// code-rendered Parts section. The root title comes from the tracker item.
+export function restoreProviderSource(body: string, kind: PlanPresentationKind, title: string): string {
+    const newline = body.includes("\r\n") ? "\r\n" : "\n"
+    const split = splitPublishedPlan(body, kind)
+    let overview = split.overview
+    const details = split.details
+    if (kind === "github-plan-comment") {
         if (!/^# Plan\n/.test(overview)) throw new Error("published GitHub plan must start with `# Plan`")
         overview = overview.replace(/^# Plan\n/, "## Overview\n")
     } else overview = `## Overview\n\n${overview}`
     overview = overview.replace(/^## Highlights$/m, "### Plan highlights")
-    text = `# ${title.trim()}\n\n${overview.replace(/\s+$/, "")}\n\n${details}\n`
+    const text = `# ${title.trim()}\n\n${overview.replace(/\s+$/, "")}\n\n${details}\n`
     return text.replaceAll("\n", newline)
 }
 

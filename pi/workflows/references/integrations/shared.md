@@ -131,6 +131,7 @@ Workflow publications need no approval of their text ([approvals](../core.md#app
 4. **PR bodies:** call `render_provider_body` with `destination: pullRequest` and publish its returned Markdown unchanged.
 5. **Rendering:** `projection.ts` owns presentation and closing references.
    - GitHub plans render `# Plan`, the overview prose, `## Highlights`, and a folded Full plan.
+   - A Task that ships in parts adds a code-rendered `## Parts` section before the fold, from its finished parts. It's never in `plan.md`, and a change to it alone returns `parts-update`: run it, with no note and nothing to record.
    - Linear's native document title is Plan; the content is the overview prose, `## Highlights`, and a native `>>>` folded Full plan, with no repeated H1 and no marker.
    - Linear reads any line starting with `>>>` as a fold boundary, so a Linear plan or plan-update note with one fails locally.
    - Source headings and PR presentation are unchanged.

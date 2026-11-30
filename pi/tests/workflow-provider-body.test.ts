@@ -11,7 +11,16 @@ import {
     renderAnnouncement,
 } from "../workflows/extensions/integrations/plan-announcement.ts"
 import { unifiedDiff } from "../workflows/extensions/integrations/plan-diff.ts"
-import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
+import type { DeliverableStatus } from "../workflows/extensions/__lib/entity.ts"
+import type { IntegrationRoles } from "../workflows/extensions/integrations/config.ts"
+import { partComment, renderPartComment } from "../workflows/extensions/integrations/part-comment.ts"
+import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
+import {
+    publishedPlanParts,
+    renderProviderBody,
+    restoreProviderSource,
+} from "../workflows/extensions/integrations/projection.ts"
+import type { ShippedPart } from "../workflows/extensions/__lib/parts.ts"
 
 const overview = "## Overview\n\nMake entries easy to scan.\n\n### Plan highlights\n\n- Preserve all details."
 const details =
@@ -22,15 +31,95 @@ const github = `${githubOverview}\n\n<details>\n<summary>Full plan</summary>\n\n
 
 describe("workflow provider body renderer", () => {
     it("titles GitHub plans and highlights while folding the complete supporting details", () => {
-        assert.equal(renderProviderBody(source, { kind: "github-plan-comment" }), github)
+        assert.equal(renderProviderBody(source, { kind: "github-plan-comment", parts: [] }), github)
         assert.ok(!github.includes("<details open>"))
     })
 
     it("uses Linear's stored `>>>` fold without changing the content", () => {
         assert.equal(
-            renderProviderBody(source, { kind: "linear-plan-document" }),
+            renderProviderBody(source, { kind: "linear-plan-document", parts: [] }),
             `${githubOverview.slice("# Plan\n\n".length)}\n\n>>> Full plan\n\n${details}\n\n>>>`,
         )
+    })
+
+    it("shows a Task's finished parts after the overview, and restores the plan without them", () => {
+        const parts: ShippedPart[] = [
+            {
+                branch: "5-a",
+                title: "First part",
+                pullRequest: { number: 7, url: "https://github.com/o/r/pull/7" },
+                outcome: "merged",
+            },
+            {
+                branch: "5-b",
+                title: "Second part",
+                pullRequest: { number: 8, url: "https://github.com/o/r/pull/8" },
+                outcome: "dropped",
+            },
+        ]
+        const section =
+            "## Parts\n\n- [#7](https://github.com/o/r/pull/7) merged: First part\n- [#8](https://github.com/o/r/pull/8) dropped: Second part"
+        // An overview with a fenced `## Parts` line keeps it: only the rendered section is cut.
+        const fenced = source.replace("- Preserve all details.", "- Preserve all details.\n\n```\n## Parts\n```")
+        for (const kind of ["github-plan-comment", "linear-plan-document"] as const) {
+            const rendered = renderProviderBody(fenced, { kind, parts })
+            const fold = kind === "github-plan-comment" ? "<details>" : ">>> Full plan"
+            assert.ok(rendered.includes(`\`\`\`\n\n${section}\n\n${fold}`))
+            assert.equal(publishedPlanParts(rendered, kind), section)
+            assert.equal(restoreProviderSource(rendered, kind, "Plan"), fenced)
+            // Linear stores list items with `*`; the restored plan still drops them.
+            assert.equal(restoreProviderSource(rendered.replaceAll("\n- [#", "\n* [#"), kind, "Plan"), fenced)
+            assert.equal(publishedPlanParts(renderProviderBody(fenced, { kind, parts: [] }), kind), "")
+        }
+    })
+
+    it("renders a merged part's comment from its result's Overview", () => {
+        const part: ShippedPart = {
+            branch: "5-a",
+            title: "First part",
+            pullRequest: { number: 7, url: "https://github.com/o/r/pull/7" },
+            outcome: "merged",
+        }
+        const result = "# Result\n\n## Overview\n\n- Did it.\n\n## Verification\n\n- Ran it.\n"
+        assert.equal(
+            renderPartComment(2, part, result),
+            "**Part 2 merged:** [#7](https://github.com/o/r/pull/7) First part\n\n- Did it.\n\nThe issue stays open until the Task is done.",
+        )
+        assert.doesNotMatch(renderPartComment(2, part, undefined), /\n\n.*\n\n/)
+
+        // Where it goes: a Linear issue's comment; nothing for a local Task or with the tracker off.
+        const tracker = { state: "on", config: { provider: "linear", mcpServer: "linear" } }
+        const roles = { tracker, forge: { state: "off" } } as unknown as IntegrationRoles
+        const linear = {
+            tracker: {
+                provider: "linear",
+                resource: "issue",
+                external: { issueId: "issue-uuid", identifier: "ENG-5" },
+            },
+        } as unknown as DeliverableStatus
+        const comment = partComment(roles, linear, 1, part, result, workflowMcpCatalog("linear"))
+        assert.ok(comment.state === "post")
+        assert.equal(comment.mutation.tool, fixtureToolName("linear", "save_comment"))
+        assert.deepEqual(Object.keys(comment.mutation.arguments).sort(), ["body", "issueId"])
+        assert.equal(comment.mutation.arguments.issueId, "issue-uuid")
+        // A `>>>` line would break Linear's comment, and the part is already recorded: it stays unposted.
+        const folded = partComment(
+            roles,
+            linear,
+            1,
+            part,
+            result.replace("- Did it.", ">>> Did it."),
+            workflowMcpCatalog("linear"),
+        )
+        assert.equal(folded.state, "unposted")
+        const local = {
+            tracker: { provider: "local", createdAt: "2026-01-01T00:00:00Z" },
+        } as unknown as DeliverableStatus
+        assert.equal(partComment(roles, local, 1, part, result, workflowMcpCatalog("linear")).state, "none")
+        const off = { tracker: { state: "off" }, forge: { state: "off" } } as unknown as IntegrationRoles
+        assert.equal(partComment(off, linear, 1, part, result, workflowMcpCatalog("linear")).state, "none")
+        // A missing registration leaves the comment unposted with its body.
+        assert.equal(partComment(roles, linear, 1, part, result, workflowMcpCatalog("github")).state, "unposted")
     })
 
     it("rejects Linear plans with a line Linear would read as a fold boundary", () => {
@@ -39,9 +128,9 @@ describe("workflow provider body renderer", () => {
             source.replace("Keep `src", ">>> Keep `src"),
             source.replace("| Read | Complete |", "| Read | Complete |\n\n```\n>>> quoted\n```"),
         ]) {
-            assert.throws(() => renderProviderBody(invalid, { kind: "linear-plan-document" }), /`>>>`/)
+            assert.throws(() => renderProviderBody(invalid, { kind: "linear-plan-document", parts: [] }), /`>>>`/)
             // GitHub has no such boundary.
-            renderProviderBody(invalid, { kind: "github-plan-comment" })
+            renderProviderBody(invalid, { kind: "github-plan-comment", parts: [] })
         }
     })
 
@@ -106,16 +195,19 @@ describe("workflow provider body renderer", () => {
     })
 
     it("accepts approved sanitized sources without a root title and removes only a leading H1", () => {
-        assert.equal(renderProviderBody(source.slice("# Plan\n\n".length), { kind: "github-plan-comment" }), github)
         assert.equal(
-            renderProviderBody(source.replace("# Plan\n\n", "# Plan\n"), { kind: "github-plan-comment" }),
+            renderProviderBody(source.slice("# Plan\n\n".length), { kind: "github-plan-comment", parts: [] }),
+            github,
+        )
+        assert.equal(
+            renderProviderBody(source.replace("# Plan\n\n", "# Plan\n"), { kind: "github-plan-comment", parts: [] }),
             github,
         )
     })
 
     it("preserves CRLF content and uses matching wrapper separation", () => {
         assert.equal(
-            renderProviderBody(source.replaceAll("\n", "\r\n"), { kind: "github-plan-comment" }),
+            renderProviderBody(source.replaceAll("\n", "\r\n"), { kind: "github-plan-comment", parts: [] }),
             github.replaceAll("\n", "\r\n"),
         )
     })
@@ -125,7 +217,10 @@ describe("workflow provider body renderer", () => {
             const visible = `## Overview\n\nA configuration example:\n\n${marker}markdown\n## Not a boundary\n### Plan highlights\n\n<details>\n<summary>Example</summary>\n+++ Full plan\n${marker}\n\n### Highlights\n\n- Keep examples intact.`
             const support = `## Evidence\n\n${marker}markdown\n## Nested sample\n\nKeep this too.\n${marker}\n\n- A real list.`
             assert.equal(
-                renderProviderBody(`# Report\n\n${visible}\n\n${support}\n`, { kind: "github-plan-comment" }),
+                renderProviderBody(`# Report\n\n${visible}\n\n${support}\n`, {
+                    kind: "github-plan-comment",
+                    parts: [],
+                }),
                 `${visible.replace("## Overview", "# Plan")}\n\n<details>\n<summary>Full plan</summary>\n\n${support}\n\n</details>`,
             )
         }
@@ -135,7 +230,7 @@ describe("workflow provider body renderer", () => {
         const visible =
             "## Overview\n\nA nested fence example:\n\n   ````markdown\n```\n~~~~\n```` not a closer\n## Still inside\n   `````\n\nDone."
         assert.equal(
-            renderProviderBody(`${visible}\n\n${details}`, { kind: "github-plan-comment" }),
+            renderProviderBody(`${visible}\n\n${details}`, { kind: "github-plan-comment", parts: [] }),
             `${visible.replace("## Overview", "# Plan")}\n\n<details>\n<summary>Full plan</summary>\n\n${details}\n\n</details>`,
         )
     })
@@ -144,7 +239,7 @@ describe("workflow provider body renderer", () => {
         const visible = "## Overview\n\nKeep this hard break.  "
         const support = "## Evidence\n\nKeep this indentation and trailing spaces.  "
         assert.equal(
-            renderProviderBody(`${visible}\n\n\n${support}\n\n`, { kind: "linear-plan-document" }),
+            renderProviderBody(`${visible}\n\n\n${support}\n\n`, { kind: "linear-plan-document", parts: [] }),
             `${visible.slice("## Overview\n\n".length)}\n\n>>> Full plan\n\n${support}\n\n>>>`,
         )
     })
@@ -160,7 +255,7 @@ describe("workflow provider body renderer", () => {
             "## Overview\n\nSummary.\n\n## Details\n\n```\nUnclosed.",
         ])
             assert.throws(
-                () => renderProviderBody(invalid, { kind: "github-plan-comment" }),
+                () => renderProviderBody(invalid, { kind: "github-plan-comment", parts: [] }),
                 /requires a nonempty ## Overview/,
             )
     })

@@ -66,22 +66,22 @@ export default function (pi: ExtensionAPI): void {
         name: "record_task_part",
         label: "record_task_part",
         description:
-            "After a part's PR merged, in place of cleanup_delivery_branch: from the exact configured pull_request_read get of the current part's recorded PR, record the part as merged, archive its result and its final, interim, and conflict review rounds under parts/, return to the Task's base fast-forwarded from origin, and delete the local part branch. The Task is then between parts. Never deletes a remote branch.",
+            "After a part's PR merged, in place of cleanup_delivery_branch: from the exact configured pull_request_read get of the current part's recorded PR, record the part as merged, archive its result and its final, interim, and conflict review rounds under parts/, return to the Task's base fast-forwarded from origin, and delete the local part branch. The Task is then between parts. Never deletes a remote branch. Returns partComment, the comment to post on the Task's issue for the merged part, and plan, whether to republish the published plan so its Parts section lists the part.",
         parameters: PartEvidenceInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(PartEvidenceInputValidator, params)
-            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "merged" }, readPart))
+            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "merged" }, readPart, catalog))
         },
     })
     tools.registerTool({
         name: "drop_task_part",
         label: "drop_task_part",
         description:
-            "After the user approved closing an unmerged part's PR and it was closed: from the exact configured pull_request_read get of that PR, record the part as dropped, archive its result and review rounds, return to the updated base, and delete the local part branch. The Task is then between parts. Refuses an open or merged PR.",
+            "After the user approved closing an unmerged part's PR and it was closed: from the exact configured pull_request_read get of that PR, record the part as dropped, archive its result and review rounds, return to the updated base, and delete the local part branch. The Task is then between parts. Refuses an open or merged PR. Returns plan, whether to republish the published plan so its Parts section lists the dropped part.",
         parameters: PartEvidenceInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(PartEvidenceInputValidator, params)
-            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "dropped" }, readPart))
+            return text(await recordClosedPart(ctx.cwd, { ...input, outcome: "dropped" }, readPart, catalog))
         },
     })
     tools.registerTool({

@@ -1291,16 +1291,19 @@ describe("Branch relations and restore", () => {
             const footer =
                 kind === "github-plan-comment" ? "<sub>Sent via Pi. Model: a/b.</sub>" : "*Sent via Pi. Model: a/b.*"
             // Restore drops the publication marker and attribution; Linear documents need neither.
-            const marked = `${renderProviderBody(source, { kind })}\n\n<!-- plan-publication:tok -->\n\n${footer}`
-            assert.equal(restoreProviderSource(marked, { kind }, "Rollout"), source)
-            assert.equal(restoreProviderSource(renderProviderBody(source, { kind }), { kind }, "Rollout"), source)
+            const marked = `${renderProviderBody(source, { kind, parts: [] })}\n\n<!-- plan-publication:tok -->\n\n${footer}`
+            assert.equal(restoreProviderSource(marked, kind, "Rollout"), source)
+            assert.equal(
+                restoreProviderSource(renderProviderBody(source, { kind, parts: [] }), kind, "Rollout"),
+                source,
+            )
         }
         // Linear never returns a `+++` fold.
         assert.throws(
             () =>
                 restoreProviderSource(
-                    renderProviderBody(source, { kind: "linear-plan-document" }).replaceAll(">>>", "+++"),
-                    { kind: "linear-plan-document" },
+                    renderProviderBody(source, { kind: "linear-plan-document", parts: [] }).replaceAll(">>>", "+++"),
+                    "linear-plan-document",
                     "R",
                 ),
             /no Full plan fold/,
@@ -1311,7 +1314,7 @@ describe("Branch relations and restore", () => {
         const { root, directory, branch } = await repo("github")
         try {
             const source = accepted(branch)
-            const body = `${renderProviderBody(source, { kind: "github-plan-comment" })}\n\n<!-- plan-publication:${token} -->`
+            const body = `${renderProviderBody(source, { kind: "github-plan-comment", parts: [] })}\n\n<!-- plan-publication:${token} -->`
             const comment = (id: number, text: string) => ({
                 id,
                 body: text,
@@ -1352,7 +1355,7 @@ describe("Branch relations and restore", () => {
                 /found 2 published plans/,
             )
             assert.throws(() => restoreEpic(root, { slug: "rollout", epic, pages: [page([])] }, tools), /found 0/)
-            const noTasks = `${renderProviderBody(source.split("\n## Tasks")[0], { kind: "github-plan-comment" })}\n\n<!-- plan-publication:${token} -->`
+            const noTasks = `${renderProviderBody(source.split("\n## Tasks")[0], { kind: "github-plan-comment", parts: [] })}\n\n<!-- plan-publication:${token} -->`
             assert.throws(
                 () => restoreEpic(root, { slug: "rollout", epic, pages: [page([comment(8, noTasks)])] }, tools),
                 /no `## Tasks` section/,
@@ -1423,7 +1426,7 @@ describe("Linear Epic restore", () => {
         const { root, directory, branch } = await repo("linear")
         try {
             const source = accepted(branch).replace("[#11]", "[ENG-11]")
-            const body = `${renderProviderBody(source, { kind: "linear-plan-document" })}\n\n*Sent via Pi. Model: a/b.*`
+            const body = `${renderProviderBody(source, { kind: "linear-plan-document", parts: [] })}\n\n*Sent via Pi. Model: a/b.*`
             const project = {
                 tool: "mcp__linear__get_project",
                 arguments: { query: "project-uuid" },

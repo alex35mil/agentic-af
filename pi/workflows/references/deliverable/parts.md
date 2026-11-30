@@ -30,8 +30,9 @@ A Task in parts ships several PRs from one issue, one after another. The issue s
 [Shipping](./shipping.md) runs as for a Task through the merge proof (steps 1 to 3), with one difference: the squash `commit_title` summarizes the part's PR title, not `metadata.title`. Then `prepare_integration_shipping` returns `afterMerge` instead of `afterDone`:
 
 1. Call `record_task_part` with the merged PR read. It archives the part's `result.md` and review rounds under `parts/`, returns to the updated base, and deletes the local part branch. Never call `cleanup_delivery_branch` for a part.
-2. Set native Status to In Progress and, when Phase is configured, Phase to Execution. When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.
-3. Ask the user: another part, or is the Task done? "Ship it and finish" already answered done; the user can also answer later.
+2. [Show the part on the issue](#show-parts-on-the-issue).
+3. Set native Status to In Progress and, when Phase is configured, Phase to Execution. When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.
+4. Ask the user: another part, or is the Task done? "Ship it and finish" already answered done; the user can also answer later.
 
 ### More
 
@@ -48,7 +49,14 @@ Only when the user says the Task is done:
 
 ## Drop a part
 
-An unmerged part with a PR can be dropped. Closing its PR is a separate approval of the close. After the close, call `drop_task_part` with the closed PR read; the Task is between parts. A merged part can't be dropped.
+An unmerged part with a PR can be dropped. Closing its PR is a separate approval of the close. After the close, call `drop_task_part` with the closed PR read; the Task is between parts. Then [show it on the issue](#show-parts-on-the-issue). A merged part can't be dropped.
+
+## Show parts on the issue
+
+`Part of` doesn't show a part on a GitHub issue beyond a timeline mention, so the issue shows its parts itself. Both are workflow publications ([approvals](../core.md#approvals)):
+
+- **`partComment`:** on `post`, run its mutation. On `unposted`, report the reason in one line.
+- **`plan`:** on `republish`, publish `plan.md` again ([publishing](../integrations/shared.md#publishing)). Its Parts section lists every finished part. When `plan.md` didn't change, the update returns `parts-update`: run it, with no note.
 
 ## Another checkout
 
