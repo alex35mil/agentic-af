@@ -1,9 +1,11 @@
 //! Workers: disposable APFS copy-on-write clones of a source checkout's working tree as it is, created next to it as
-//! `<parent>/<repo>.workers/<name>`, where agents work in isolation, then brought to the remote's default branch
-//! inside the clone (`update::reset_worker`); the source isn't touched. The `<repo>.workers` folder is created with the
-//! first worker and removed with the last. Everything is cloned except `.piton/.local`, which is linked to the
-//! source's, the `[workers] skip` paths of the source's configuration, and Git's in-progress operation state. Deleting
-//! a worker fast-forwards the source when it's clean on its default branch. See "Workers" in docs/design.md.
+//! `<parent>/<repo>.workers/<name>`, where agents work in isolation, then brought to their base branch inside the clone
+//! (`update::reset_worker`); the source isn't touched. The base is the branch the worker's work starts from, found in
+//! the workflow's records (`work::base_for`), else the remote's default branch, and recorded as `agent.base`. The
+//! `<repo>.workers` folder is created with the first worker and removed with the last. Everything is cloned except
+//! `.piton/.local`, which is linked to the source's, the `[workers] skip` paths of the source's configuration, and
+//! Git's in-progress operation state. Deleting a worker brings the base branch in the source up to the remote's
+//! (`update::plan_source`). See "Workers" in docs/design.md.
 
 use std::{
     ffi::CString,
@@ -18,7 +20,8 @@ use crate::{
     launch::Env,
     project::{
         self, ProjectError, Relation, SHARED_PATH,
-        update::{self, Blocked, CreateUpdate, DeleteUpdate, GitRunner, Plan, UpdateError, UpdateTarget},
+        update::{self, Blocked, CreateUpdate, DeleteUpdate, GitRunner, SourcePlan, UpdateError, UpdateTarget},
+        work::{self, PrReview, WorkBase, pr_review},
     },
 };
 
@@ -80,6 +83,108 @@ pub struct WorkerInfo {
     pub label: String,
     /// The stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is for.
     pub item_id: Option<String>,
+    /// The branch the worker was reset to, which its deletion brings up to date in the source.
+    pub base: Base,
+}
+
+/// A worker's base branch and why piton chose it, so clients can show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Base {
+    /// Chosen at creation: the branch the work item's workflow record says its work starts from.
+    Work { branch: String, from: BaseRecord },
+    /// The remote's default branch: no work item, none the workflow's records know, or an existing worker that never
+    /// recorded one.
+    Default { branch: String, why: NoRecord },
+    /// An existing worker's, as its creation recorded it (`agent.base`).
+    Recorded { branch: String },
+}
+
+impl Base {
+    pub fn branch(&self) -> &str {
+        match self {
+            Base::Work { branch, .. } | Base::Default { branch, .. } | Base::Recorded { branch } => branch,
+        }
+    }
+
+    /// What the base is, in one line for logs and text output.
+    pub fn describe(&self) -> String {
+        match self {
+            Base::Work { branch, from } => format!("{branch} ({})", from.describe()),
+            Base::Default { branch, why } => format!("{branch} (the default branch: {})", why.describe()),
+            Base::Recorded { branch } => branch.clone(),
+        }
+    }
+
+    fn of(source: &Path, item_id: Option<&str>) -> Result<Self> {
+        let found = item_id.map(|id| work::base_for(source, id));
+        Ok(match found {
+            Some(Some(WorkBase::Task { branch })) => Base::Work {
+                branch,
+                from: BaseRecord::Task,
+            },
+            Some(Some(WorkBase::PlannedTask { branch })) => Base::Work {
+                branch,
+                from: BaseRecord::PlannedTask,
+            },
+            Some(Some(WorkBase::Parent { branch })) => Base::Work {
+                branch,
+                from: BaseRecord::Parent,
+            },
+            Some(None) => Base::Default {
+                branch: default_branch(source)?,
+                why: NoRecord::Unknown,
+            },
+            None => Base::Default {
+                branch: default_branch(source)?,
+                why: NoRecord::NoItem,
+            },
+        })
+    }
+}
+
+/// The workflow record a worker's base came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseRecord {
+    /// A started Task's start.
+    Task,
+    /// A planned Task's parent's child base.
+    PlannedTask,
+    /// An Epic's or parent Task's own branch.
+    Parent,
+}
+
+impl BaseRecord {
+    fn describe(self) -> &'static str {
+        match self {
+            BaseRecord::Task => "the Task's start",
+            BaseRecord::PlannedTask => "its parent's branch for its Tasks",
+            BaseRecord::Parent => "its own branch",
+        }
+    }
+}
+
+/// Why a worker got the default branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoRecord {
+    /// The request named no work item.
+    NoItem,
+    /// No workflow record in the source names the work item.
+    Unknown,
+    /// A worker created before workers recorded their base: it was reset to the default branch.
+    Unrecorded,
+}
+
+impl NoRecord {
+    fn describe(self) -> &'static str {
+        match self {
+            NoRecord::NoItem => "no work item",
+            NoRecord::Unknown => "no workflow record for the work item",
+            NoRecord::Unrecorded => "the worker recorded no base",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,7 +199,7 @@ pub struct CreateRequest {
     /// The stable ID of the work item the worker is for.
     #[serde(default)]
     pub item_id: Option<String>,
-    /// What the request says when the new worker's protected files differ from the remote's default branch.
+    /// What the request says when the new worker's protected files differ from its base branch.
     #[serde(default)]
     pub update: CreateUpdate,
 }
@@ -207,9 +312,10 @@ impl From<UpdateError> for WorkerRefusal {
                 checkout: checkout.clone(),
                 message: e.to_string(),
             },
-            UpdateError::Apply { .. } | UpdateError::Merge { .. } | UpdateError::Checkout { .. } => {
-                Self::Failed { message: e.to_string() }
-            }
+            UpdateError::Apply { .. }
+            | UpdateError::Merge { .. }
+            | UpdateError::Checkout { .. }
+            | UpdateError::Ref { .. } => Self::Failed { message: e.to_string() },
         }
     }
 }
@@ -292,7 +398,7 @@ pub fn clone(
         .map_err(|e| WorkerRefusal::InvalidConfiguration { message: e.to_string() })?
         .workers;
     let skip_list = workers.skip;
-    let branch = default_branch(&source)?;
+    let base = Base::of(&source, request.item_id.as_deref())?;
     let rule = pull_rule(&source, paths, filter)?;
 
     // Created outside the cleanup below, so a failure never removes a directory this call didn't create.
@@ -319,6 +425,7 @@ pub fn clone(
             ("agent.source", Some(source.to_string_lossy().into_owned())),
             ("agent.label", Some(label.clone())),
             ("agent.itemId", request.item_id.clone()),
+            ("agent.base", Some(base.branch().to_string())),
         ] {
             if let Some(value) = value {
                 git_ok(&path, &["config", "--local", key, &value]).map_err(failed)?;
@@ -339,8 +446,8 @@ pub fn clone(
             source,
             label,
             item_id: request.item_id.clone(),
+            base,
         },
-        branch,
         update: request.update.clone(),
         rule,
         container,
@@ -369,13 +476,12 @@ const GIT_OPERATION_STATE: [&str; 8] = [
     ".git/index.lock",
 ];
 
-/// A worker cloned from its source's working tree as it is, not yet brought to the default branch: [`Cloned::reset`]
+/// A worker cloned from its source's working tree as it is, not yet brought to its base branch: [`Cloned::reset`]
 /// does that with Git in the worker's own sandbox, which the daemon builds once the clone exists. Whatever ends it
 /// without a reset calls [`Cloned::discard`].
 #[derive(Debug)]
 pub struct Cloned {
     worker: WorkerInfo,
-    branch: String,
     update: CreateUpdate,
     rule: crate::config::PermissionMode,
     container: PathBuf,
@@ -389,15 +495,18 @@ impl Cloned {
         &self.worker
     }
 
-    /// Brings the clone to the remote's default branch (`update::reset_worker`); a refusal or failure discards it.
+    /// Brings the clone to its base branch at the remote's commit (`update::reset_worker`); a refusal or failure
+    /// discards it.
     pub fn reset(self, git: &dyn GitRunner) -> Result<WorkerInfo> {
         let worker = &self.worker;
-        match update::reset_worker(git, &worker.source, &worker.path, &self.branch, &self.update, self.rule) {
+        let branch = worker.base.branch();
+        match update::reset_worker(git, &worker.source, &worker.path, branch, &self.update, self.rule) {
             Ok(()) => {
                 crate::log!(
-                    "worker created: {} (from {})",
+                    "worker created: {} (from {}, on {})",
                     worker.path.display(),
-                    worker.source.display()
+                    worker.source.display(),
+                    worker.base.describe()
                 );
                 Ok(self.worker)
             }
@@ -511,38 +620,6 @@ fn default_branch(source: &Path) -> Result<String> {
         checkout: source.into(),
     })?;
     Ok(default.trim_start_matches("origin/").to_string())
-}
-
-/// Whether the source can be fast-forwarded after a deletion: only when it's clean on its default branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SourceState {
-    Ready {
-        branch: String,
-    },
-    /// Uncommitted changes, another branch, or no known default branch: left as it is, with this reason.
-    NotReady {
-        reason: String,
-    },
-}
-
-fn source_state(source: &Path) -> SourceState {
-    let not_ready = |reason: String| SourceState::NotReady { reason };
-    match git_ok(source, &["status", "--porcelain"]) {
-        Err(e) => return not_ready(e),
-        Ok(status) if !status.is_empty() => {
-            return not_ready(format!("{} has uncommitted changes", source.display()));
-        }
-        Ok(_) => {}
-    }
-    let default = match default_branch(source) {
-        Ok(default) => default,
-        Err(e) => return not_ready(e.to_string()),
-    };
-    match git_ok(source, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-        Ok(branch) if branch == default => SourceState::Ready { branch },
-        Ok(branch) => not_ready(format!("{} is on {branch}, not {default}", source.display())),
-        Err(_) => not_ready(format!("{} is on a detached HEAD, not {default}", source.display())),
-    }
 }
 
 fn segments(path: &str) -> Vec<String> {
@@ -688,6 +765,14 @@ pub fn info(path: &Path) -> Result<WorkerInfo> {
                 .unwrap_or_default()
         }),
         item_id: get("agent.itemId"),
+        base: match get("agent.base") {
+            Some(branch) => Base::Recorded { branch },
+            // Reset to the default branch before bases were recorded: that is its base.
+            None => Base::Default {
+                branch: default_branch(&source)?,
+                why: NoRecord::Unrecorded,
+            },
+        },
         source,
         path,
     })
@@ -740,8 +825,8 @@ pub struct Removal {
 /// What happens to the source once the worker is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AfterRemoval {
-    Update(Plan),
-    /// It can't be updated (not clean, off its default branch, the fetch failed): it may stay behind.
+    Update(SourcePlan),
+    /// It can't be updated (sandboxed Git unavailable, the fetch failed, the user's rule): it may stay behind.
     Stale {
         warning: String,
     },
@@ -766,15 +851,15 @@ pub fn plan_removal(
     if !force {
         refuse_leftovers(&worker.path)?;
     }
+    let branch = worker.base.branch().to_string();
     let stale = |why: String| AfterRemoval::Stale {
-        warning: format!("source not updated, it may be behind: {why}"),
+        warning: format!("{branch} not updated in the source, it may be behind: {why}"),
     };
-    let source = match (source_state(&worker.source), git) {
-        (SourceState::NotReady { reason }, _) => stale(reason),
-        (SourceState::Ready { .. }, update::SourceGit::Unavailable(why)) => stale(why),
-        (SourceState::Ready { branch }, update::SourceGit::Ready(git)) => {
+    let source = match git {
+        update::SourceGit::Unavailable(why) => stale(why),
+        update::SourceGit::Ready(git) => {
             let rule = pull_rule(&worker.source, paths, filter)?;
-            match update::plan(git, &worker.source, &branch, update, rule) {
+            match update::plan_source(git, &worker.source, &branch, update, rule) {
                 Ok(plan) => AfterRemoval::Update(plan),
                 Err(UpdateError::Blocked(blocked)) => return Err(WorkerRefusal::ProtectedFilesUpdate(*blocked)),
                 // The user's rule: the worker goes, the source stays as it is.
@@ -784,7 +869,8 @@ pub fn plan_removal(
                     | UpdateError::NoBranch { .. }
                     | UpdateError::Apply { .. }
                     | UpdateError::Merge { .. }
-                    | UpdateError::Checkout { .. }),
+                    | UpdateError::Checkout { .. }
+                    | UpdateError::Ref { .. }),
                 ) => stale(e.to_string()),
             }
         }
@@ -841,143 +927,32 @@ pub fn remove(removal: &Removal, mise: Option<&Mise>, git: update::SourceGit<'_>
     if let Some(container) = worker.path.parent() {
         remove_if_empty(container);
     }
+    let branch = worker.base.branch();
+    let behind = |why: String| Some(format!("{branch} not updated in the source, it may be behind: {why}"));
     Ok(match (&removal.source, git) {
         (AfterRemoval::Stale { warning }, _) => Some(warning.clone()),
         // A plan exists only when Git was there to make it.
-        (AfterRemoval::Update(_), update::SourceGit::Unavailable(why)) => {
-            Some(format!("source not updated, it may be behind: {why}"))
-        }
+        (AfterRemoval::Update(_), update::SourceGit::Unavailable(why)) => behind(why),
         (AfterRemoval::Update(plan), update::SourceGit::Ready(git)) => {
             match (plan, update::apply(git, &worker.source, plan)) {
-                (_, Err(e)) => Some(format!("source not updated, it may be behind: {e}")),
-                (Plan::Skipped, Ok(())) => Some(format!("{} wasn't updated, as asked", worker.source.display())),
-                (Plan::Current | Plan::Sandboxed { .. }, Ok(())) => None,
+                (_, Err(e)) => behind(e.to_string()),
+                (SourcePlan::Stale { reason }, Ok(())) => behind(reason.clone()),
+                (SourcePlan::Skipped, Ok(())) => Some(format!("{branch} wasn't updated in the source, as asked")),
+                // Nothing is wrong: the branch shipped and its remote branch is gone.
+                (SourcePlan::Gone { .. }, Ok(())) => {
+                    crate::log!("{branch}: origin no longer has it; nothing to update in the source");
+                    None
+                }
+                (
+                    SourcePlan::Current
+                    | SourcePlan::FastForward { .. }
+                    | SourcePlan::MoveRef { .. }
+                    | SourcePlan::Create { .. },
+                    Ok(()),
+                ) => None,
             }
         }
     })
-}
-
-/// An incoming-PR review the pi package's `/pr` tools recorded for this checkout. The record is
-/// `.piton/.local/pull-requests/<number>/checkout.json`; the fields read here are a contract with
-/// `pi/workflows/extensions/pr/state.ts` (see "Workers" in docs/design.md).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrReview {
-    /// Review or fixes, with HEAD, index, and files on disk exactly as the tool left them and nothing untracked.
-    Pristine { number: u64 },
-    /// Review or fixes that the maintainer changed since; Git status reports the changes.
-    Changed { number: u64 },
-    /// A rebase in progress or unpublished, or a fix commit not yet published: commits or progress on no branch.
-    Unpublished { number: u64, phase: &'static str },
-}
-
-/// The review recorded for this checkout, if any. Records for other checkouts, finished (`prepared`, `restored`)
-/// reviews, and unreadable records don't count.
-pub fn pr_review(checkout: &Path) -> Option<PrReview> {
-    let records = checkout.join(SHARED_PATH).join("pull-requests");
-    let canonical = std::fs::canonicalize(checkout).ok()?;
-    std::fs::read_dir(&records).ok()?.flatten().find_map(|entry| {
-        let number: u64 = entry.file_name().to_str()?.parse().ok()?;
-        let record: ReviewRecord =
-            serde_json::from_slice(&std::fs::read(entry.path().join("checkout.json")).ok()?).ok()?;
-        if std::fs::canonicalize(&record.location.root).ok()? != canonical {
-            return None;
-        }
-        match record.phase {
-            ReviewPhase::Prepared | ReviewPhase::Restored => None,
-            ReviewPhase::ContributorReview | ReviewPhase::Fixes => {
-                let state = record.workspace?;
-                Some(match matches_review(&canonical, &state) {
-                    true => PrReview::Pristine { number },
-                    false => PrReview::Changed { number },
-                })
-            }
-            ReviewPhase::Rebasing => Some(PrReview::Unpublished {
-                number,
-                phase: "rebase",
-            }),
-            ReviewPhase::Rebased => Some(PrReview::Unpublished {
-                number,
-                phase: "rebase result",
-            }),
-            ReviewPhase::CommittingFixes | ReviewPhase::CommittedFixes => Some(PrReview::Unpublished {
-                number,
-                phase: "fix commit",
-            }),
-        }
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum ReviewPhase {
-    Prepared,
-    ContributorReview,
-    Fixes,
-    Rebasing,
-    Rebased,
-    CommittingFixes,
-    CommittedFixes,
-    Restored,
-}
-
-#[derive(Deserialize)]
-struct ReviewRecord {
-    phase: ReviewPhase,
-    location: ReviewLocation,
-    workspace: Option<ReviewWorkspace>,
-}
-
-#[derive(Deserialize)]
-struct ReviewLocation {
-    root: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReviewWorkspace {
-    head_sha: String,
-    index_tree: String,
-    disk_commit: String,
-}
-
-fn matches_review(checkout: &Path, state: &ReviewWorkspace) -> bool {
-    let sha = |s: &str| s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if ![&state.head_sha, &state.index_tree, &state.disk_commit]
-        .iter()
-        .all(|s| sha(s))
-    {
-        return false;
-    }
-    let head = git_ok(checkout, &["rev-parse", "--verify", "HEAD"]);
-    let detached = git_ok(checkout, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
-    let index = git_ok(checkout, &["write-tree"]);
-    if head.as_deref() != Ok(state.head_sha.as_str()) || !detached || index.as_deref() != Ok(state.index_tree.as_str())
-    {
-        return false;
-    }
-    // The files on disk against the recorded disk commit, through a throwaway index so the real one is untouched.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let scratch = std::env::temp_dir().join(format!("piton-pr-review-{}-{nanos}.index", std::process::id()));
-    let with_index = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(checkout)
-            .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
-            .args(args)
-            .env("GIT_INDEX_FILE", &scratch)
-            .output()
-            .ok()
-    };
-    let ok = |out: Option<std::process::Output>| out.filter(|o| o.status.success());
-    let clean = ok(with_index(&["read-tree", &state.disk_commit])).is_some()
-        && ok(with_index(&["update-index", "-q", "--refresh"])).is_some()
-        && ok(with_index(&["diff-files", "--quiet", "--ignore-submodules=all"])).is_some()
-        && ok(with_index(&["ls-files", "--others", "--exclude-standard", "-z"])).is_some_and(|o| o.stdout.is_empty());
-    let _ = std::fs::remove_file(&scratch);
-    clean
 }
 
 /// A Git command that runs nothing the checkout configures: the daemon reads checkouts agents work in.
@@ -1300,6 +1275,110 @@ mod tests {
 
     fn head_of(dir: &Path) -> String {
         git_ok(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    /// A worker for an umbrella Epic's Task starts from the umbrella branch the workflow recorded, says so, and records
+    /// it; deleting the worker brings that branch, not the checked-out one, up to the remote in the source.
+    #[test]
+    fn a_worker_follows_its_works_base_branch() {
+        let (_dir, source) = fixture();
+        let p = paths(source.parent().unwrap());
+        let root = source.parent().unwrap();
+        let upstream = root.join("upstream");
+        git(
+            root,
+            &["clone", "-q", root.join("origin.git").to_str().unwrap(), "upstream"],
+        );
+        git(&upstream, &["config", "user.email", "t@t"]);
+        git(&upstream, &["config", "user.name", "t"]);
+        git(&upstream, &["checkout", "-q", "-b", "10-rollout"]);
+        std::fs::write(upstream.join("umbrella.txt"), "1").unwrap();
+        git(&upstream, &["add", "."]);
+        git(&upstream, &["commit", "-q", "-m", "umbrella"]);
+        git(&upstream, &["push", "-q", "origin", "HEAD:10-rollout"]);
+        let umbrella = head_of(&upstream);
+        let epic = source.join(SHARED_PATH).join("epics/10-rollout");
+        std::fs::create_dir_all(&epic).unwrap();
+        std::fs::write(
+            epic.join("metadata.json"),
+            serde_json::json!({
+                "entity": "epic",
+                "tracker": {
+                    "provider": "github",
+                    "repository": { "owner": "acme", "repo": "app" },
+                    "external": { "issueNumber": 10 },
+                },
+                "base": "main",
+                "umbrella": { "name": "10-rollout" },
+                "accepted": { "relation": "umbrella", "tasks": [] },
+                "taskIssues": [{ "marker": "#11", "item": { "provider": "github", "issueNumber": 11 } }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut task = request(&source, "task", CreateUpdate::Ask);
+        task.item_id = Some("github:acme/app#11".into());
+        let worker = create_with_host(&task, None, &p).unwrap();
+        assert_eq!(
+            worker.base,
+            Base::Work {
+                branch: "10-rollout".into(),
+                from: BaseRecord::PlannedTask
+            }
+        );
+        assert_eq!(head_of(&worker.path), umbrella);
+        assert_eq!(
+            git_ok(&worker.path, &["config", "--local", "agent.base"]).unwrap(),
+            "10-rollout"
+        );
+        assert_eq!(
+            info(&worker.path).unwrap().base,
+            Base::Recorded {
+                branch: "10-rollout".into()
+            }
+        );
+
+        // An item the workflow doesn't know gets the default branch, and says why.
+        let mut unknown = request(&source, "other", CreateUpdate::Ask);
+        unknown.item_id = Some("github:acme/app#99".into());
+        let other = create_with_host(&unknown, None, &p).unwrap();
+        assert_eq!(
+            other.base,
+            Base::Default {
+                branch: "main".into(),
+                why: NoRecord::Unknown
+            }
+        );
+        remove_now(&other, false, None).unwrap();
+
+        // A base the remote doesn't have refuses, naming it, and leaves no clone behind.
+        let parent = source.join(SHARED_PATH).join("epics/10-rollout/metadata.json");
+        let recorded = std::fs::read_to_string(&parent).unwrap();
+        std::fs::write(&parent, recorded.replace("\"10-rollout\"", "\"missing\"")).unwrap();
+        let mut missing = request(&source, "missing", CreateUpdate::Ask);
+        missing.item_id = Some("github:acme/app#11".into());
+        match create_with_host(&missing, None, &p) {
+            Err(WorkerRefusal::Fetch { message, .. }) => assert!(message.contains("missing"), "{message}"),
+            other => panic!("expected a fetch refusal, got {other:?}"),
+        }
+        assert!(!source.parent().unwrap().join("repo.workers/missing").exists());
+        std::fs::write(&parent, recorded).unwrap();
+
+        // The work shipped into the umbrella branch; the source, on main, doesn't have it yet: deletion creates it at
+        // the remote's commit and leaves main and the working tree alone.
+        std::fs::write(upstream.join("umbrella.txt"), "2").unwrap();
+        git(&upstream, &["commit", "-q", "-am", "shipped"]);
+        git(&upstream, &["push", "-q", "origin", "HEAD:10-rollout"]);
+        let shipped = head_of(&upstream);
+        let main = head_of(&source);
+        let info = info(&worker.path).unwrap();
+        assert_eq!(remove_now(&info, false, None).unwrap(), None);
+        assert_eq!(
+            git_ok(&source, &["rev-parse", "refs/heads/10-rollout"]).unwrap(),
+            shipped
+        );
+        assert_eq!(head_of(&source), main);
     }
 
     /// A new worker gets the remote's default branch, through the sandboxed runner, and the source stays behind. When

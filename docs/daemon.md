@@ -67,11 +67,16 @@ you. Each key can go in any level's `config.toml` or `config.local.toml`; the ne
 committed `"allow"` counts only once you trust the repository.
 
 Creating a worker copies your checkout as it is, on any branch and with uncommitted work, and never changes it. In the
-copy, Piton fetches the default branch, checks it out at the remote's commit, deletes the other local branches, and
-runs `git clean -fd`; ignored files such as build caches stay. Deleting a worker fast-forwards your checkout when it's
-clean on its default branch (the worker's shipped changes are upstream), and otherwise leaves it as it is with a
-warning. The fetch, checkout, and fast-forward run in the sandbox a session in that checkout gets, with your hooks on;
-nothing of it runs outside the sandbox. The fetch authenticates the way an agent's Git does: over SSH through your
+copy, Piton fetches the worker's base branch, checks it out at the remote's commit, deletes the other local branches,
+and runs `git clean -fd`; ignored files such as build caches stay. The base is the branch the work starts from: for a
+worker made for a workflow item (`--item-id`), Piton finds it in the workflow's records, so an Epic's Task under an
+umbrella branch starts there; otherwise it's the default branch. `piton worker create` prints the base and why.
+
+Deleting a worker brings that base branch in your checkout up to the remote (the worker's shipped changes are there):
+it fast-forwards it when you're on it and clean, moves it when you're on another branch, and creates it when you
+don't have it. Uncommitted changes on it, or local commits the remote lacks, leave it as it is with a warning. The
+fetch, checkout, and fast-forward run in the sandbox a session in that checkout gets, with your hooks on; nothing of
+them runs outside the sandbox. Moving or creating a branch you don't have checked out changes no files. The fetch authenticates the way an agent's Git does: over SSH through your
 SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the `standard` profile's entries), over HTTPS with
 the keychain readable (`"~/Library/Keychains" = "read"` in `[sandbox.filesystem]`). When it can't, creating a worker
 fails naming that; deleting one leaves the source as it is, with a warning.

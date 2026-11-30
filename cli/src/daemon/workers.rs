@@ -13,8 +13,8 @@ use crate::{
     session::{StopReason, lock},
 };
 
-/// A deleted worker: the sessions that were running in it and got stopped, and a warning when the source wasn't
-/// fast-forwarded afterwards.
+/// A deleted worker: the sessions that were running in it and got stopped, and a warning when the worker's base branch
+/// in the source wasn't brought up to date afterwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deleted {
     pub stopped: usize,
@@ -50,8 +50,9 @@ impl Daemon {
         self.worker_locks.hold(source).await
     }
 
-    /// Creates a worker of `request.source`'s source: clones its working tree as it is, then brings the clone to the
-    /// remote's default branch with Git in the worker's own sandbox. The source isn't changed.
+    /// Creates a worker of `request.source`'s source: clones its working tree as it is, then brings the clone to its
+    /// base branch (the work item's, else the default branch) with Git in the worker's own sandbox. The source isn't
+    /// changed.
     pub async fn create_worker(&self, request: CreateRequest) -> Result<WorkerInfo> {
         let source = blocking({
             let from = request.source.clone();

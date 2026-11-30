@@ -12,7 +12,14 @@ import {
 } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
 import { type LifecycleState, PRIORITY_NOT_SET } from "../__lib/domain.js"
-import { readPlanTaskDirectories, resolveEntityDirectory } from "../__lib/entity.js"
+import {
+    readEntityStatus,
+    readPlanTaskDirectories,
+    resolveEntityDirectory,
+    type TaskIssue,
+    TaskIssueSchema,
+    writeEntityStatus,
+} from "../__lib/entity.js"
 import { type Parent, type ParentItem, parentItem, readParent, readParentTasks } from "../__lib/parent.js"
 import { assertAcceptedTaskList } from "../__lib/plan-task-acceptance.js"
 import { type PlanTask, planTaskMarker, tagPlanTask } from "../__lib/plan-tasks.js"
@@ -73,6 +80,7 @@ export type GitHubPlanChild = Static<typeof GitHubPlanChildSchema>
 export const LinearPlanChildSchema = Type.Object(
     {
         marker: Type.String({ pattern: "^[A-Z][A-Z0-9]*-[1-9][0-9]*$", description: "`ENG-N`" }),
+        uuid: Type.String({ minLength: 1, pattern: "^[^\\r\\n]+$", description: "The issue's `uuid` from the read" }),
         ...childFacts,
         parent: Type.Optional(
             Type.String({
@@ -132,6 +140,8 @@ export const RecordPlanTaskIssueSchema = Type.Object(
         marker: Type.String({ minLength: 1 }),
         // The clear-success create call; omitted when tagging a matched existing child.
         evidence: Type.Optional(EvidenceSchema),
+        // A tag step's `item`, passed on as returned: the matched issue's identity.
+        item: Type.Optional(TaskIssueSchema.properties.item),
     },
     { additionalProperties: false },
 )
@@ -142,7 +152,7 @@ type Mutation = { tool: string; arguments: Record<string, unknown> }
 type PendingTask = Extract<PlanTask, { issue: "pending" }>
 export type PlanTaskIssueStep =
     | { title: string; effect: "create"; mutation: Mutation }
-    | { title: string; marker: string; effect: "tag" }
+    | { title: string; marker: string; effect: "tag"; item: TaskIssue["item"] }
     | {
           title: string
           marker: string
@@ -273,9 +283,44 @@ function reconcile<C extends ChildFacts>(
     }
     // Creates append new children, so the order is settled only once every Task is.
     if (steps.length === 0) steps.push(...native.order(tasks, issues))
-    return steps.length
-        ? { state: "steps-needed", steps }
-        : { state: "complete", next: nextSteps(ctx), open: openTasks(tasks, r) }
+    if (steps.length) return { state: "steps-needed", steps }
+    writeTaskIssues(
+        ctx,
+        tasks.flatMap((task) => {
+            const marker = planTaskMarker(task)
+            return marker ? [{ marker, item: native.item(requireChild(marker, r)) }] : []
+        }),
+    )
+    return { state: "complete", next: nextSteps(ctx), open: openTasks(tasks, r) }
+}
+
+/** Saves which issue each tagged Task is in the parent's metadata, when it changed (`TaskIssueSchema`). */
+function writeTaskIssues(ctx: Context, taskIssues: TaskIssue[]): void {
+    const status = readEntityStatus(ctx.directory)
+    switch (status.entity) {
+        case "epic":
+        case "parentTask":
+            if (JSON.stringify(status.taskIssues ?? []) === JSON.stringify(taskIssues)) return
+            writeEntityStatus(ctx.directory, { ...status, taskIssues })
+            return
+        case "task":
+            throw new Error("only a parent records its Task issues")
+    }
+}
+
+/** Adds or replaces one Task's issue in the parent's recorded list. */
+function recordTaskIssue(ctx: Context, taskIssue: TaskIssue): void {
+    const status = readEntityStatus(ctx.directory)
+    switch (status.entity) {
+        case "epic":
+        case "parentTask": {
+            const others = (status.taskIssues ?? []).filter((entry) => entry.marker !== taskIssue.marker)
+            writeTaskIssues(ctx, [...others, taskIssue])
+            return
+        }
+        case "task":
+            throw new Error("only a parent records its Task issues")
+    }
 }
 
 /**
@@ -334,7 +379,7 @@ function reconcileTask<C extends ChildFacts>(task: PlanTask, r: Reconciliation<C
         const marker = matches[0].marker
         const repairs = queuedChild(task.title, marker, r)
         r.planned.add(marker)
-        return [{ title: task.title, marker, effect: "tag" }, ...repairs]
+        return [{ title: task.title, marker, effect: "tag", item: r.native.item(matches[0]) }, ...repairs]
     }
     const marker = task.marker
     if (task.canceled) {
@@ -396,6 +441,8 @@ interface NativeCalls<C extends ChildFacts> {
     closeIfOpen(title: string, child: C): PlanTaskIssueStep[]
     // Puts the children in plan order; runs only once every Task is settled.
     order(tasks: readonly PlanTask[], children: readonly C[]): PlanTaskIssueStep[]
+    // The child's stable identity, as the parent records it in `taskIssues`.
+    item(child: C): TaskIssue["item"]
 }
 
 /** One move toward the target order: put `marker` directly before or after another child. */
@@ -485,6 +532,7 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, parentPriority: strin
         }),
     })
     return {
+        item: (child) => ({ provider: "github", issueNumber: issueNumber(child.marker) }),
         create: (task) => {
             const labels = taskLabels(tracker, task)
             return call("issue_write", {
@@ -568,6 +616,7 @@ function linearCalls(ctx: Context, tracker: LinearTracker, parentPriority: strin
     const placement = item.resource === "project" ? { project: item.projectId } : { parentId: item.identifier }
     const statuses = tracker.statuses.issues
     return {
+        item: (child) => ({ provider: "linear", issueId: child.uuid }),
         create: (task) => {
             const labels = taskLabels(tracker, task)
             return call("save_issue", {
@@ -753,15 +802,33 @@ export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput
     const ctx = parentContext(cwd, input.entityDir, tools)
     const task = readPlanTasks(ctx).find((candidate) => candidate.title === input.title)
     if (!task) throw new Error(`the parent's ${ctx.parent.plan.file} has no Task titled ${JSON.stringify(input.title)}`)
+    let created: CreatedIssue | undefined
     if (input.evidence) {
-        const created = createdMarker(ctx, task, input.evidence)
-        if (created !== input.marker) throw new Error(`create evidence returned ${created}, not ${input.marker}`)
+        created = createdIssue(ctx, task, input.evidence)
+        if (created.marker !== input.marker)
+            throw new Error(`create evidence returned ${created.marker}, not ${input.marker}`)
     }
     const result = tagPlanTask(ctx.parent.planPath, input.title, input.marker, ctx.parent.plan.document)
+    // So a worker for the new Task finds its base before the next reconcile completes, which records every Task.
+    const item = input.item ?? taskIssueItem(ctx, input.marker, created)
+    if (item) recordTaskIssue(ctx, { marker: input.marker, item })
     return { state: result, title: input.title, marker: input.marker }
 }
 
-function createdMarker(ctx: Context, task: PlanTask, evidence: Static<typeof EvidenceSchema>): string {
+/** A created Task issue: its marker, and on Linear its UUID when the create response returned one. */
+type CreatedIssue = { marker: string; uuid?: string }
+
+/** The issue's stable identity, when this call knows it: a GitHub marker is its number; Linear needs the UUID. */
+function taskIssueItem(ctx: Context, marker: string, created: CreatedIssue | undefined): TaskIssue["item"] | undefined {
+    switch (ctx.tracker.provider) {
+        case "github":
+            return { provider: "github", issueNumber: Number(marker.slice(1)) }
+        case "linear":
+            return created?.uuid ? { provider: "linear", issueId: created.uuid } : undefined
+    }
+}
+
+function createdIssue(ctx: Context, task: PlanTask, evidence: Static<typeof EvidenceSchema>): CreatedIssue {
     const tracker = ctx.tracker
     const operation = tracker.provider === "github" ? "issue_write" : "save_issue"
     requireMcpTool(evidence.tool, tracker.mcpServer, operation, ctx.tools, "Task issue create evidence")
@@ -776,7 +843,7 @@ function createdMarker(ctx: Context, task: PlanTask, evidence: Static<typeof Evi
         const url = typeof response.url === "string" ? response.url : response.html_url
         const number = typeof url === "string" ? /\/issues\/([1-9][0-9]*)$/.exec(url)?.[1] : undefined
         if (!number) throw new Error("create response lacks the new issue's URL")
-        return `#${number}`
+        return { marker: `#${number}` }
     }
     if (item.provider !== "linear") throw new Error("the parent is not bound to Linear")
     if (Object.hasOwn(args, "id")) throw new Error("create evidence is an update, not an issue create")
@@ -793,5 +860,6 @@ function createdMarker(ctx: Context, task: PlanTask, evidence: Static<typeof Evi
     const identifier = response.identifier ?? response.id
     if (typeof identifier !== "string" || !/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(identifier))
         throw new Error("create response lacks the new issue's identifier")
-    return identifier
+    const uuid = typeof response.uuid === "string" && response.uuid ? response.uuid : undefined
+    return { marker: identifier, ...(uuid ? { uuid } : {}) }
 }

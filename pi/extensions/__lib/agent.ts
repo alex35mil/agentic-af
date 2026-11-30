@@ -435,7 +435,15 @@ export interface WorkerInfo {
     label: string
     /** The stable ID of the work item the worker is for. */
     item_id: string | null
+    /** The branch piton reset the worker to, and why it chose it. */
+    base: WorkerBase
 }
+
+/** A worker's base branch and why piton chose it (`Base` in `cli/src/project/worker.rs`). */
+export type WorkerBase =
+    | { kind: "work"; branch: string; from: "task" | "planned_task" | "parent" }
+    | { kind: "default"; branch: string; why: "no_item" | "unknown" | "unrecorded" }
+    | { kind: "recorded"; branch: string }
 
 /** A worker and its live sessions. */
 export interface WorkerEntry extends WorkerInfo {

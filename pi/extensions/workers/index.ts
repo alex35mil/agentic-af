@@ -57,7 +57,7 @@ export function registerWorkerTools(pi: ExtensionAPI, session: SessionChannel): 
         async execute(_id, params, signal) {
             const { name, label, item_id } = params as { name: string; label?: string; item_id?: string }
             const outcome = await createWorker(session, { name, label, item_id }, signal)
-            return result(outcome, (worker) => `Created ${worker.path}`)
+            return result(outcome, (worker) => `Created ${worker.path} on ${worker.base.branch}`)
         },
     })
 

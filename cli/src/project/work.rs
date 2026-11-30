@@ -1,0 +1,488 @@
+//! The records the pi package's workflows write in a source's shared `.piton/.local` that piton's core reads: the base
+//! branch of the work a worker is for ([`base_for`]), and an incoming-PR review recorded for a checkout
+//! ([`pr_review`]). Both are contracts with the pi package; see "Workers" in docs/design.md. Reading is forgiving: a
+//! missing, unreadable, or unknown record means "no record", never a refusal.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use serde::Deserialize;
+
+use super::SHARED_PATH;
+
+/// Where a worker's base came from in the workflow's records, with the branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkBase {
+    /// A started Task: the branch it starts from (`branch.start`).
+    Task { branch: String },
+    /// A planned Task not started yet: its parent's child base (the umbrella branch under `umbrella`, else the base).
+    PlannedTask { branch: String },
+    /// An Epic or a parent Task itself: its umbrella branch when it has one, else its base.
+    Parent { branch: String },
+}
+
+/// A work item, parsed from the `agent.itemId` form clients send: `github:<owner>/<repo>#<n>`,
+/// `linear:issue:<uuid>`, `linear:project:<uuid>`. Anything else (an incoming PR has a GitHub ID too, and finds no
+/// entity) names no workflow record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Item {
+    GitHub { owner: String, repo: String, number: u64 },
+    LinearIssue { id: String },
+    LinearProject { id: String },
+}
+
+impl Item {
+    fn parse(id: &str) -> Option<Self> {
+        if let Some(rest) = id.strip_prefix("github:") {
+            let (repository, number) = rest.rsplit_once('#')?;
+            let (owner, repo) = repository.split_once('/')?;
+            return Some(Item::GitHub {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                number: number.parse().ok()?,
+            });
+        }
+        if let Some(id) = id.strip_prefix("linear:issue:") {
+            return Some(Item::LinearIssue { id: id.to_string() });
+        }
+        id.strip_prefix("linear:project:")
+            .map(|id| Item::LinearProject { id: id.to_string() })
+    }
+}
+
+/// The base branch of the work `item_id` names, from the entities' `metadata.json` under `source`'s `.piton/.local/`
+/// (`epics/*`, `tasks/*`, their `tasks/*`, and one subtask level below those). `None` when the item is unknown or
+/// its record has no usable base. A started Task or a parent wins over a parent's list, since its own record is what
+/// its PR targets. Mirrors `childBase` in `pi/workflows/extensions/__lib/parent.ts`.
+pub fn base_for(source: &Path, item_id: &str) -> Option<WorkBase> {
+    let item = Item::parse(item_id)?;
+    let records: Vec<Metadata> = entity_dirs(&source.join(SHARED_PATH))
+        .iter()
+        .filter_map(|dir| read_metadata(dir))
+        .collect();
+    let own = records.iter().find_map(|record| match record {
+        Metadata::Task { tracker, branch } if tracker.is(&item) => Some(WorkBase::Task {
+            branch: branch.start.clone(),
+        }),
+        Metadata::Epic(parent) | Metadata::ParentTask(parent) if parent.tracker.is(&item) => Some(WorkBase::Parent {
+            branch: parent.own_branch().to_string(),
+        }),
+        Metadata::Task { .. } | Metadata::Epic(_) | Metadata::ParentTask(_) => None,
+    });
+    own.or_else(|| {
+        records.iter().find_map(|record| match record {
+            Metadata::Epic(parent) | Metadata::ParentTask(parent) if parent.lists(&item) => {
+                parent.child_base().map(|branch| WorkBase::PlannedTask {
+                    branch: branch.to_string(),
+                })
+            }
+            Metadata::Task { .. } | Metadata::Epic(_) | Metadata::ParentTask(_) => None,
+        })
+    })
+}
+
+/// The fields of an entity's `metadata.json` read here (`pi/workflows/extensions/__lib/entity.ts`). A local Task
+/// (tracker `local`) fails to parse: no item ID names it.
+#[derive(Deserialize)]
+#[serde(tag = "entity", rename_all = "camelCase")]
+enum Metadata {
+    Task { tracker: Tracker, branch: Branch },
+    Epic(Parent),
+    ParentTask(Parent),
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    start: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Parent {
+    tracker: Tracker,
+    base: String,
+    umbrella: Option<Umbrella>,
+    accepted: Option<Accepted>,
+    #[serde(default)]
+    task_issues: Vec<TaskIssue>,
+}
+
+impl Parent {
+    /// The branch the parent's own work lives on: its umbrella branch when it has one, else its base.
+    fn own_branch(&self) -> &str {
+        self.umbrella.as_ref().map_or(&self.base, |umbrella| &umbrella.name)
+    }
+
+    /// Where its children start: the umbrella branch under `umbrella` (none while it isn't recorded), else the base.
+    fn child_base(&self) -> Option<&str> {
+        match self.accepted.as_ref().map(|accepted| accepted.relation) {
+            Some(Relation::Umbrella) => self.umbrella.as_ref().map(|umbrella| umbrella.name.as_str()),
+            Some(Relation::None) | None => Some(&self.base),
+        }
+    }
+
+    /// Whether one of its planned Tasks is `item`.
+    fn lists(&self, item: &Item) -> bool {
+        self.task_issues
+            .iter()
+            .any(|task| match (&task.item, item, &self.tracker) {
+                (
+                    TaskItem::Github { issue_number },
+                    Item::GitHub { owner, repo, number },
+                    Tracker::Github { repository, .. },
+                ) => issue_number == number && repository.matches(owner, repo),
+                (TaskItem::Linear { issue_id }, Item::LinearIssue { id }, Tracker::Linear(_)) => issue_id == id,
+                (TaskItem::Github { .. } | TaskItem::Linear { .. }, _, _) => false,
+            })
+    }
+}
+
+#[derive(Deserialize)]
+struct Umbrella {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Accepted {
+    relation: Relation,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum Relation {
+    None,
+    Umbrella,
+}
+
+#[derive(Deserialize)]
+struct TaskIssue {
+    item: TaskItem,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "provider", rename_all = "camelCase")]
+enum TaskItem {
+    #[serde(rename_all = "camelCase")]
+    Github { issue_number: u64 },
+    #[serde(rename_all = "camelCase")]
+    Linear { issue_id: String },
+}
+
+/// An entity's tracker item.
+#[derive(Deserialize)]
+#[serde(tag = "provider", rename_all = "camelCase")]
+enum Tracker {
+    Github {
+        repository: Repository,
+        external: GitHubIssue,
+    },
+    Linear(LinearRecord),
+}
+
+impl Tracker {
+    fn is(&self, item: &Item) -> bool {
+        match (self, item) {
+            (Tracker::Github { repository, external }, Item::GitHub { owner, repo, number }) => {
+                external.issue_number == *number && repository.matches(owner, repo)
+            }
+            (Tracker::Linear(LinearRecord::Issue { external }), Item::LinearIssue { id }) => &external.issue_id == id,
+            (Tracker::Linear(LinearRecord::Project { external }), Item::LinearProject { id }) => {
+                &external.project_id == id
+            }
+            (Tracker::Github { .. } | Tracker::Linear(_), _) => false,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    owner: String,
+    repo: String,
+}
+
+impl Repository {
+    /// GitHub owner and repository names are case-insensitive.
+    fn matches(&self, owner: &str, repo: &str) -> bool {
+        self.owner.eq_ignore_ascii_case(owner) && self.repo.eq_ignore_ascii_case(repo)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubIssue {
+    issue_number: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "resource", rename_all = "camelCase")]
+enum LinearRecord {
+    Issue { external: LinearIssue },
+    Project { external: LinearProject },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinearIssue {
+    issue_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinearProject {
+    project_id: String,
+}
+
+/// Every entity directory: Epics and standalone Tasks, their Tasks, and one subtask level below those.
+fn entity_dirs(local: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut dirs = Vec::new();
+    for top in [local.join("epics"), local.join("tasks")]
+        .iter()
+        .flat_map(|root| children(root))
+    {
+        for child in children(&top.join("tasks")) {
+            dirs.extend(children(&child.join("tasks")));
+            dirs.push(child);
+        }
+        dirs.push(top);
+    }
+    dirs
+}
+
+fn read_metadata(dir: &Path) -> Option<Metadata> {
+    serde_json::from_slice(&std::fs::read(dir.join("metadata.json")).ok()?).ok()
+}
+
+/// An incoming-PR review the pi package's `/pr` tools recorded for this checkout. The record is
+/// `.piton/.local/pull-requests/<number>/checkout.json`; the fields read here are a contract with
+/// `pi/workflows/extensions/pr/state.ts` (see "Workers" in docs/design.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrReview {
+    /// Review or fixes, with HEAD, index, and files on disk exactly as the tool left them and nothing untracked.
+    Pristine { number: u64 },
+    /// Review or fixes that the maintainer changed since; Git status reports the changes.
+    Changed { number: u64 },
+    /// A rebase in progress or unpublished, or a fix commit not yet published: commits or progress on no branch.
+    Unpublished { number: u64, phase: &'static str },
+}
+
+/// The review recorded for this checkout, if any. Records for other checkouts, finished (`prepared`, `restored`)
+/// reviews, and unreadable records don't count.
+pub fn pr_review(checkout: &Path) -> Option<PrReview> {
+    let records = checkout.join(SHARED_PATH).join("pull-requests");
+    let canonical = std::fs::canonicalize(checkout).ok()?;
+    std::fs::read_dir(&records).ok()?.flatten().find_map(|entry| {
+        let number: u64 = entry.file_name().to_str()?.parse().ok()?;
+        let record: ReviewRecord =
+            serde_json::from_slice(&std::fs::read(entry.path().join("checkout.json")).ok()?).ok()?;
+        if std::fs::canonicalize(&record.location.root).ok()? != canonical {
+            return None;
+        }
+        match record.phase {
+            ReviewPhase::Prepared | ReviewPhase::Restored => None,
+            ReviewPhase::ContributorReview | ReviewPhase::Fixes => {
+                let state = record.workspace?;
+                Some(match matches_review(&canonical, &state) {
+                    true => PrReview::Pristine { number },
+                    false => PrReview::Changed { number },
+                })
+            }
+            ReviewPhase::Rebasing => Some(PrReview::Unpublished {
+                number,
+                phase: "rebase",
+            }),
+            ReviewPhase::Rebased => Some(PrReview::Unpublished {
+                number,
+                phase: "rebase result",
+            }),
+            ReviewPhase::CommittingFixes | ReviewPhase::CommittedFixes => Some(PrReview::Unpublished {
+                number,
+                phase: "fix commit",
+            }),
+        }
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ReviewPhase {
+    Prepared,
+    ContributorReview,
+    Fixes,
+    Rebasing,
+    Rebased,
+    CommittingFixes,
+    CommittedFixes,
+    Restored,
+}
+
+#[derive(Deserialize)]
+struct ReviewRecord {
+    phase: ReviewPhase,
+    location: ReviewLocation,
+    workspace: Option<ReviewWorkspace>,
+}
+
+#[derive(Deserialize)]
+struct ReviewLocation {
+    root: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewWorkspace {
+    head_sha: String,
+    index_tree: String,
+    disk_commit: String,
+}
+
+fn matches_review(checkout: &Path, state: &ReviewWorkspace) -> bool {
+    let sha = |s: &str| s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if ![&state.head_sha, &state.index_tree, &state.disk_commit]
+        .iter()
+        .all(|s| sha(s))
+    {
+        return false;
+    }
+    let head = git_ok(checkout, &["rev-parse", "--verify", "HEAD"]);
+    let detached = git_ok(checkout, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
+    let index = git_ok(checkout, &["write-tree"]);
+    if head.as_deref() != Ok(state.head_sha.as_str()) || !detached || index.as_deref() != Ok(state.index_tree.as_str())
+    {
+        return false;
+    }
+    // The files on disk against the recorded disk commit, through a throwaway index so the real one is untouched.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let scratch = std::env::temp_dir().join(format!("piton-pr-review-{}-{nanos}.index", std::process::id()));
+    let with_index = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .env("GIT_INDEX_FILE", &scratch)
+            .output()
+            .ok()
+    };
+    let ok = |out: Option<std::process::Output>| out.filter(|o| o.status.success());
+    let clean = ok(with_index(&["read-tree", &state.disk_commit])).is_some()
+        && ok(with_index(&["update-index", "-q", "--refresh"])).is_some()
+        && ok(with_index(&["diff-files", "--quiet", "--ignore-submodules=all"])).is_some()
+        && ok(with_index(&["ls-files", "--others", "--exclude-standard", "-z"])).is_some_and(|o| o.stdout.is_empty());
+    let _ = std::fs::remove_file(&scratch);
+    clean
+}
+
+/// A Git command that runs nothing the checkout configures: the daemon reads checkouts agents work in.
+fn git_ok(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .env("GIT_PAGER", "cat")
+        .output()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The records the pi package writes (validated against its schema by `pi/tests/workflow-worker-bases.test.ts`),
+    /// laid out in a source's `.piton/.local`, and the base each work item gets.
+    const FIXTURE: &str = include_str!("../../../pi/tests/fixtures/worker-bases.json");
+
+    fn project() -> (tempfile::TempDir, serde_json::Value) {
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (path, metadata) in fixture["entities"].as_object().unwrap() {
+            let entity = dir.path().join(SHARED_PATH).join(path);
+            std::fs::create_dir_all(&entity).unwrap();
+            std::fs::write(entity.join("metadata.json"), metadata.to_string()).unwrap();
+        }
+        (dir, fixture)
+    }
+
+    fn expected(case: &serde_json::Value) -> Option<WorkBase> {
+        let base = case.get("base").filter(|base| !base.is_null())?;
+        let branch = base["branch"].as_str().unwrap().to_string();
+        Some(match base["kind"].as_str().unwrap() {
+            "task" => WorkBase::Task { branch },
+            "plannedTask" => WorkBase::PlannedTask { branch },
+            "parent" => WorkBase::Parent { branch },
+            other => panic!("unknown base kind {other}"),
+        })
+    }
+
+    #[test]
+    fn a_work_items_base_comes_from_the_workflows_records() {
+        let (dir, fixture) = project();
+        for case in fixture["cases"].as_array().unwrap() {
+            let item = case["item"].as_str().unwrap();
+            assert_eq!(base_for(dir.path(), item), expected(case), "{item}");
+        }
+    }
+
+    /// A parent with no recorded Task issues (written before they were), an `umbrella` relation with no recorded
+    /// branch, and unreadable metadata give no answer; the `none` relation gives the parent's base.
+    #[test]
+    fn incomplete_records_give_no_answer() {
+        let (dir, _) = project();
+        let epic = dir.path().join(SHARED_PATH).join("epics/10-rollout/metadata.json");
+        let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&epic).unwrap()).unwrap();
+        let write = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            let mut metadata = original.clone();
+            change(metadata.as_object_mut().unwrap());
+            std::fs::write(&epic, metadata.to_string()).unwrap();
+        };
+        let planned = || base_for(dir.path(), "github:acme/app#11");
+
+        write(&|m| {
+            m.remove("taskIssues");
+        });
+        assert_eq!(planned(), None);
+        write(&|m| {
+            m.remove("umbrella");
+        });
+        assert_eq!(planned(), None);
+        write(&|m| {
+            m["accepted"]["relation"] = "none".into();
+        });
+        assert_eq!(planned(), Some(WorkBase::PlannedTask { branch: "main".into() }));
+        std::fs::write(&epic, "{").unwrap();
+        assert_eq!(planned(), None);
+        // A started Task's own record still answers.
+        assert_eq!(
+            base_for(dir.path(), "github:acme/app#12"),
+            Some(WorkBase::Task {
+                branch: "10-rollout".into()
+            })
+        );
+    }
+
+    #[test]
+    fn no_shared_folder_means_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(base_for(dir.path(), "github:acme/app#1"), None);
+    }
+}

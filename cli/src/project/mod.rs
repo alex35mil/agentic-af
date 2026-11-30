@@ -8,6 +8,7 @@
 pub mod name;
 pub mod tools;
 pub mod update;
+mod work;
 mod worker;
 
 use std::{

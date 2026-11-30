@@ -55,7 +55,8 @@ them. All notifications use `vim.notify` with title `Piton`.
 - **`new()`** opens the new-agent picker: Todo, then Backlog, then incoming pull requests, with a named agent always
   available. Queued work already assigned to a worker is excluded. Creation opens its tab and pre-fills the
   appropriate workflow command; it never sends the prompt automatically. The agent is a copy of the source as it is
-  (any branch, uncommitted work included) switched to the remote's default branch; the source isn't changed. When the
+  (any branch, uncommitted work included) switched to the work's base branch, which piton decides; the source isn't
+  changed. When the
   new agent's protected files (`.pi/`) would differ from the source's, which the daemon's sandboxed Git can't write,
   it asks first whether to write them (Piton writes those files; the rest still runs in the sandbox); no creates
   nothing.
