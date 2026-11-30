@@ -1,9 +1,11 @@
 import "./host-runtime.ts"
 import { writePermissions } from "./config-fixture.ts"
-import { writeConfig } from "./host-runtime.ts"
+import { resetGlobalSettings, TEST_CONFIG_HOME, writeConfig } from "./host-runtime.ts"
 
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { describe, it } from "node:test"
 
@@ -11,6 +13,8 @@ import { getCurrentSystemMessage, getSystemMessageText } from "@earendil-works/p
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent"
 import registerPermission from "../extensions/permissions/index.ts"
 import registerRules from "../extensions/rules/index.ts"
+import { BASE_RULES_DIR, isBaseRuleActive, ruleName, scanRules } from "../extensions/__lib/rules.ts"
+import { BIN_ENV, clearSettingsCache } from "../extensions/__lib/settings.ts"
 import registerIntegrations from "../workflows/extensions/integrations/index.ts"
 import { PROJECT_POLICY_PRECEDENCE } from "../workflows/extensions/__lib/project-config.ts"
 import { WORKFLOW_CONTEXT } from "../workflows/extensions/integrations/workflow-context.ts"
@@ -35,6 +39,115 @@ const extensions = [registerPermission, registerRules]
 function toolResults(events: AgentSessionEvent[], name: string) {
     return events.filter((event) => event.type === "tool_execution_end").filter((event) => event.toolName === name)
 }
+
+describe("base rules", () => {
+    const baseNames = fs
+        .readdirSync(BASE_RULES_DIR)
+        .filter((file) => file.endsWith(".md"))
+        .map((file) => ruleName(file))
+    function repository() {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "piton-base-rules-")))
+        execFileSync("git", ["init", "--quiet"], { cwd: root })
+        return root
+    }
+    const names = (root: string) => scanRules(root).rules.map((rule) => ruleName(rule.filePath))
+
+    it("ship with the package and load before every user rule", () => {
+        resetGlobalSettings()
+        const root = repository()
+        try {
+            fs.mkdirSync(path.join(root, ".agents/rules"), { recursive: true })
+            fs.writeFileSync(path.join(root, ".agents/rules/own.md"), "Own rule.")
+            const inventory = scanRules(root)
+            assert.ok(baseNames.includes("coherent-design"))
+            assert.deepEqual(
+                inventory.rules.map((rule) => rule.level),
+                [...baseNames.map(() => "base"), "repository"],
+            )
+            assert.deepEqual(inventory.issues, [])
+            assert.ok(isBaseRuleActive(root, "coherent-design"))
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("turn off by name, and a nearer level turns one back on", () => {
+        resetGlobalSettings()
+        const root = repository()
+        try {
+            writeConfig("global", { rules: { "coherent-design": false, claims: false } })
+            writeConfig(root, { "rules.claims": true }, true)
+            assert.ok(!names(root).includes("coherent-design"))
+            assert.ok(names(root).includes("claims"))
+            assert.equal(isBaseRuleActive(root, "coherent-design"), false)
+        } finally {
+            resetGlobalSettings()
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("are replaced by a same-named file at the top of a user rules folder, under the same switch", () => {
+        resetGlobalSettings()
+        const root = repository()
+        try {
+            const replacement = path.join(TEST_CONFIG_HOME, "agents/rules/claims.md")
+            fs.mkdirSync(path.dirname(replacement), { recursive: true })
+            fs.writeFileSync(replacement, "My own claims rule.")
+            // An area rule that happens to share the name is a user's own rule; the base rule stays.
+            fs.mkdirSync(path.join(root, ".agents/rules/api"), { recursive: true })
+            fs.writeFileSync(path.join(root, ".agents/rules/api/file-editing.md"), "API file editing.")
+            clearSettingsCache()
+            const rules = scanRules(root).rules
+            const claims = rules.filter((rule) => ruleName(rule.filePath) === "claims")
+            assert.equal(claims.length, 1)
+            assert.equal(claims[0].filePath, replacement)
+            assert.equal(claims[0].role.kind, "replacement")
+            assert.equal(rules.filter((rule) => ruleName(rule.filePath) === "file-editing").length, 2)
+            assert.ok(isBaseRuleActive(root, "claims"))
+
+            writeConfig("global", { rules: { claims: false } })
+            assert.ok(!names(root).includes("claims"))
+        } finally {
+            resetGlobalSettings()
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("report unknown names and unusable switches, and still load", () => {
+        resetGlobalSettings()
+        const root = repository()
+        try {
+            writeConfig("global", { rules: { "no-such-rule": false } })
+            assert.deepEqual(scanRules(root).issues, [{ kind: "unknownSwitch", name: "no-such-rule" }])
+
+            fs.writeFileSync(path.join(TEST_CONFIG_HOME, "config.toml"), '[rules]\nclaims = "off"\n')
+            clearSettingsCache()
+            const broken = scanRules(root)
+            assert.equal(broken.issues[0]?.kind, "switches")
+            assert.ok(broken.rules.some((rule) => ruleName(rule.filePath) === "claims"))
+        } finally {
+            resetGlobalSettings()
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("load with their defaults when the configuration can't be resolved", () => {
+        const bin = process.env[BIN_ENV]
+        process.env[BIN_ENV] = "/nowhere/piton"
+        clearSettingsCache()
+        try {
+            const inventory = scanRules(os.tmpdir())
+            assert.equal(inventory.issues[0]?.kind, "configuration")
+            assert.deepEqual(
+                inventory.rules.map((rule) => ruleName(rule.filePath)),
+                baseNames,
+            )
+        } finally {
+            process.env[BIN_ENV] = bin
+            clearSettingsCache()
+        }
+    })
+})
 
 describe("native rules model delivery", () => {
     it("keeps rules lazy and blocks an edit in the same pre-authored batch", async () => {

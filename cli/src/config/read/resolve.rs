@@ -15,8 +15,8 @@ use crate::{
             level::{Chain, Level, LevelKind},
             paths::{FilePair, Paths, Sharing},
             tables::{
-                BranchesTable, Merge, Origin, PermissionSettings, RoleTable, SandboxSettings, SandboxTable, Table,
-                TableValue, ToolsTable, TrustTable, WebSearchTable, WorkersTable, forge::ForgeProvider,
+                BranchesTable, Merge, Origin, PermissionSettings, RoleTable, RulesTable, SandboxSettings, SandboxTable,
+                Table, TableValue, ToolsTable, TrustTable, WebSearchTable, WorkersTable, forge::ForgeProvider,
                 tracker::TrackerProvider,
             },
         },
@@ -101,6 +101,9 @@ pub struct Resolved {
     /// Rule and skill folders from the `.agents/` chain.
     #[serde(serialize_with = "section")]
     pub instructions: Section<Instructions>,
+    /// `[rules]`: the base rules' switches, each rule's nearest.
+    #[serde(serialize_with = "section")]
+    pub rules: Section<RulesTable>,
     /// The repository's committed grants left out because the user hasn't trusted them (`crate::trust`).
     pub untrusted: Vec<GrantEntry>,
     /// Every file read, with its level.
@@ -126,6 +129,7 @@ impl Resolved {
             mcp_global,
             policies,
             instructions,
+            rules,
             untrusted: _,
             workspace: _,
             source: _,
@@ -149,6 +153,7 @@ impl Resolved {
             ("mcp_global", mcp_global.as_ref().err()),
             ("policies", policies.as_ref().err()),
             ("instructions", instructions.as_ref().err()),
+            ("rules", rules.as_ref().err()),
         ]
         .into_iter()
         .filter_map(|(name, error)| error.map(|error| (name, error)))
@@ -612,6 +617,7 @@ fn read_chain(
         mcp_global,
         policies,
         instructions,
+        rules: docs.merged(Table::Rules),
         untrusted: {
             let mut left_out = docs.left_out.take();
             left_out.sort();
@@ -807,7 +813,10 @@ ask = ["bash(git push *)"]
 default_mode = "ask"
 "#,
         );
-        write(&t.global.join("config.local.toml"), "[branches]\nusername = \"me\"\n");
+        write(
+            &t.global.join("config.local.toml"),
+            "[branches]\nusername = \"me\"\n[rules]\ncode-structure = false\nclaims = false\n",
+        );
         write(
             &t.global.join("mcp.json"),
             r#"{"mcpServers":{"github":{"url":"https://a"},"docs":{"command":"d"}}}"#,
@@ -854,7 +863,7 @@ canceled = "Canceled"
         );
         write(
             &repo.join(".piton/config.local.toml"),
-            "[sandbox.filesystem]\n\"/local\" = \"write\"\n[web_search]\napi_key = \"k\"\n",
+            "[sandbox.filesystem]\n\"/local\" = \"write\"\n[web_search]\napi_key = \"k\"\n[rules]\ncode-structure = true\n",
         );
         write(
             &repo.join(".piton/mcp.local.json"),
@@ -914,6 +923,10 @@ canceled = "Canceled"
         assert_eq!(branches.format, Some(BranchFormat::UsernameIdentifierTitle));
         assert_eq!(branches.username.as_deref(), Some("me"));
         assert_eq!(r.web_search.as_ref().unwrap().api_key.as_deref(), Some("k"));
+        // Base rule switches merge per rule; the repository turns back on what the global tier turned off.
+        let rules = &r.rules.as_ref().unwrap().switches;
+        assert_eq!(rules.get("code-structure"), Some(&true));
+        assert_eq!(rules.get("claims"), Some(&false));
 
         // [tracker] is replaced whole by the nearer level (the parent's turns it off); [forge] comes from the parent.
         let tracker = serde_json::to_value(r.tracker.as_ref().unwrap()).unwrap();

@@ -86,6 +86,7 @@ const PARTS = [
     "forge",
     "policies",
     "instructions",
+    "rules",
 ] as const satisfies readonly (keyof ResolvedSettings)[]
 
 /** Every part whose files can't be used, with the resolver's message. */
@@ -148,6 +149,8 @@ export interface ResolvedSettings {
         /** Skill folders piton adds to pi's own discovery, farthest first. */
         skills: string[]
     }>
+    /** `[rules]`: base rule names to on or off, each rule's nearest; an absent name is on. */
+    rules: Section<Record<string, boolean>>
     files: { path: string; level: LevelKind }[]
     watch: string[]
 }
