@@ -4,13 +4,15 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use serde::{Deserialize, Serialize};
+
 use super::{Daemon, protocol::WorkerEntry};
 use crate::{
     project::{
         CreateRequest, Relation, WorkerInfo, WorkerRefusal, Workspace,
         update::{DeleteUpdate, SourceGit},
     },
-    session::{StopReason, lock},
+    session::{Lifecycle, Placement, SessionKey, StopReason, WorkerPlacement, lock},
 };
 
 /// A deleted worker: the sessions that were running in it and got stopped, and a warning when the worker's base branch
@@ -19,6 +21,68 @@ use crate::{
 pub struct Deleted {
     pub stopped: usize,
     pub warning: Option<String>,
+}
+
+/// How a worker deletion was agreed to.
+#[derive(Debug, Clone)]
+pub enum DeleteConsent {
+    /// The control socket and an agent's `delete_worker`: leftovers refuse unless `force`.
+    Leftovers { force: bool },
+    /// The apps: the user saw `seen` (from [`Daemon::worker_delete_check`]) and confirmed it, with whether to delete the
+    /// worker's sessions too.
+    Confirmed {
+        seen: DeleteSeen,
+        sessions: crate::daemon::WorkerSessions,
+    },
+}
+
+/// What a deletion's confirmation showed: every session in the worker and the leftovers. A deletion whose worker
+/// differs from it is refused, so the user never deletes what they didn't see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteSeen {
+    pub sessions: Vec<SessionKey>,
+    pub leftovers: Vec<String>,
+}
+
+/// What deleting a worker would do, for the apps' confirmation.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeleteCheck {
+    pub worker: DeleteCheckWorker,
+    /// Every session in the worker, with what the deletion does to it.
+    pub sessions: Vec<DeleteCheckSession>,
+    /// Uncommitted changes and unpushed commits, as lines.
+    pub leftovers: Vec<String>,
+    /// What the confirmation sends back.
+    pub seen: DeleteSeen,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeleteCheckWorker {
+    pub name: String,
+    pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// A session in a worker being deleted.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeleteCheckSession {
+    pub key: SessionKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub fate: SessionFate,
+}
+
+/// What deleting the worker does to one of its sessions (without "delete all worker sessions").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFate {
+    /// Its pi or steps run: they stop first, then it's archived.
+    Stops,
+    /// Its conversation is kept in the project's History.
+    Archived,
+    /// It has no conversation (a draft, a first run that never saved one): removed.
+    Removed,
 }
 
 type Result<T> = std::result::Result<T, WorkerRefusal>;
@@ -110,11 +174,74 @@ impl Daemon {
             .collect())
     }
 
-    /// Checks a deletion and plans the source's update, so every question comes before anything changes; then stops
-    /// the worker's sessions and deletes its files.
-    pub async fn delete_worker(&self, path: PathBuf, force: bool, update: DeleteUpdate) -> Result<Deleted> {
+    /// What deleting the worker at `path` would do: its sessions and the work it would lose.
+    pub async fn worker_delete_check(&self, path: PathBuf) -> Result<DeleteCheck> {
         let worker = blocking(move || crate::project::worker_info(&path)).await?;
+        let name = worker_name(&worker)?;
+        let live: std::collections::BTreeSet<SessionKey> = lock(&self.sessions).keys().copied().collect();
+        let sessions: Vec<DeleteCheckSession> = self
+            .records
+            .in_worker(&worker.source, &name)
+            .into_iter()
+            .filter_map(|record| {
+                let fate = match &record.placement {
+                    Placement::Worker {
+                        worker: WorkerPlacement::Archived { .. },
+                    } => return None,
+                    Placement::Source { .. } | Placement::Worker { .. } => {
+                        match (record.placement.lifecycle(), live.contains(&record.key)) {
+                            (_, true) | (Some(Lifecycle::Creating { .. } | Lifecycle::Live { .. }), false) => {
+                                SessionFate::Stops
+                            }
+                            (Some(_), false) if record.placement.file().is_some() => SessionFate::Archived,
+                            (Some(_) | None, false) => SessionFate::Removed,
+                        }
+                    }
+                };
+                Some(DeleteCheckSession {
+                    key: record.key,
+                    title: record.title,
+                    fate,
+                })
+            })
+            .collect();
+        let path = worker.path.clone();
+        let leftovers = blocking(move || Ok(crate::project::worker_leftovers(&path))).await?;
+        let seen = DeleteSeen {
+            sessions: sessions.iter().map(|s| s.key).collect(),
+            leftovers: leftovers.clone(),
+        };
+        Ok(DeleteCheck {
+            worker: DeleteCheckWorker {
+                name,
+                path: worker.path,
+                label: Some(worker.label).filter(|l| !l.is_empty()),
+            },
+            sessions,
+            leftovers,
+            seen,
+        })
+    }
+
+    /// Checks a deletion and plans the source's update, so every question comes before anything changes; then stops
+    /// the worker's sessions, deletes its files, and archives or deletes its sessions.
+    pub async fn delete_worker(&self, path: PathBuf, consent: DeleteConsent, update: DeleteUpdate) -> Result<Deleted> {
+        let worker = blocking(move || crate::project::worker_info(&path)).await?;
+        let name = worker_name(&worker)?;
         let _held = self.source_lock(&worker.source).await;
+        // Every session in the worker, held until it's archived: a running step ends first, and none starts meanwhile
+        // (a launch would put a pi in the folder being deleted). Steps never wait for a source lock while holding a
+        // session in this worker: only a pending worker's worker step does, and it isn't in this worker.
+        let held = self.hold_worker_sessions(&worker.source, &name).await;
+        // The confirmation is compared while the sessions are held, so nothing can change after it; stopping pis can't
+        // add or remove sessions.
+        let (force, sessions) = match &consent {
+            DeleteConsent::Leftovers { force } => (*force, crate::daemon::WorkerSessions::Archive),
+            DeleteConsent::Confirmed { seen, sessions } => {
+                self.check_seen(&worker, &name, seen).await?;
+                (true, *sessions)
+            }
+        };
         // Deletion doesn't depend on the source's sandbox: without it, the source is only left as it is.
         let workspace = Workspace {
             path: worker.source.clone(),
@@ -153,7 +280,37 @@ impl Daemon {
         // without the user seeing them, but check again unless forced.
         let warning =
             blocking(move || crate::project::remove_worker(&removal, mise.as_ref(), source_git(&git))).await?;
+        self.archive_worker_sessions(&name, held, sessions);
         Ok(Deleted { stopped, warning })
+    }
+
+    /// Refuses a confirmed deletion when the worker changed since the user saw it.
+    async fn check_seen(&self, worker: &WorkerInfo, name: &str, seen: &DeleteSeen) -> Result<()> {
+        let mut now: Vec<SessionKey> = self
+            .records
+            .in_worker(&worker.source, name)
+            .into_iter()
+            .filter(|r| {
+                !matches!(
+                    r.placement,
+                    Placement::Worker {
+                        worker: WorkerPlacement::Archived { .. }
+                    }
+                )
+            })
+            .map(|r| r.key)
+            .collect();
+        let mut shown = seen.sessions.clone();
+        now.sort_unstable();
+        shown.sort_unstable();
+        let path = worker.path.clone();
+        let leftovers = blocking(move || Ok(crate::project::worker_leftovers(&path))).await?;
+        match now == shown && leftovers == seen.leftovers {
+            true => Ok(()),
+            false => Err(WorkerRefusal::Changed {
+                path: worker.path.clone(),
+            }),
+        }
     }
 
     /// Which of a source checkout's committed grants apply to work the daemon does there (worker Git, the update rule,
@@ -181,6 +338,17 @@ impl Daemon {
             message: format!("can't sandbox Git for {}: {e}", workspace.checkout.display()),
         })
     }
+}
+
+/// A worker's folder name: its name in its sessions.
+fn worker_name(worker: &WorkerInfo) -> Result<String> {
+    worker
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| WorkerRefusal::NotAWorker {
+            path: worker.path.clone(),
+        })
 }
 
 /// The sandboxed Git a deletion uses, or why there's none.

@@ -28,8 +28,6 @@ pub struct DaemonConfig {
     pub pi: PiConfig,
     pub env: EnvConfig,
     pub stop: StopConfig,
-    /// How long a pi with no messages, no run, and no pending dialog may stay without clients.
-    pub stop_empty_session_after: ConfigDuration,
     /// How long an approval (the block question about a command, the network question about a held connection) waits
     /// for the user before the action doesn't happen (`agent/block.rs`).
     pub approval_timeout: Timeout,
@@ -40,6 +38,8 @@ pub struct DaemonConfig {
     /// start sessions until the owner lists some. `piton attach` and the CLI aren't limited. A leading `~/` is
     /// expanded.
     pub roots: Vec<String>,
+    /// Projects the apps offer first when creating a session, in order, as written (`~/` expanded where they're read).
+    pub favorites: Vec<String>,
     /// Where configuration lives: home and the global tier.
     pub paths: Paths,
 }
@@ -186,9 +186,6 @@ impl DaemonConfig {
                 terminate_after: host.stop.terminate_after.unwrap_or(ConfigDuration::from_millis(15_000)),
                 kill_after: host.stop.kill_after.unwrap_or(ConfigDuration::from_millis(3_000)),
             },
-            stop_empty_session_after: host
-                .stop_empty_session_after
-                .unwrap_or(ConfigDuration::from_millis(10_000)),
             approval_timeout: host
                 .approval_timeout
                 .unwrap_or(Timeout::After(ConfigDuration::from_millis(600_000))),
@@ -214,6 +211,7 @@ impl DaemonConfig {
                 mode: host.debugging.log_level.unwrap_or_default(),
             },
             roots: host.roots.unwrap_or_default(),
+            favorites: host.favorites.unwrap_or_default(),
             paths,
         }
     }

@@ -25,7 +25,7 @@ pub async fn for_workspace(
     context: &Context<'_>,
     workspace: &Path,
     mode: LaunchMode,
-    trust: &dyn Fn(&crate::project::Workspace) -> Result<crate::trust::TrustState, launch::LaunchError>,
+    trust: &Trust<'_>,
     prompt: &str,
 ) -> Result<Title, TitleError> {
     // One deadline for the whole title; the children of a run that's dropped are killed with it.
@@ -34,11 +34,15 @@ pub async fn for_workspace(
         .unwrap_or(Err(TitleError::TimedOut { after: TIMEOUT }))
 }
 
+/// Reads the user's trust decision for a workspace's repository.
+pub type Trust<'a> =
+    dyn Fn(&crate::project::Workspace) -> Result<crate::trust::TrustState, launch::LaunchError> + Send + Sync + 'a;
+
 async fn within(
     context: &Context<'_>,
     workspace: &Path,
     mode: LaunchMode,
-    trust: &dyn Fn(&crate::project::Workspace) -> Result<crate::trust::TrustState, launch::LaunchError>,
+    trust: &Trust<'_>,
     prompt: &str,
 ) -> Result<Title, TitleError> {
     let config = context.config;
@@ -128,10 +132,6 @@ pub const INSTRUCTIONS: &str = "You write titles. Reply with only a short title 
 pub struct Title(String);
 
 impl Title {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the creation route (#471) is its first caller")
-    )]
     pub fn as_str(&self) -> &str {
         &self.0
     }

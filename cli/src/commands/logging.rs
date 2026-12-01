@@ -87,7 +87,8 @@ pub async fn logging_state(socket: &std::path::Path, request: ControlRequest) ->
         ControlResponse::Logging { logging } => Ok(logging),
         ControlResponse::Error { message } => Err(message),
         other @ (ControlResponse::Sessions { .. }
-        | ControlResponse::Started { .. }
+        | ControlResponse::Created { .. }
+        | ControlResponse::Drafted { .. }
         | ControlResponse::Stopped { .. }
         | ControlResponse::Worker { .. }
         | ControlResponse::Workers { .. }

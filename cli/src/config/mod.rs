@@ -15,7 +15,7 @@ mod model;
 
 /// The tables' schemas, for code that reads a resolved table (the tracker reader).
 pub mod tables {
-    pub use super::model::tables::{integration, tracker};
+    pub use super::model::tables::{forge, integration, tracker};
 }
 mod read;
 mod write;

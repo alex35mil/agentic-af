@@ -88,7 +88,8 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
         }
         ControlResponse::WorkerRefused { .. } => ExitCode::from(EXIT_REFUSED),
         ControlResponse::Sessions { .. }
-        | ControlResponse::Started { .. }
+        | ControlResponse::Created { .. }
+        | ControlResponse::Drafted { .. }
         | ControlResponse::Stopped { .. }
         | ControlResponse::Logging { .. }
         | ControlResponse::TrustNeeded { .. }
@@ -145,7 +146,8 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
             }
         }
         other @ (ControlResponse::Sessions { .. }
-        | ControlResponse::Started { .. }
+        | ControlResponse::Created { .. }
+        | ControlResponse::Drafted { .. }
         | ControlResponse::Stopped { .. }
         | ControlResponse::Logging { .. }
         | ControlResponse::TrustNeeded { .. }

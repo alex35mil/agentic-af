@@ -13,7 +13,7 @@ import { agentRequest, cli, git, piSession, runTests, sleep, viewClient } from "
 await runTests({
     async "create, resolve its sandbox from the source's settings, delete"(ctx) {
         // The source's committed grant applies only once the user trusts the source; its workers share the decision.
-        const needsTrust = await cli(ctx, ["start", ctx.source]);
+        const needsTrust = await cli(ctx, ["start", ctx.source, "--prompt", "hi"]);
         assert.equal(needsTrust.code, 1);
         assert.match(needsTrust.err, /needs your trust before a launch/);
         const untrusted = JSON.parse((await cli(ctx, ["sandbox", "show"])).out);

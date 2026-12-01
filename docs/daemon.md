@@ -5,9 +5,11 @@
 ```sh
 mise run cli:build
 cli/target/debug/piton daemon                # foreground; ctrl-c stops every pi
-cli/target/debug/piton start ~/Projects/foo  # new session in the sandbox
-cli/target/debug/piton start ~/Projects/foo --host --prompt "hello"
-cli/target/debug/piton ls
+cli/target/debug/piton start ~/Projects/foo --prompt "later" --draft  # a draft the apps show, in the sandbox
+cli/target/debug/piton start ~/Projects/foo --host --prompt "hello"   # started at once: title, launch, prompt
+cli/target/debug/piton start ~/Projects/foo --new-worker --title "Fix login" --prompt "hello"  # in a new worker
+cli/target/debug/piton start ~/Projects/foo.workers/fix-login --prompt "hi"  # in that existing worker
+cli/target/debug/piton ls                    # live pis
 cli/target/debug/piton stop --session <pi session id | session file | piton key>
 cli/target/debug/piton trust status ~/Projects/foo  # whether its committed grants apply (Repository trust, below)
 
@@ -18,6 +20,19 @@ piton setup check                               # what this host needs, each ste
 piton setup apply cli                           # do a step piton can: configuration, cli, or state
 tail -f ~/.local/state/piton/logs/daemon/current.log  # bounded daemon log
 ```
+
+## Sessions
+
+The daemon keeps every session the apps or `piton start` create, in its state database: its steps as they run, a
+failed step (retry or discard it), live, and stopped. Until a session is created, its prompt is a draft, which every
+client shows; so is each prompt box's unsent text (a live session's composer), kept while it has text. Stopping a session stops its pi; the session
+stays listed and resumes from the apps. Restarting the daemon ends every pi, and the daemon resumes the sessions that
+were live when it starts again. A project's history in the apps also lists pi's own session files there that Piton
+never recorded.
+
+Deleting a worker, from any client, archives its sessions: they leave the list, and their conversations stay in the
+project's history (they can't resume without the worker). The apps can delete a session for good, with its pi session
+file, and can delete a worker with all its sessions. See "Sessions" in [design.md](design.md).
 
 ## Workers
 
@@ -138,9 +153,8 @@ socket = "~/.local/state/piton/piton.sock"  # debug builds only, for tests: rele
 log = "~/.local/state/piton/logs/daemon/current.log" # five files, 2 MiB each
 roots = []                # where the apps may browse and start sessions; none until you list some,
                           # e.g. ["~/Projects"]; piton attach and the CLI aren't limited
-favorites = []
+favorites = []            # projects the apps' new-session sheet offers first, e.g. ["~/Projects/app"]
 default_attach_mode = "sandbox"   # mode for `piton attach` when none is given
-stop_empty_session_after = "10s"  # stop a pi with no messages this long after its last client leaves
 approval_timeout = "10m"  # an approval (a blocked command, a held connection, a protected write, delete, or
                           # rename, a lift, a worker operation) waits this long for your answer, counted from when it's shown; then the
                           # action doesn't happen. "never" waits until it's answered, dismissed, or the run ends

@@ -7,7 +7,7 @@ export const WORKFLOW_CONTEXT_SECTION = "workflows"
 export const PROJECT_POLICIES_SECTION = "project_policies"
 
 export const WORKFLOW_CONTEXT =
-    "This repository uses workflows. Every repository change happens inside a workflow entity: a Task (`/task`), standalone or planned in an Epic. Before implementing anything, start or resume one, and follow its lifecycle through planning, review, delivery, and shipping. Never edit, commit, or ship repository changes outside it unless the user explicitly approves. Questions, design discussion, and standalone tools such as `review` need no entity."
+    "This repository uses workflows. Every repository change happens inside a workflow entity: a Task (`/task`), standalone or planned in an Epic. Before implementing anything, start or resume one, and follow its lifecycle through planning, review, delivery, and shipping. Never edit, commit, or ship repository changes outside it unless the user explicitly approves. Questions, design discussion, and standalone tools such as `review` need no entity. A first prompt of only a tracker reference and a title (`#12 Fix login`, `ENG-12 Fix login`) asks to start work on that item: read it and start the workflow it fits (`/task`, `/epic`, or `/pr` for a pull request), and ask the user when you can't tell."
 
 type Sections = Record<string, string>
 

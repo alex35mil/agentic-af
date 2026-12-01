@@ -34,6 +34,16 @@ enum Theme {
         }
     }
 
+    /// A session's color in the list: a live one's status, else its state's.
+    static func state(_ state: SessionState) -> Color {
+        switch state {
+        case .live(let live): status(live.status)
+        case .creating: accent
+        case .failed: alert
+        case .stopped: dim
+        }
+    }
+
     static func notice(_ level: NoticeLevel) -> Color {
         switch level {
         case .info: dim
@@ -51,6 +61,40 @@ extension SessionStatus {
         case .working: "Working"
         case .idle: "Idle"
         case .stopping: "Stopping"
+        }
+    }
+}
+
+extension SessionState {
+    /// How the apps name the state: a live session's status, else the state.
+    var label: String {
+        switch self {
+        case .live(let live): live.status.label
+        case .creating(.first, let step): step.progress
+        case .creating(.resume, _): "Resuming"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        }
+    }
+}
+
+extension SessionStep {
+    /// What the step is doing, for the list and the steps view.
+    var progress: String {
+        switch self {
+        case .title: "Naming"
+        case .worker: "Creating the worker"
+        case .launch: "Starting pi"
+        case .prompt: "Sending"
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .title: "Title"
+        case .worker: "Create the worker"
+        case .launch: "Start pi"
+        case .prompt: "Send the prompt"
         }
     }
 }

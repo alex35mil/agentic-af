@@ -2,12 +2,15 @@
 //! events, keeps the replay state that neither `get_state` nor `get_entries` contains, and runs the stop sequence.
 
 mod commands;
-mod info;
+mod draft;
+mod lifecycle;
 mod lifts;
+mod live;
 mod network;
 mod notice;
 mod prompts;
 mod questions;
+mod record;
 mod replay;
 mod view;
 
@@ -32,7 +35,13 @@ use tokio::{
 };
 
 pub use self::{
-    info::{Checkout, SessionInfo, SessionStatus},
+    draft::{Draft, DraftKey, DraftTarget, NewCheckout},
+    lifecycle::{
+        Event, Lifecycle, Next, PendingWorkerStatus, Placement, Run, Step, StepError, TransitionError, WorkerPlacement,
+        first as first_step, following as following_step,
+    },
+    live::{LiveInfo, LiveState, SessionStatus},
+    record::{CheckoutOf, ListedCheckout, ListedDraft, Record, SessionEntry, TrackerItem, checkout_of, now_ms},
     view::DEFAULT_WINDOW as DEFAULT_VIEW_WINDOW,
 };
 use self::{
@@ -93,6 +102,10 @@ pub enum ViewCommand {
         question: String,
         answer: Value,
     },
+    /// pi's session name (`session.rename`).
+    Rename {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -120,8 +133,6 @@ pub enum Internal {
     GetState,
     /// The conversation, to (re)build the session view.
     GetEntries,
-    /// A first prompt (`piton start --prompt`, `session.start {prompt}`).
-    Prompt { text: String },
 }
 
 impl Internal {
@@ -130,14 +141,12 @@ impl Internal {
         match self {
             Internal::GetState => "get_state",
             Internal::GetEntries => "get_entries",
-            Internal::Prompt { .. } => "prompt",
         }
     }
 
     fn rpc(&self, id: String) -> Value {
         match self {
             Internal::GetState | Internal::GetEntries => json!({"id": id, "type": self.kind()}),
-            Internal::Prompt { text } => json!({"id": id, "type": self.kind(), "message": text}),
         }
     }
 }
@@ -287,7 +296,7 @@ pub struct StopOutcome {
 pub struct Shared {
     pub key: SessionKey,
     pub workspace: PathBuf,
-    pub checkout: crate::session::Checkout,
+    pub relation: crate::project::Relation,
     pub mode: LaunchMode,
     pub id: Option<String>,
     pub file: Option<String>,
@@ -299,13 +308,13 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn info(&self) -> SessionInfo {
-        SessionInfo {
+    pub fn info(&self) -> LiveInfo {
+        LiveInfo {
             key: self.key,
             id: self.id.clone(),
             file: self.file.clone(),
             workspace: self.workspace.clone(),
-            checkout: self.checkout.clone(),
+            relation: self.relation.clone(),
             mode: self.mode,
             status: self.status,
             clients: self.clients,
@@ -363,9 +372,19 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// What a running pi says about its conversation: the daemon keeps it in the session's record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub file: Option<PathBuf>,
+    pub name: Option<String>,
+}
+
 /// Called by a session task when it ends, and when its status changes.
 pub struct Hooks {
-    pub ended: Box<dyn Fn(SessionKey) + Send + Sync>,
+    /// pi ended, and why: the daemon's shutdown leaves a kept session to resume at the next start.
+    pub ended: Box<dyn Fn(SessionKey, EndReason) + Send + Sync>,
+    /// pi's session file or name changed (a kept session saves them).
+    pub identity: Box<dyn Fn(SessionKey, Identity) + Send + Sync>,
     pub status_changed: Arc<Notify>,
     /// Wakes view connections to re-send the session list (they skip unchanged lists).
     pub list_changed: tokio::sync::broadcast::Sender<()>,
@@ -408,7 +427,23 @@ pub struct LaunchSpec {
     pub project_trusted: bool,
     /// The pi package's parts pi loads.
     pub package: launch::package::PackageLoad,
+    /// Whether a Piton session keeps this pi's conversation: a bare pi (one `piton attach` launched) isn't kept, and
+    /// stops on its own when it stays empty without clients.
+    pub kept: Kept,
 }
+
+/// Whether a pi belongs to a Piton session.
+#[derive(Debug, Clone)]
+pub enum Kept {
+    /// A Piton session's: `name` is pi's initial session name (`--name`), the session's title.
+    Session { name: Option<String> },
+    /// A bare pi: no record, gone when it ends.
+    Bare,
+}
+
+/// How long a bare pi with no messages, no run, and no pending dialog stays without clients, so a quick reconnect lands
+/// on it.
+const EMPTY_BARE_PI_GRACE: Duration = Duration::from_secs(10);
 
 /// What a session with a filtered network starts its gate with.
 pub struct NetworkSpec {
@@ -454,7 +489,11 @@ fn start_gate(spec: NetworkSpec, tx: &mpsc::UnboundedSender<SessionCmd>) -> Resu
 
 pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> Result<SessionHandle, LaunchError> {
     let helper = launch::helper()?;
-    let argv = launch::command_line(&config, &spec.session, spec.project_trusted, &spec.package);
+    let mut argv = launch::command_line(&config, &spec.session, spec.project_trusted, &spec.package);
+    // The session's title names pi's session from its start, so naming can't half-fail apart from the launch.
+    if let Kept::Session { name: Some(name) } = &spec.kept {
+        argv.extend(["--name".into(), name.clone()]);
+    }
     let encoding = |e: serde_json::Error| LaunchError::Spawn {
         program: "launch environment".into(),
         source: std::io::Error::other(e),
@@ -504,16 +543,9 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
             source,
         })?;
 
-    let checkout = match &spec.workspace.relation {
-        crate::project::Relation::Source => crate::session::Checkout::Source,
-        crate::project::Relation::Worker { source, name } => crate::session::Checkout::Worker {
-            source: source.clone(),
-            name: name.clone(),
-        },
-    };
     let shared = Arc::new(Mutex::new(Shared {
         key: spec.key,
-        checkout,
+        relation: spec.workspace.relation.clone(),
         workspace: spec.workspace.path.clone(),
         mode: spec.mode,
         id: None,
@@ -564,6 +596,8 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
     });
     let task = SessionTask {
         config,
+        kept: spec.kept,
+        identity: None,
         protected: spec.facts.protected,
         questions: Questions::default(),
         workers_allowed: std::collections::HashSet::new(),
@@ -652,6 +686,10 @@ enum StopPhase {
 
 struct SessionTask {
     config: Arc<DaemonConfig>,
+    /// Whether a Piton session keeps this pi's conversation.
+    kept: Kept,
+    /// pi's file and name as last reported to the daemon.
+    identity: Option<Identity>,
     protected: crate::agent::Protected,
     /// Every question for the user: one showing, the rest waiting their turn (`questions.rs`).
     questions: Questions,
@@ -904,7 +942,7 @@ impl SessionTask {
                 self.stderr_tail.len()
             );
         }
-        (self.hooks.ended)(key);
+        (self.hooks.ended)(key, end_reason);
         self.hooks.status_changed.notify_one();
     }
 
@@ -1261,6 +1299,10 @@ impl SessionTask {
             let _ = self.hooks.list_changed.send(());
             self.broadcast(vec![change]);
         }
+        match self.kept {
+            Kept::Session { .. } => self.report_identity(),
+            Kept::Bare => {}
+        }
     }
 
     /// A native client's command: steering commands make it the writer, like pi RPC from an rpc client.
@@ -1292,6 +1334,11 @@ impl SessionTask {
             }
             ViewCommand::Abort => {
                 let rpc = json!({"type": "abort"});
+                let command = command_type(rpc.as_object().expect("an object"));
+                (rpc, Pending::View { command, reply })
+            }
+            ViewCommand::Rename { name } => {
+                let rpc = json!({"type": "set_session_name", "name": name});
                 let command = command_type(rpc.as_object().expect("an object"));
                 (rpc, Pending::View { command, reply })
             }
@@ -1511,6 +1558,10 @@ impl SessionTask {
         }
         let changes = self.view.apply(&kind, &record);
         self.broadcast(changes);
+        if kind == "session_info_changed" {
+            // The name changed: the title follows, and a kept session saves it.
+            self.publish_view_state();
+        }
         if kind == "compaction_end" && record.get("result").is_some() {
             // The conversation was rewritten: rebuild the view from entries.
             self.internal(Internal::GetEntries);
@@ -2545,7 +2596,7 @@ impl SessionTask {
     fn internal(&mut self, command: Internal) {
         match command {
             Internal::GetEntries => self.view.begin_reset(),
-            Internal::GetState | Internal::Prompt { .. } => {}
+            Internal::GetState => {}
         }
         self.next_internal += 1;
         let id = format!("piton:i:{}", self.next_internal);
@@ -2657,6 +2708,8 @@ impl SessionTask {
                 self.internal(Internal::GetState);
                 self.internal(Internal::GetEntries);
             }
+            // pi emits no event for its own name change over RPC: read it back.
+            "set_session_name" => self.internal(Internal::GetState),
             _ => {}
         }
     }
@@ -2719,9 +2772,27 @@ impl SessionTask {
             && matches!(self.status(), SessionStatus::Idle)
     }
 
+    /// Only a bare pi stops when it's empty and unused: a Piton session's pi runs until it's stopped.
     fn arm_empty_timer(&mut self) {
-        if self.stopping.is_none() && self.is_empty_and_unused() && self.empty_deadline.is_none() {
-            self.empty_deadline = Some(Instant::now() + self.config.stop_empty_session_after.get());
+        let bare = match self.kept {
+            Kept::Bare => true,
+            Kept::Session { .. } => false,
+        };
+        if bare && self.stopping.is_none() && self.is_empty_and_unused() && self.empty_deadline.is_none() {
+            self.empty_deadline = Some(Instant::now() + EMPTY_BARE_PI_GRACE);
+        }
+    }
+
+    /// Tells the daemon pi's file and name when either changed.
+    fn report_identity(&mut self) {
+        let file = lock(&self.shared).file.clone().map(PathBuf::from);
+        let identity = Identity {
+            file,
+            name: self.view.session_name().map(str::to_string),
+        };
+        if self.identity.as_ref() != Some(&identity) {
+            self.identity = Some(identity.clone());
+            (self.hooks.identity)(lock(&self.shared).key, identity);
         }
     }
 

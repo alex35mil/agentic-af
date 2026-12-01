@@ -35,7 +35,8 @@ From the laptop: keep working in pi.nvim exactly as today, and pick up a session
 
 - **Transparent to pi.** Piton runs `pi --mode rpc` in the workspace with the environment the user's shell would give
   it. It never changes pi's settings, agent directory, session files, or extensions, except to write a change the user
-  approved as a diff ("Protected files"), and never computes pi's session folder itself. Per-folder agent directories (set through mise) keep working because Piton makes no assumption about
+  approved as a diff ("Protected files") and to delete a session's file when the user confirmed deleting that session
+  ("Sessions"), and never computes pi's session folder itself. Per-folder agent directories (set through mise) keep working because Piton makes no assumption about
   them.
 - **Build on pi's protocol, don't replace it.** pi.nvim gets raw pi RPC. Piton types only the fields it acts on
   (command ids and types, event types, extension UI requests); everything else passes through as JSON.
@@ -261,8 +262,8 @@ The mode is chosen per launch, not per workspace. Seatbelt, through the `nono` l
   never sandboxed. See "Workers" for what "source" means.
 - **Host:** `pi --mode rpc [...]` directly. Only chosen explicitly: `piton start --host`, or the host toggle in the app.
 - `piton attach` (pi.nvim) always launches in sandbox mode. Choosing host from pi.nvim is out of scope for now.
-- A session's mode is recorded; resuming a saved session from the app or CLI defaults to its last mode; an attach to a
-  live session keeps whatever mode it runs in.
+- A session's mode is recorded with it, and resuming it ("Sessions") launches in that mode; a pi session file with no
+  record resumes in sandbox mode. An attach to a live session keeps whatever mode it runs in.
 - No workspace file decides the mode, so an agent can't change how its own pi is launched.
 
 ### Workers
@@ -423,7 +424,8 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   - Only the wait for the first answer is tied to the agent's connection: closing it withdraws the question. Once
     approved, the operation runs as its own task to the end, so a session may delete the worker it runs in (the
     question says so); its pi stops, and the worker is still deleted.
-  - #208's session creation will build on these operations; creating a worker keeps one interface for every caller.
+  - The creation route's worker step ("Sessions") is the same operation; creating a worker keeps one interface for
+    every caller.
 
 The editor keeps its UI (tabs, picker, tracker queue, dialogs) and calls `piton worker` for the rest.
 
@@ -454,8 +456,9 @@ versions that shaped Piton:
 ### Workspace roots
 
 Piton's config lists workspace roots (`roots`; `cli/src/apps/workspaces.rs`). There are none by default: until the owner
-lists some, `workspaces.browse` and `session.start` from a `view` client refuse with "no workspace roots configured",
-and the apps say so. A root is a tree of grouping folders with repositories at varying depth, e.g. `~/Projects/personal/apps/app` and its worker clone `~/Projects/personal/apps/app.workers/fix-login`
+lists some, `workspaces.browse` and every project request from a `view` client (`session.create`, `project.sessions`,
+`project.workers`, `tracker.*`) refuse with "no workspace roots configured",
+and the apps say so. A root is a tree of grouping folders with repositories at varying depth, e.g. `~/Projects/personal/apps/app` and its worker `~/Projects/personal/apps/app.workers/fix-login`
 beside it. A **workspace** is a folder under a root that
 contains `.git`; Piton doesn't descend into a workspace, so subfolders of a repository aren't shown. Hidden folders are
 skipped.
@@ -465,21 +468,128 @@ skipped.
   `{kind: "workspace", name, path, source?}` (`source` for a worker). Groups first, by name. The phone loads a level
   when you open it, so there is no depth limit and no full scan. Paths outside the roots are refused (canonicalized
   first, so `..` can't climb out).
-- Not yet: `workspaces.recent` (workspaces Piton launched pi in, newest first), `workspaces.search {query}`, and live
-  session counts per workspace.
 - A repository's workers are in its `<repo>.workers` folder, which has no `.git`, so it's a group next to the
   repository, holding them.
-- `session.start` from a `view` client rejects a path that isn't a git checkout under a root.
+- The roots are the boundary for the apps: there are no typed paths. A user who wants more sets a wider root (`~`).
+  `session.create` from a `view` client rejects a path that isn't a git checkout under a root.
 - `piton attach` and `piton start` are not limited by roots: they run locally, in a workspace you chose yourself.
 
-### Session registry
+### Projects
 
-Piton keeps one record per live pi: workspace, pi process, session id and file (from `get_state`, refreshed after
-`switch_session`, `new_session`, `fork`, `clone`), status, connected clients, writer, pending dialogs, and the session
-view (below).
+Where sessions start, for the apps' new-session flow (`daemon/projects.rs`):
 
-Saved sessions that aren't running are listed from the session folder pi reports. Finding that folder for a workspace
-with no live pi is part of the session creation redesign (#208).
+- `project.open {project}` → a project chosen for a new session: `{state: "trust_needed", needed}` when the user
+  hasn't decided its repository's trust (asked before any prompt), else `{state: "ready", project: {path, name,
+  workflows, tracker, next}}`. `workflows` is `off`, `not_set_up` (on, but the source checkout has no `.piton/`: a
+  candidate for project setup), or `ready`; `tracker` is `available` when there's a tracker or a GitHub forge; `next`
+  is where the flow's Continue goes, decided here: `{step: "tracker"}`, or `{step: "prompt", checkout: "source" |
+  "new_worker"}` (the source when it isn't set up, else a new worker). Computed under the trust the user gave.
+- `workspaces.browse` lists grouping folders and projects only: workers and the `<repo>.workers` folders that hold
+  them are left out.
+- `tracker.issues` and `tracker.search` merge the tracker's items and the `[forge]`'s incoming pull requests (open
+  ones not authored by the user, read with the forge role's own credential, newest first on Recent and in searches),
+  each role read on its own: one that fails is a `problem` next to the other's items. Each item carries its `prompt`,
+  the one rule for every client (`tracker::prompt_for`): `/epic <ref> <title> `, `/task <ref> <title> `,
+  `/pr <ref> <title> `, or `<ref> <title> ` for an unclassified issue (no Epic Kind label), which the agent classifies
+  (the workflow context tells it to).
+
+- `projects.list` → `{favorites, recent}`: the host file's `favorites`, in order, and the 10 projects sessions were
+  most recently created in (the state database's `projects`, updated by `session.create`). Each is `{path, name,
+  state}`, `state` `available` or `unavailable` with its `reason` (missing, not a checkout, outside the roots).
+- `project.workers {project}` → `{workers}`: the project's workers (`name`, `path`, `label`, `item_id?`, `base`), the
+  listing `piton worker ls` uses, for the prompt's choice of where it runs.
+- `project.sessions {project, before?, limit?}` → `{sessions, has_more}`: the project's history, newest first, 20 a
+  page: its `stopped` sessions (`{kind: "session", key, title?, checkout, updated_at}`), its archived ones (`{kind:
+  "archived", key, title?, worker, updated_at}`: their worker was deleted), and pi's session files in its checkouts (the
+  source and each existing worker) that no record has and no live pi holds (`{kind: "file", file, title?, checkout,
+  updated_at}`). The next page asks for those older than the last page's oldest `updated_at` (`before`, Unix ms), so a
+  session that stops meanwhile doesn't shift it. `session.resume {project, file}` resumes such a file, and
+  `session.delete {project, file}` deletes it.
+- pi's files (`pi/sessions.rs`, read-only): a workspace's folder is `PI_CODING_AGENT_SESSION_DIR`, else pi's
+  `sessionDir` setting (the project's `.pi/settings.json` when pi trusts the project, then the agent directory's
+  `settings.json`), else `<agent dir>/sessions/--<path>--/` (the path without its leading `/`, with `/`, `\`, `:` as
+  `-`), as pi 1.5 computes it. A shared folder (a custom one) holds other workspaces' files: they're filtered by the
+  header's `cwd`. A file's title is its latest `session_info` name, else its first user message's first line; a file
+  with no user message is an empty pi's and isn't listed. Only the files a page can show are read.
+
+### Sessions
+
+A Piton session is piton's own: it exists before pi does and after pi stops (`session/record.rs`,
+`session/lifecycle.rs`, `daemon/route.rs`).
+
+- **The record:** piton's session `key` (the identity everywhere: the list, watch, send, stop), the project (its
+  source checkout), the mode, the title, the tracker item it was created for, its placement, and when it was created
+  and last changed. Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
+  largest saved one. A project has any number of sessions, in its source checkout and in each of its workers, at once.
+  A session exists from its submit on: until then its prompt is a draft (below).
+- **The placement** says where the session runs, and so which states it can have, as one sum type changed only by
+  `Placement::next(event)`, each result saved before anything else happens:
+  - `source {lifecycle}`: the project's source checkout. It's never deleted, so these sessions are never archived.
+  - `worker {pending {status}}`: "new worker" was chosen and it isn't created yet; only a first run's states up to
+    the worker step (`creating` at `title` or `worker`, `failed` there).
+  - `worker {active {name, lifecycle}}`: the worker `<repo>.workers/<name>` exists; any state.
+  - `worker {archived {name, file}}`: the worker was deleted; pi's file is kept, not resumable (restoring is #493).
+
+  The `lifecycle` is `creating {run, step}`; `live {file}`; `failed {run, step, error}`; `stopped {file}`. `run` is
+  `first {file?}` (it ends by sending the session's draft as the first prompt; `file` once pi saved one) or
+  `resume {file}`. pi's file lives in the states that have one, so `stopped` always means resumable. An event a state
+  doesn't take is a typed `WrongState` refusal.
+- **Drafts** are the unsent text of every prompt box, each its own record (`session/draft.rs`, `daemon/drafts.rs`,
+  the state database's `drafts`): `{key, text, target, updated_at}`, `target` a new session (`{kind: "new_session",
+  project, checkout: source | new_worker | worker {name}, mode, item?}`) or a session (`{kind: "session", session}`:
+  a live session's composer, a failed first run's prompt). `draft.save {draft, target, text, at}` creates one (the
+  key is the client's id for its prompt box, so saves racing the first never make two), saves its text, or, empty,
+  deletes it; a save typed (`at`) before the kept one loses, and the reply carries the kept draft. A draft exists only
+  while it has text, at most 256 KiB (`DraftTooLarge`). `draft.retarget` changes a new session's choices, checked as
+  a new one is. New-session drafts are in the session list's `drafts`; a session's in its entry's `draft`. A message
+  sent from a session's box ends its draft; a session's draft goes with it.
+- **Creating** (`session.create`) takes a saved new-session draft (`{draft}`: the apps' submit) or a target and the
+  first prompt (`{target, text, title?}`: `piton start`, and later #427's agents). It checks the project (roots for
+  the apps, a checkout, trust: `trust_needed` creates nothing), saves the record at its first step, and the draft
+  becomes the session's: its prompt until it's sent. The title is the request's, else the item's.
+- **The steps** run in order, each reported in the session list as it runs: `title` (skipped when the
+  session has one; else made from the draft, `pi::title`), `worker` (only for a pending worker: `create_worker` named
+  `Naming::Item` from the item, else `Naming::Title`, with the item as the worker's `item_id`; the placement becomes
+  `active`), `launch` (pi in the checkout, named with the title through `--name`, so naming can't half-fail apart from
+  the launch; done once pi names its session file, which the state keeps), `prompt` (the draft through the session's
+  prompt queue; pi's answer decides it). Then `live`, and the draft is gone.
+- **Failing:** a step that fails or times out (worker 5 min, launch 60 s, prompt 30 s; the title has its own 30 s)
+  leaves the session `failed` at that step with a typed error (`title`, `worker` with the worker refusal, `trust_needed`,
+  `launch`, `prompt`, `timed_out`, `interrupted`, `file_in_use`) and the message, keeping a first run's prompt (its
+  draft) to edit; clearing it clears only the text. `session.retry` runs again from that step, with the answers the failure asks for
+  (`approve`: the commit whose protected files a new worker may write). A failed `prompt` whose pi has since ended retries
+  from `launch`, on pi's file when pi saved one.
+- **pi ends** (a stop, an exit, a crash): `live` becomes `stopped`. A run still going fails at `launch`.
+- **The daemon shuts down:** its pis end, but each record keeps its state. At the next start, a `live` session resumes
+  on its own (a resume run on its pi file; a failure shows as a failed resume), and a `creating` one is `failed`
+  (`interrupted`) at its step, so a retry continues it. So a restart brings back what was running, and what was
+  stopped stays stopped.
+- **Stopped isn't dead:** listed under its project, and `session.resume` runs `launch` again on its pi file, in its
+  mode, keeping its key and title. A resume whose file a live pi holds (a bare pi's) is refused (`file_in_use`), so
+  two pis never write one file.
+- **A worker is deleted** (through Piton, by any client; or found missing at daemon start, before the restart
+  resumes, or by a resume's launch): its pis and steps end first, then each of its sessions takes `checkout_deleted`.
+  One with a conversation (stopped, live, resuming, or a first run pi saved) is `archived`; one without (a first run
+  pi never saved) is removed. A pending worker isn't created yet and is untouched. A source session can't
+  take the event. With "delete all worker sessions", every one is deleted instead, with its file
+  (`archive_worker_sessions`, `daemon/route.rs`).
+- **Discarding** (`session.discard`): a failed first run is removed (a first run pi saved stops on its file
+  instead). A failed resume goes back to `stopped`. A worker it created stays: deleting it is the worker's deletion.
+- **Deleting** (`session.delete {session}`) removes a session for good: its record, its draft, and pi's file. Not
+  while it's live or creating (`WrongState`: stop it first). `session.delete {project, file}` deletes a pi file of the
+  project's History that no record has; refused when a record holds it (`recorded`), a live pi holds it
+  (`file_in_use`), or it isn't a pi session file directly in one of the project's checkouts' session folders
+  (`not_a_session_file`). The apps always confirm first.
+- **Renaming** (`session.rename`) works in any state; a live session's pi gets the name too (`set_session_name`).
+  pi's own name changes (`/name`, an extension) and its session file changes (`switch_session`, `new_session`, `fork`,
+  `clone` inside the session) follow into the record.
+- **Bare pis:** a pi `piton attach` launches has a key and no record (`kept: false` in the list): listed while it
+  runs, gone when it ends, until #475 moves pi.nvim onto the route. Attach never creates a session.
+- Each session's route operations run one at a time.
+
+The daemon also keeps one task per live pi: its workspace, process, pi's session id and file (from `get_state`,
+refreshed after `switch_session`, `new_session`, `fork`, `clone`), status, connected clients, writer, pending dialogs,
+and the session view (below).
 
 ### Attaching from pi.nvim
 
@@ -566,9 +676,10 @@ shutdown stops every pi the same way, in parallel.
 
 #### Empty pis
 
-When the last client leaves a pi that has no messages, no run, and no pending dialog, Piton stops it after about 10 s
-(so a quick reconnect lands on it). This covers `:Pi` then closing the tab, a cancelled `:PiResume` in a fresh tab,
-the pi left behind by a move, and the same cases from Swift clients.
+When the last client leaves a bare pi (one `piton attach` launched) that has no messages, no run, and no pending
+dialog, Piton stops it after 10 s (so a quick reconnect lands on it; a daemon constant, not a setting). This covers
+`:Pi` then closing the tab, a cancelled `:PiResume` in a fresh tab, and the pi left behind by a move. A Piton
+session's pi is never empty (it starts with its first prompt) and runs until it's stopped.
 
 ### Multiple clients on one session
 
@@ -647,15 +758,25 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions}`: live sessions (key, id, file, workspace, checkout, mode, status, clients, pid, title) |
+| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones, and every bare pi while it runs: `{key, project, checkout, workspace?, mode, title?, item?, kept, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `workspace` is absent until a new worker is created; `kept` is false for a bare pi. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
 | `daemon.logging {policy}` | `{state}`; until it expires or the daemon restarts |
 | `workspaces.browse {path?}` | `{entries}`; see "Workspace roots" |
-| `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider, items}`, items (`id`, `reference?`, `title`, `url`, `kind`, `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`); see "Tracker issues". `workspace` is checked as for `session.start` |
+| `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider?, items, problems?}`, items (`id`, `reference?`, `title`, `url`, `kind` (`epic`, `task`, `pull_request`, `unclassified`), `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`, `prompt`); see "Tracker issues" and "Projects". `workspace` is checked as for `session.create` |
 | `tracker.search {workspace, query}` | The same reply: the item a reference names, or a text search |
-| `session.start {workspace, mode?, prompt?}` | `{session}`, or `{trust_needed: {source, grants, added, resources: {pi, mcp_servers}}}` when the repository needs the user's trust first (nothing launched); mode defaults to `sandbox`; `workspace` must be a checkout under a root |
+| `projects.list`, `project.open {project}`, `project.workers {project}`, `project.sessions {project, before?, limit?}` | See "Projects" |
+| `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied. See "Sessions" |
+| `draft.retarget {draft, target}` | `{draft}`; a new session's draft only |
+| `session.create {draft}` or `{target, text, title?}` | `{session}` (its list entry, its steps started), or `{trust_needed: {source, grants, added, resources: {pi, mcp_servers}}}` when the repository needs the user's trust first (nothing created). `target` is a new session's (`project` a checkout under a root; a worker names its project and itself). See "Sessions" |
+| `session.retry {session, approve?}` | `{}`; runs a failed session again from its failed step; `approve` is the commit a new worker's protected-files refusal named |
+| `session.resume {session}` or `{project, file}` | `{session}`; a stopped session, or a pi session file of the project no record has (it becomes a session) |
+| `session.discard {session}` | `{}`; a failed first run; a failed resume goes back to `stopped` |
+| `session.rename {session, title}` | `{}`; any state |
+| `session.delete {session}` or `{project, file}` | `{}`; a session for good, with pi's file, or an unrecorded file of the project's History. See "Sessions" |
+| `worker.delete_check {path}` | `{worker: {name, path, label?}, sessions: [{key, title?, fate}], leftovers, seen}`: every session in the worker with what deleting does to it (`stops`, `archived`, `removed`), and its uncommitted changes and unpushed commits |
+| `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |
 | `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change |
@@ -668,13 +789,34 @@ arrive out of request order.
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
 | `session.decide {session, question, answer}` | `{}`; a typed answer to a pending Piton question. The block question takes `{"once": "sandbox" \| "host"}`, `"deny"`, or `{"always": {runtime, scope: "project" \| "global", pattern}}`. Refused when already answered, expired, or invalid |
 
-A session's `checkout` is `{kind: "source"}` (the workspace is the project) or `{kind: "worker", source, name}` for a
-worker `<repo>.workers/<name>` of the project at `source`. The daemon decides it the way it does for the sandbox (the
-worker's `agent.source` git config, accepted only for the `<repo>.workers/<name>` layout next to `<repo>`), so clients
-never parse folder names: a repository whose own name ends in `.workers` stays a project. The apps group the session list by project:
-projects ordered by their most urgent session, the project's own checkout first, then its workers by name. Cards share
-one alignment and spacing, with `origin` or the worker slug at top left and status at top right; there are no separate
-worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
+A session's `project` is its source checkout, and its `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (not createdyet), or `{kind: "worker", name}` for a worker `<repo>.workers/<name>`. The daemon decides it the way it does for the
+sandbox (the worker's `agent.source` git config, accepted only for the `<repo>.workers/<name>` layout next to
+`<repo>`), so clients never parse folder names: a repository whose own name ends in `.workers` stays a project. The
+apps group the session list by project: projects ordered by their most urgent session (needs input and failed first),
+the project's own checkout first, then new workers, then its workers by name; a project's drafts (sessions not created
+yet) come first under it, its stopped sessions fold under one row, and its menu has New Session and its history. Cards
+share one alignment and spacing, with `source` or the worker's name at top left and the state at top right; there are
+no separate worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
+
+New Session (⌘N, the only creation action) opens the new-session flow, built for a new worker: a picker of favorites
+and recent projects (the project on screen preselected) with "Choose a folder…" for the roots' tree; choosing one
+asks its trust question first (`project.open`). In the picker's keymap context (`new_session_picker`, configurable),
+↩ continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an empty prompt
+in a new worker or the source, ⌥⌘↩ one in an existing worker, and ⌘K lists them all. The tracker step lists
+Priority (Recent fetched beside it, with incoming pull requests), ←→ switching while its field is empty, and searches
+as it's typed; a first row takes no item. Then the session view itself is the prompt: no history, the prompt box at
+the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
+once there's any; submitting creates the session from it, and the steps show where the history will be.
+
+A selected session that isn't live shows its state where the history will be: the steps as they run, a failure with
+Retry (asking the protected-files or trust question first when that's the error) and Discard, its prompt in the box
+below, or Resume. Every prompt box (a new session's, a live composer, a failed run's) saves its draft after a pause in
+typing. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
+Resume, Discard, or Cancel Resume; Delete Session (confirmed); and for a session in a worker, New Session in This
+Worker and Delete Worker. That opens a confirmation from
+`worker.delete_check`: plain when only the asking session is affected, otherwise naming the running sessions that will
+stop, the ones that move to History, and the work that will be lost, with a "Delete all worker sessions" toggle. The
+project's History resumes and deletes its entries; archived ones show as `archived · <worker>`.
 
 #### Lost replies
 
@@ -685,8 +827,9 @@ of one pi is still answering waits for that answer, a repeat of an accepted one 
 pi again, and a refused one is forgotten so a retry tries again. Abort and dialog answers need no id: aborting twice
 is harmless and a second answer is already refused.
 
-A view client counts as a session client (writer rule, empty-pi cleanup). Not yet: saved sessions in `sessions.list`,
-`session.open`, workspaces, devices/presence, images in `send`.
+A view client counts as a session client (writer rule, empty-pi cleanup). Not yet: devices/presence, images in `send`.
+An app opens the sessions it creates from its own reply; asking the apps to open a session something else created
+(an agent, the CLI) is #427's.
 
 ### Remote access (tailnet WebSocket)
 
@@ -738,15 +881,15 @@ Every connection starts with a hello declaring its protocol:
 ```
 
 - **`rpc`:** after the hello, raw pi RPC for one session. Used by `piton attach`. Possible later over the tailnet.
-- **`view`:** Piton's control and view protocol. Draft operations:
-  - `sessions.list` (live and saved, with status), `sessions.subscribe` (list changes);
-  - `session.start {workspace}`, `session.open {sessionPath}` (attach if live, else launch pi on it),
-    `session.stop {id}`;
+- **`view`:** Piton's control and view protocol (the full list is in "The `view` protocol"):
+  - `sessions.list` (every session in any state), `sessions.subscribe` (list changes);
+  - `projects.list`, `project.open`, `project.workers`, `project.sessions`; `draft.save`, `draft.retarget`;
+    `session.create`, `session.retry`, `session.resume`, `session.discard`, `session.rename`, `session.stop {id}`;
   - `session.watch {id, from?}` → snapshot + changes, `session.unwatch`, `session.history {id, before, limit}`;
   - `session.send {id, message_id, text, images?, mode: prompt|steer|follow_up}`, `session.abort {id}`,
     `session.answer {id, requestId, value|confirmed|cancelled}`, `session.decide {id, question, answer}` (a Piton
     question's typed answer);
-  - `workspaces.browse {path?}`, `workspaces.recent`, `workspaces.search {query}`, `devices.register {apnsToken}`, `presence {id?, foreground}`.
+  - `workspaces.browse {path?}`; later `devices.register {apnsToken}`, `presence {id?, foreground}`.
 
   Commands map to pi RPC commands, so pi sees the same thing whichever client sent it.
 
@@ -924,7 +1067,7 @@ Four stores, each with one job; every value has exactly one home.
 | Store | Where | Owns | Written by |
 | --- | --- | --- | --- |
 | Config files | `.piton/` and `.agents/` in the repository and its parent folders; the global tier `$XDG_CONFIG_HOME/piton/` | what you decide, preferences included; travels through dotfiles and repositories | the user; the daemon for app edits to the global files and for approved protected writes |
-| State database | `~/.local/state/piton/piton.db` | facts about this host and what happened on it: `host_id`, the user's trust decision per repository; later sessions, drafts, recent projects. No preferences | the daemon |
+| State database | `~/.local/state/piton/piton.db` | facts about this host and what happened on it: `host_id`, the user's trust decision per repository, sessions and their drafts, recent projects. No preferences | the daemon |
 | Client storage | each app's container | hosts it connects to, a device's own preference values, imported fonts, log capture, unsent work | that app |
 | Memory | the daemon | live pis, session views, temporary switches, pending protected writes | the daemon |
 
@@ -959,7 +1102,7 @@ Three families of files, each read by its own consumer:
   committed": this machine's values, secrets, or anything you don't want in a diff (`/.piton/*.local.*` keeps it out
   of Git).
 - **`config.host.toml` / `config.host.local.toml`, global only:** read by the daemon. Top-level keys: `socket`, `log`,
-  `roots`, `favorites`, `default_attach_mode`, `stop_empty_session_after`, `approval_timeout`, `keep_awake`; tables
+  `roots`, `favorites`, `default_attach_mode`, `approval_timeout`, `keep_awake`; tables
   `[pi]`, `[env]`, `[stop]`, `[integrations]` (above, with Tailscale's tailnet settings), and `[debugging]` (the host
   log level, and switches for a development install in [development.md](development.md), which the pi package reads
   through `piton config resolve --global` on whichever machine pi runs). Durations are strings: a whole number and
@@ -1023,11 +1166,12 @@ file or placement rules involved.
   - Every resolution takes a `GrantFilter` (`All`, `Only(grants)`, `None`) and leaves out, and lists as `untrusted`,
     the repository's grants it doesn't keep. A committed `"write"` still never reopens a credential or the user's own
     `"deny"`.
-  - A launch a person started (`session.start`, `piton start`, `piton attach`) is refused with `TrustNeeded` while
-    the state is `Needed`; the client asks, records the answer (`trust.decide`, `piton trust allow|deny`), and starts
-    again. A decision is recorded only for the grants the user was shown. A launch the daemon starts on its own (a
-    restart, a switch inside a session) never asks: it keeps what was decided. With #208, opening a project runs the
-    same check before a draft exists.
+  - A session a person creates (`session.create`, `piton start`) or a launch a person started (`piton attach`) is
+    refused with `TrustNeeded` while the state is `Needed`; the apps ask when a project is chosen (`project.open`),
+    before any prompt. The client asks,
+    records the answer (`trust.decide`, `piton trust allow|deny`), and creates again. A decision is recorded only for
+    the grants the user was shown. A session's launch step checks again (a `trust_needed` step error a retry answers);
+    a launch the daemon starts on its own (a switch inside a session) never asks: it keeps what was decided.
   - pi follows the same decision: the daemon passes `--approve` or `--no-approve` on every launch, so pi's own
     `trust.json` is never used or written. The launch's filter is a fact of the session (`facts`), so `piton config
     resolve` inside the session keeps exactly what the launch kept.
@@ -1091,8 +1235,8 @@ file or placement rules involved.
 #### Config and state together
 
 - **Config or state.** Config is what you decide, preferences included: roots, favorites, appearance, keep-awake,
-  the logging default, sandbox grants, permissions. State is facts and history on this host: its identity, and later
-  sessions, drafts, recent projects. The database holds no preferences.
+  the logging default, sandbox grants, permissions. State is facts and history on this host: its identity, trust
+  decisions, sessions and their drafts, recent projects. The database holds no preferences.
 - **Shared unless Local, or by device.** Each host preference has one Local checkbox where its file has a local one. Unchecked, a host
   preference lives in `config.host.toml` (every host through dotfiles); checked, in `config.host.local.toml` (this
   host). A client preference has a scope instead: a device section of `config.client.toml` (every device, every Mac,
@@ -1115,9 +1259,10 @@ file or placement rules involved.
 
 SQLite (`rusqlite`, bundled), WAL, owned by the daemon alone, in its `0700` state folder. Tables, each added by the
 work that needs it: `host` (`host_id`); `trust` (per canonical source checkout: `trusted` or `declined`, the grants it
-was given for, when; see "Repository trust"); later `projects` (canonical source path, last used); `sessions` (Piton's
-session identity and its state `draft`, `creating`, `live`, `failed`, title, pi session file); `drafts` and
-`draft_attachments` (size-bounded). Rows decode into Rust sum types at the boundary.
+was given for, when; see "Repository trust"); `sessions` (Piton's sessions: key, project, checkout, mode, title, tracker
+item, placement and state as a JSON sum type, times; see "Sessions"); `drafts` (every prompt box's unsent text, at
+most 256 KiB, its target as a JSON sum type, at most one per session); `projects` (canonical source path, last used, for the recent list); later `draft_attachments` (#199). Rows
+decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 
 - `PRAGMA user_version` is the schema version; ordered migrations run at start in one transaction, after a
   `VACUUM INTO` backup of the previous version. A database newer than the binary refuses to start.
@@ -1943,8 +2088,8 @@ tracked in the tracker, not here.
 ### Deferred
 
 - Sessions surviving daemon restarts (a shim process per session owning pi's stdio). v1 keeps per-session state
-  self-contained so moving it into a shim is mechanical. Until then, restarting Piton ends all sessions; they continue
-  from their files (an in-progress turn is lost).
+  self-contained so moving it into a shim is mechanical. Until then, restarting Piton ends every pi; the daemon resumes
+  its live sessions from their files when it starts (an in-progress turn is lost).
 - A "dialog resolved" record so other clients close a dialog answered elsewhere.
 - Diff review on the phone (needs workspace file access, cf. pi.nvim #29).
 - Choosing host mode from pi.nvim.

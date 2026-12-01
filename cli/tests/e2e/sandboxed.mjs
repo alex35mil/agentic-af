@@ -62,7 +62,7 @@ export function setup(prefix, { settings = {}, files = {} } = {}) {
             integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "sandbox", stop_empty_session_after: "60s" },
+        host: { default_attach_mode: "sandbox" },
         project: { tools: { permissions: { default_mode: "allow" } } },
     });
     // The faux `lift` tool imports Piton's pi package's lift library from this checkout.

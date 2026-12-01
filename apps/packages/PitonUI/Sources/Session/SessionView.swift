@@ -1,25 +1,71 @@
 import PitonKit
 import SwiftUI
 
-/// One session: the history, pending dialogs, and the prompt.
+/// One session: a live one's conversation; otherwise its state (`SessionStateView`): its steps, a failure, or Resume.
 public struct SessionView: View {
     let store: Store
     let session: SessionKey
-    @State private var draft = ""
     @Environment(ActionHandler.self) private var actions
-    /// The session's images, fetched once while the conversation is open.
-    @State private var images: ImageLibrary
 
     public init(store: Store, session: SessionKey) {
         self.store = store
         self.session = session
+    }
+
+    private var entry: SessionEntry? { store.sessions.first { $0.key == session } }
+
+    public var body: some View {
+        Group {
+            if let entry, entry.live == nil {
+                // A new state gets a new view: a failed run's prompt box starts from its draft.
+                SessionStateView(store: store, session: entry).id("\(session)-\(entry.state.label)")
+            } else {
+                ConversationView(store: store, session: session, draft: entry?.draft)
+            }
+        }
+        .navigationTitle(entry?.displayTitle ?? "Session")
+        .toolbar {
+            // Everything that can be done to the session, in one menu.
+            ToolbarItem(placement: .primaryAction) {
+                if let entry {
+                    Menu {
+                        SessionMenuItems(store: store, session: entry)
+                    } label: {
+                        Label("Session", systemImage: "ellipsis.circle")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A live session: the history, pending dialogs, and the prompt.
+struct ConversationView: View {
+    let store: Store
+    let session: SessionKey
+    /// The host's copy of the composer's draft.
+    let hostDraft: SessionDraft?
+    /// The composer's text: a draft the host keeps, so it's there on every device and after a restart.
+    @State private var draft: PromptDraft
+    @State private var saving: Task<Void, Never>?
+    @Environment(ActionHandler.self) private var actions
+    /// The session's images, fetched once while the conversation is open.
+    @State private var images: ImageLibrary
+
+    init(store: Store, session: SessionKey, draft: SessionDraft?) {
+        self.store = store
+        self.session = session
+        self.hostDraft = draft
+        _draft = State(
+            initialValue: PromptDraft(
+                store: store, target: .session(session), key: draft?.key ?? UUID().uuidString, existing: draft?.text))
         _images = State(initialValue: ImageLibrary(store: store, session: session))
     }
 
     private var model: SessionModel? { store.models[session] }
-    private var info: SessionInfo? { store.sessions.first { $0.key == session } }
+    private var live: LiveSession? { store.sessions.first { $0.key == session }?.live }
 
-    public var body: some View {
+    var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -65,7 +111,7 @@ public struct SessionView: View {
                     }
                 }
                 Composer(
-                    draft: $draft, working: isWorking,
+                    draft: Binding(get: { draft.text }, set: { edit($0) }), working: isWorking,
                     send: { mode in send(mode) },
                     abort: { Task { await store.abort(session) } })
             }
@@ -75,31 +121,44 @@ public struct SessionView: View {
         }
         // Its bindings while focus is in it.
         .keymapContext(.conversation)
-        .navigationTitle(info?.title ?? "Session")
-        .toolbar {
-            ToolbarItem(placement: .destructiveAction) {
-                Button("Stop Session", systemImage: "xmark") {
-                    actions.perform(.stopSession, on: KeymapContext.conversation.path)
-                }
-                .disabled(!actions.canRun(.stopSession, on: KeymapContext.conversation.path))
-            }
+        .onChange(of: hostDraft?.text) { _, text in draft.follow(text) }
+        .onDisappear {
+            guard saving != nil else { return }
+            saving?.cancel()
+            let draft = draft
+            Task { await draft.commit() }
         }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
 
     private var isWorking: Bool {
-        switch model?.state?.status ?? info?.status ?? .idle {
+        switch model?.state?.status ?? live?.status ?? .idle {
         case .working, .needsInput: true
         case .idle, .stopping: false
         }
     }
 
+    /// The composer changed: saved after a pause in typing.
+    private func edit(_ text: String) {
+        draft.edit(text)
+        saving?.cancel()
+        let draft = draft
+        saving = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            await draft.commit()
+        }
+    }
+
     private func send(_ mode: SendMode) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        // The store keeps it until the daemon confirms it, re-sending after a reconnect.
+        saving?.cancel()
+        saving = nil
+        // The store keeps it until the daemon confirms it, re-sending after a reconnect. The host drops the draft when
+        // the message is sent; the box empties now.
         store.send(session, text: text, mode: mode)
-        draft = ""
+        draft.edit("")
     }
 }

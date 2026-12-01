@@ -1,0 +1,181 @@
+import PitonKit
+import SwiftUI
+
+/// A session not created yet: the session view with no history, and the prompt box at the bottom with where it runs
+/// and sandbox or host. Its text is a draft once there's any (listed in the sidebar, shown on every device). Submitting
+/// saves it and creates the session from it; `created` gets the session's key.
+struct NewSessionView: View {
+    let store: Store
+    @State private var prompt: NewPrompt
+    @State private var draft: PromptDraft
+    @State private var workers: [ProjectWorker] = []
+    @State private var trust: TrustNeeded?
+    @State private var busy = false
+    @State private var error: String?
+    let created: (SessionKey) -> Void
+    @Environment(\.typography) private var typography
+
+    init(store: Store, prompt: NewPrompt, created: @escaping (SessionKey) -> Void) {
+        self.store = store
+        self.created = created
+        _prompt = State(initialValue: prompt)
+        let box = PromptDraft(
+            store: store, target: prompt.session.target, key: prompt.id,
+            existing: prompt.saved ? prompt.text : nil)
+        // A prompt opened from a tracker item starts with its text, not yet saved.
+        if !prompt.saved, !prompt.text.isEmpty { box.edit(prompt.text) }
+        _draft = State(initialValue: box)
+    }
+
+    /// The prompt keeps its draft key so the sidebar's draft and this view stay one.
+    private var project: String { prompt.session.project }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionLabel(
+                    "\(URL(fileURLWithPath: project).lastPathComponent) \u{00b7} new session", color: Theme.secondary)
+                if let item = prompt.session.item {
+                    Text([item.reference, item.title].compactMap { $0 }.joined(separator: " "))
+                        .font(typography.data(.caption)).foregroundStyle(Theme.dim)
+                }
+                if let error {
+                    Text(error).font(typography.data(.caption)).foregroundStyle(Theme.alert)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .scrollContentBackground(.hidden)
+        .background(GridBackground())
+        .safeAreaInset(edge: .bottom) {
+            PromptBox(
+                draft: draft, placeholder: "What should pi do?", canSubmit: !busy,
+                submit: { text in Task { await submit(text) } }
+            ) {
+                placement
+                mode
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(Theme.canvas.opacity(0.94))
+        }
+        .navigationTitle("New session")
+        .task { workers = (try? await store.projectWorkers(project)) ?? [] }
+        // The host's copy of this prompt: submitted elsewhere, it's that session now; deleted or emptied elsewhere, the
+        // box empties and keeps its project and choices.
+        .onChange(of: hostState) { _, state in follow(state) }
+        .sheet(item: $trust) { needed in
+            TrustQuestion(needed: needed) { decision in
+                trust = nil
+                guard let decision else { return }
+                Task {
+                    if await store.decideTrust(workspace: project, decision, grants: needed.grants) {
+                        await create()
+                    } else {
+                        error = store.lastError
+                    }
+                }
+            }
+            .modalKeys()
+        }
+        .modalDismissal(isPresented: trust != nil) { trust = nil }
+    }
+
+    /// What the host has for this prompt's key.
+    private enum HostState: Equatable {
+        case draft(text: String)
+        /// Submitted (here or on another device): the session it created.
+        case session(SessionKey)
+        case none
+    }
+
+    private var hostState: HostState {
+        if let saved = store.drafts.first(where: { $0.key == draft.key }) { return .draft(text: saved.text) }
+        if let session = store.sessions.first(where: { $0.draft?.key == draft.key }) { return .session(session.key) }
+        return .none
+    }
+
+    private func follow(_ state: HostState) {
+        switch state {
+        case .draft(let text): draft.follow(text)
+        case .session(let key): created(key)
+        case .none: draft.follow(nil)
+        }
+    }
+
+    /// Where it runs: a new worker (the default), the source checkout, or an existing worker.
+    private var placement: some View {
+        Menu {
+            Button("New worker") { retarget(.newWorker) }
+            Button("Source") { retarget(.source) }
+            if !workers.isEmpty {
+                Divider()
+                ForEach(workers) { worker in
+                    Button(worker.name) { retarget(.worker(worker.name)) }
+                }
+            }
+        } label: {
+            Label(label(prompt.session.checkout), systemImage: "arrow.triangle.branch")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+
+    private var mode: some View {
+        Button {
+            var session = prompt.session
+            session.mode = session.mode == .sandbox ? .host : .sandbox
+            apply(session)
+        } label: {
+            Label(
+                prompt.session.mode == .sandbox ? "Sandbox" : "Host",
+                systemImage: prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(prompt.session.mode == .sandbox ? Theme.secondary : Theme.warning)
+    }
+
+    private func label(_ checkout: CheckoutChoice) -> String {
+        switch checkout {
+        case .source: "Source"
+        case .newWorker: "New worker"
+        case .worker(let name): name
+        }
+    }
+
+    private func retarget(_ checkout: CheckoutChoice) {
+        var session = prompt.session
+        session.checkout = checkout
+        apply(session)
+    }
+
+    private func apply(_ session: NewSession) {
+        prompt.session = session
+        let target = session.target
+        Task {
+            await draft.retarget(target) { key, target in await store.retargetDraft(key: key, target: target) }
+        }
+    }
+
+    /// Saves the text (so the draft exists), then creates the session from it.
+    private func submit(_ text: String) async {
+        busy = true
+        defer { busy = false }
+        draft.edit(text)
+        await draft.commit()
+        if let failure = draft.error {
+            error = failure
+            return
+        }
+        await create()
+    }
+
+    private func create() async {
+        switch await store.createSession(draft: draft.key) {
+        case .created(let entry)?: created(entry.key)
+        case .trustNeeded(let needed)?: trust = needed
+        case nil: error = store.lastError
+        }
+    }
+}

@@ -189,7 +189,6 @@ mod tests {
         assert_eq!(config.logging.mode, crate::logging::Mode::Debug);
         assert!(!config.keep_awake);
         assert_eq!(config.pi.command, ["pi"]);
-        assert_eq!(config.stop_empty_session_after, ConfigDuration::from_millis(10_000));
         assert_eq!(
             config.approval_timeout,
             crate::config::Timeout::After(ConfigDuration::from_millis(600_000))

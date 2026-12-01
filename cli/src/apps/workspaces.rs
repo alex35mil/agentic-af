@@ -12,13 +12,8 @@ use crate::config::{expand_home, home};
 pub enum Entry {
     /// A folder without `.git`: browse it further.
     Group { name: String, path: PathBuf },
-    /// A git checkout: start sessions here.
-    Workspace {
-        name: String,
-        path: PathBuf,
-        /// The checkout this one was cloned from, when it's a worker.
-        source: Option<PathBuf>,
-    },
+    /// A project (a git checkout that isn't a worker): start sessions here.
+    Workspace { name: String, path: PathBuf },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -48,14 +43,15 @@ fn within(roots: &[PathBuf], path: &Path) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
-/// The direct children of `path` (the roots when `None`): grouping folders and checkouts. Hidden folders are skipped;
-/// a checkout isn't descended into.
+/// The direct children of `path` (the roots when `None`): grouping folders and projects. Hidden folders, workers, and
+/// the folders that hold a project's workers (`<repo>.workers`) are left out: sessions start in a project, and a worker
+/// is chosen there. A checkout isn't descended into.
 pub fn browse(roots: &[PathBuf], path: Option<&Path>) -> Result<Vec<Entry>, WorkspaceError> {
     if roots.is_empty() {
         return Err(WorkspaceError::NoRoots);
     }
     let Some(path) = path else {
-        return Ok(roots.iter().map(|root| entry(root)).collect());
+        return Ok(roots.iter().filter_map(|root| entry(root)).collect());
     };
     let canonical = std::fs::canonicalize(path).map_err(|_| WorkspaceError::NotAFolder(path.into()))?;
     if !within(roots, &canonical) {
@@ -69,7 +65,7 @@ pub fn browse(roots: &[PathBuf], path: Option<&Path>) -> Result<Vec<Entry>, Work
         .flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-        .map(|e| entry(&e.path()))
+        .filter_map(|e| entry(&e.path()))
         .collect();
     entries.sort_by_key(sort_key);
     Ok(entries)
@@ -91,26 +87,31 @@ pub fn check_start(roots: &[PathBuf], path: &Path) -> Result<PathBuf, WorkspaceE
     Ok(path.to_path_buf())
 }
 
-fn entry(path: &Path) -> Entry {
+/// `path` as an entry; `None` for a worker or a project's workers folder.
+fn entry(path: &Path) -> Option<Entry> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
     if path.join(".git").exists() {
-        let source = match crate::project::resolve(path).map(|w| w.relation) {
-            Ok(crate::project::Relation::Worker { source, .. }) => Some(source),
-            Ok(crate::project::Relation::Source) | Err(_) => None,
+        return match crate::project::resolve(path).map(|w| w.relation) {
+            Ok(crate::project::Relation::Worker { .. }) => None,
+            Ok(crate::project::Relation::Source) | Err(_) => Some(Entry::Workspace {
+                name,
+                path: path.into(),
+            }),
         };
-        Entry::Workspace {
+    }
+    // `<repo>.workers` next to `<repo>`: only workers live there.
+    let holds_workers = name
+        .strip_suffix(crate::project::WORKERS_SUFFIX)
+        .is_some_and(|repo| path.with_file_name(repo).join(".git").exists());
+    match holds_workers {
+        true => None,
+        false => Some(Entry::Group {
             name,
             path: path.into(),
-            source,
-        }
-    } else {
-        Entry::Group {
-            name,
-            path: path.into(),
-        }
+        }),
     }
 }
 
@@ -159,9 +160,25 @@ mod tests {
             [Entry::Workspace {
                 name: "app".into(),
                 path: root.join("personal/apps/app"),
-                source: None
             }]
         );
+    }
+
+    #[test]
+    fn workers_folders_are_hidden() {
+        let (_dir, root) = tree();
+        std::fs::create_dir_all(root.join("personal/apps/app.workers/fix/.git")).unwrap();
+        // A grouping folder that only looks like one (no repository beside it) stays.
+        std::fs::create_dir_all(root.join("personal/apps/other.workers/z/.git")).unwrap();
+        let roots = vec![root.clone()];
+        let names: Vec<String> = browse(&roots, Some(&root.join("personal/apps")))
+            .unwrap()
+            .into_iter()
+            .map(|e| match e {
+                Entry::Group { name, .. } | Entry::Workspace { name, .. } => name,
+            })
+            .collect();
+        assert_eq!(names, ["other.workers", "app"]);
     }
 
     #[test]

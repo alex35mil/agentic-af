@@ -35,7 +35,13 @@ impl Daemon {
 
         let mode = self.config().default_attach_mode;
         let mut current = match self
-            .launch_in(&workspace, mode, SessionArg::New, super::TrustCheck::Ask)
+            .launch_in(
+                &workspace,
+                mode,
+                SessionArg::New,
+                super::Owner::Bare,
+                super::TrustCheck::Ask,
+            )
             .await
         {
             Ok(handle) => handle,
@@ -125,6 +131,7 @@ impl Daemon {
                         &shared.workspace,
                         shared.mode,
                         SessionArg::Resume(path.into()),
+                        super::Owner::Bare,
                         super::TrustCheck::KeepDecided,
                     )
                     .await
@@ -138,6 +145,7 @@ impl Daemon {
                     &shared.workspace,
                     shared.mode,
                     SessionArg::New,
+                    super::Owner::Bare,
                     super::TrustCheck::KeepDecided,
                 )
                 .await

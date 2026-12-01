@@ -31,7 +31,7 @@ function setup() {
             integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "host", stop_empty_session_after: "1500ms" },
+        host: { default_attach_mode: "host" },
     });
     const env = testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_TPS: "40" });
     return { dir, ws, agent, socket, config, env };
@@ -196,8 +196,8 @@ const tests = {
             .join("");
         assert.equal(text, endA.message.content[0].text, "replay + live has no gap or duplicate");
         await Promise.all([a.close(), b.close()]);
-        // b's original empty pi is stopped after the empty grace period.
-        await sleep(2500);
+        // b's original empty pi is stopped after the empty grace period (10 s, a daemon constant).
+        await sleep(11500);
         const sessions = await ls(ctx);
         assert.equal(sessions.length, 1, "empty pi left behind by the move was stopped");
     },

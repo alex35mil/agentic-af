@@ -79,6 +79,13 @@ private struct KeyDispatch: ViewModifier {
                     // Esc while an input method composes (marked text) cancels the composition, not the modal.
                     let composing = (event.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
                     let consumed = MainActor.assumeIsolated {
+                        // The new-session picker, while it's the topmost modal: its own keys (and Esc going back a
+                        // step) before Esc closes it.
+                        if event.window !== window, !composing || chord != KeyChord(.escape),
+                            handler.pressInPicker(chord)
+                        {
+                            return true
+                        }
                         // Esc and ⌘W close the topmost modal first, wherever focus is in it.
                         if ModalStack.closes(chord), !(composing && chord == KeyChord(.escape)),
                             handler.modals.closeTop()

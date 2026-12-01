@@ -172,11 +172,11 @@ mod tests {
         // Over a database that holds state, only with force.
         Connection::open(&other)
             .unwrap()
-            .execute_batch("CREATE TABLE sessions (x INTEGER); INSERT INTO sessions VALUES (1);")
+            .execute_batch("INSERT INTO projects (source, last_used) VALUES ('/p', 1);")
             .unwrap();
         assert!(matches!(
             import(&exported, &other, false),
-            Err(StateError::HasState { tables, .. }) if tables == "sessions"
+            Err(StateError::HasState { tables, .. }) if tables == "projects"
         ));
         import(&exported, &other, true).unwrap();
 

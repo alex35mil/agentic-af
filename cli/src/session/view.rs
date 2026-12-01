@@ -268,6 +268,11 @@ impl View {
     }
 
     /// The first user message's text, shortened: the session's title in lists.
+    /// pi's session name, when one is set.
+    pub fn session_name(&self) -> Option<&str> {
+        self.session_name.as_deref()
+    }
+
     pub fn title(&self) -> Option<String> {
         self.session_name.clone().or_else(|| {
             self.items.iter().find_map(|item| match item {
@@ -1496,7 +1501,7 @@ mod tests {
     fn fixtures() {
         use crate::{
             launch::LaunchMode,
-            session::{SessionInfo, SessionStatus},
+            session::{LiveInfo, SessionStatus},
         };
         let mut view = View::new(7);
         let mut lines: Vec<String> = Vec::new();
@@ -1552,12 +1557,12 @@ mod tests {
             }
         }
         lines.push(view.commit(Change::Reset).line.to_string());
-        let info = SessionInfo {
+        let info = LiveInfo {
             key: 7,
             id: Some("01a1-session".into()),
             file: Some("/Users/me/.config/pi/agent/sessions/--app--/s.jsonl".into()),
             workspace: "/Users/me/Projects/app.workers/fix-login".into(),
-            checkout: crate::session::Checkout::Worker {
+            relation: crate::project::Relation::Worker {
                 source: "/Users/me/Projects/app".into(),
                 name: "fix-login".into(),
             },
@@ -1566,6 +1571,120 @@ mod tests {
             clients: 2,
             pid: Some(4242),
             title: Some("run it".into()),
+        };
+        // The session list in every state: a live session, a draft, one creating, a failed one with a new worker's
+        // protected-files question, a stopped one, a failed resume, and a bare pi.
+        let entries = {
+            use crate::session::{
+                Lifecycle, PendingWorkerStatus, Placement, Record, Run, SessionEntry, Step, StepError, TrackerItem,
+                WorkerPlacement,
+            };
+            let file = || std::path::PathBuf::from("/s.jsonl");
+            let record = |key, placement| Record {
+                key,
+                project: "/Users/me/Projects/app".into(),
+                mode: LaunchMode::Sandbox,
+                title: Some("Fix login".into()),
+                item: None,
+                placement,
+                created_at: 1,
+                updated_at: 2,
+            };
+            let worker = |name: &str, lifecycle| Placement::Worker {
+                worker: WorkerPlacement::Active {
+                    name: name.into(),
+                    lifecycle,
+                },
+            };
+            let pending = |status| Placement::Worker {
+                worker: WorkerPlacement::Pending { status },
+            };
+            let source = |lifecycle| Placement::Source { lifecycle };
+            let typed = |key: &str, text: &str| {
+                Some(crate::session::ListedDraft {
+                    key: crate::session::DraftKey::parse(key).unwrap(),
+                    text: text.into(),
+                    updated_at: 4,
+                })
+            };
+            let live = SessionEntry::of(
+                &record(7, worker("fix-login", Lifecycle::Live { file: file() })),
+                Some(info.clone()),
+                typed("composer-7", "and then"),
+            );
+            let mut drafted = record(8, pending(PendingWorkerStatus::Creating { step: Step::Title }));
+            drafted.title = None;
+            drafted.item = Some(TrackerItem {
+                id: "github:me/app#12".into(),
+                reference: Some("#12".into()),
+                title: "Fix login".into(),
+            });
+            let draft = SessionEntry::of(&drafted, None, typed("first-8", "/task #12 Fix login "));
+            let creating = SessionEntry::of(
+                &record(
+                    9,
+                    source(Lifecycle::Creating {
+                        run: Run::First { file: None },
+                        step: Step::Launch,
+                    }),
+                ),
+                None,
+                typed("first-9", "go"),
+            );
+            let blocked = crate::project::update::Blocked {
+                into: crate::project::update::UpdateTarget::NewWorker {
+                    source: "/Users/me/Projects/app".into(),
+                    worker: "/Users/me/Projects/app.workers/fix-login".into(),
+                },
+                upstream: "origin/main".into(),
+                target: crate::project::update::Sha::try_from("a".repeat(40)).unwrap(),
+                files: vec![".pi/settings.json".into()],
+            };
+            let failed = SessionEntry::of(
+                &record(
+                    10,
+                    pending(PendingWorkerStatus::Failed {
+                        step: Step::Worker,
+                        error: StepError::Worker {
+                            refusal: crate::project::WorkerRefusal::ProtectedFilesUpdate(blocked),
+                        },
+                    }),
+                ),
+                None,
+                typed("first-10", "go"),
+            );
+            let stopped = SessionEntry::of(
+                &record(11, worker("done", Lifecycle::Stopped { file: file() })),
+                None,
+                None,
+            );
+            let failed_resume = SessionEntry::of(
+                &record(
+                    12,
+                    source(Lifecycle::Failed {
+                        run: Run::Resume { file: file() },
+                        step: Step::Launch,
+                        error: StepError::TimedOut {
+                            step: Step::Launch,
+                            after_secs: 60,
+                        },
+                    }),
+                ),
+                None,
+                None,
+            );
+            let bare = Some(SessionEntry::bare(LiveInfo {
+                key: 13,
+                relation: crate::project::Relation::Source,
+                workspace: "/Users/me/Projects/app".into(),
+                title: None,
+                status: SessionStatus::Idle,
+                ..info.clone()
+            }));
+            [live, draft, creating, failed, stopped, failed_resume, bare]
+                .into_iter()
+                .map(Option::unwrap)
+                .collect::<Vec<_>>()
         };
         let files: Vec<(&str, String)> = vec![
             ("snapshot-empty.json", snapshot_before),
@@ -1583,7 +1702,137 @@ mod tests {
             ("changes.jsonl", lines.join("\n")),
             (
                 "sessions.json",
-                json!({"type":"sessions","sessions":[info]}).to_string(),
+                json!({"type":"sessions","sessions":entries,"drafts":[crate::session::Draft {
+                    key: crate::session::DraftKey::parse("new-1").unwrap(),
+                    text: "/task #12 Fix login ".into(),
+                    target: crate::session::DraftTarget::NewSession {
+                        project: "/Users/me/Projects/app".into(),
+                        checkout: crate::session::NewCheckout::NewWorker,
+                        mode: LaunchMode::Sandbox,
+                        item: Some(crate::session::TrackerItem {
+                            id: "github:me/app#12".into(),
+                            reference: Some("#12".into()),
+                            title: "Fix login".into(),
+                        }),
+                    },
+                    updated_at: 6,
+                }]})
+                .to_string(),
+            ),
+            (
+                "project-open.json",
+                json!([
+                    crate::daemon::ProjectOpen::Ready {
+                        project: crate::daemon::OpenedProject {
+                            path: "/Users/me/Projects/app".into(),
+                            name: "app".into(),
+                            workflows: crate::daemon::WorkflowsState::Ready,
+                            tracker: crate::daemon::TrackerState::Available,
+                            next: crate::daemon::NextStep::Tracker,
+                        },
+                    },
+                    crate::daemon::ProjectOpen::Ready {
+                        project: crate::daemon::OpenedProject {
+                            path: "/Users/me/Projects/new".into(),
+                            name: "new".into(),
+                            workflows: crate::daemon::WorkflowsState::NotSetUp,
+                            tracker: crate::daemon::TrackerState::None,
+                            next: crate::daemon::NextStep::Prompt {
+                                checkout: crate::daemon::NextCheckout::Source,
+                            },
+                        },
+                    },
+                ])
+                .to_string(),
+            ),
+            (
+                "projects.json",
+                json!(crate::daemon::Projects {
+                    favorites: vec![crate::daemon::ProjectEntry {
+                        path: "/Users/me/Projects/app".into(),
+                        name: "app".into(),
+                        state: crate::daemon::ProjectState::Available,
+                    }],
+                    recent: vec![crate::daemon::ProjectEntry {
+                        path: "/Users/me/old".into(),
+                        name: "old".into(),
+                        state: crate::daemon::ProjectState::Unavailable {
+                            reason: "/Users/me/old isn't under a configured root".into(),
+                        },
+                    }],
+                })
+                .to_string(),
+            ),
+            (
+                "project-sessions.json",
+                json!(crate::daemon::History {
+                    sessions: vec![
+                        crate::daemon::HistoryEntry::Session {
+                            key: 11,
+                            title: Some("Fix login".into()),
+                            checkout: crate::session::ListedCheckout::Worker { name: "fix-login".into() },
+                            updated_at: 5,
+                        },
+                        crate::daemon::HistoryEntry::Archived {
+                            key: 14,
+                            title: Some("Old work".into()),
+                            worker: "old-work".into(),
+                            updated_at: 4,
+                        },
+                        crate::daemon::HistoryEntry::File {
+                            file: "/Users/me/.config/pi/agent/sessions/--app--/old.jsonl".into(),
+                            title: None,
+                            checkout: crate::session::ListedCheckout::Source,
+                            updated_at: 3,
+                        },
+                    ],
+                    has_more: true,
+                })
+                .to_string(),
+            ),
+            (
+                "worker-delete-check.json",
+                json!(crate::daemon::DeleteCheck {
+                    worker: crate::daemon::DeleteCheckWorker {
+                        name: "fix-login".into(),
+                        path: "/Users/me/Projects/app.workers/fix-login".into(),
+                        label: Some("Fix login".into()),
+                    },
+                    sessions: vec![
+                        crate::daemon::DeleteCheckSession {
+                            key: 7,
+                            title: Some("Fix login".into()),
+                            fate: crate::daemon::SessionFate::Stops,
+                        },
+                        crate::daemon::DeleteCheckSession {
+                            key: 11,
+                            title: None,
+                            fate: crate::daemon::SessionFate::Archived,
+                        },
+                        crate::daemon::DeleteCheckSession {
+                            key: 15,
+                            title: None,
+                            fate: crate::daemon::SessionFate::Removed,
+                        },
+                    ],
+                    leftovers: vec!["Uncommitted changes:".into(), " M src/login.rs".into()],
+                    seen: crate::daemon::DeleteSeen {
+                        sessions: vec![7, 11, 15],
+                        leftovers: vec!["Uncommitted changes:".into(), " M src/login.rs".into()],
+                    },
+                })
+                .to_string(),
+            ),
+            (
+                "project-workers.json",
+                json!({"workers": [crate::daemon::ProjectWorker {
+                    name: "fix-login".into(),
+                    path: "/Users/me/Projects/app.workers/fix-login".into(),
+                    label: "Fix login".into(),
+                    item_id: Some("github:me/app#12".into()),
+                    base: crate::project::Base::Recorded { branch: "main".into() },
+                }]})
+                .to_string(),
             ),
             (
                 "daemon.json",
@@ -1684,7 +1933,7 @@ mod tests {
                 "replies.jsonl",
                 [
                     json!({"type":"reply","id":"r1","ok":true,"data":{}}),
-                    json!({"type":"reply","id":2,"ok":true,"data":{"session":info}}),
+                    json!({"type":"reply","id":2,"ok":true,"data":{"session":entries[1]}}),
                     json!({"type":"reply","id":"r3","ok":false,"error":"no live session 9"}),
                     json!({"type":"reply","id":"r4","ok":false,"error":"that question was already answered or expired"}),
                 ]

@@ -126,9 +126,6 @@ pub static CATALOG: &[Entry] = &[
         Live,
         |c| json!(c.default_attach_mode),
     ),
-    host("stop_empty_session_after", DURATION, Live, |c| {
-        json!(c.stop_empty_session_after)
-    }),
     host("approval_timeout", ValueType::Duration { never: true }, Live, |c| {
         json!(c.approval_timeout)
     }),
@@ -861,9 +858,9 @@ mod tests {
         ));
         // Durations are text in their grammar; only the question's timeout may be `never`.
         for (key, value) in [
-            ("stop_empty_session_after", json!(10000)),
-            ("stop_empty_session_after", json!("10")),
-            ("stop_empty_session_after", json!("never")),
+            ("stop.kill_after", json!(10000)),
+            ("stop.kill_after", json!("10")),
+            ("stop.kill_after", json!("never")),
             ("stop.kill_after", json!("0s")),
             ("approval_timeout", json!("1m30s")),
         ] {

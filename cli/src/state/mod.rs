@@ -3,18 +3,21 @@
 //! (`~/.local/state/piton/piton.db` by default). Holds no preferences.
 //!
 //! - [`db`]: opening, the schema's migrations, and the backup before migrating.
+//! - [`sessions`]: Piton sessions, their drafts, and recent projects.
 //! - [`transfer`]: `piton state export|import`, and the read-only check `piton setup` uses.
 //!
-//! Tables are added by the work that needs them: `host` (this host's identity) and `trust` (the user's decision about
-//! each repository's grants, `crate::trust`).
+//! Tables are added by the work that needs them: `host` (this host's identity), `trust` (the user's decision about
+//! each repository's grants, `crate::trust`), `sessions`, `drafts`, and `projects` (`crate::session`).
 
 mod db;
+mod sessions;
 mod transfer;
 
 use std::path::PathBuf;
 
 pub use self::{
     db::{Decision, FILE, State, TrustRecord},
+    sessions::check_draft,
     transfer::{check, export, import, read_trust},
 };
 

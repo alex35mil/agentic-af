@@ -1,0 +1,27 @@
+[
+  {
+    "state": "ready",
+    "project": {
+      "path": "/Users/me/Projects/app",
+      "name": "app",
+      "workflows": "ready",
+      "tracker": "available",
+      "next": {
+        "step": "tracker"
+      }
+    }
+  },
+  {
+    "state": "ready",
+    "project": {
+      "path": "/Users/me/Projects/new",
+      "name": "new",
+      "workflows": "not_set_up",
+      "tracker": "none",
+      "next": {
+        "step": "prompt",
+        "checkout": "source"
+      }
+    }
+  }
+]
