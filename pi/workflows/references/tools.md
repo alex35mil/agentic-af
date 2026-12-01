@@ -48,7 +48,7 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 | Prepare plan publication | `prepare_integration_projection` |
 | Prepare PR submission | `prepare_integration_pull_request` |
 | Prepare shipping; validate PR merge evidence | `prepare_integration_shipping`, `prepare_integration_merge` |
-| Prepare a lifecycle, Priority, or hierarchy change | `prepare_tracker_mutation` |
+| Set lifecycle or Priority | `prepare_lifecycle_mutation`, `prepare_priority_mutation` |
 | Prepare an item's label change | `prepare_label_mutation` |
 | Decide whether a Task waits for approval at a gate | `inspect_gate` |
 | Check whether a finished workflow ends with session analysis | `inspect_session_analysis` |

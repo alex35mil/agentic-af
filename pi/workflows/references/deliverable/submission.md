@@ -34,7 +34,7 @@ Every Deliverable ships through a merged PR. Without a forge, submission stops a
 3. **Push** only the stored entity branch, by name: `git push origin <branch>`. Don't set an upstream (`-u`): nothing uses it, and a sandbox refuses the `.git/config` write. A parent pushes its umbrella branch with `push_umbrella_branch` instead.
 4. **Create the PR** by running the returned call once, adding only the rendered body as `body`. It already carries the registered tool, the issue's current title, the stored branch as head, and the stored target as base. Approval never changes that contract. Don't discover PRs first.
 5. **Record.** On clear success, call `record_resource_creation` with that call's tool, arguments, and response as evidence. A rejected record changes nothing; correct the evidence and record again, never create again. It records the PR number and URL only in the local Resource IDs file; it never changes `metadata.json` or causes a follow-up commit. Use the number from the PR URL, not the database ID.
-6. **In Review.** After the PR is created or recovered, when the Deliverable has a tracker item, set native Status to In Review and, when Phase is configured, clear native Phase, reading the item after the Status write ([Phase](../phase.md#fresh-native-facts)). A local commit or push without a reviewable PR is not submission.
+6. **In Review.** After the PR is created or recovered, when the Deliverable has a tracker item, set native Status to In Review with `prepare_lifecycle_mutation` and, when Phase is configured, clear native Phase, reading the item after the Status write ([Phase](../phase.md#fresh-native-facts)). A local commit or push without a reviewable PR is not submission.
 
 ## Revisions on an open PR
 

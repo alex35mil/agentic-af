@@ -3,10 +3,14 @@ import { type Static, Type } from "typebox"
 import { compile } from "../../../extensions/__lib/schema.js"
 import { type LifecycleState, type Phase, projectedPhase } from "../__lib/domain.js"
 import type { EntityType } from "../__lib/domain.js"
-import type { EntityStatus } from "../__lib/entity.js"
 import type { GitHubPhaseField, LinearTracker, TrackerConfig } from "./config.js"
 import type { LinearPhaseGroup, LinearPhaseGroups } from "./labels.js"
-import { requireTrackerItem, type TrackerRecord } from "./records.js"
+import {
+    githubProjectFieldWrite,
+    type McpToolResolver,
+    type ProviderMutation,
+    type TrackerItem,
+} from "./tracker-fields.js"
 
 const NameSchema = Type.String({ minLength: 1 })
 const NullableNameSchema = Type.Union([NameSchema, Type.Null()])
@@ -214,25 +218,6 @@ export function resolveLinearPhaseGroup(tracker: LinearTracker, entity: EntityTy
     return { groupId: group.id, childIds: children.map((label) => label.id), values }
 }
 
-/** Resolves a configured server's operation to its registered MCP tool name; throws when it isn't registered. */
-export type McpToolResolver = (server: string, operation: string) => string
-
-/** The registered provider call that applies a changed Phase assignment, run unchanged. */
-export interface PhaseProviderCall {
-    tool: string
-    arguments: Record<string, unknown>
-}
-
-/** The tracker item a Phase assignment applies to. */
-export interface PhaseItem {
-    entity: EntityType
-    tracker: TrackerRecord
-}
-
-export function phaseItem(status: EntityStatus, operation: string): PhaseItem {
-    return { entity: status.entity, tracker: requireTrackerItem(status.tracker, operation) }
-}
-
 /** The absolute native Phase assignment: a GitHub field value, or a Linear issue's or Project's full label set. */
 export type PhaseAssignment =
     | { provider: "github"; field: string; value: string | null }
@@ -244,26 +229,22 @@ export type PhaseAssignment =
  */
 export type PhaseMutation =
     | { assignment: PhaseAssignment; nativeChanged: false }
-    | { assignment: PhaseAssignment; nativeChanged: true; mutation: PhaseProviderCall }
+    | { assignment: PhaseAssignment; nativeChanged: true; mutation: ProviderMutation }
 
-function phaseMutation(
-    assignment: PhaseAssignment,
-    changed: boolean,
-    mutation: () => PhaseProviderCall,
-): PhaseMutation {
+function phaseMutation(assignment: PhaseAssignment, changed: boolean, mutation: () => ProviderMutation): PhaseMutation {
     return changed ? { assignment, nativeChanged: true, mutation: mutation() } : { assignment, nativeChanged: false }
 }
 
 export function planPhaseMutation(
     tracker: TrackerConfig,
-    item: PhaseItem,
+    item: TrackerItem,
     phase: Phase | null,
     lifecycle: LifecycleState,
     facts: NativePhaseFacts,
     resolveTool: McpToolResolver,
 ): PhaseMutation {
     const native = requirePhase(tracker)
-    const call = (operation: string, args: Record<string, unknown>): PhaseProviderCall => ({
+    const call = (operation: string, args: Record<string, unknown>): ProviderMutation => ({
         tool: resolveTool(tracker.mcpServer, operation),
         arguments: args,
     })
@@ -279,16 +260,13 @@ export function planPhaseMutation(
         const field = native.field.field
         const { repository, external } = item.tracker
         return phaseMutation({ provider: "github", field, value }, facts.current !== value, () =>
-            call("projects_write", {
-                method: "update_project_item",
-                owner: tracker.project.owner,
-                owner_type: tracker.project.ownerType,
-                project_number: tracker.project.number,
-                item_owner: repository.owner,
-                item_repo: repository.repo,
-                issue_number: external.issueNumber,
-                updated_field: { name: field, value },
-            }),
+            githubProjectFieldWrite(
+                tracker,
+                { repository, issueNumber: external.issueNumber },
+                field,
+                value,
+                resolveTool,
+            ),
         )
     }
     if (

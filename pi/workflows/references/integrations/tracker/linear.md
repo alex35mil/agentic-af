@@ -62,7 +62,7 @@ Follow [initialize from the tracker object](../shared.md#initialize-from-the-tra
 
 For an Epic, pass the Project UUID, URL, and `createdAt` to `init_linear_epic` as `object`; when the create response lacks `createdAt`, read the Project. For a Task, read the new issue with `get_issue` and pass the read to `init_task`.
 
-**Board setup** (after initialization): for adopted objects and a started Task, move to In Progress, set `me` as the issue assignee or Project lead, and, when Phase is configured, apply Planning, reading and keeping the full applied label set and replacing only managed Phase labels. Call `prepare_label_mutation` with only the groups whose values you derived, passing the label IDs from that Phase result as its applied IDs ([labels](../shared.md#labels)), and save its returned set in one write, so Planning survives. Reuse state, Priority, and relationship proof from the create response; read only missing required facts.
+**Board setup** (after initialization): for adopted objects and a started Task, move to In Progress with `prepare_lifecycle_mutation` and run its `mutation`, set `me` as the issue assignee or Project lead, and, when Phase is configured, apply Planning, reading and keeping the full applied label set and replacing only managed Phase labels. Call `prepare_label_mutation` with only the groups whose values you derived, passing the label IDs from that Phase result as its applied IDs ([labels](../shared.md#labels)), and save its returned set in one write, so Planning survives. Reuse state, Priority, and relationship proof from the create response; read only missing required facts.
 
 Tracker records hold the object's identity, never branch copies or cached lifecycle or Priority.
 
@@ -82,7 +82,7 @@ Queue intake follows [queue](../../queue.md). Require the entity type and the se
 **Lifecycle and Priority:**
 
 - On resume, read fresh lifecycle, Priority, and the complete applied label set by UUID.
-- Use `prepare_tracker_mutation` for one lifecycle or Priority change, applied with `save_project` (Epic) or `save_issue` (Task).
+- Set lifecycle with `prepare_lifecycle_mutation` and Priority with `prepare_priority_mutation`, then run the returned `mutation` unchanged: a `save_project` for an Epic or `save_issue` for a Task.
 - Planning, Execution, and Self-Review all stay In Progress. In Review starts only after external submission; confirmed delivery is Done, and canceled work uses the configured Canceled status.
 - Labels change through `prepare_label_mutation`, with the item's label catalog and applied IDs as its current facts. Apply its full label-ID set with `save_project` or `save_issue` only when it changed.
 - When Phase and labels change together, compute Phase first and pass its label set as the applied IDs. The label result keeps Phase, so save that one set.

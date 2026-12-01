@@ -43,9 +43,9 @@ Follow [initialize from the tracker object](../shared.md#initialize-from-the-tra
 **Board setup** (after initialization, for new and adopted work):
 
 1. Add a new issue to the configured Project, and record the add evidence with `record_resource_ids`. Follow the [Project item ID rule](#project-item-ids). Skip this for adopted work: its item is already in the Project, and initialization recorded its ID.
-2. Set In Progress, Priority, and, when Phase is configured, Planning in the Phase field, with Project writes addressed by the issue, not by item ID. Combine supported issue-field writes.
+2. Set In Progress with `prepare_lifecycle_mutation`, Priority with `prepare_priority_mutation`, and, when Phase is configured, Planning with `prepare_github_phase_mutation`. Run each returned `mutation` unchanged.
 3. For adopted work and a started Task, call registered `get_me` once, then run one `issue_write` update that sets its login as the only assignee. A new issue already has it.
-4. Reuse labels and parent assignment proven at creation. For adopted work and a started Task, read the issue's labels and call `prepare_label_mutation` with only the groups whose values you derived ([labels](../shared.md#labels)). For a Task's parent, call `prepare_tracker_mutation` with `hierarchy` only when a correction is needed.
+4. Reuse labels proven at creation. For adopted work and a started Task, read the issue's labels and call `prepare_label_mutation` with only the groups whose values you derived ([labels](../shared.md#labels)).
 
 **When `get_me` is unavailable or fails:** start the work without an assignee. Report that assignment was skipped and that the GitHub registration needs the `context` toolset.
 
@@ -74,7 +74,8 @@ When a create result is uncertain, read [recovery](../recovery.md#uncertain-trac
 
 **Changing values:**
 
-- Use `prepare_tracker_mutation` with exactly one change: `lifecycle`, `priority`, or Task `hierarchy`. Labels change through `prepare_label_mutation`, with the issue's label names as its current facts, and apply as one `issue_write` update.
+- Set Status with `prepare_lifecycle_mutation` and the target lifecycle, and Priority with `prepare_priority_mutation` and the target value. Run the returned `mutation` unchanged.
+- Labels change through `prepare_label_mutation`, with the issue's label names as its current facts, and apply as one `issue_write` update.
 - For Phase, use `prepare_github_phase_mutation` with the target Phase and an item read taken after any Status change ([fresh native facts](../../phase.md#fresh-native-facts)), and run its returned call.
 - Priority follows its configured Project or issue scope.
 - Lifecycle and Priority are provider authority: never cached and never replaced by a local fallback.

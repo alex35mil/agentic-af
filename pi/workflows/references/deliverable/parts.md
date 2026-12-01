@@ -31,7 +31,7 @@ A Task in parts ships several PRs from one issue, one after another. The issue s
 
 1. Call `record_task_part` with the merged PR read. It archives the part's `result.md` and review rounds under `parts/`, returns to the updated base, and deletes the local part branch. Never call `cleanup_delivery_branch` for a part.
 2. [Show the part on the issue](#show-parts-on-the-issue).
-3. Set native Status to In Progress and, when Phase is configured, Phase to Execution. When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.
+3. Set native Status to In Progress with `prepare_lifecycle_mutation` and, when Phase is configured, Phase to Execution. When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.
 4. Ask the user: another part, or is the Task done? "Ship it and finish" already answered done; the user can also answer later.
 
 ### More
@@ -43,8 +43,8 @@ Call `start_next_task_part` with a slug for what the next part does. It branches
 Only when the user says the Task is done:
 
 1. When the Task is working on a branch with no PR, ask to discard it, then call `discard_task_part`. It reports any commits it drops.
-2. Call `prepare_tracker_mutation` with `lifecycle`. On `partsCompletion` `blocked`, report the reason and stop.
-3. Set native Status to Done, run its `closeIssue` call when present, clear Phase, and run the `afterDone` report.
+2. Call `prepare_lifecycle_mutation` with `done`. On `partsCompletion` `blocked`, report the reason and stop.
+3. Run its `mutation`, then its `closeIssue` call when present, clear Phase, and run the `afterDone` report.
 4. Call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../session-analysis.md).
 
 ## Drop a part

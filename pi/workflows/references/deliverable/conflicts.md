@@ -24,7 +24,7 @@ The branch takes one ordinary merge commit of the target. History isn't rewritte
 
 1. **Learn why the target changed.** List the target commits that touch a conflicting file: `git log <branch>..origin/<target> -- <files>`. For each, read its PR, the linked issues, the published plan, and any merge-resolution comments, following the [MCP boundary](../core.md#mcp-boundary).
 2. **Check scope.** When resolving would change planned behavior, ask the user first; their answer is a [chat decision](../planning.md#changing-a-plan).
-3. **Plan** in Execution. A submitted Task returns native Status to In Progress, as for any correction on submitted work. Write a plain-words resolution plan:
+3. **Plan** in Execution. A submitted Task returns native Status to In Progress with `prepare_lifecycle_mutation`, as for any correction on submitted work. Write a plain-words resolution plan:
    - each conflicting file, what each side changed, and how each conflict is kept or combined;
    - a **Target changes to keep** section: for each of those commits, its SHA and PR, the fix or behavior that must survive, and how the resolution keeps it. A commit without a PR is described from its diff and message.
 4. **Review the plan.** Set Self-Review when Phase is configured ([Phase](../phase.md#when-phase-isnt-configured)), then call the review tool with `phase: "conflict-plan"` and the plan as `resolution`. Follow [review](../review.md) until it approves; the merge review requires an approved resolution plan.
@@ -53,7 +53,7 @@ An unsubmitted Task stops here: the merge stays local, and [submission](./submis
 2. **After approval,** push the branch once, without force, so CI runs once: the stored Task branch with `git push origin <branch>`, or an umbrella branch with `push_umbrella_branch`.
 3. **Submitted Task only:**
    - **Record it.** Call `prepare_merge_resolution_comment` with the approved summary and run its returned `mutation` unchanged; the push approval covers it.
-   - **In Review.** Return native Status to In Review and clear native Phase when configured ([Phase](../phase.md#fresh-native-facts)).
+   - **In Review.** Return native Status to In Review with `prepare_lifecycle_mutation` and clear native Phase when configured ([Phase](../phase.md#fresh-native-facts)).
 
 Merging the new head needs a new request to ship. When the comment's outcome is uncertain, read the PR's comments for its marker before retrying.
 

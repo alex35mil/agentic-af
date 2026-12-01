@@ -47,7 +47,6 @@ import {
     LinearPhaseInputValidator,
     linearPhaseFacts,
     linearPhaseGroup,
-    phaseItem,
     phaseProjectionContract,
     planPhaseMutation,
     type TargetPhase,
@@ -55,6 +54,7 @@ import {
     targetPhase,
 } from "./phase.js"
 import { GitHubPhaseInputSchema, GitHubPhaseInputValidator, githubPhaseFacts } from "./github-phase-evidence.js"
+import { type McpToolResolver, planLifecycleMutation, planPriorityMutation, trackerItem } from "./tracker-fields.js"
 import { gateOutcome } from "./gate.js"
 import {
     LinearIssueRetirementSchema,
@@ -206,9 +206,22 @@ export const IntegrationContextSchema = Type.Union([
     ),
     Type.Object(
         {
-            operation: Type.Literal("trackerMutation"),
+            operation: Type.Literal("lifecycleMutation"),
             entityDir: Type.String({ minLength: 1 }),
-            change: Type.Enum(["lifecycle", "priority", "hierarchy"], { type: "string" }),
+            lifecycle: Type.Union([LifecycleStateSchema], {
+                description: "The lifecycle to set: its configured Status is written",
+            }),
+        },
+        { additionalProperties: false },
+    ),
+    Type.Object(
+        {
+            operation: Type.Literal("priorityMutation"),
+            entityDir: Type.String({ minLength: 1 }),
+            priority: Type.String({
+                minLength: 1,
+                description: "A configured Priority value, or `not set` to clear it",
+            }),
         },
         { additionalProperties: false },
     ),
@@ -228,9 +241,8 @@ export const IntegrationContextSchema = Type.Union([
     ),
     Type.Object(
         {
-            operation: Type.Literal("trackerMutation"),
+            operation: Type.Literal("phaseMutation"),
             entityDir: Type.String({ minLength: 1 }),
-            change: Type.Literal("phase"),
             phase: TargetPhaseSchema,
             lifecycle: LifecycleStateSchema,
             native: NativePhaseFactsSchema,
@@ -519,8 +531,58 @@ export default function (pi: ExtensionAPI): void {
         },
     })
 
-    const [merge, , incoming, inspect, queue, adopt, shippingMerge, mutation, labelMutation, phase, entity] =
-        IntegrationContextSchema.anyOf
+    const [
+        merge,
+        ,
+        incoming,
+        inspect,
+        queue,
+        adopt,
+        shippingMerge,
+        lifecycleMutation,
+        priorityMutation,
+        labelMutation,
+        phase,
+        entity,
+    ] = IntegrationContextSchema.anyOf
+    const registerContextTool = (
+        name: string,
+        operation: IntegrationContextInput["operation"],
+        schema: (typeof IntegrationContextSchema.anyOf)[number],
+        description: string,
+    ) => {
+        const parameters = Type.Omit(schema, ["operation"])
+        const validator = compile(parameters)
+        toolsApi.registerTool({
+            name,
+            label: name,
+            description,
+            parameters,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const input = parse(IntegrationContextValidator, { ...parse(validator, params), operation })
+                resourceIdsMemo.reset()
+                const result = buildIntegrationContext(ctx, input, tools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            },
+        })
+    }
+    // Field writes say what they return; the context tools share one description.
+    const fieldWrites = [
+        [
+            "prepare_lifecycle_mutation",
+            "lifecycleMutation",
+            lifecycleMutation,
+            "Set an entity's native lifecycle: returns `mutation`, the registered call that writes the configured Status (GitHub Project field, Linear issue or Project state), to run unchanged. Setting done on an Epic, a parent Task, or a Task in parts also returns its completion report (`afterDone`, and `partsCompletion` for a Task in parts, which has no `mutation` while blocked). Never executes a provider call.",
+        ],
+        [
+            "prepare_priority_mutation",
+            "priorityMutation",
+            priorityMutation,
+            "Set an entity's native Priority to a configured value, or clear it with `not set`: returns `mutation`, the registered call that writes it in the configured scope, to run unchanged. Never executes a provider call.",
+        ],
+    ] as const
+    for (const [name, operation, schema, description] of fieldWrites)
+        registerContextTool(name, operation, schema, description)
     const contexts = [
         ["inspect_integrations", "inspect", inspect],
         ["inspect_queue_intake", "queueIntake", queue],
@@ -531,27 +593,17 @@ export default function (pi: ExtensionAPI): void {
         ["prepare_integration_pull_request", "pullRequest", entity],
         ["prepare_integration_shipping", "shippingRead", entity],
         ["prepare_integration_merge", "shippingMerge", shippingMerge],
-        ["prepare_tracker_mutation", "trackerMutation", mutation],
         ["prepare_label_mutation", "labelMutation", labelMutation],
         ["inspect_incoming_pr_context", "incomingPullRequest", incoming],
         ["plan_incoming_pr_merge", "incomingPullRequestMerge", merge],
     ] as const
-    for (const [name, operation, schema] of contexts) {
-        const parameters = Type.Omit(schema, ["operation"])
-        const validator = compile(parameters)
-        toolsApi.registerTool({
+    for (const [name, operation, schema] of contexts)
+        registerContextTool(
             name,
-            label: name,
-            description: `${name.replaceAll("_", " ")}: read the exact configured tracker/forge context and required evidence. Select current/workflow explicitly when required. Return context or approved-operation arguments only; never execute provider operations or change configuration.`,
-            parameters,
-            async execute(_id, params, _signal, _onUpdate, ctx) {
-                const input = parse(IntegrationContextValidator, { ...parse(validator, params), operation })
-                resourceIdsMemo.reset()
-                const result = buildIntegrationContext(ctx, input, tools)
-                return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
-            },
-        })
-    }
+            operation,
+            schema,
+            `${name.replaceAll("_", " ")}: read the exact configured tracker/forge context and required evidence. Select current/workflow explicitly when required. Return context or approved-operation arguments only; never execute provider operations or change configuration.`,
+        )
     const phaseMutation = (
         ctx: ExtensionContext,
         entityDir: string,
@@ -560,8 +612,7 @@ export default function (pi: ExtensionAPI): void {
         native: NativePhaseFacts,
     ) => {
         const input = parse(IntegrationContextValidator, {
-            operation: "trackerMutation",
-            change: "phase",
+            operation: "phaseMutation",
             entityDir,
             phase,
             lifecycle,
@@ -732,7 +783,9 @@ function persistsEntityArtifacts(operation: WorkflowContextInput["operation"]): 
         case "pullRequest":
         case "shippingRead":
         case "shippingMerge":
-        case "trackerMutation":
+        case "lifecycleMutation":
+        case "priorityMutation":
+        case "phaseMutation":
         case "labelMutation":
             return true
     }
@@ -744,7 +797,9 @@ function operationRole(operation: WorkflowContextInput["operation"]): "tracker" 
         case "queueIntake":
         case "adopt":
         case "artifactProjection":
-        case "trackerMutation":
+        case "lifecycleMutation":
+        case "priorityMutation":
+        case "phaseMutation":
         case "labelMutation":
             return "tracker"
         case "pullRequest":
@@ -764,6 +819,7 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
     const role = operationRole(operation)
     const roles = loadIntegrationRoles(cwd)
     const name = `${operation} context`
+    const resolveTool: McpToolResolver = (server, mcpOperation) => getMcpToolName(server, mcpOperation, tools)
     const configuredTracker =
         role === "tracker"
             ? requireTracker(roles, name)
@@ -873,22 +929,32 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                 roles: { forge: { ...forge(), shipping: shipping! } },
                 entity: entity!,
             }
-        case "trackerMutation":
+        case "lifecycleMutation":
             return {
                 ...base(input.operation),
-                ...(input.change === "phase"
-                    ? planPhaseMutation(
-                          configuredTracker!,
-                          phaseItem(entity!.status, name),
-                          targetPhase(input.phase),
-                          input.lifecycle,
-                          input.native,
-                          (server, operation) => getMcpToolName(server, operation, tools),
-                      )
-                    : {}),
-                // Completing a parent (an Epic or a parent Task), or a Task that ships in parts, is a lifecycle change
-                // with no tool of its own, so its report rides here. A whole Task reports through shipping.
-                ...(input.change === "lifecycle" ? lifecycleCompletion(entity!.status, configuredTracker!, tools) : {}),
+                ...lifecycleWrite(entity!.status, configuredTracker!, input.lifecycle, name, resolveTool),
+            }
+        case "priorityMutation":
+            return {
+                ...base(input.operation),
+                mutation: planPriorityMutation(
+                    configuredTracker!,
+                    trackerItem(entity!.status, name),
+                    input.priority,
+                    resolveTool,
+                ),
+            }
+        case "phaseMutation":
+            return {
+                ...base(input.operation),
+                ...planPhaseMutation(
+                    configuredTracker!,
+                    trackerItem(entity!.status, name),
+                    targetPhase(input.phase),
+                    input.lifecycle,
+                    input.native,
+                    resolveTool,
+                ),
                 roles: { tracker: tracker(trackerBoard) },
                 entity: entity!,
             }
@@ -907,7 +973,7 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
 /**
  * What follows a delivery's merge. A whole Task or umbrella goes to Done, the unblocking report (after Done, before
  * cleanup, so a failed cleanup can't skip it), and cleanup. A part goes to `record_task_part` and the user's choice of
- * another part or Done, which reports through `prepare_tracker_mutation`.
+ * another part or Done, which reports through `prepare_lifecycle_mutation`.
  */
 function afterShippedMerge(status: EntityStatus, tracker: TrackerConfig | undefined) {
     const finish = blockerStep("finish", tracker ? status.tracker : "trackerOff")
@@ -925,26 +991,61 @@ function afterShippedMerge(status: EntityStatus, tracker: TrackerConfig | undefi
 }
 
 /**
- * The report for completing an entity by a lifecycle change: a parent (an Epic or a parent Task), or a Task that ships
- * in parts, which must be between parts with a merged part. A GitHub issue is also closed as completed, since no PR
- * of a Task in parts closes it. A whole Task completes through shipping and gets nothing here.
+ * The Status write for a lifecycle target. Done completes a parent (an Epic or a parent Task) or a Task that ships in
+ * parts, so its report comes with the write; a Task in parts must be between parts with a merged part, and gets no
+ * write until it is. A whole Task's Done reports through shipping, and every other target carries no report.
  */
-function lifecycleCompletion(status: EntityStatus, tracker: TrackerConfig, tools: McpToolCatalog) {
+function lifecycleWrite(
+    status: EntityStatus,
+    tracker: TrackerConfig,
+    lifecycle: LifecycleState,
+    operation: string,
+    resolveTool: McpToolResolver,
+) {
+    const mutation = () => planLifecycleMutation(tracker, trackerItem(status, operation), lifecycle, resolveTool)
+    switch (lifecycle) {
+        case "backlog":
+        case "todo":
+        case "inProgress":
+        case "inReview":
+        case "canceled":
+            return { mutation: mutation() }
+        case "done":
+            break
+    }
+    const completion = doneCompletion(status, tracker, resolveTool)
+    switch (completion.state) {
+        case "none":
+            return { mutation: mutation() }
+        case "report":
+            return { mutation: mutation(), ...completion.report }
+        case "blocked":
+            return { partsCompletion: { state: "blocked" as const, reason: completion.reason } }
+    }
+}
+
+/**
+ * What completing an entity reports: a parent's unblocking report, or a Task in parts' completion, which must be
+ * between parts with a merged part. A GitHub issue is also closed as completed, since no PR of a Task in parts closes
+ * it. A whole Task completes through shipping and reports nothing here.
+ */
+function doneCompletion(status: EntityStatus, tracker: TrackerConfig, resolveTool: McpToolResolver) {
     switch (status.entity) {
         case "epic":
         case "parentTask":
-            return { afterDone: blockerStep("finish", status.tracker) }
+            return { state: "report" as const, report: { afterDone: blockerStep("finish", status.tracker) } }
         case "task": {
             const parts = status.parts
-            if (!parts) return {}
+            if (!parts) return { state: "none" as const }
             const refusal = partsDoneRefusal(parts)
+            if (refusal) return { state: "blocked" as const, reason: refusal }
             const record = status.tracker
             const close = (() => {
                 switch (record.provider) {
                     case "github":
                         if (tracker.provider !== "github") return undefined
                         return {
-                            tool: getMcpToolName(tracker.mcpServer, "issue_write", tools),
+                            tool: resolveTool(tracker.mcpServer, "issue_write"),
                             arguments: {
                                 method: "update",
                                 owner: record.repository.owner,
@@ -961,14 +1062,15 @@ function lifecycleCompletion(status: EntityStatus, tracker: TrackerConfig, tools
                 }
             })()
             return {
-                partsCompletion: refusal
-                    ? { state: "blocked" as const, reason: refusal }
-                    : {
-                          state: "ready" as const,
-                          ...(close ? { closeIssue: close } : {}),
-                          then: "Only when the user said the Task is done: set Done, run closeIssue when present, clear Phase, then the afterDone report.",
-                      },
-                afterDone: blockerStep("finish", record),
+                state: "report" as const,
+                report: {
+                    partsCompletion: {
+                        state: "ready" as const,
+                        ...(close ? { closeIssue: close } : {}),
+                        then: "Only when the user said the Task is done: run mutation, then closeIssue when present, clear Phase, then the afterDone report.",
+                    },
+                    afterDone: blockerStep("finish", record),
+                },
             }
         }
     }

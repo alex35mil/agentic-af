@@ -215,7 +215,7 @@ The shared guard validates the branch configuration and persistence safety, reus
 **Authority:**
 
 - Artifacts, tracker identity, relationships, branch contracts, and review rounds are authoritative.
-- Lifecycle, Priority, and Phase are native tracker values, read fresh; nothing local stores them. When changing Phase, read [Phase](./phase.md).
+- Lifecycle, Priority, and Phase are native tracker values, read fresh; nothing local stores them.
 - Keep machine data valid and transient context in `notes.md`. Never store credentials in `.piton/config.toml`.
 
 **Ownership:**

@@ -19,8 +19,12 @@ import {
     resolveLinearPhaseGroup,
     trackerPhase,
     type NativePhaseFacts,
-    type PhaseItem,
 } from "../workflows/extensions/integrations/phase.ts"
+import {
+    planLifecycleMutation,
+    planPriorityMutation,
+    type TrackerItem,
+} from "../workflows/extensions/integrations/tracker-fields.ts"
 import { itemFieldEntry, itemFieldValue } from "../workflows/extensions/integrations/github-project-reads.ts"
 import { requireProviderCall } from "../workflows/extensions/integrations/provider-evidence.ts"
 import { resourceIdsFromRead } from "../workflows/extensions/integrations/resource-id-operations.ts"
@@ -116,7 +120,7 @@ const lifecycles: LifecycleState[] = ["backlog", "todo", "inProgress", "inReview
 // `standalone` is a Task with no parent Epic: on Linear, an issue in no Project.
 type Fixture = "epic" | "task" | "standalone"
 
-function phaseItem(provider: "github" | "linear", fixture: Fixture): PhaseItem {
+function phaseItem(provider: "github" | "linear", fixture: Fixture): TrackerItem {
     const entity = fixture === "epic" ? "epic" : "task"
     if (provider === "github")
         return {
@@ -704,5 +708,88 @@ describe("shared workflow Phase", () => {
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
+    })
+})
+
+describe("tracker lifecycle and Priority writes", () => {
+    const githubIssue = {
+        method: "update_project_item",
+        owner: "example",
+        owner_type: "user",
+        project_number: 1,
+        item_owner: "example",
+        item_repo: "example",
+        issue_number: 7,
+    }
+
+    it("writes the configured Status for every lifecycle target", () => {
+        for (const lifecycle of lifecycles) {
+            assert.deepEqual(planLifecycleMutation(github, phaseItem("github", "task"), lifecycle, resolveTool), {
+                tool: "mcp__github__projects_write",
+                arguments: { ...githubIssue, updated_field: { name: "Status", value: statuses[lifecycle] } },
+            })
+            assert.deepEqual(planLifecycleMutation(linear, phaseItem("linear", "task"), lifecycle, resolveTool), {
+                tool: "mcp__linear__save_issue",
+                arguments: { id: "issue-uuid", state: statuses[lifecycle] },
+            })
+        }
+        // A Linear Epic is a Project, with its own statuses.
+        const projects = { ...statuses, done: "Completed" }
+        assert.deepEqual(
+            planLifecycleMutation(
+                { ...linear, statuses: { issues: statuses, projects } },
+                phaseItem("linear", "epic"),
+                "done",
+                resolveTool,
+            ),
+            { tool: "mcp__linear__save_project", arguments: { id: "project-uuid", state: "Completed" } },
+        )
+    })
+
+    it("writes Priority in the configured scope, and clears it for not set", () => {
+        const item = phaseItem("github", "task")
+        assert.deepEqual(planPriorityMutation(github, item, "High", resolveTool), {
+            tool: "mcp__github__projects_write",
+            arguments: { ...githubIssue, updated_field: { name: "Priority", value: "High" } },
+        })
+        assert.deepEqual(planPriorityMutation(github, item, "not set", resolveTool).arguments.updated_field, {
+            name: "Priority",
+            value: null,
+        })
+        const issueScoped: GitHubTracker = {
+            ...github,
+            fields: { ...github.fields, priority: { scope: "issue", field: "Priority", values: ["High"] } },
+        }
+        const issueWrite = { method: "update", owner: "example", repo: "example", issue_number: 7 }
+        assert.deepEqual(planPriorityMutation(issueScoped, item, "High", resolveTool), {
+            tool: "mcp__github__issue_write",
+            arguments: { ...issueWrite, issue_fields: [{ field_name: "Priority", field_option_name: "High" }] },
+        })
+        assert.deepEqual(planPriorityMutation(issueScoped, item, "not set", resolveTool), {
+            tool: "mcp__github__issue_write",
+            arguments: { ...issueWrite, issue_fields: [{ field_name: "Priority", delete: true }] },
+        })
+        assert.throws(() => planPriorityMutation(github, item, "Medium", resolveTool), /not configured/)
+
+        assert.deepEqual(planPriorityMutation(linear, phaseItem("linear", "epic"), "Low", resolveTool), {
+            tool: "mcp__linear__save_project",
+            arguments: { id: "project-uuid", priority: 4 },
+        })
+        assert.deepEqual(planPriorityMutation(linear, phaseItem("linear", "task"), "not set", resolveTool), {
+            tool: "mcp__linear__save_issue",
+            arguments: { id: "issue-uuid", priority: 0 },
+        })
+        assert.throws(() => planPriorityMutation(linear, phaseItem("linear", "task"), "Normal", resolveTool))
+    })
+
+    it("refuses an item bound to another tracker provider", () => {
+        assert.throws(
+            () => planLifecycleMutation(github, phaseItem("linear", "task"), "done", resolveTool),
+            /doesn't match the configured tracker provider/,
+        )
+        assert.throws(
+            () => planPriorityMutation(linear, phaseItem("github", "task"), "High", resolveTool),
+            /doesn't match the configured tracker provider/,
+        )
     })
 })
