@@ -157,8 +157,10 @@ struct ConversationView: View {
         saving?.cancel()
         saving = nil
         // The store keeps it until the daemon confirms it, re-sending after a reconnect. The host drops the draft when
-        // the message is sent; the box empties now.
+        // the message is sent; the box empties now, and saves that so it follows the host's copy again.
         store.send(session, text: text, mode: mode)
         draft.edit("")
+        let draft = draft
+        Task { await draft.commit() }
     }
 }

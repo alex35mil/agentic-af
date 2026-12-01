@@ -4,18 +4,21 @@ import Foundation
 /// every client shows it, under the box's draft key. A draft exists on the host only while it has text; the host
 /// decides that (an empty save deletes it).
 ///
-/// The state is one value: `unsaved` (nothing on the host yet), `saving` (a save in flight, with any text typed
-/// meanwhile pending), or `saved`. Text typed while a save is in flight is merged into one save once the reply comes,
-/// so the first save racing the next keystrokes never makes two drafts or loses a letter; emptying the box before the
-/// first reply deletes the draft after it.
+/// The state is one value: `synced` (the box shows the host's copy), `edited` (typed here since the last save), or
+/// `saving` (a save in flight). Text typed in the box wins over the host's copy until it's saved: the box follows the
+/// host's copy (another device's text, the draft sent or deleted elsewhere) only while it's `synced`. Text typed while a
+/// save is in flight is saved once the reply comes, so the first save racing the next keystrokes never makes two drafts
+/// or loses a letter; emptying the box before the first reply deletes the draft after it.
 @MainActor
 @Observable
 public final class PromptDraft {
     public enum State: Sendable, Equatable {
-        case unsaved
-        /// A save in flight; `pending` is text typed after it, sent once it returns.
-        case saving(pending: String?)
-        case saved
+        /// The box shows the host's copy; `onHost` is false when the host has no draft for it (the box is empty).
+        case synced(onHost: Bool)
+        /// Typed here since the last save: the host's copy doesn't replace it, `commit` saves it.
+        case edited(onHost: Bool)
+        /// A save in flight; `again` when `commit` was called meanwhile, so text typed since is saved once it returns.
+        case saving(onHost: Bool, again: Bool)
     }
 
     /// The draft's key: the box's own id, or the host's for a draft it already has.
@@ -42,7 +45,7 @@ public final class PromptDraft {
         self.target = target
         self.key = key
         self.text = existing ?? ""
-        self.state = existing == nil ? .unsaved : .saved
+        self.state = .synced(onHost: existing != nil)
         self.save = save
         self.now = now
     }
@@ -55,76 +58,109 @@ public final class PromptDraft {
             save: { key, target, text, at in try await store.saveDraft(key: key, target: target, text: text, at: at) })
     }
 
-    /// The user typed: the box shows `text` now; `commit` saves it (after a pause, or right away).
+    /// Whether the host has a draft under this key, as far as the box knows.
+    private var onHost: Bool {
+        switch state {
+        case .synced(let onHost), .edited(let onHost), .saving(let onHost, _): onHost
+        }
+    }
+
+    /// The user typed: the box shows `text` now; `commit` saves it (after a pause, or right away). The text the box
+    /// already shows isn't an edit.
     public func edit(_ text: String) {
+        guard text != self.text else { return }
         self.text = text
         replaced = false
+        switch state {
+        case .synced(let onHost): state = .edited(onHost: onHost)
+        case .edited, .saving: break
+        }
     }
 
-    /// Saves the current text, or merges it into the save in flight.
+    /// Saves the text typed since the last save, or asks the save in flight to save it once it returns.
     public func commit() async {
+        var onHost: Bool
         switch state {
-        case .saving:
-            state = .saving(pending: text)
+        case .synced:
+            // The host has what the box shows.
             return
-        case .unsaved where text.isEmpty:
-            // Nothing on the host, nothing typed: nothing to save.
+        case .saving(let onHost, _):
+            state = .saving(onHost: onHost, again: true)
             return
-        case .unsaved, .saved:
-            break
+        case .edited(let known):
+            onHost = known
         }
-        var sending = text
         while true {
-            state = .saving(pending: nil)
-            let at = now()
-            do {
-                let kept = try await save(key, target, sending, at)
-                error = nil
-                // Another device's newer text won: show it, and drop what was typed meanwhile here.
-                if let kept, kept.updatedAt > at {
-                    text = kept.text
-                    replaced = true
-                    state = .saved
-                    return
-                }
-                if case .saving(let pending?) = state, pending != sending {
-                    sending = pending
-                    continue
-                }
-                state = (kept == nil) ? .unsaved : .saved
+            if !onHost && text.isEmpty {
+                // Nothing on the host, nothing typed: nothing to save.
+                state = .synced(onHost: false)
                 return
+            }
+            let sending = text
+            state = .saving(onHost: onHost, again: false)
+            let at = now()
+            let kept: Draft?
+            do {
+                kept = try await save(key, target, sending, at)
             } catch {
                 self.error = String(describing: error)
-                state = .unsaved
+                // The text stays typed: the next commit saves it.
+                state = .edited(onHost: onHost)
+                return
+            }
+            error = nil
+            onHost = kept != nil
+            // Another device's newer text won: show it, and drop what was typed meanwhile here.
+            if let kept, kept.updatedAt > at {
+                text = kept.text
+                replaced = true
+                state = .synced(onHost: true)
+                return
+            }
+            let again: Bool
+            switch state {
+            case .saving(_, let asked): again = asked
+            case .synced, .edited: again = false
+            }
+            if text == sending {
+                state = .synced(onHost: onHost)
+                return
+            }
+            // Typed while it was saving: saved now when asked, otherwise by the commit still to come.
+            guard again else {
+                state = .edited(onHost: onHost)
                 return
             }
         }
     }
 
-    /// The host's copy changed (another device saved, or the draft was sent or deleted): the box follows it unless the
-    /// user is typing here.
+    /// The host's copy changed (another device saved, or the draft was sent or deleted): the box shows it unless text
+    /// was typed here since the last save. A box whose typed text the host's copy matches shows the host's copy again.
     public func follow(_ hostText: String?) {
         switch state {
-        case .saving: return
-        case .unsaved, .saved: break
-        }
-        switch hostText {
-        case let text? where text != self.text:
-            self.text = text
-            state = .saved
-        case .some: break
-        case nil:
-            if case .saved = state {
-                text = ""
-                state = .unsaved
+        case .saving:
+            // The reply decides.
+            return
+        case .synced:
+            let shown = hostText ?? ""
+            if shown != text { text = shown }
+            state = .synced(onHost: hostText != nil)
+        case .edited:
+            // The typed text stays; whether the host has the draft is all that's taken (a save whose reply was lost).
+            guard (hostText ?? "") == text else {
+                state = .edited(onHost: hostText != nil)
+                return
             }
+            // The host has the text: a failed save's error is over.
+            error = nil
+            state = .synced(onHost: hostText != nil)
         }
     }
 
     /// Changes what a new session's draft is for; `send` tells the host when a draft exists there.
     public func retarget(_ target: DraftTarget, send: (String, DraftTarget) async -> Bool) async {
         self.target = target
-        if case .saved = state {
+        if onHost {
             _ = await send(key, target)
         }
     }
