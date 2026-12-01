@@ -118,8 +118,11 @@ process = {
 }
 ```
 
-`piton attach` launches a fresh pi in the tab's workspace (sandboxed), relays pi RPC, and exits 0 on detach, 3 when pi
-ended, 1 when the connection was lost. `:PiContinue` / `:PiResume` onto a session that's live in Piton attach to it.
+`piton attach` joins a running session of the checkout the tab is in (the one that changed last, when several run there)
+and relays pi RPC; it launches nothing. Start sessions in the apps or with `piton start`. It exits 0 on detach, 3 when
+there's nothing to join (the session's pi ended, or the checkout has no running session), 1 when the connection was
+lost. `:PiContinue` / `:PiResume` move the tab to another of the checkout's sessions, resuming it first when it
+isn't running. See "Attaching from pi.nvim" in [design](design.md).
 
 ## Configuration
 
@@ -154,7 +157,6 @@ log = "~/.local/state/piton/logs/daemon/current.log" # five files, 2 MiB each
 roots = []                # where the apps may browse and start sessions; none until you list some,
                           # e.g. ["~/Projects"]; piton attach and the CLI aren't limited
 favorites = []            # projects the apps' new-session sheet offers first, e.g. ["~/Projects/app"]
-default_attach_mode = "sandbox"   # mode for `piton attach` when none is given
 approval_timeout = "10m"  # an approval (a blocked command, a held connection, a protected write, delete, or
                           # rename, a lift, a worker operation) waits this long for your answer, counted from when it's shown; then the
                           # action doesn't happen. "never" waits until it's answered, dismissed, or the run ends
@@ -1055,9 +1057,9 @@ prompts, themes, and MCP servers, `.agents/skills`, and the servers in `.piton/m
 Piton's sessions.
 
 **When you're asked.** Before the first session in a repository that has grants or such files: the apps show the
-question when you start a session, the Neovim plugin before it opens an agent's tab, and `piton start` in the terminal
-(or, with no terminal, it fails and names `piton trust allow`). `piton attach` (pi.nvim on its own) can't ask: it fails
-with the same message. The question lists every grant and what pi would load; the answer is kept for the grants it
+question when you start a session, and `piton start` in the terminal
+(or, with no terminal, it fails and names `piton trust allow`). pi.nvim can't ask: a resume it asks for (`:PiResume`)
+fails with the same message. The question lists every grant and what pi would load; the answer is kept for the grants it
 showed, per source checkout, so workers share it. Until you answer, nothing launches; if you don't trust it, sessions
 start with its restrictions only.
 

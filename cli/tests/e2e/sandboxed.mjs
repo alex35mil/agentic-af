@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import assert from "node:assert/strict";
 
-import { pitonArgs, requireHost, testEnv, writeConfig } from "./config.mjs";
+import { pitonArgs, requireHost, startSession, testEnv, writeConfig } from "./config.mjs";
 
 export const root = resolve(import.meta.dirname, "../..");
 export const piton = join(root, "target/debug/piton");
@@ -38,8 +38,8 @@ function sweepAway() {
 }
 
 /// A scratch folder: a workspace (`ws/`, a Git checkout), pi's agent directory with Piton's pi package, the daemon's
-/// state folder, and the global configuration (sandbox attach mode, `[tools.permissions] default_mode = "allow"` so the
-/// permissions extension doesn't ask before each call). `settings` adds to the agent directory's `settings.json`;
+/// state folder, and the global configuration (`[tools.permissions] default_mode = "allow"` so the permissions extension
+/// doesn't ask before each call). `settings` adds to the agent directory's `settings.json`;
 /// `files` writes workspace files (relative path to contents), such as `.piton/config.local.toml`.
 export function setup(prefix, { settings = {}, files = {} } = {}) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), `piton-${prefix}-`)));
@@ -62,7 +62,6 @@ export function setup(prefix, { settings = {}, files = {} } = {}) {
             integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "sandbox" },
         project: { tools: { permissions: { default_mode: "allow" } } },
     });
     // The faux `lift` tool imports Piton's pi package's lift library from this checkout.
@@ -90,8 +89,10 @@ export function trust(ctx, decision = "allow") {
     });
 }
 
-/// `piton attach` in the workspace. `onRecord` sees every record as it arrives (to answer questions as they come).
-export function attach(ctx, { onRecord } = {}) {
+/// A new sandboxed session in the workspace (`piton start`), joined with `piton attach`. `onRecord` sees every record as
+/// it arrives (to answer questions as they come).
+export async function attach(ctx, { onRecord } = {}) {
+    await startSession(piton, ctx, ctx.ws, { host: false });
     const child = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
     const c = { child, records: [], waiters: [], stderr: "", n: 0 };
     let buf = "";

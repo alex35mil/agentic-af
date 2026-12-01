@@ -1,5 +1,6 @@
-//! `rpc` connections (`piton attach`): raw pi RPC relayed to one pi, with the few commands piton answers itself
-//! intercepted, and the connection moved to another pi on `new_session` or `switch_session`.
+//! `rpc` connections (`piton attach`): raw pi RPC relayed to a running Piton session's pi. A connection joins the live
+//! session of its checkout and launches nothing; `switch_session` moves it to the session that has that conversation,
+//! resuming it first when it isn't running. See "Attaching from pi.nvim" in docs/design.md.
 
 use std::{
     path::PathBuf,
@@ -16,11 +17,9 @@ use tokio::{
 use super::{
     Daemon,
     protocol::{AttachControl, FRAME_CONTROL, FRAME_RECORD},
+    route::Joinable,
 };
-use crate::{
-    launch::SessionArg,
-    session::{Frame, Outstanding, SessionCmd, SessionHandle},
-};
+use crate::session::{Frame, Outstanding, SessionCmd, SessionHandle};
 
 impl Daemon {
     pub(super) async fn serve_rpc(
@@ -33,22 +32,11 @@ impl Daemon {
         let (tx, rx) = mpsc::unbounded_channel::<Frame>();
         let writer = tokio::spawn(write_frames(write, rx));
 
-        let mode = self.config().default_attach_mode;
-        let mut current = match self
-            .launch_in(
-                &workspace,
-                mode,
-                SessionArg::New,
-                super::Owner::Bare,
-                super::TrustCheck::Ask,
-            )
-            .await
-        {
+        let mut current = match self.join(&workspace).await {
             Ok(handle) => handle,
-            Err(e) => {
-                let _ = tx.send(Frame::Control(Arc::new(AttachControl::Error {
-                    message: e.to_string(),
-                })));
+            Err(end) => {
+                crate::log!("client {client}: nothing to join in {}", workspace.display());
+                let _ = tx.send(Frame::Control(Arc::new(end)));
                 drop(tx);
                 let _ = writer.await;
                 return;
@@ -111,52 +99,48 @@ impl Daemon {
         let _ = writer.await;
     }
 
+    /// The session a connection in `workspace` joins: its checkout's live session that changed last, or one starting or
+    /// resuming there (as after a daemon restart). Otherwise the connection ends with `no_session`.
+    async fn join(self: &Arc<Self>, workspace: &std::path::Path) -> Result<SessionHandle, AttachControl> {
+        let resolved =
+            crate::launch::resolve_workspace(workspace).map_err(|e| AttachControl::Error { message: e.to_string() })?;
+        match self.joinable_in(&resolved.checkout) {
+            Joinable::Live(handle) => Ok(handle),
+            Joinable::Starting(key) => self.await_live(key).await.map_err(|e| AttachControl::NoSession {
+                message: format!("session {key} didn't start: {e}"),
+            }),
+            Joinable::Nothing => Err(AttachControl::NoSession {
+                message: format!(
+                    "no running session in {}: start one in the Piton app, or with `piton start`",
+                    resolved.checkout.display()
+                ),
+            }),
+        }
+    }
+
+    /// `switch_session` to another session's conversation moves the connection there, resuming that session first
+    /// when it isn't running. Everything else goes to pi.
     async fn intercept(self: &Arc<Self>, current: &SessionHandle, command: &Map<String, Value>) -> Intercept {
-        let kind = command.get("type").and_then(Value::as_str).unwrap_or_default();
-        let shared = current.snapshot();
-        let is_shared = shared.clients > 1;
-        match kind {
-            "switch_session" => {
+        match command.get("type").and_then(Value::as_str) {
+            Some("switch_session") => {
                 let Some(path) = command.get("sessionPath").and_then(Value::as_str) else {
                     return Intercept::Forward;
                 };
-                if let Some(target) = self.live_with_file(path, current.key) {
-                    return Intercept::MoveTo(target);
-                }
-                if !is_shared {
+                let shared = current.snapshot();
+                if shared.file.as_deref() == Some(path) {
                     return Intercept::Forward;
                 }
-                match self
-                    .launch_in(
-                        &shared.workspace,
-                        shared.mode,
-                        SessionArg::Resume(path.into()),
-                        super::Owner::Bare,
-                        super::TrustCheck::KeepDecided,
-                    )
-                    .await
-                {
+                let project = match &shared.relation {
+                    crate::project::Relation::Source => shared.workspace.clone(),
+                    crate::project::Relation::Worker { source, .. } => source.clone(),
+                };
+                match self.join_file(&project, std::path::Path::new(path), shared.mode).await {
+                    Ok(target) if target.key == current.key => Intercept::Forward,
                     Ok(target) => Intercept::MoveTo(target),
                     Err(e) => Intercept::Reject(e.to_string()),
                 }
             }
-            "new_session" if is_shared => match self
-                .launch_in(
-                    &shared.workspace,
-                    shared.mode,
-                    SessionArg::New,
-                    super::Owner::Bare,
-                    super::TrustCheck::KeepDecided,
-                )
-                .await
-            {
-                Ok(target) => Intercept::MoveTo(target),
-                Err(e) => Intercept::Reject(e.to_string()),
-            },
-            "fork" | "clone" if is_shared => {
-                Intercept::Reject(format!("{kind} isn't supported while other clients share this session"))
-            }
-            _ => Intercept::Forward,
+            Some(_) | None => Intercept::Forward,
         }
     }
 }
@@ -223,10 +207,10 @@ async fn write_frames(mut write: OwnedWriteHalf, mut rx: mpsc::UnboundedReceiver
             Frame::Control(control) => {
                 buf.push(FRAME_CONTROL);
                 buf.extend_from_slice(serde_json::to_string(control.as_ref()).unwrap_or_default().as_bytes());
-                matches!(
-                    control.as_ref(),
-                    AttachControl::End { .. } | AttachControl::Error { .. }
-                )
+                match control.as_ref() {
+                    AttachControl::Welcome { .. } => false,
+                    AttachControl::End { .. } | AttachControl::Error { .. } | AttachControl::NoSession { .. } => true,
+                }
             }
         };
         buf.push(b'\n');

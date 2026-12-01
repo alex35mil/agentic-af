@@ -246,7 +246,7 @@ private let decoder = JSONDecoder()
     {
         var fields: [String: JSON] = [
             "key": .integer(Int64(key)), "project": .string(project), "mode": .string("sandbox"),
-            "kept": .bool(true), "updated_at": .integer(Int64(key)),
+            "updated_at": .integer(Int64(key)),
             "checkout": worker.map { .object(["kind": .string("worker"), "name": .string($0)]) }
                 ?? .object(["kind": .string("source")]),
         ]
@@ -293,15 +293,14 @@ private let decoder = JSONDecoder()
     }
     let sessions = list.sessions
     // Every state: live (with a composer draft), one waiting for its new worker for a tracker item, creating, a failed
-    // new worker with its protected files, a stopped one in a worker, a failed resume, and a bare pi.
-    #expect(sessions.map(\.key) == [7, 8, 9, 10, 11, 12, 13])
+    // new worker with its protected files, a stopped one in a worker, and a failed resume.
+    #expect(sessions.map(\.key) == [7, 8, 9, 10, 11, 12])
     let live = sessions[0]
     #expect(live.live?.status == .working)
     #expect(live.live?.piFile == "/Users/me/.config/pi/agent/sessions/--app--/s.jsonl")
     #expect(live.title == "Fix login")
     #expect(live.checkout == .worker(name: "fix-login"))
     #expect(live.project == "/Users/me/Projects/app")
-    #expect(live.kept)
     #expect(live.draft?.text == "and then")
     #expect(sessions[1].state == .creating(run: .first, step: .title))
     #expect(sessions[1].draft?.text == "/task #12 Fix login ")
@@ -331,7 +330,6 @@ private let decoder = JSONDecoder()
         Issue.record("a failed resume: \(sessions[5].state)")
         return
     }
-    #expect(!sessions[6].kept, "a bare pi isn't kept")
 
     let projects = try decoder.decode(Projects.self, from: fixture("projects.json"))
     #expect(projects.favorites.map(\.name) == ["app"])

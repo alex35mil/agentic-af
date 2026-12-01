@@ -1,4 +1,4 @@
 {"type":"reply","id":"r1","ok":true,"data":{}}
-{"type":"reply","id":2,"ok":true,"data":{"session":{"key":8,"project":"/Users/me/Projects/app","checkout":{"kind":"new_worker"},"mode":"sandbox","item":{"id":"github:me/app#12","reference":"#12","title":"Fix login"},"kept":true,"state":"creating","run":"first","step":"title","draft":{"key":"first-8","text":"/task #12 Fix login ","updated_at":4},"updated_at":2}}}
+{"type":"reply","id":2,"ok":true,"data":{"session":{"key":8,"project":"/Users/me/Projects/app","checkout":{"kind":"new_worker"},"mode":"sandbox","item":{"id":"github:me/app#12","reference":"#12","title":"Fix login"},"state":"creating","run":"first","step":"title","draft":{"key":"first-8","text":"/task #12 Fix login ","updated_at":4},"updated_at":2}}}
 {"type":"reply","id":"r3","ok":false,"error":"no live session 9"}
 {"type":"reply","id":"r4","ok":false,"error":"that question was already answered or expired"}

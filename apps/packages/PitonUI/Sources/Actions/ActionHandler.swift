@@ -84,8 +84,7 @@ public final class ActionHandler {
         guard action.devices.contains(store.device), path.contains(action.context) else { return false }
         switch action {
         case .newSession: return store.link == .connected
-        // A bare pi (`piton attach`) has no record to rename.
-        case .renameSession: return store.link == .connected && selectedSession?.kept == true
+        case .renameSession: return store.link == .connected && selectedSession != nil
         case .stopSession: return activeSession != nil
         case .commandPalette: return palette == nil
         case .nextSession, .previousSession: return !sessionOrder.isEmpty

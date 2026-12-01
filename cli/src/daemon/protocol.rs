@@ -19,7 +19,7 @@ pub const FRAME_CONTROL: u8 = b'c';
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "protocol", rename_all = "snake_case")]
 pub enum Hello {
-    /// Raw pi RPC for one session; a new pi is launched in `workspace`.
+    /// Raw pi RPC for a running session of the checkout `workspace` is in.
     Rpc {
         version: u32,
         workspace: PathBuf,
@@ -41,10 +41,13 @@ pub enum Hello {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AttachControl {
-    /// The connection is attached to a freshly launched pi.
+    /// The connection joined this session.
     Welcome { session: u64 },
     /// The connection couldn't be set up; the daemon closes it.
     Error { message: String },
+    /// The checkout has no running session to join (or the one resuming there failed); the daemon closes the connection.
+    /// `piton attach` exits 3, like a pi that ended: there's nothing to reconnect to.
+    NoSession { message: String },
     /// The connection ends; the daemon closes it.
     End {
         reason: EndReason,

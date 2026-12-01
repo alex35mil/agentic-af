@@ -103,24 +103,6 @@ pub enum DaemonError {
     State(#[from] crate::state::StateError),
 }
 
-/// Who a launch's pi is for.
-#[derive(Debug, Clone)]
-pub enum Owner {
-    /// A Piton session: its key, and the title pi's session starts named with.
-    Session { key: SessionKey, name: Option<String> },
-    /// A bare pi (`piton attach`): a key of its own, no record.
-    Bare,
-}
-
-/// Whether a launch asks the user about trust when a decision is needed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustCheck {
-    /// Refuse with [`LaunchError::TrustNeeded`], so the client asks: every launch a person started.
-    Ask,
-    /// Launch with what was decided (a launch the daemon starts on its own).
-    KeepDecided,
-}
-
 /// Why a trust decision can't be recorded or read.
 #[derive(Debug, thiserror::Error)]
 pub enum TrustError {
@@ -511,7 +493,8 @@ impl Daemon {
         self: &Arc<Self>,
         workspace: Workspace,
         session: SessionArg,
-        owner: Owner,
+        key: SessionKey,
+        name: Option<String>,
         prepared: launch::Prepared,
         launch_config: crate::config::LaunchConfig,
         package: launch::package::PackageLoad,
@@ -574,10 +557,6 @@ impl Daemon {
                     sockets,
                 )
             }
-        };
-        let (key, kept) = match owner {
-            Owner::Session { key, name } => (key, session::Kept::Session { name }),
-            Owner::Bare => (self.next_key(), session::Kept::Bare),
         };
         // The launch's tag: the kernel's record of a refusal by this session's sandbox (pi's, and any command the daemon
         // runs for it) carries it, so the log watcher routes it here.
@@ -718,7 +697,7 @@ impl Daemon {
             network,
             project_trusted: trust.pi_trusts(),
             package,
-            kept,
+            name,
         };
         let resume = match &spec.session {
             SessionArg::New => "new".to_string(),
@@ -754,14 +733,15 @@ impl Daemon {
         self.next_key.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Launches pi in `workspace`: for a Piton session (`owner`), or a bare pi.
+    /// Launches the pi of session `key` in `workspace`, its pi session named `name` (the session's title). A repository
+    /// whose trust the user hasn't decided refuses with [`LaunchError::TrustNeeded`], so the client asks.
     pub async fn launch_in(
         self: &Arc<Self>,
         workspace: &Path,
         mode: LaunchMode,
         session: SessionArg,
-        owner: Owner,
-        trust: TrustCheck,
+        key: SessionKey,
+        name: Option<String>,
     ) -> Result<SessionHandle, LaunchError> {
         match mode {
             LaunchMode::Sandbox => {
@@ -774,16 +754,13 @@ impl Daemon {
         let state = self
             .trust_state(&workspace)
             .inspect_err(|e| crate::log!("launch refused: {e}"))?;
-        match (&state, trust) {
-            (
-                crate::trust::TrustState::Needed {
-                    grants,
-                    resources,
-                    added,
-                    ..
-                },
-                TrustCheck::Ask,
-            ) => {
+        match &state {
+            crate::trust::TrustState::Needed {
+                grants,
+                resources,
+                added,
+                ..
+            } => {
                 let needed = crate::trust::TrustNeeded {
                     source: workspace.source().to_path_buf(),
                     grants: grants.clone(),
@@ -793,13 +770,9 @@ impl Daemon {
                 crate::log!("launch refused: {needed}");
                 return Err(LaunchError::TrustNeeded(Box::new(needed)));
             }
-            (crate::trust::TrustState::Needed { .. }, TrustCheck::KeepDecided)
-            | (
-                crate::trust::TrustState::NothingToTrust
-                | crate::trust::TrustState::Trusted { .. }
-                | crate::trust::TrustState::Declined { .. },
-                TrustCheck::Ask | TrustCheck::KeepDecided,
-            ) => {}
+            crate::trust::TrustState::NothingToTrust
+            | crate::trust::TrustState::Trusted { .. }
+            | crate::trust::TrustState::Declined { .. } => {}
         }
         let launch_config = launch::resolve_config(&config, &workspace, &state.filter())
             .inspect_err(|e| crate::log!("launch refused: {e}"))?;
@@ -814,7 +787,7 @@ impl Daemon {
         )
         .await
         .inspect_err(|e| crate::log!("launch refused: {e}"))?;
-        self.launch(workspace, session, owner, prepared, launch_config, package, &state)
+        self.launch(workspace, session, key, name, prepared, launch_config, package, &state)
     }
 
     /// A workspace's trust, from its configuration and the user's recorded decision.

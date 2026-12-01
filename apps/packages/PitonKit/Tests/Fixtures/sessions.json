@@ -11,7 +11,6 @@
       "workspace": "/Users/me/Projects/app.workers/fix-login",
       "mode": "sandbox",
       "title": "Fix login",
-      "kept": true,
       "state": "live",
       "status": "working",
       "clients": 2,
@@ -37,7 +36,6 @@
         "reference": "#12",
         "title": "Fix login"
       },
-      "kept": true,
       "state": "creating",
       "run": "first",
       "step": "title",
@@ -57,7 +55,6 @@
       "workspace": "/Users/me/Projects/app",
       "mode": "sandbox",
       "title": "Fix login",
-      "kept": true,
       "state": "creating",
       "run": "first",
       "step": "launch",
@@ -76,7 +73,6 @@
       },
       "mode": "sandbox",
       "title": "Fix login",
-      "kept": true,
       "state": "failed",
       "run": "first",
       "step": "worker",
@@ -114,7 +110,6 @@
       "workspace": "/Users/me/Projects/app.workers/done",
       "mode": "sandbox",
       "title": "Fix login",
-      "kept": true,
       "state": "stopped",
       "updated_at": 2
     },
@@ -127,7 +122,6 @@
       "workspace": "/Users/me/Projects/app",
       "mode": "sandbox",
       "title": "Fix login",
-      "kept": true,
       "state": "failed",
       "run": "resume",
       "step": "launch",
@@ -138,23 +132,6 @@
       },
       "message": "the launch step didn't finish within 60s",
       "updated_at": 2
-    },
-    {
-      "key": 13,
-      "project": "/Users/me/Projects/app",
-      "checkout": {
-        "kind": "source"
-      },
-      "workspace": "/Users/me/Projects/app",
-      "mode": "sandbox",
-      "kept": false,
-      "state": "live",
-      "status": "idle",
-      "clients": 2,
-      "pid": 4242,
-      "pi_id": "01a1-session",
-      "pi_file": "/Users/me/.config/pi/agent/sessions/--app--/s.jsonl",
-      "updated_at": 0
     }
   ],
   "drafts": [

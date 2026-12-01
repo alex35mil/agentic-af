@@ -118,14 +118,6 @@ pub static CATALOG: &[Entry] = &[
     host("keep_awake", Bool, Live, |c| json!(c.keep_awake)),
     host("roots", TextList, Live, empty),
     host("favorites", TextList, Live, empty),
-    host(
-        "default_attach_mode",
-        ValueType::Choice {
-            options: &["sandbox", "host"],
-        },
-        Live,
-        |c| json!(c.default_attach_mode),
-    ),
     host("approval_timeout", ValueType::Duration { never: true }, Live, |c| {
         json!(c.approval_timeout)
     }),

@@ -56,7 +56,7 @@ function setup() {
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
         // The apps' `session.create` (used to watch a session's dialogs) takes checkouts under a root.
-        host: { default_attach_mode: "sandbox", roots: [dir] },
+        host: { roots: [dir] },
         project: { sandbox: { presets: ["rust"], filesystem: { "/global-grant": "write" } } },
     });
     const env = testEnv({ PI_CODING_AGENT_DIR: agent });

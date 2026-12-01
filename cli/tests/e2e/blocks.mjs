@@ -29,7 +29,7 @@ function prepare() {
 
 const tests = {
     async "a plain call runs through the daemon in the session's sandbox"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const ok = await a.bash("bash echo inside > out.txt && cat out.txt");
         assert.match(ok, /inside/);
         assert.ok(existsSync(join(ctx.ws, "out.txt")), "the workspace is writable");
@@ -52,7 +52,7 @@ const tests = {
     },
 
     async "piton asks about a blocked call itself; allowing runs it, and the rerun is the result"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const target = `${ctx.outside}-asked`;
         const dialog = a.waitNew((r) => r.type === "extension_ui_request" && r.method === "select" && QUESTION.test(r.title ?? ""));
         const done = a.bash(`bash touch ${target} && echo touched`);
@@ -68,7 +68,7 @@ const tests = {
     },
 
     async "a rerun is asked, runs at all, and keeps the floor"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const target = `${ctx.outside}-rerun`;
         // The floor: a protected file and pi's credentials stay closed even at `all`.
         writeFileSync(join(ctx.agent, "auth.json"), "{}");
@@ -95,7 +95,7 @@ const tests = {
     },
 
     async "a host hint opens on the host, the sandbox stays; a host run passes the floor and starts a sandbox of its own"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const target = join(ctx.ws, ".pi", "host-wrote");
         // Only a host run writes a protected file, and only a host run can start a sandbox (they don't nest). The helper
         // applies the policy in its environment: the one a launch in this workspace gets.
@@ -123,7 +123,7 @@ const tests = {
     },
 
     async "denying leaves it unrun; persisting saves a grant that later calls use"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const target = `${ctx.outside}-persist`;
         let dialog = a.waitNew((r) => r.type === "extension_ui_request" && QUESTION.test(r.title ?? ""));
         let done = a.bash(`rerun x|touch ${target}`);
@@ -147,7 +147,7 @@ const tests = {
         await a.close();
 
         // A new session reads the grant: the same command runs widened without asking.
-        const b = attach(ctx);
+        const b = await attach(ctx);
         const result = await b.bash(`bash touch ${target}`);
         assert.doesNotMatch(result, /Operation not permitted/);
         assert.ok(existsSync(target), "the grant ran it outside the sandbox");
@@ -158,7 +158,7 @@ const tests = {
     async "a blocked process that isn't a bash call is offered live and as a sandbox entry"(ctx) {
         // pi's own process writes outside its grants (an extension's tool): the kernel's record carries the session's
         // tag, never a call's, so it's offered live and as the entry that lifts it.
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const target = `${ctx.outside}-process`;
         const offered = a.waitNew(
             (r) => r.type === "extension_ui_request" && r.method === "select" && /blocked/.test(r.title ?? ""),
@@ -203,7 +203,7 @@ const tests = {
     },
 
     async "until the run settles lifts pi's sandbox live, closes it again, and asks again next run"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         // pi's own process writes the workspace's .git/config: no entry saves it, but pi's sandbox is widened live.
         const config = join(ctx.ws, ".git/config");
         const asked = () =>
@@ -236,7 +236,7 @@ const tests = {
     },
 
     async "always saves the entry and lifts it now, without a restart"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const target = `${ctx.outside}-always`;
         const offered = a.waitNew(
             (r) => r.type === "extension_ui_request" && r.method === "select" && (r.title ?? "").includes(target),
@@ -257,7 +257,7 @@ const tests = {
     },
 
     async "code in pi's process asks for a lift, gets it once, and it's released; the floor is refused"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const question = a.waitNew(
             (r) => r.type === "extension_ui_request" && r.method === "select" && /widen its sandbox for one action/.test(r.title ?? ""),
             30000,
@@ -297,7 +297,7 @@ const tests = {
         // the permissions extension stops the tool call before it runs, and nothing reaches the sandbox.
         const global = join(ctx.config, "config.toml");
         writeFileSync(global, `${readFileSync(global, "utf8")}\n[sandbox.filesystem]\n"${target}" = "deny"\n`);
-        const b = attach(ctx);
+        const b = await attach(ctx);
         b.send({ type: "prompt", message: `write ${target}` });
         await b.waitNew((r) => r.type === "agent_settled", 30000).catch(() => {});
         await sleep(2000);

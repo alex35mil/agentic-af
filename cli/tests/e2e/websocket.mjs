@@ -45,7 +45,7 @@ function setup() {
                 tailscale: { enabled: true, command: [fakeTailscale], port: 0, heartbeat: "300ms", retry: "200ms" },
             },
         },
-        host: { default_attach_mode: "host", roots: [root] },
+        host: { roots: [root] },
     });
     const stopped = join(dir, "tailscale-stopped");
     const env = testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_TPS: "40", PITON_FAKE_WHOIS: whoisFile, PITON_FAKE_STOPPED: stopped, PITON_LOGS_DIR: join(dir, "logging") });

@@ -55,7 +55,7 @@ function setup(options = {}) {
             integrations: { mise: { enabled: false }, fnox: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "host", ...(options.roots === false ? {} : { roots: [root] }) },
+        host: { ...(options.roots === false ? {} : { roots: [root] }) },
     });
     return { dir, root, ws, socket, config, env: testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_TPS: "40" }) };
 }
@@ -457,7 +457,9 @@ const tests = {
     },
 
     async "nvim and phone on one session: same conversation both ways"(ctx) {
-        // pi.nvim through piton attach.
+        // The phone starts a session; pi.nvim joins it through piton attach.
+        const c = viewClient(ctx, "phone");
+        const key = await settled(c, ctx.ws, { prompt: "from phone first" });
         const nvim = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
         const nrecs = [];
         let nbuf = "";
@@ -481,25 +483,20 @@ const tests = {
         };
         nvim.stdin.write(JSON.stringify({ id: "s", type: "get_state" }) + "\n");
         const st = await waitN((r) => r.id === "s");
+        const { sessions } = await c.req("sessions.list");
+        const s = sessions.find((x) => x.key === key);
+        assert.equal(st.data.sessionId, s.pi_id, "nvim joined the phone's session");
+        assert.equal(s.clients, 2, "the phone watching and nvim attached");
         nvim.stdin.write(JSON.stringify({ id: "p", type: "prompt", message: "from nvim" }) + "\n");
         await waitN((r) => r.type === "agent_settled");
-
-        const c = viewClient(ctx, "phone");
-        const { sessions } = await c.req("sessions.list");
-        const s = sessions.find((x) => x.pi_id === st.data.sessionId);
-        assert.ok(s, "nvim's session is listed");
-        assert.equal(s.clients, 1);
-        assert.equal(s.kept, false, "a bare pi has no record");
-        await c.req("session.watch", { session: s.key });
-        const snap = await c.wait((m) => m.type === "snapshot" && m.session === s.key);
-        assert.equal(snap.items[0].type, "user");
-        assert.equal(snap.items[0].content[0].text, "from nvim");
+        await c.wait(() => c.model(key).items.filter((i) => i.type === "user").length === 2);
+        assert.equal(c.model(key).items[2].content[0].text, "from nvim");
         await c.req("session.send", { session: s.key, message_id: "m1", text: "from phone" });
         await waitN((r) => r.type === "message_end" && r.message.role === "user" && JSON.stringify(r.message.content).includes("from phone"));
         await waitN((r) => r.type === "agent_settled" && nrecs.indexOf(r) > nrecs.findIndex((x) => JSON.stringify(x).includes("from phone")));
         await sleep(300);
         const { items } = c.model(s.key);
-        assert.deepEqual(items.map((i) => i.type), ["user", "assistant", "user", "assistant"]);
+        assert.deepEqual(items.map((i) => i.type), ["user", "assistant", "user", "assistant", "user", "assistant"]);
         nvim.stdin.end();
         c.close();
     },
@@ -913,32 +910,33 @@ const tests = {
         after = (await d.req("sessions.list")).sessions.find((s) => s.key === draft.key);
         assert.equal(after.state, "stopped");
 
-        // pi's files with no record are the project's history too, and resume as a new kept session.
+        // pi's files with no record are the project's history too, and resume as a new session: pi.nvim's
+        // `:PiNewSession` (pi's own `new_session`) moves a session to a new file and leaves its old one unrecorded.
+        const other = await live(d, ctx.ws, { prompt: "from an older conversation", title: "other" });
         const nvim = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
         let out = "";
         nvim.stdout.on("data", (b) => (out += b));
-        nvim.stdin.write(JSON.stringify({ id: "p", type: "prompt", message: "from a bare pi" }) + "\n");
-        for (let i = 0; i < 200 && !out.includes("agent_settled"); i++) await sleep(50);
+        const response = async (id) => {
+            for (let i = 0; i < 200 && !out.includes(`"id":"${id}"`); i++) await sleep(50);
+            return out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.id === id);
+        };
         nvim.stdin.write(JSON.stringify({ id: "s", type: "get_state" }) + "\n");
-        for (let i = 0; i < 100 && !out.includes('"id":"s"'); i++) await sleep(50);
-        const bareFile = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.id === "s").data.sessionFile;
-        // While its pi runs, it isn't offered, and resuming it is refused.
-        const whileOpen = await d.req("project.sessions", { project: ctx.ws });
-        assert.ok(!whileOpen.sessions.some((s) => s.file === bareFile), "a file a live pi holds isn't listed");
-        const inUse = await d.reqRaw("session.resume", { project: ctx.ws, file: bareFile });
-        assert.equal(inUse.ok, false);
-        assert.match(inUse.error, /has this conversation open/);
-        // Detaching leaves a bare pi with messages running: stop it.
+        const oldFile = (await response("s")).data.sessionFile;
+        assert.equal(oldFile, other.pi_file, "nvim joined the session that changed last");
+        nvim.stdin.write(JSON.stringify({ id: "n", type: "new_session" }) + "\n");
+        assert.equal((await response("n")).success, true);
         nvim.stdin.end();
-        const bare = (await d.req("sessions.list")).sessions.find((s) => s.pi_file === bareFile);
-        assert.equal(bare.kept, false);
-        await d.req("session.stop", { session: bare.key });
-        for (let i = 0; i < 100 && (await d.req("sessions.list")).sessions.some((s) => s.pi_file === bareFile); i++) await sleep(100);
-        const found = (await d.req("project.sessions", { project: ctx.ws })).sessions.find((s) => s.file === bareFile);
-        assert.deepEqual([found.kind, found.title, found.checkout.kind], ["file", "from a bare pi", "source"]);
-        const { session: adopted } = await d.req("session.resume", { project: ctx.ws, file: bareFile });
-        assert.equal(adopted.kept, true);
-        assert.ok(!(await d.req("project.sessions", { project: ctx.ws })).sessions.some((s) => s.file === bareFile), "recorded now");
+        for (let i = 0; i < 100; i++) {
+            const now = (await d.req("sessions.list")).sessions.find((s) => s.key === other.key);
+            if (now.pi_file !== oldFile) break;
+            await sleep(50);
+        }
+        const found = (await d.req("project.sessions", { project: ctx.ws })).sessions.find((s) => s.file === oldFile);
+        // Its title is pi's session name: the session's title, which pi's file kept.
+        assert.deepEqual([found.kind, found.title, found.checkout.kind], ["file", "other", "source"]);
+        const { session: adopted } = await d.req("session.resume", { project: ctx.ws, file: oldFile });
+        assert.notEqual(adopted.key, other.key, "a session of its own");
+        assert.ok(!(await d.req("project.sessions", { project: ctx.ws })).sessions.some((s) => s.file === oldFile), "recorded now");
 
         // A stopped session isn't discarded (discard is for a failed run).
         assert.equal((await d.reqRaw("session.discard", { session: draft.key })).ok, false, "a stopped session isn't discarded");
@@ -977,7 +975,7 @@ const tests = {
         assert.equal(outside.ok, false);
         assert.ok(existsSync(stray), "a file outside the project's sessions stays");
         // The adopted session went live on its file; stopped, it deletes with it.
-        const adoptedFile = bareFile;
+        const adoptedFile = oldFile;
         await untilNow(adopted.key, (e) => e.state === "live" || e.state === "stopped" || e.state === "failed", "settled");
         if ((await entryNow(adopted.key)).state === "live") await d.req("session.stop", { session: adopted.key });
         await untilNow(adopted.key, (e) => e.state === "stopped" || e.state === "failed", "adopted stopped");

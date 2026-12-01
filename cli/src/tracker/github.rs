@@ -9,8 +9,7 @@
 //! - search: the Project items filter with the text, or `#N` for a reference.
 //!
 //! GitHub can't exclude given issues from a search (`-#N`, `-number:`, `-issue:`, `-id:` match nothing; `NOT` is
-//! ignored), so a page asks for as many more as the project has worker items and drops them here. Kinds follow the
-//! Neovim queue (`nvim/lua/piton/queue/github.lua`): a sub-issue is a Task of its parent, a top-level issue an Epic when
+//! ignored), so a page asks for as many more as the project has worker items and drops them here. Kinds: a sub-issue is a Task of its parent, a top-level issue an Epic when
 //! it carries the configured Epic Kind label, else a standalone Task, and unclassified when no Epic label is configured.
 
 use serde_json::{Value, json};

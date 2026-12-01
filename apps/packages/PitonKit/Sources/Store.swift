@@ -43,7 +43,7 @@ public final class Store {
     }
 
     public private(set) var link: Link = .connecting
-    /// Every session the host keeps, in any state, and every bare pi while it runs.
+    /// Every session the host keeps, in any state but archived.
     public private(set) var sessions: [SessionEntry] = []
     /// The drafts of sessions not created yet, newest first.
     public private(set) var drafts: [Draft] = []

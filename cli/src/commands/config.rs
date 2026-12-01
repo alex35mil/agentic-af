@@ -348,7 +348,7 @@ fn validate(table: &str, value: &str) -> Result<serde_json::Value, String> {
     crate::config::validate_table(table, &value).map_err(|e| e.to_string())
 }
 
-/// One resolved part, for tools that need only that (the Neovim plugin's tracker queue): its value, or why its files
+/// One resolved part, for tools that need only that: its value, or why its files
 /// can't be used. `None` for a name that isn't a part (each part serializes as `{ok}` or `{error: {message}}`).
 fn get(resolved: &Resolved, part: &str) -> Option<Result<serde_json::Value, String>> {
     let mut json = serde_json::to_value(resolved).ok()?;

@@ -25,8 +25,7 @@ public enum SessionStatus: String, Codable, Sendable {
     case stopping
 }
 
-/// One entry of the session list: a Piton session in any state, or a bare pi (one `piton attach` launched) while it
-/// runs. See "Sessions" in docs/design.md.
+/// One entry of the session list: a Piton session in any state but archived. See "Sessions" in docs/design.md.
 public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     /// Piton's session key: the session's identity from its draft on, kept across restarts.
     public let key: SessionKey
@@ -39,8 +38,6 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     public let title: String?
     /// The tracker item the session was created for.
     public let item: SessionItem?
-    /// Whether the daemon keeps it: false for a bare pi, which is gone when it ends.
-    public let kept: Bool
     public let state: SessionState
     /// Its prompt box's draft: a live session's composer, or a failed first run's kept prompt.
     public let draft: SessionDraft?
@@ -58,7 +55,7 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     }
 
     private enum Keys: String, CodingKey {
-        case key, project, checkout, workspace, mode, title, item, kept, draft
+        case key, project, checkout, workspace, mode, title, item, draft
         case updatedAt = "updated_at"
     }
 
@@ -71,7 +68,6 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
         mode = try c.decode(LaunchMode.self, forKey: .mode)
         title = try c.decodeIfPresent(String.self, forKey: .title)
         item = try c.decodeIfPresent(SessionItem.self, forKey: .item)
-        kept = try c.decode(Bool.self, forKey: .kept)
         draft = try c.decodeIfPresent(SessionDraft.self, forKey: .draft)
         updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
         state = try SessionState(from: decoder)

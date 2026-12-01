@@ -1,5 +1,6 @@
--- `piton worker`: piton creates, lists, and deletes agent checkouts, and runs
--- their Pi. Its `--json` responses are validated here, at the boundary.
+-- `piton worker`: piton lists agent checkouts with their live sessions, says
+-- which checkout is one, and deletes them. Its `--json` responses are validated
+-- here, at the boundary.
 
 ---@class PitonWorker
 ---@field path string
@@ -42,10 +43,6 @@
 ---| { kind: "ask" }
 ---| { kind: "approve", target: string } Write the protected files at this commit.
 ---| { kind: "skip" } Deletion only: leave the source as it is.
-
----@alias PitonCreateResult
----| { kind: "created", worker: PitonWorker }
----| { kind: "refused", refusal: PitonWorkerRefusal }
 
 ---@alias PitonDeleteResult
 ---| { kind: "deleted", stopped: integer, warning: string? }
@@ -177,28 +174,6 @@ local function update_args(update)
     error("unknown source update: " .. vim.inspect(update))
 end
 
----@param request { source: string, name: string, label: string, item_id: string?, update: PitonProtectedUpdate? }
----@return PitonCreateResult
-function M.create(request)
-    local args = { "create", request.name, "--source", request.source, "--label", request.label }
-    if request.item_id then
-        vim.list_extend(args, { "--item-id", request.item_id })
-    end
-    local update = request.update or { kind = "ask" }
-    if update.kind == "skip" then
-        error("creating an agent can't skip its protected files")
-    end
-    vim.list_extend(args, update_args(update))
-    local response = run(args)
-    if response.type == "worker" then
-        return { kind = "created", worker = worker(response.worker) }
-    elseif response.type == "worker_refused" then
-        return { kind = "refused", refusal = refusal(response.refusal) }
-    end
-    unexpected(response, "create")
-    error("unreachable")
-end
-
 --- The worker containing `path` (the worker itself or a folder inside it),
 --- as piton decides it from the checkout's Git config and folder layout. Read
 --- by the CLI itself, so it works without the daemon. Refuses only when piton
@@ -264,96 +239,6 @@ function M.delete(path, force, update)
     end
     unexpected(response, "delete")
     error("unreachable")
-end
-
----@alias PitonTrustState "nothing_to_trust" | "trusted" | "declined" | "needed"
-
----@class PitonTrust
----@field state PitonTrustState
----@field grants string[]
----@field added string[]
----@field resources { pi: string[], mcp_servers: string[] }
-
-local TRUST_STATES = { nothing_to_trust = true, trusted = true, declined = true, needed = true }
-
----@param value any
----@return string[]
-local function strings(value)
-    local result = {}
-    for _, item in ipairs(type(value) == "table" and value or {}) do
-        if type(item) == "string" then
-            result[#result + 1] = item
-        end
-    end
-    return result
-end
-
---- `piton trust status --json`: the repository's source checkout and its trust state.
----@param path string
----@return { source: string, trust: PitonTrust }
-function M.trust_status(path)
-    local result = util.exec({ "piton", "trust", "status", path, "--json" })
-    local ok, value = pcall(vim.json.decode, result.stdout or "", { luanil = { object = true, array = true } })
-    if result.code ~= EXIT_OK or not ok or type(value) ~= "table" or type(value.trust) ~= "table" then
-        util.refuse("piton trust status failed (exit " .. result.code .. "):\n" .. vim.trim(result.stderr or ""))
-    end
-    local trust = value.trust
-    if not TRUST_STATES[trust.state] or type(value.source) ~= "string" then
-        util.refuse("Unexpected trust state from piton: " .. vim.inspect(value))
-    end
-    local resources = type(trust.resources) == "table" and trust.resources or {}
-    return {
-        source = value.source,
-        trust = {
-            state = trust.state,
-            grants = strings(trust.grants),
-            added = strings(trust.added),
-            resources = { pi = strings(resources.pi), mcp_servers = strings(resources.mcp_servers) },
-        },
-    }
-end
-
--- Exit code of `piton trust allow|deny --grants` when the grants changed since they were shown.
-local EXIT_TRUST_CHANGED = 4
-
---- `piton trust allow|deny --grants`: records the decision for the grants the user was shown. "changed" when they
---- changed since (nothing recorded: ask again).
----@param path string
----@param decision "allow" | "deny"
----@param shown string[]
----@return "recorded" | "changed"
-function M.trust_decide(path, decision, shown)
-    -- An empty Lua table encodes as `{}`: the list must be `[]`.
-    local grants = #shown > 0 and vim.json.encode(shown) or "[]"
-    local result = util.exec({ "piton", "trust", decision, path, "--grants", grants })
-    if result.code == EXIT_OK then
-        return "recorded"
-    elseif result.code == EXIT_TRUST_CHANGED then
-        return "changed"
-    end
-    util.refuse("piton trust " .. decision .. " failed:\n" .. vim.trim(result.stderr or ""))
-    error("unreachable")
-end
-
--- Exit code of `piton config get` when the part's files are invalid.
-local EXIT_INVALID_CONFIG = 3
-
---- One part of the workspace's resolved configuration (`piton config get`):
---- piton's resolver is the only reader of configuration files. Refuses with
---- the resolver's message when the part can't be used.
----@param part "tracker" | "forge" | "mcp"
----@param workspace string
----@return any value `tracker` and `forge` are a role: on with its validated config, or off with the reason
-function M.config(part, workspace)
-    local result = util.exec({ "piton", "config", "get", part, "--workspace", workspace })
-    local ok, value = pcall(vim.json.decode, result.stdout or "", { luanil = { object = true, array = true } })
-    if result.code == EXIT_OK and ok then
-        return value
-    end
-    if result.code == EXIT_INVALID_CONFIG and ok and type(value) == "table" and type(value.error) == "table" then
-        util.refuse(tostring(value.error.message))
-    end
-    util.refuse("piton config get " .. part .. " failed (exit " .. result.code .. "):\n" .. vim.trim(result.stderr or ""))
 end
 
 ---@param refusal_value PitonWorkerRefusal

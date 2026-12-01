@@ -1,4 +1,4 @@
-//! `piton attach`: pi.nvim's connector. Relays pi RPC between stdio and a fresh pi in the daemon.
+//! `piton attach`: pi.nvim's connector. Relays pi RPC between stdio and a running session of the current checkout.
 
 use std::{path::Path, process::ExitCode};
 
@@ -10,13 +10,14 @@ use tokio::{
 use super::control::write_line;
 use crate::daemon::{AttachControl, EndReason, FRAME_CONTROL, FRAME_RECORD, Hello};
 
-/// pi ended (terminated or crashed): the client must not reconnect.
-pub const EXIT_PI_ENDED: u8 = 3;
+/// Nothing to join: the session's pi ended (terminated or crashed), or the checkout has no running session. The client
+/// must not reconnect.
+pub const EXIT_NOTHING_TO_JOIN: u8 = 3;
 /// Connection lost or daemon unavailable: the client may reconnect.
 pub const EXIT_CONNECTION_LOST: u8 = 1;
 
 /// Relays pi RPC between stdio and a session in the daemon. Exit codes follow the pi.nvim connector contract:
-/// 0 stdin closed, 3 pi ended, anything else connection lost.
+/// 0 stdin closed, 3 nothing to join (pi ended, or no running session), anything else connection lost.
 pub async fn run(socket: &Path) -> ExitCode {
     let workspace = match std::env::current_dir().and_then(std::fs::canonicalize) {
         Ok(dir) => dir,
@@ -90,6 +91,10 @@ pub async fn run(socket: &Path) -> ExitCode {
                             eprintln!("piton attach: {message}");
                             return ExitCode::from(EXIT_CONNECTION_LOST);
                         }
+                        Ok(AttachControl::NoSession { message }) => {
+                            eprintln!("piton attach: {message}");
+                            return ExitCode::from(EXIT_NOTHING_TO_JOIN);
+                        }
                         Ok(AttachControl::End { reason, stderr }) => {
                             for line in stderr {
                                 eprintln!("{line}");
@@ -97,7 +102,7 @@ pub async fn run(socket: &Path) -> ExitCode {
                             return match reason {
                                 EndReason::PiExited => {
                                     eprintln!("piton attach: pi exited");
-                                    ExitCode::from(EXIT_PI_ENDED)
+                                    ExitCode::from(EXIT_NOTHING_TO_JOIN)
                                 }
                                 EndReason::DaemonShutdown => {
                                     eprintln!("piton attach: daemon shutting down");

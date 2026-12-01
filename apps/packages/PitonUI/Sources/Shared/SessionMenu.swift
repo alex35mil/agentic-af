@@ -9,13 +9,10 @@ struct SessionMenuItems: View {
     @Environment(ActionHandler.self) private var actions
 
     var body: some View {
-        // A bare pi (`piton attach`) has no record: only stopping it applies.
-        if session.kept {
-            Button("Rename…", systemImage: "pencil") { actions.rename(session) }
-        }
+        Button("Rename", systemImage: "pencil") { actions.rename(session) }
         switch session.state {
         case .live:
-            Button("Stop Session…", systemImage: "stop") { actions.confirmStop(session) }
+            Button("Stop Session", systemImage: "stop") { actions.confirmStop(session) }
         case .stopped:
             Button("Resume", systemImage: "play") { Task { _ = await store.resume(session.key) } }
         case .failed(.first, _, _, _):
@@ -25,14 +22,12 @@ struct SessionMenuItems: View {
         case .creating:
             EmptyView()
         }
-        if session.kept {
-            switch session.state {
-            case .failed, .stopped:
-                Divider()
-                Button("Delete Session…", systemImage: "trash", role: .destructive) { actions.confirmDelete(session) }
-            case .creating, .live:
-                EmptyView()
-            }
+        switch session.state {
+        case .failed, .stopped:
+            Divider()
+            Button("Delete Session", systemImage: "trash", role: .destructive) { actions.confirmDelete(session) }
+        case .creating, .live:
+            EmptyView()
         }
         switch session.checkout {
         case .worker(let name) where session.workspace != nil:
