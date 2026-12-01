@@ -223,7 +223,10 @@ Nothing is read when the workspace doesn't use workflows or has no `[tracker]`; 
 the tracker step only when there is one. Open means not the configured Done or Canceled Status and not closed (on
 Linear, no `completed` or `canceled` state type, which also leaves out Duplicate). Items carry their Status (its name
 and the lifecycle value it maps to, when it maps to one; unset for a GitHub Project item without one), Priority, kind
-(Epic, Task with its parent, or unclassified, decided as the Neovim queue decides it), and creation time.
+(Epic, Task with its parent, or unclassified), and creation time. On GitHub, a sub-issue is a Task of its parent when
+no Epic Kind label is configured or the parent carries it; otherwise an issue is an Epic when it carries the Epic
+label and a standalone Task when it doesn't, and unclassified when no Epic label is configured. On Linear, a Project is
+an Epic and an issue is a Task of its Project, or standalone.
 
 Each request is one round trip whose pages the tracker's server filters, sorts, and limits; nothing is read in full.
 The apps show two lists as tabs and ask for each when its tab opens, 10 items each: by Priority (unset last), then the
@@ -300,8 +303,7 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   a word boundary to 48 characters; nothing left refuses (`invalid_name`). The creation route derives a name from a
   session's title, or from a tracker item's reference and title (`#208 Sessions: one creation route` →
   `208-sessions-one-creation-route`), and takes the first free of `<name>`, `<name>-2`, … in `<repo>.workers`; a name
-  given explicitly that's taken is refused (`exists`). The Neovim queue still derives its own ASCII-only name before
-  sending it (piton.nvim's parity with the apps is its own issue).
+  given explicitly that's taken is refused (`exists`).
 - **`piton worker create <name> [--source <checkout>] [--label] [--item-id <id>] [--approve-protected-files <sha>]`:**
   clones the source's working tree as it is, whatever branch it's on and whatever it has uncommitted, so creating a
   worker never waits on the source and never changes it (no fetch, stash, or fast-forward there). It clones everything
