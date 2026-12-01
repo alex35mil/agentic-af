@@ -205,7 +205,7 @@ pub struct CreateRequest {
 }
 
 /// Why a worker can't be created or deleted. Variants carry what a caller needs to explain it or decide to force.
-#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkerRefusal {
     #[error("{path} is not a git checkout")]
@@ -223,6 +223,9 @@ pub enum WorkerRefusal {
     NotAWorker { path: PathBuf },
     #[error("{path} has uncommitted changes or unpushed commits")]
     Leftovers { path: PathBuf, lines: Vec<String> },
+    /// A confirmed deletion's worker changed since the user saw it (a session or leftovers came or went): check again.
+    #[error("{} changed since the deletion was confirmed; check again", path.display())]
+    Changed { path: PathBuf },
     /// A session asked about a checkout outside its own project (its source and that source's workers).
     #[error("{} isn't in this session's project ({})", path.display(), project.display())]
     OutsideProject { path: PathBuf, project: PathBuf },

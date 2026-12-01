@@ -1,0 +1,37 @@
+{
+  "worker": {
+    "name": "fix-login",
+    "path": "/Users/me/Projects/app.workers/fix-login",
+    "label": "Fix login"
+  },
+  "sessions": [
+    {
+      "key": 7,
+      "title": "Fix login",
+      "fate": "stops"
+    },
+    {
+      "key": 11,
+      "fate": "archived"
+    },
+    {
+      "key": 15,
+      "fate": "removed"
+    }
+  ],
+  "leftovers": [
+    "Uncommitted changes:",
+    " M src/login.rs"
+  ],
+  "seen": {
+    "sessions": [
+      7,
+      11,
+      15
+    ],
+    "leftovers": [
+      "Uncommitted changes:",
+      " M src/login.rs"
+    ]
+  }
+}

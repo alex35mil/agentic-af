@@ -8,6 +8,7 @@
 //! The credential's value lives only for the request: it's never cached, stored, logged, or part of an error or reply.
 
 mod credential;
+mod forge;
 mod github;
 mod http;
 mod linear;
@@ -28,15 +29,39 @@ pub const LIST_LIMIT: usize = 10;
 /// How many items a search returns.
 pub const SEARCH_LIMIT: usize = 20;
 
-/// What the creation route gets from a workspace's tracker, for a list or a search. Serialized with `state`:
-/// `workflows_off` (with the file that turned them off), `no_tracker` (`reason`: `absent`, or `disabled` with its
-/// `path`), or `ready` with the provider and the items.
+/// What the creation route gets from a workspace's tracker and forge, for a list or a search. Serialized with
+/// `state`: `workflows_off` (with the file that turned them off), `no_tracker` (neither role is on; `reason` is the
+/// tracker's: `absent`, or `disabled` with its `path`), or `ready` with the tracker's provider (absent with only a
+/// forge), the items (the tracker's, then the forge's incoming pull requests), and the roles that failed, each read on
+/// its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Listing {
-    WorkflowsOff { path: PathBuf },
+    WorkflowsOff {
+        path: PathBuf,
+    },
     NoTracker(RoleOff),
-    Ready { provider: Provider, items: Vec<Item> },
+    Ready {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<Provider>,
+        items: Vec<Item>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        problems: Vec<RoleProblem>,
+    },
+}
+
+/// A role that couldn't be read while the other one was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleProblem {
+    pub role: ListedRole,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListedRole {
+    Tracker,
+    Forge,
 }
 
 /// Which list: the apps show each as a tab and ask for it when the tab opens.
@@ -103,16 +128,35 @@ pub struct Item {
     pub priority: Option<String>,
     /// ISO 8601, UTC, as the tracker reports it.
     pub created_at: String,
+    /// The first prompt starting work on it begins with (`prompt_for`).
+    pub prompt: String,
 }
 
-/// What starting the item would make: an Epic, a Task (with its parent), or, on a tracker with no Epic Kind label,
-/// top-level work that can't be told apart.
+/// What starting the item would make: an Epic, a Task (with its parent), an incoming pull request's review, or, on a
+/// tracker with no Epic Kind label, top-level work that can't be told apart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemKind {
     Epic,
     Task { parent: Parent },
+    PullRequest,
     Unclassified,
+}
+
+/// The first prompt that starts work on an item: its workflow command, its reference, and its title, with a trailing
+/// space for anything the user adds. An unclassified item gets no command: the agent reads it and picks the workflow.
+/// The one rule for every client (Neovim's queue moves onto it with #475).
+pub fn prompt_for(kind: &ItemKind, reference: Option<&str>, title: &str) -> String {
+    let subject = match reference {
+        Some(reference) => format!("{reference} {title}"),
+        None => title.to_string(),
+    };
+    match kind {
+        ItemKind::Epic => format!("/epic {subject} "),
+        ItemKind::Task { .. } => format!("/task {subject} "),
+        ItemKind::PullRequest => format!("/pr {subject} "),
+        ItemKind::Unclassified => format!("{subject} "),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -223,11 +267,18 @@ pub struct Context<'a> {
         ),
 }
 
-/// What a request reads from its workspace: nothing to read, or a tracker with its credential.
+/// What a request reads from its workspace: nothing to read, or the roles that are on, each with its credential (or
+/// why it can't be read).
 enum Target {
     WorkflowsOff(PathBuf),
     NoTracker(RoleOff),
-    Tracker(Connection),
+    Roles(Box<Roles>),
+}
+
+/// The roles that are on, each ready to read or why it can't be.
+struct Roles {
+    tracker: Option<Result<Connection, TrackerError>>,
+    forge: Option<Result<ForgeConnection, TrackerError>>,
 }
 
 /// A tracker ready to read, and the item IDs of the project's workers, which no reply lists.
@@ -235,6 +286,12 @@ struct Connection {
     tracker: TrackerProvider,
     client: http::Client,
     active: Vec<String>,
+}
+
+/// A forge ready to read.
+struct ForgeConnection {
+    forge: crate::config::tables::forge::GitHubForge,
+    client: http::Client,
 }
 
 /// Runs `step`, adding its time to `slot`.
@@ -266,40 +323,139 @@ async fn target(
         Workflows::Off { path } => return Ok(Target::WorkflowsOff(path)),
         Workflows::On => {}
     }
-    let tracker = match resolved.tracker? {
-        Role::Off(off) => return Ok(Target::NoTracker(off)),
-        Role::On { config, .. } => config,
+    let tracker = resolved.tracker?;
+    let forge = match resolved.forge? {
+        Role::On {
+            config: crate::config::tables::forge::ForgeProvider::GitHub(github),
+            ..
+        } => Some(github),
+        Role::Off(_) => None,
+    };
+    let tracker = match (tracker, &forge) {
+        (Role::Off(off), None) => return Ok(Target::NoTracker(off)),
+        (Role::Off(_), Some(_)) => None,
+        (Role::On { config, .. }, _) => Some(config),
     };
     let servers = match trust.pi_trusts() {
         true => resolved.mcp?,
         false => resolved.mcp_global?,
     };
-    let host = match &tracker {
-        TrackerProvider::GitHub(_) => github::HOST,
-        TrackerProvider::Linear(_) => linear::HOST,
+    let tracker = match tracker {
+        None => None,
+        Some(tracker) => Some(
+            async {
+                let (host, server) = match &tracker {
+                    TrackerProvider::GitHub(github) => (github::HOST, github.mcp_server.as_str()),
+                    TrackerProvider::Linear(linear) => (linear::HOST, linear.mcp_server.as_str()),
+                };
+                let active = timed(&mut timings.workers, async {
+                    crate::project::worker_item_ids(workspace.source())
+                        .map_err(|e| TrackerError::Workers(e.to_string()))
+                })
+                .await?;
+                let secret = timed(
+                    &mut timings.credential,
+                    credential::resolve(context, &workspace, &trust.filter(), &servers, server, host),
+                )
+                .await?;
+                let client = http::Client::new(secret, http::Endpoints::default())?;
+                Ok(Connection {
+                    tracker,
+                    client,
+                    active,
+                })
+            }
+            .await,
+        ),
     };
-    let server = match &tracker {
-        TrackerProvider::GitHub(github) => github.mcp_server.as_str(),
-        TrackerProvider::Linear(linear) => linear.mcp_server.as_str(),
+    let forge = match forge {
+        None => None,
+        Some(forge) => Some(
+            async {
+                let secret = timed(
+                    &mut timings.credential,
+                    credential::resolve(
+                        context,
+                        &workspace,
+                        &trust.filter(),
+                        &servers,
+                        forge.mcp_server.as_str(),
+                        github::HOST,
+                    ),
+                )
+                .await?;
+                let client = http::Client::new(secret, http::Endpoints::default())?;
+                Ok(ForgeConnection { forge, client })
+            }
+            .await,
+        ),
     };
-    let active = timed(&mut timings.workers, async {
-        crate::project::worker_item_ids(workspace.source()).map_err(|e| TrackerError::Workers(e.to_string()))
-    })
-    .await?;
-    let secret = timed(
-        &mut timings.credential,
-        credential::resolve(context, &workspace, &trust.filter(), &servers, server, host),
-    )
-    .await?;
-    let client = http::Client::new(secret, http::Endpoints::default())?;
-    Ok(Target::Tracker(Connection {
-        tracker,
-        client,
-        active,
-    }))
+    Ok(Target::Roles(Box::new(Roles { tracker, forge })))
 }
 
-/// One list of `workspace`'s tracker's open items, with the time each step took (also when it failed).
+/// The tracker's part and the forge's part of a reply, each read on its own: a role that fails is a problem next to
+/// the other's items; both failing is the tracker's error.
+async fn read_roles(
+    tracker: Option<Result<Connection, TrackerError>>,
+    forge: Option<Result<ForgeConnection, TrackerError>>,
+    timings: &mut Timings,
+    read_tracker: impl AsyncFnOnce(&Connection) -> Result<Vec<Item>, TrackerError>,
+    read_forge: impl AsyncFnOnce(&ForgeConnection) -> Result<Vec<Item>, TrackerError>,
+) -> Result<Listing, TrackerError> {
+    let provider = match &tracker {
+        Some(Ok(Connection {
+            tracker: TrackerProvider::GitHub(_),
+            ..
+        })) => Some(Provider::Github),
+        Some(Ok(Connection {
+            tracker: TrackerProvider::Linear(_),
+            ..
+        })) => Some(Provider::Linear),
+        Some(Err(_)) | None => None,
+    };
+    let tracked = match tracker {
+        None => None,
+        Some(Ok(connection)) => Some(timed(&mut timings.tracker, read_tracker(&connection)).await),
+        Some(Err(e)) => Some(Err(e)),
+    };
+    let pulled = match forge {
+        None => None,
+        Some(Ok(connection)) => Some(timed(&mut timings.tracker, read_forge(&connection)).await),
+        Some(Err(e)) => Some(Err(e)),
+    };
+    let mut items = Vec::new();
+    let mut problems = Vec::new();
+    let mut failed = None;
+    let mut read = false;
+    for (role, part) in [(ListedRole::Tracker, tracked), (ListedRole::Forge, pulled)] {
+        match part {
+            None => {}
+            Some(Ok(part)) => {
+                read = true;
+                items.extend(part);
+            }
+            Some(Err(e)) => {
+                problems.push(RoleProblem {
+                    role,
+                    message: e.to_string(),
+                });
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    match (read, failed) {
+        // Every role that's on failed: the first one's error.
+        (false, Some(e)) => Err(e),
+        (true, Some(_) | None) | (false, None) => Ok(Listing::Ready {
+            provider,
+            items,
+            problems,
+        }),
+    }
+}
+
+/// One list of `workspace`'s tracker's open items, and on Recent its forge's incoming pull requests, with the time each
+/// step took (also when it failed).
 pub async fn list(
     context: &Context<'_>,
     workspace: &std::path::Path,
@@ -307,34 +463,34 @@ pub async fn list(
 ) -> (Result<Listing, TrackerError>, Timings) {
     let mut timings = Timings::default();
     let result = async {
-        let connection = match target(context, workspace, &mut timings).await? {
+        let (tracker, forge) = match target(context, workspace, &mut timings).await? {
             Target::WorkflowsOff(path) => return Ok(Listing::WorkflowsOff { path }),
             Target::NoTracker(off) => return Ok(Listing::NoTracker(off)),
-            Target::Tracker(connection) => connection,
+            Target::Roles(roles) => (roles.tracker, roles.forge),
         };
-        let Connection {
+        // Pull requests are newest first: they join the Recent list.
+        let forge = match list {
+            List::Recent => forge,
+            List::Priority => None,
+        };
+        read_roles(
             tracker,
-            client,
-            active,
-        } = &connection;
-        let (provider, items) = match tracker {
-            TrackerProvider::GitHub(config) => (
-                Provider::Github,
-                timed(&mut timings.tracker, github::list(client, config, list, active)).await?,
-            ),
-            TrackerProvider::Linear(config) => (
-                Provider::Linear,
-                timed(&mut timings.tracker, linear::list(client, config, list, active)).await?,
-            ),
-        };
-        Ok(Listing::Ready { provider, items })
+            forge,
+            &mut timings,
+            async |c: &Connection| match &c.tracker {
+                TrackerProvider::GitHub(config) => github::list(&c.client, config, list, &c.active).await,
+                TrackerProvider::Linear(config) => linear::list(&c.client, config, list, &c.active).await,
+            },
+            async |c: &ForgeConnection| forge::recent(&c.client, &c.forge).await,
+        )
+        .await
     }
     .await;
     (result, timings)
 }
 
-/// The open items of `workspace`'s tracker that `query` finds: the item a reference names, or a text search; with the
-/// time each step took.
+/// The open items of `workspace`'s tracker and the incoming pull requests of its forge that `query` finds: the item a
+/// reference names, or a text search; with the time each step took.
 pub async fn search(
     context: &Context<'_>,
     workspace: &std::path::Path,
@@ -342,28 +498,23 @@ pub async fn search(
 ) -> (Result<Listing, TrackerError>, Timings) {
     let mut timings = Timings::default();
     let result = async {
-        let connection = match target(context, workspace, &mut timings).await? {
+        let (tracker, forge) = match target(context, workspace, &mut timings).await? {
             Target::WorkflowsOff(path) => return Ok(Listing::WorkflowsOff { path }),
             Target::NoTracker(off) => return Ok(Listing::NoTracker(off)),
-            Target::Tracker(connection) => connection,
+            Target::Roles(roles) => (roles.tracker, roles.forge),
         };
-        let Connection {
-            tracker,
-            client,
-            active,
-        } = &connection;
         let query = query.trim();
-        let (provider, items) = match tracker {
-            TrackerProvider::GitHub(config) => (
-                Provider::Github,
-                timed(&mut timings.tracker, github::search(client, config, query, active)).await?,
-            ),
-            TrackerProvider::Linear(config) => (
-                Provider::Linear,
-                timed(&mut timings.tracker, linear::search(client, config, query, active)).await?,
-            ),
-        };
-        Ok(Listing::Ready { provider, items })
+        read_roles(
+            tracker,
+            forge,
+            &mut timings,
+            async |c: &Connection| match &c.tracker {
+                TrackerProvider::GitHub(config) => github::search(&c.client, config, query, &c.active).await,
+                TrackerProvider::Linear(config) => linear::search(&c.client, config, query, &c.active).await,
+            },
+            async |c: &ForgeConnection| forge::search(&c.client, &c.forge, query).await,
+        )
+        .await
     }
     .await;
     (result, timings)

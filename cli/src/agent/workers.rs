@@ -583,7 +583,14 @@ async fn delete(daemon: std::sync::Arc<Daemon>, session: SessionKey, source: Pat
     let mut force = false;
     let mut update = DeleteUpdate::Ask;
     loop {
-        match daemon.delete_worker(path.clone(), force, update.clone()).await {
+        match daemon
+            .delete_worker(
+                path.clone(),
+                crate::daemon::DeleteConsent::Leftovers { force },
+                update.clone(),
+            )
+            .await
+        {
             Ok(Deleted { stopped, warning }) => {
                 crate::log!(
                     "session {session}: deleted worker {} (in {})",

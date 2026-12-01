@@ -325,7 +325,21 @@ fn item(reference: &str, created: &str) -> Item {
         },
         priority: None,
         created_at: created.into(),
+        prompt: format!("/epic {reference} {reference} "),
     }
+}
+
+#[test]
+fn items_start_their_workflow() {
+    let task = ItemKind::Task { parent: Parent::None };
+    assert_eq!(prompt_for(&ItemKind::Epic, Some("#5"), "Plan"), "/epic #5 Plan ");
+    assert_eq!(
+        prompt_for(&task, Some("ENG-12"), "Fix login"),
+        "/task ENG-12 Fix login "
+    );
+    assert_eq!(prompt_for(&ItemKind::PullRequest, Some("#9"), "Add x"), "/pr #9 Add x ");
+    assert_eq!(prompt_for(&ItemKind::Unclassified, Some("#12"), "Fix"), "#12 Fix ");
+    assert_eq!(prompt_for(&ItemKind::Epic, None, "Probes"), "/epic Probes ");
 }
 
 /// Linear's two server-sorted pages merge without reordering either: by Priority with Projects first within one, or
@@ -413,6 +427,7 @@ fn tracker_fixture() {
     let item =
         |reference: Option<&str>, kind: ItemKind, lifecycle: Option<OpenLifecycle>, priority: Option<&str>| Item {
             id: format!("github:o/r{}", reference.unwrap_or("")),
+            prompt: prompt_for(&kind, reference, "Tracker issues for creation"),
             reference: reference.map(str::to_string),
             title: "Tracker issues for creation".into(),
             url: "https://github.com/o/r/issues/473".into(),
@@ -443,14 +458,16 @@ fn tracker_fixture() {
     };
     let replies = [
         serde_json::to_value(Listing::Ready {
-            provider: Provider::Github,
+            provider: Some(Provider::Github),
             items: vec![
                 item(Some("#473"), task, Some(OpenLifecycle::InProgress), Some("High")),
                 item(Some("#208"), ItemKind::Epic, Some(OpenLifecycle::Todo), None),
                 item(Some("#9"), ItemKind::Task { parent: Parent::None }, None, None),
-                item(None, ItemKind::Unclassified, Some(OpenLifecycle::Backlog), None),
+                item(Some("#12"), ItemKind::Unclassified, Some(OpenLifecycle::Backlog), None),
                 unmapped,
+                item(Some("#77"), ItemKind::PullRequest, None, None),
             ],
+            problems: vec![],
         }),
         serde_json::to_value(Listing::WorkflowsOff {
             path: "/h/.config/piton/config.toml".into(),
@@ -460,7 +477,7 @@ fn tracker_fixture() {
             path: "/r/.piton/config.toml".into(),
         })),
         serde_json::to_value(Listing::Ready {
-            provider: Provider::Linear,
+            provider: Some(Provider::Linear),
             items: vec![item(
                 Some("ALE-7"),
                 ItemKind::Task {
@@ -472,6 +489,16 @@ fn tracker_fixture() {
                 Some(OpenLifecycle::InReview),
                 Some("Urgent"),
             )],
+            problems: vec![RoleProblem {
+                role: ListedRole::Forge,
+                message: "GITHUB_TOKEN isn't set in the environment of a session in /r".into(),
+            }],
+        }),
+        // A forge alone: its pull requests, and no tracker provider.
+        serde_json::to_value(Listing::Ready {
+            provider: None,
+            items: vec![item(Some("#78"), ItemKind::PullRequest, None, None)],
+            problems: vec![],
         }),
     ];
     let content = replies
@@ -510,8 +537,9 @@ fn replies_carry_their_state() {
         json!({"state": "no_tracker", "reason": "disabled", "path": "/r/.piton/config.toml"})
     );
     let ready = serde_json::to_value(Listing::Ready {
-        provider: Provider::Github,
+        provider: Some(Provider::Github),
         items: vec![item("#1", "2026-01-01")],
+        problems: vec![],
     })
     .unwrap();
     assert_eq!(
@@ -524,6 +552,7 @@ fn replies_carry_their_state() {
                 "kind": {"kind": "epic"},
                 "status": {"state": "set", "name": "Todo", "lifecycle": "todo"},
                 "created_at": "2026-01-01",
+                "prompt": "/epic #1 #1 ",
             }],
         })
     );
@@ -903,4 +932,130 @@ async fn github_recent_reads_more_only_when_short() {
         2,
         "5 of the first 11 are Done on the board: one more page"
     );
+}
+
+/// The forge's incoming pull requests come from its own repository, newest first, without the viewer's own; a search
+/// for a reference keeps only the one it names.
+#[tokio::test]
+async fn the_forge_lists_incoming_pull_requests() {
+    let (url, seen) = graphql_server(|_, body| {
+        let q = body.pointer("/variables/q").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut nodes = vec![
+            json!({"number": 9, "title": "Add x", "url": "u9", "createdAt": "2026-11-30T00:00:00Z", "author": {"login": "them"}}),
+            json!({"number": 8, "title": "Mine", "url": "u8", "createdAt": "2026-11-29T00:00:00Z", "author": {"login": "me"}}),
+        ];
+        if q.contains(" 19") {
+            nodes.insert(0, json!({"number": 19, "title": "Mentions 9", "url": "u19", "createdAt": "2026-11-28T00:00:00Z", "author": {"login": "them"}}));
+        }
+        (200, json!({"data": {"viewer": {"login": "me"}, "search": {"nodes": nodes}}}))
+    })
+    .await;
+    let forge: crate::config::tables::forge::GitHubForge = toml::from_str(
+        "provider = \"github\"\nmcp_server = \"github\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
+    )
+    .unwrap();
+    let recent = forge::recent(&client(&url, "http://unused"), &forge).await.unwrap();
+    assert_eq!(
+        recent.iter().map(|i| i.reference.clone().unwrap()).collect::<Vec<_>>(),
+        ["#9"]
+    );
+    assert_eq!(recent[0].prompt, "/pr #9 Add x ");
+    let q = seen.lock().unwrap()[0]
+        .1
+        .pointer("/variables/q")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
+    assert!(q.starts_with("repo:o/r is:pr is:open"), "{q}");
+    let named = forge::search(&client(&url, "http://unused"), &forge, "#19")
+        .await
+        .unwrap();
+    assert_eq!(
+        named.iter().map(|i| i.reference.clone().unwrap()).collect::<Vec<_>>(),
+        ["#19"]
+    );
+}
+
+/// Each role is read on its own: one that fails is a problem next to the other's items; both failing is an error.
+#[tokio::test]
+async fn one_role_failing_leaves_the_other() {
+    let forge: crate::config::tables::forge::GitHubForge = toml::from_str(
+        "provider = \"github\"\nmcp_server = \"github\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
+    )
+    .unwrap();
+    let connection = || Connection {
+        tracker: crate::config::tables::tracker::TrackerProvider::Linear(Box::new(linear_config())),
+        client: client("http://unused", "http://unused"),
+        active: vec![],
+    };
+    let forge_connection = || ForgeConnection {
+        forge: forge.clone(),
+        client: client("http://unused", "http://unused"),
+    };
+    let failed = || TrackerError::NotFound("gone".into());
+    let pr = || Item {
+        kind: ItemKind::PullRequest,
+        ..item("#9", "2026-11-30")
+    };
+    let mut timings = Timings::default();
+    // The tracker fails, the forge reads: its items and the tracker's problem.
+    let read = read_roles(
+        Some(Ok(connection())),
+        Some(Ok(forge_connection())),
+        &mut timings,
+        async |_: &Connection| Err(failed()),
+        async |_: &ForgeConnection| Ok(vec![pr()]),
+    )
+    .await
+    .unwrap();
+    let Listing::Ready {
+        provider,
+        items,
+        problems,
+    } = read
+    else {
+        panic!("{read:?}")
+    };
+    assert_eq!(provider, Some(Provider::Linear));
+    assert_eq!(items, vec![pr()]);
+    assert_eq!(
+        problems.iter().map(|p| p.role).collect::<Vec<_>>(),
+        [ListedRole::Tracker]
+    );
+    // The reverse.
+    let read = read_roles(
+        Some(Ok(connection())),
+        Some(Err(failed())),
+        &mut timings,
+        async |_: &Connection| Ok(vec![item("ALE-1", "2026-11-30")]),
+        async |_: &ForgeConnection| Ok(vec![]),
+    )
+    .await
+    .unwrap();
+    let Listing::Ready { items, problems, .. } = read else {
+        panic!("{read:?}")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(problems.iter().map(|p| p.role).collect::<Vec<_>>(), [ListedRole::Forge]);
+    // Both fail: the tracker's error.
+    let both = read_roles(
+        Some(Ok(connection())),
+        Some(Ok(forge_connection())),
+        &mut timings,
+        async |_: &Connection| Err(failed()),
+        async |_: &ForgeConnection| Err(TrackerError::NotFound("also".into())),
+    )
+    .await;
+    assert!(matches!(both, Err(TrackerError::NotFound(message)) if message == "gone"));
+    // A forge alone: no tracker provider.
+    let alone = read_roles(
+        None,
+        Some(Ok(forge_connection())),
+        &mut timings,
+        async |_: &Connection| Ok(vec![]),
+        async |_: &ForgeConnection| Ok(vec![pr()]),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(alone, Listing::Ready { provider: None, ref items, .. } if items.len() == 1));
 }

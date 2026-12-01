@@ -19,6 +19,14 @@ pub(super) const MIGRATIONS: &[&str] = &[
     // 2: the user's trust decisions, per source checkout: the answer, the grants it was given for (JSON), and when.
     "CREATE TABLE trust (source TEXT PRIMARY KEY, decision TEXT NOT NULL CHECK (decision IN ('trusted', 'declined')), \
      grants TEXT NOT NULL, decided_at TEXT NOT NULL);",
+    // 3: Piton sessions (their record, with where they run and their state as one JSON sum type, `state/sessions.rs`),
+    // drafts (a prompt box's unsent text and what it's for, a JSON sum type; at most one per session), and the projects
+    // sessions were created in. Times are Unix milliseconds.
+    "CREATE TABLE sessions (key INTEGER PRIMARY KEY, project TEXT NOT NULL, mode TEXT NOT NULL, title TEXT, \
+     item TEXT, placement TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); \
+     CREATE TABLE drafts (key TEXT PRIMARY KEY, text TEXT NOT NULL, target TEXT NOT NULL, \
+     session INTEGER UNIQUE REFERENCES sessions (key), updated_at INTEGER NOT NULL); \
+     CREATE TABLE projects (source TEXT PRIMARY KEY, last_used INTEGER NOT NULL);",
 ];
 
 /// Tables whose rows are this host's identity rather than state an import would lose.
@@ -56,6 +64,14 @@ impl State {
         state.migrate(MIGRATIONS)?;
         state.ensure_host()?;
         Ok(state)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     fn version(&self) -> Result<i64, StateError> {

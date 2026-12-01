@@ -8,8 +8,11 @@
 
 mod awake;
 mod control;
+mod drafts;
+mod projects;
 mod protocol;
 mod refusals;
+mod route;
 mod rpc;
 mod socket;
 mod titles;
@@ -32,12 +35,23 @@ use tokio::{
 };
 
 pub use self::{
+    drafts::TargetRequest as DraftTargetRequest,
+    projects::HISTORY_PAGE,
     protocol::{
         AttachControl, ControlRequest, ControlResponse, EndReason, FRAME_CONTROL, FRAME_RECORD, Hello,
         PROTOCOL_VERSION, WorkerEntry,
     },
     refusals::Refusal,
-    workers::Deleted,
+    route::{Caller, CreateRequest as SessionCreate, Created, RetryAnswers, RouteError, WorkerSessions},
+    workers::{DeleteConsent, DeleteSeen, Deleted},
+};
+#[cfg(test)]
+pub use self::{
+    projects::{
+        History, HistoryEntry, NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectOpen, ProjectState,
+        ProjectWorker, Projects, TrackerState, WorkflowsState,
+    },
+    workers::{DeleteCheck, DeleteCheckSession, DeleteCheckWorker, SessionFate},
 };
 use crate::{
     config::DaemonConfig,
@@ -57,6 +71,9 @@ pub struct Daemon {
     /// PATH.
     integrations: crate::integrations::Integrations,
     sessions: Mutex<BTreeMap<SessionKey, SessionHandle>>,
+    /// Every Piton session's record and draft (`route`).
+    records: route::Records,
+    drafts: drafts::Drafts,
     next_key: AtomicU64,
     next_client: AtomicU64,
     status_changed: Arc<Notify>,
@@ -84,6 +101,15 @@ pub enum DaemonError {
     Socket { path: PathBuf, source: std::io::Error },
     #[error("state database: {0}")]
     State(#[from] crate::state::StateError),
+}
+
+/// Who a launch's pi is for.
+#[derive(Debug, Clone)]
+pub enum Owner {
+    /// A Piton session: its key, and the title pi's session starts named with.
+    Session { key: SessionKey, name: Option<String> },
+    /// A bare pi (`piton attach`): a key of its own, no record.
+    Bare,
 }
 
 /// Whether a launch asks the user about trust when a decision is needed.
@@ -189,6 +215,8 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         base_env,
         integrations,
         sessions: Mutex::new(BTreeMap::new()),
+        records: route::Records::default(),
+        drafts: drafts::Drafts::default(),
         next_key: AtomicU64::new(first_session_key()),
         next_client: AtomicU64::new(1),
         status_changed: Arc::new(Notify::new()),
@@ -200,6 +228,8 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         worker_locks: workers::SourceLocks::default(),
         providers: crate::pi::providers::Cache::default(),
     });
+    daemon.load_sessions()?;
+    daemon.resume_restored();
     tokio::spawn(crate::daemon::awake::run(daemon.clone()));
     tokio::spawn(logging_expiry(daemon.clone()));
     crate::daemon::watch::spawn(daemon.clone());
@@ -464,10 +494,6 @@ impl Daemon {
         })
     }
 
-    pub fn sessions_info(&self) -> Vec<crate::session::SessionInfo> {
-        lock(&self.sessions).values().map(|s| s.snapshot().info()).collect()
-    }
-
     async fn shutdown(&self) {
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
@@ -477,10 +503,15 @@ impl Daemon {
         while stops.join_next().await.is_some() {}
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one launch's parts, each decided by the caller"
+    )]
     fn launch(
         self: &Arc<Self>,
         workspace: Workspace,
         session: SessionArg,
+        owner: Owner,
         prepared: launch::Prepared,
         launch_config: crate::config::LaunchConfig,
         package: launch::package::PackageLoad,
@@ -544,7 +575,10 @@ impl Daemon {
                 )
             }
         };
-        let key = self.next_key.fetch_add(1, Ordering::Relaxed);
+        let (key, kept) = match owner {
+            Owner::Session { key, name } => (key, session::Kept::Session { name }),
+            Owner::Bare => (self.next_key(), session::Kept::Bare),
+        };
         // The launch's tag: the kernel's record of a refusal by this session's sandbox (pi's, and any command the daemon
         // runs for it) carries it, so the log watcher routes it here.
         let tag = format!("{key}-{}", crate::agent::random_hex(8));
@@ -595,16 +629,25 @@ impl Daemon {
         };
         let weak = Arc::downgrade(self);
         let hooks = Hooks {
-            ended: Box::new(move |key| {
+            ended: Box::new(move |key, reason| {
                 if let Some(folder) = &sockets {
                     launch::claude_sockets::remove(folder);
                 }
                 if let Some(daemon) = weak.upgrade() {
                     daemon.agent_tokens.forget(key);
                     lock(&daemon.sessions).remove(&key);
+                    daemon.pi_ended(key, reason);
                     let _ = daemon.list_changed.send(());
                 }
             }),
+            identity: {
+                let daemon = Arc::downgrade(self);
+                Box::new(move |key, identity| {
+                    if let Some(daemon) = daemon.upgrade() {
+                        daemon.pi_identity(key, identity);
+                    }
+                })
+            },
             status_changed: self.status_changed.clone(),
             list_changed: self.list_changed.clone(),
             network_entry_saved: {
@@ -675,6 +718,7 @@ impl Daemon {
             network,
             project_trusted: trust.pi_trusts(),
             package,
+            kept,
         };
         let resume = match &spec.session {
             SessionArg::New => "new".to_string(),
@@ -705,11 +749,18 @@ impl Daemon {
         Ok(handle)
     }
 
+    /// A new session key: never one in use, and never a saved session's.
+    pub(crate) fn next_key(&self) -> SessionKey {
+        self.next_key.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Launches pi in `workspace`: for a Piton session (`owner`), or a bare pi.
     pub async fn launch_in(
         self: &Arc<Self>,
         workspace: &Path,
         mode: LaunchMode,
         session: SessionArg,
+        owner: Owner,
         trust: TrustCheck,
     ) -> Result<SessionHandle, LaunchError> {
         match mode {
@@ -763,7 +814,7 @@ impl Daemon {
         )
         .await
         .inspect_err(|e| crate::log!("launch refused: {e}"))?;
-        self.launch(workspace, session, prepared, launch_config, package, &state)
+        self.launch(workspace, session, owner, prepared, launch_config, package, &state)
     }
 
     /// A workspace's trust, from its configuration and the user's recorded decision.
@@ -802,7 +853,7 @@ impl Daemon {
     }
 
     /// The live session that has `file` open, other than `except`.
-    fn live_with_file(&self, file: &str, except: SessionKey) -> Option<SessionHandle> {
+    pub(crate) fn live_with_file(&self, file: &str, except: SessionKey) -> Option<SessionHandle> {
         lock(&self.sessions)
             .values()
             .find(|s| s.key != except && s.snapshot().file.as_deref() == Some(file))

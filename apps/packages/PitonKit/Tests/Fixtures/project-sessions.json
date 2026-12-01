@@ -1,0 +1,30 @@
+{
+  "sessions": [
+    {
+      "kind": "session",
+      "key": 11,
+      "title": "Fix login",
+      "checkout": {
+        "kind": "worker",
+        "name": "fix-login"
+      },
+      "updated_at": 5
+    },
+    {
+      "kind": "archived",
+      "key": 14,
+      "title": "Old work",
+      "worker": "old-work",
+      "updated_at": 4
+    },
+    {
+      "kind": "file",
+      "file": "/Users/me/.config/pi/agent/sessions/--app--/old.jsonl",
+      "checkout": {
+        "kind": "source"
+      },
+      "updated_at": 3
+    }
+  ],
+  "has_more": true
+}

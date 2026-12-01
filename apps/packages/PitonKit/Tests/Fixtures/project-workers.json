@@ -1,0 +1,14 @@
+{
+  "workers": [
+    {
+      "name": "fix-login",
+      "path": "/Users/me/Projects/app.workers/fix-login",
+      "label": "Fix login",
+      "item_id": "github:me/app#12",
+      "base": {
+        "kind": "recorded",
+        "branch": "main"
+      }
+    }
+  ]
+}

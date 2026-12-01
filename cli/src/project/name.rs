@@ -72,10 +72,6 @@ pub fn slug(text: &str) -> Option<Slug> {
 
 /// What a derived worker name comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the creation route (#471) is its first caller")
-)]
 pub enum Naming<'a> {
     /// A session's title.
     Title(&'a str),

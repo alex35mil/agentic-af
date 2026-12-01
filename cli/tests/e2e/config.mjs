@@ -60,6 +60,32 @@ export function testEnv(extra = {}) {
     return env;
 }
 
+/// A live session through the creation route, for a test that needs a running pi: created in `project` (a checkout: the
+/// source, or a clone, which names itself) with a title, so no title model runs, and submitted with `prompt` ("hi" when
+/// none; the faux model echoes it at once). `client` has `req` and `reqRaw`. Returns the live list entry,
+/// `{trust_needed}`, or `{error}` (a refused request, or a failed step with its entry).
+export async function liveSession(client, project, { mode = "host", prompt = "hi", checkout = "source", title = "e2e session" } = {}) {
+    const reply = await client.reqRaw("session.create", { target: newSession(project, checkout, mode), text: prompt, title });
+    if (!reply.ok) return { error: reply.error };
+    if (reply.data.trust_needed) return { trust_needed: reply.data.trust_needed };
+    const key = reply.data.session.key;
+    // The steps run in the background: wait until it's live, or report why it isn't.
+    for (let i = 0; i < 400; i++) {
+        const { sessions } = await client.req("sessions.list");
+        const entry = sessions.find((s) => s.key === key);
+        if (entry?.state === "live") return entry;
+        if (entry?.state === "failed") return { error: entry.message, entry };
+        await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`session ${key} didn't go live`);
+}
+
+/// A new session's draft target: `checkout` is `"source"`, `"new_worker"`, or `{worker: name}`.
+export function newSession(project, checkout = "source", mode = "host", item) {
+    const kind = typeof checkout === "string" ? { kind: checkout } : { kind: "worker", name: checkout.worker };
+    return { kind: "new_session", project, checkout: kind, mode, ...(item ? { item } : {}) };
+}
+
 /// Whether this process runs inside a sandbox (a sandboxed session), as this checkout's piton asks the kernel.
 export function insideSandbox(piton) {
     return execFileSync(piton, ["sandbox", "inside"], { encoding: "utf8" }).trim() === "true";

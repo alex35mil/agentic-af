@@ -23,21 +23,18 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(test)]
 pub use self::settings::{AppliesInfo, Location as SettingLocation, ValueType};
 pub use self::{
-    protocol::{DaemonState, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
+    protocol::{DaemonState, ResumeTarget, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
     settings::{
         Change as SettingChange, Destination as SettingDestination, SetError as SettingError, SettingInfo,
         Snapshot as SettingsSnapshot, validate as validate_setting, write as write_setting,
     },
     tailnet::{SelfNode, TailnetError, self_node as tailnet_self_node},
     websocket::serve_tailnet,
+    workspaces::{check_start as check_workspace, roots as workspace_roots},
 };
 use crate::{
     daemon::Daemon,
-    launch::{LaunchMode, SessionArg},
-    session::{
-        ClientId, DEFAULT_VIEW_WINDOW, Internal, SendMode, SessionCmd, SessionHandle, StopReason, ViewCommand,
-        WatchFrom,
-    },
+    session::{ClientId, DEFAULT_VIEW_WINDOW, SendMode, SessionCmd, SessionHandle, StopReason, ViewCommand, WatchFrom},
 };
 
 /// Serves one view connection from a client on `device`: `lines` are its requests, `out` its outgoing lines. Returns
@@ -253,38 +250,158 @@ fn handle(
                 .boxed(),
             )
         }
-        ViewRequest::SessionStart {
-            workspace,
-            mode,
-            prompt,
-        } => {
+        ViewRequest::ProjectsList => daemon
+            .projects()
+            .map(|projects| json!(projects))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::ProjectWorkers { project } => {
             let daemon = daemon.clone();
             Handled::Later(
                 async move {
-                    // Native apps start sessions only in checkouts under the configured roots.
-                    let roots = crate::apps::workspaces::roots(&daemon.config().roots);
-                    let workspace =
-                        crate::apps::workspaces::check_start(&roots, &workspace).map_err(|e| e.to_string())?;
-                    let launched = daemon
-                        .launch_in(
-                            &workspace,
-                            mode.unwrap_or(LaunchMode::Sandbox),
-                            SessionArg::New,
-                            crate::daemon::TrustCheck::Ask,
-                        )
-                        .await;
-                    let handle = match launched {
-                        Ok(handle) => handle,
-                        // Not a failure: the user decides (`trust.decide`), then the app starts it again.
-                        Err(crate::launch::LaunchError::TrustNeeded(needed)) => {
-                            return Ok(json!({"trust_needed": needed}));
-                        }
-                        Err(e) => return Err(e.to_string()),
-                    };
-                    if let Some(text) = prompt {
-                        let _ = handle.tx.send(SessionCmd::Internal(Internal::Prompt { text }));
+                    let workers = daemon.project_workers(&project).await.map_err(|e| e.to_string())?;
+                    Ok(json!({"workers": workers}))
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::ProjectSessions { project, before, limit } => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let history = daemon
+                        .project_history(&project, before, limit.unwrap_or(crate::daemon::HISTORY_PAGE).min(100))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!(history))
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::SessionCreate(request) => {
+            crate::log!("view client {watcher}: create a session");
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    match daemon.create_session(request, crate::daemon::Caller::Apps).await {
+                        Ok(crate::daemon::Created::Session(entry)) => Ok(json!({"session": entry})),
+                        // Not a failure: the user decides (`trust.decide`), then the app creates it again.
+                        Ok(crate::daemon::Created::TrustNeeded(needed)) => Ok(json!({"trust_needed": needed})),
+                        Err(e) => Err(e.to_string()),
                     }
-                    Ok(json!({"session": handle.snapshot().info()}))
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::DraftSave {
+            draft,
+            target,
+            text,
+            at,
+        } => daemon
+            .save_draft(draft, target, text, at, crate::daemon::Caller::Apps)
+            .map(|saved| json!(saved))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::DraftRetarget { draft, target } => daemon
+            .retarget_draft(&draft, target, crate::daemon::Caller::Apps)
+            .map(|draft| json!({"draft": draft}))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::ProjectOpen { project } => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let opened = daemon.open_project(&project).await.map_err(|e| e.to_string())?;
+                    Ok(json!(opened))
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::SessionRetry { session, answers } => {
+            crate::log!("view client {watcher}: retry session {session}");
+            let daemon = daemon.clone();
+            route(async move { daemon.retry_session(session, answers).await })
+        }
+        ViewRequest::SessionResume(target) => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let key = match target {
+                        ResumeTarget::Session { session } => {
+                            crate::log!("view client {watcher}: resume session {session}");
+                            daemon
+                                .resume_session(session, crate::daemon::Caller::Apps)
+                                .await
+                                .map(|()| session)
+                        }
+                        ResumeTarget::File { project, file } => {
+                            crate::log!("view client {watcher}: resume a session file of {}", project.display());
+                            daemon.resume_file(&project, &file, crate::daemon::Caller::Apps).await
+                        }
+                    }
+                    .map_err(|e| e.to_string())?;
+                    Ok(json!({"session": daemon.session_entry(key)}))
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::SessionDiscard { session } => {
+            crate::log!("view client {watcher}: discard session {session}");
+            let daemon = daemon.clone();
+            route(async move { daemon.discard_session(session).await })
+        }
+        ViewRequest::SessionRename { session, title } => {
+            let daemon = daemon.clone();
+            route(async move { daemon.rename_session(session, &title).await })
+        }
+        ViewRequest::SessionDelete(target) => {
+            let daemon = daemon.clone();
+            match target {
+                ResumeTarget::Session { session } => {
+                    crate::log!("view client {watcher}: delete session {session}");
+                    route(async move { daemon.delete_session(session).await })
+                }
+                ResumeTarget::File { project, file } => {
+                    crate::log!("view client {watcher}: delete a session file of {}", project.display());
+                    route(async move { daemon.delete_file(&project, &file, crate::daemon::Caller::Apps).await })
+                }
+            }
+        }
+        ViewRequest::WorkerDeleteCheck { path } => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let path = checked_worker(&daemon, &path)?;
+                    let check = daemon.worker_delete_check(path).await.map_err(|e| e.to_string())?;
+                    Ok(json!(check))
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::WorkerDelete {
+            path,
+            seen,
+            delete_sessions,
+            update,
+        } => {
+            crate::log!("view client {watcher}: delete worker {}", path.display());
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    let path = checked_worker(&daemon, &path)?;
+                    let sessions = match delete_sessions {
+                        true => crate::daemon::WorkerSessions::Delete,
+                        false => crate::daemon::WorkerSessions::Archive,
+                    };
+                    let consent = crate::daemon::DeleteConsent::Confirmed { seen, sessions };
+                    match daemon.delete_worker(path, consent, update).await {
+                        Ok(crate::daemon::Deleted { stopped, warning }) => {
+                            Ok(json!({"stopped": stopped, "warning": warning}))
+                        }
+                        // A question (protected files) or `changed`: the client asks and sends again.
+                        Err(refusal) => Ok(json!({"refused": refusal, "message": refusal.to_string()})),
+                    }
                 }
                 .boxed(),
             )
@@ -361,13 +478,18 @@ fn handle(
                 text,
                 mode,
             };
+            let daemon = daemon.clone();
             match view_command(find(session), watcher, command) {
                 Handled::Now(result) => Handled::Now(result),
                 Handled::Later(outcome) => Handled::Later(
                     async move {
                         let result = outcome.await;
                         match &result {
-                            Ok(_) => crate::log!("view client {watcher}: message acknowledged for session {session}"),
+                            Ok(_) => {
+                                crate::log!("view client {watcher}: message acknowledged for session {session}");
+                                // Sent: the composer's draft is done.
+                                daemon.message_sent(session);
+                            }
                             Err(_) => crate::log!("view client {watcher}: message refused for session {session}"),
                         }
                         result
@@ -388,6 +510,19 @@ fn handle(
             answer,
         } => view_command(find(session), watcher, ViewCommand::Decide { question, answer }),
     }
+}
+
+/// A worker the apps may delete: under the roots, as every path they send.
+fn checked_worker(daemon: &Daemon, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let roots = crate::apps::workspace_roots(&daemon.config().roots);
+    crate::apps::check_workspace(&roots, path).map_err(|e| e.to_string())
+}
+
+/// A route operation's reply: `{}` once it's done (or, for steps, started).
+fn route(
+    outcome: impl std::future::Future<Output = Result<(), crate::daemon::RouteError>> + Send + 'static,
+) -> Handled {
+    Handled::Later(async move { outcome.await.map(|()| json!({})).map_err(|e| e.to_string()) }.boxed())
 }
 
 fn view_command(handle: Result<SessionHandle, String>, watcher: ClientId, command: ViewCommand) -> Handled {
@@ -415,8 +550,7 @@ fn ask(
 }
 
 fn sessions_value(daemon: &Daemon) -> Value {
-    let sessions: Vec<_> = daemon.sessions_info();
-    json!({"sessions": sessions})
+    json!({"sessions": daemon.session_entries(), "drafts": daemon.new_session_drafts()})
 }
 
 fn sessions_line(daemon: &Daemon) -> String {

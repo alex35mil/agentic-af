@@ -317,12 +317,16 @@ pub fn items_of(config: &GitHubTracker, nodes: &[Value]) -> Vec<Item> {
                 .and_then(Value::as_str)
                 .filter(|name| config.fields.priority.values.iter().any(|v| v.as_str() == *name))
                 .map(str::to_string);
+            let reference = format!("#{number}");
+            let title = content.get("title")?.as_str()?.to_string();
+            let kind = kind(content, epic_label.as_deref());
             Some(Item {
                 id: format!("github:{owner_repo}#{number}"),
-                reference: Some(format!("#{number}")),
-                title: content.get("title")?.as_str()?.to_string(),
+                prompt: super::prompt_for(&kind, Some(&reference), &title),
+                reference: Some(reference),
+                title,
                 url: content.get("url")?.as_str()?.to_string(),
-                kind: kind(content, epic_label.as_deref()),
+                kind,
                 status,
                 priority,
                 created_at: content.get("createdAt")?.as_str()?.to_string(),

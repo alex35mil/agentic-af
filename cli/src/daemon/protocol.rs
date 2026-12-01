@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{launch::LaunchMode, session::SessionInfo};
+use crate::session::LiveInfo;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -66,11 +66,12 @@ pub enum EndReason {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlRequest {
     List,
-    Start {
-        workspace: PathBuf,
-        mode: LaunchMode,
-        #[serde(default)]
-        prompt: Option<String>,
+    /// Creates a session through the creation route (`piton start`), as the apps do, without the roots' limit.
+    Create(super::route::CreateRequest),
+    /// Saves a new session's prompt as a draft the apps show (`piton start --draft`), without the roots' limit.
+    Draft {
+        target: super::drafts::TargetRequest,
+        text: String,
     },
     Stop {
         /// pi session id, session file, or piton session key.
@@ -117,10 +118,15 @@ pub enum ControlRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlResponse {
     Sessions {
-        sessions: Vec<SessionInfo>,
+        sessions: Vec<LiveInfo>,
     },
-    Started {
-        session: SessionInfo,
+    /// The created session's list entry.
+    Created {
+        session: Box<crate::session::SessionEntry>,
+    },
+    /// The saved draft.
+    Drafted {
+        draft: crate::session::Draft,
     },
     Stopped {
         forced: bool,
@@ -168,5 +174,5 @@ pub struct WorkerEntry {
     #[serde(flatten)]
     pub worker: crate::project::WorkerInfo,
     /// Live sessions in the worker.
-    pub sessions: Vec<SessionInfo>,
+    pub sessions: Vec<LiveInfo>,
 }

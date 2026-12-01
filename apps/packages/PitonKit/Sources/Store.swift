@@ -43,7 +43,10 @@ public final class Store {
     }
 
     public private(set) var link: Link = .connecting
-    public private(set) var sessions: [SessionInfo] = []
+    /// Every session the host keeps, in any state, and every bare pi while it runs.
+    public private(set) var sessions: [SessionEntry] = []
+    /// The drafts of sessions not created yet, newest first.
+    public private(set) var drafts: [Draft] = []
     /// Daemon-wide state (keep-awake); nil until the daemon sends it. Setting it updates the key bindings.
     public private(set) var daemon: DaemonState? {
         didSet { if let daemon { keymapBlocks = daemon.keyboardShortcuts } }
@@ -358,15 +361,116 @@ public final class Store {
         await attempt { try await self.require().stop(session) }
     }
 
-    /// Starts a session: its outcome (started, or the repository's trust question first), or nil when it failed
-    /// (`lastError` says why).
-    public func startSession(workspace: String, mode: LaunchMode, prompt: String?) async -> StartOutcome? {
+    /// A project chosen for a new session: the repository's trust question, or what the flow does next; nil when the
+    /// request failed (`lastError` says why).
+    public func openProject(_ project: String) async -> ProjectOpen? {
         do {
-            return try await require().start(workspace: workspace, mode: mode, prompt: prompt)
+            return try await require().openProject(project)
         } catch {
             lastError = String(describing: error)
             return nil
         }
+    }
+
+    /// Saves a prompt box's text under `key` (empty deletes it). The draft as the host keeps it, or nil; throws when the
+    /// request failed.
+    public func saveDraft(key: String, target: DraftTarget, text: String, at: UInt64) async throws -> Draft? {
+        try await require().saveDraft(key: key, target: target, text: text, at: at)
+    }
+
+    /// Changes where a new session's draft runs, or sandbox or host. False when it failed (`lastError` says why).
+    public func retargetDraft(key: String, target: DraftTarget) async -> Bool {
+        await attempt { try await self.require().retargetDraft(key: key, target: target) }
+    }
+
+    /// Creates the session a saved new-session draft is for: its outcome (a session, or the repository's trust question
+    /// first), or nil when it failed (`lastError` says why).
+    public func createSession(draft: String) async -> CreateOutcome? {
+        do {
+            return try await require().create(draft: draft)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+
+    /// Runs a failed session's steps again; `approve` is the commit whose protected-file changes the user approved.
+    public func retry(_ session: SessionKey, approve: String? = nil) async -> Bool {
+        await attempt { try await self.require().retry(session, approve: approve) }
+    }
+
+    public func resume(_ session: SessionKey) async -> Bool {
+        await attempt { try await self.require().resume(session) }
+    }
+
+    /// Resumes a project's pi session file no record has: the key of the session it becomes, or nil (`lastError` says
+    /// why).
+    public func resume(project: String, file: String) async -> SessionKey? {
+        do {
+            return try await require().resume(project: project, file: file).key
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+
+    /// Discards a draft or a failed first run; cancels a failed resume.
+    public func discardSession(_ session: SessionKey) async -> Bool {
+        await attempt { try await self.require().discard(session) }
+    }
+
+    public func rename(_ session: SessionKey, title: String) async -> Bool {
+        await attempt { try await self.require().rename(session, title: title) }
+    }
+
+    /// Deletes a session for good, with pi's file: confirm with the user first.
+    public func deleteSession(_ session: SessionKey) async -> Bool {
+        await attempt { try await self.require().delete(session) }
+    }
+
+    /// Deletes a project's pi session file no record has: confirm with the user first.
+    public func deleteSessionFile(project: String, file: String) async -> Bool {
+        await attempt { try await self.require().delete(project: project, file: file) }
+    }
+
+    /// What deleting the worker at `path` would do, for the confirmation.
+    public func workerDeleteCheck(_ path: String) async throws -> WorkerDeleteCheck {
+        try await require().workerDeleteCheck(path)
+    }
+
+    /// Deletes a worker the user confirmed: its outcome, or nil when the request failed (`lastError` says why).
+    public func deleteWorker(_ check: WorkerDeleteCheck, deleteSessions: Bool) async -> WorkerDeleteOutcome? {
+        do {
+            return try await require().deleteWorker(check, deleteSessions: deleteSessions)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+
+    /// Favorites and recent projects. Throws when the daemon refuses or isn't connected.
+    public func projectsList() async throws -> Projects {
+        try await require().projects()
+    }
+
+    /// A project's workers, for the new-session sheet.
+    public func projectWorkers(_ project: String) async throws -> [ProjectWorker] {
+        try await require().projectWorkers(project)
+    }
+
+    /// A page of a project's stopped sessions, older than `before` when given.
+    public func projectHistory(_ project: String, before: UInt64? = nil) async throws -> ProjectHistory {
+        try await require().projectHistory(project, before: before)
+    }
+
+    /// One list (a tab) of a project's tracker issues, or why it has none.
+    public func trackerIssues(_ project: String, list: TrackerList) async throws -> TrackerListing {
+        try await require().trackerIssues(workspace: project, list: list)
+    }
+
+    /// The project's tracker issues `query` finds.
+    public func searchTracker(_ project: String, query: String) async throws -> TrackerListing {
+        try await require().searchTracker(workspace: project, query: query)
     }
 
     /// Records the user's answer to the trust question, for the grants it showed. False when it failed (`lastError`
@@ -492,9 +596,11 @@ public final class Store {
     private func apply(_ event: Connection.Event) {
         switch event {
         case .sessions(let list):
-            sessions = list.sorted(by: Self.order)
-            // A watched session that ended disappears from the list.
-            let live = Set(list.map(\.key))
+            sessions = list.sessions.sorted(by: Self.order)
+            drafts = list.drafts
+            // A watched session that isn't live any more (stopped, gone) has no view to follow: the screen shows its
+            // state instead, and watches again when it's live.
+            let live = Set(list.sessions.filter { $0.live != nil }.map(\.key))
             for key in Array(watched) where !live.contains(key) {
                 forget(key)
             }
@@ -518,43 +624,51 @@ public final class Store {
         }
     }
 
-    /// Needs-input first, then working, then idle; newest (highest key) first within each.
-    nonisolated static func order(_ a: SessionInfo, _ b: SessionInfo) -> Bool {
-        let (ra, rb) = (rank(a.status), rank(b.status))
-        return ra != rb ? ra < rb : a.key > b.key
+    /// Needs-input and failed first, then working and creating, then idle, stopping, and stopped; newest first within
+    /// each.
+    nonisolated static func order(_ a: SessionEntry, _ b: SessionEntry) -> Bool {
+        let (ra, rb) = (rank(a.state), rank(b.state))
+        return ra != rb ? ra < rb : (a.updatedAt, a.key) > (b.updatedAt, b.key)
     }
 
-    nonisolated static func rank(_ status: SessionStatus) -> Int {
-        switch status {
-        case .needsInput: 0
-        case .working: 1
-        case .idle: 2
-        case .stopping: 3
+    nonisolated static func rank(_ state: SessionState) -> Int {
+        switch state {
+        case .live(let live):
+            switch live.status {
+            case .needsInput: 0
+            case .working: 1
+            case .idle: 2
+            case .stopping: 4
+            }
+        case .failed: 0
+        case .creating: 1
+        case .stopped: 5
         }
     }
 
     /// The sessions grouped by project: the project's own checkout first, then its workers by name; within each, in
     /// `order`. Projects come in the order of their most urgent session, then by name.
     public var projects: [ProjectGroup] {
-        Self.group(sessions)
+        Self.group(sessions, drafts: drafts)
     }
 
-    nonisolated static func group(_ sessions: [SessionInfo]) -> [ProjectGroup] {
+    nonisolated static func group(_ sessions: [SessionEntry], drafts: [Draft] = []) -> [ProjectGroup] {
         let byProject = Dictionary(grouping: sessions, by: \.project)
-        let groups = byProject.map { path, sessions in
-            let byCheckout = Dictionary(grouping: sessions, by: \.checkout)
+        var draftsByProject: [String: [Draft]] = [:]
+        for draft in drafts {
+            if case .newSession(let project, _, _, _) = draft.target {
+                draftsByProject[project, default: []].append(draft)
+            }
+        }
+        let paths = Set(byProject.keys).union(draftsByProject.keys)
+        let groups = paths.map { path in
+            let byCheckout = Dictionary(grouping: byProject[path] ?? [], by: \.checkout)
             let checkouts = byCheckout.map { checkout, sessions in
-                ProjectGroup.CheckoutGroup(
-                    checkout: checkout, workspace: sessions[0].workspace, sessions: sessions.sorted(by: order))
+                ProjectGroup.CheckoutGroup(checkout: checkout, sessions: sessions.sorted(by: order))
             }
-            .sorted { a, b in
-                switch (a.checkout, b.checkout) {
-                case (.source, .worker): true
-                case (.worker, .source), (.source, .source): false
-                case (.worker(_, let x), .worker(_, let y)): x < y
-                }
-            }
-            return ProjectGroup(path: path, checkouts: checkouts)
+            .sorted { a, b in a.checkout.order < b.checkout.order }
+            // Tuples compare left to right: the kind, then the name.
+            return ProjectGroup(path: path, checkouts: checkouts, drafts: draftsByProject[path] ?? [])
         }
         return groups.sorted { a, b in
             let (ra, rb) = (a.urgency, b.urgency)
@@ -563,25 +677,38 @@ public final class Store {
     }
 }
 
-/// A project's live sessions: in its own checkout and in each of its workers.
+extension Checkout {
+    /// The source checkout first, then new workers, then workers by name.
+    var order: (Int, String) {
+        switch self {
+        case .source: (0, "")
+        case .newWorker: (1, "")
+        case .worker(let name): (2, name)
+        }
+    }
+}
+
+/// A project's sessions: in its own checkout, in workers being created, and in each of its workers.
 public struct ProjectGroup: Sendable, Hashable, Identifiable {
     public struct CheckoutGroup: Sendable, Hashable, Identifiable {
         public let checkout: Checkout
-        public let workspace: String
-        public let sessions: [SessionInfo]
-        public var id: String { workspace }
+        public let sessions: [SessionEntry]
+        public var id: Checkout { checkout }
     }
 
     /// The project's checkout path.
     public let path: String
     public let checkouts: [CheckoutGroup]
+    /// Its sessions not created yet, newest first.
+    public let drafts: [Draft]
 
     public var id: String { path }
     public var name: String { URL(fileURLWithPath: path).lastPathComponent }
-    public var sessionCount: Int { checkouts.reduce(0) { $0 + $1.sessions.count } }
+    public var sessionCount: Int { checkouts.reduce(0) { $0 + $1.sessions.count } + drafts.count }
 
-    /// The rank of the most urgent session (needs input first).
+    /// The rank of the most urgent session (needs input first); drafts rank with idle sessions.
     var urgency: Int {
-        checkouts.flatMap(\.sessions).map { Store.rank($0.status) }.min() ?? Int.max
+        let sessions = checkouts.flatMap(\.sessions).map { Store.rank($0.state) }
+        return (sessions + (drafts.isEmpty ? [] : [3])).min() ?? Int.max
     }
 }

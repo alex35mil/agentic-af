@@ -17,9 +17,9 @@ use std::{
 };
 
 pub use self::worker::{
-    CreateRequest, Mise, WorkerInfo, WorkerRefusal, clone as clone_worker, containing as worker_containing,
-    info as worker_info, item_ids as worker_item_ids, list as list_workers, path as worker_path,
-    permissions as worker_permissions, plan_removal, remove as remove_worker, source_of,
+    Base, CreateRequest, Mise, WorkerInfo, WorkerRefusal, clone as clone_worker, containing as worker_containing,
+    info as worker_info, item_ids as worker_item_ids, leftovers as worker_leftovers, list as list_workers,
+    path as worker_path, permissions as worker_permissions, plan_removal, remove as remove_worker, source_of,
 };
 
 /// The only path a worker shares with its source, as a symlink (the pi package's workflow artifacts).
@@ -27,7 +27,10 @@ pub const SHARED_PATH: &str = crate::config::LOCAL_DIR;
 /// What a source's folder name gets to name the folder its workers live in, next to it: `<repo>.workers`.
 pub const WORKERS_SUFFIX: &str = ".workers";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a checkout is: decided from the worker's Git config and folder layout, so clients never parse folder names (a
+/// repository named like a workers folder, `app.workers`, stays a source). The CLI's JSON names it `checkout`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Relation {
     /// A checkout that isn't a worker (or isn't a git repository at all).
     Source,

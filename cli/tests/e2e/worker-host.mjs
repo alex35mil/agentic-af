@@ -29,7 +29,7 @@ await runTests({
         const worker = created.json.worker.path;
 
         // Start a sandboxed session through this binary's `sandbox-exec`.
-        const started = await cli(ctx, ["start", worker, "--prompt", "hello"]);
+        const started = await cli(ctx, ["start", worker, "--title", "Fix X", "--prompt", "hello"]);
         assert.equal(started.code, 0, started.err);
         await sleep(1500);
         assert.ok(readFileSync(ctx.log, "utf8").includes(`worker of ${ctx.source}`), "launch logs the relation");

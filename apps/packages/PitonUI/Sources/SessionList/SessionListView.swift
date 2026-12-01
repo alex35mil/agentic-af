@@ -1,21 +1,32 @@
 import PitonKit
 import SwiftUI
 
-/// The live sessions grouped by project (workers under their project), needs-input first, with a button to start one.
-public struct SessionListView: View {
+/// Every session grouped by project (its workers under it), needing attention first, with a button to start one. A
+/// project's stopped sessions fold under one row; its history (every stopped conversation, pi's own files included) is
+/// in the project's menu.
+struct SessionListView: View {
     @Bindable var store: Store
-    @Binding var selection: SessionKey?
+    @Binding var selected: Selected?
     @Environment(ActionHandler.self) private var actions
+    /// Projects whose stopped sessions are shown.
+    @State private var unfolded: Set<String> = []
+    /// The project whose history is open.
+    @State private var history: ProjectGroup?
 
-    public init(store: Store, selection: Binding<SessionKey?>) {
+    init(store: Store, selected: Binding<Selected?>) {
         self.store = store
-        self._selection = selection
+        self._selected = selected
+    }
+
+    /// The selected session's key.
+    private var selection: SessionKey? {
+        if case .session(let key) = selected { key } else { nil }
     }
 
     public var body: some View {
         ScrollViewReader { proxy in
             List(selection: nativeSelection) {
-                if store.sessions.isEmpty {
+                if store.sessions.isEmpty && store.drafts.isEmpty {
                     ContentUnavailableView(
                         emptyTitle, systemImage: "terminal",
                         description: Text(emptyDescription))
@@ -23,13 +34,30 @@ public struct SessionListView: View {
                 ForEach(store.projects) { project in
                     // An ordinary, nonselectable header row: native Section chrome adds another divider and its own
                     // platform-dependent spacing on top of ours.
-                    ProjectHeader(project: project)
-                        .listRowStyle()
-                        .selectionDisabled()
+                    ProjectHeader(project: project) {
+                        Button("New Session", systemImage: "plus") { actions.create(in: project.path) }
+                        Button("History…", systemImage: "clock.arrow.circlepath") { history = project }
+                    }
+                    .listRowStyle()
+                    .selectionDisabled()
+                    ForEach(project.drafts) { draft in draftRow(draft) }
+                    let stopped = project.checkouts.flatMap(\.sessions).filter(\.isStopped)
                     ForEach(project.checkouts) { checkout in
-                        ForEach(checkout.sessions) { session in
+                        ForEach(checkout.sessions.filter { !$0.isStopped || unfolded.contains(project.path) }) {
+                            session in
                             row(session)
                         }
+                    }
+                    if !stopped.isEmpty {
+                        StoppedToggle(count: stopped.count, unfolded: unfolded.contains(project.path)) {
+                            if unfolded.contains(project.path) {
+                                unfolded.remove(project.path)
+                            } else {
+                                unfolded.insert(project.path)
+                            }
+                        }
+                        .listRowStyle()
+                        .selectionDisabled()
                     }
                 }
             }
@@ -46,6 +74,14 @@ public struct SessionListView: View {
             #endif
         }
         .safeAreaInset(edge: .top) { LinkBanner(link: store.link, endpoint: store.endpoint) }
+        .sheet(item: $history) { project in
+            ProjectHistoryView(store: store, project: project.path, name: project.name) { key in
+                history = nil
+                if let key { selected = .session(key) }
+            }
+            .modalKeys()
+        }
+        .modalDismissal(isPresented: history != nil) { history = nil }
         .navigationTitle("Sessions")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -66,21 +102,78 @@ public struct SessionListView: View {
     /// The list's buttons run in its context.
     private static let path = KeymapContext.sessionList.path
 
-    /// iPhone uses List selection to navigate the split view. On the Mac, plain buttons update our selection without
-    /// opting into the native blue row highlight; the card's border is the selection indicator.
-    private var nativeSelection: Binding<SessionKey?>? {
+    /// A row's identity in the native list: a session, or a draft.
+    enum RowKey: Hashable {
+        case session(SessionKey)
+        case draft(String)
+    }
+
+    /// iPhone uses List selection to navigate the split view: it's `selected` itself, so a selection made elsewhere (the
+    /// new-session picker, History, a submitted prompt) navigates too. On the Mac, plain buttons update our selection
+    /// without opting into the native blue row highlight; the card's border is the selection indicator.
+    private var nativeSelection: Binding<RowKey?>? {
         #if os(macOS)
             nil
         #else
-            $selection
+            Binding(
+                get: {
+                    switch selected {
+                    case .session(let key)?: .session(key)
+                    case .newSession(let prompt)?: .draft(prompt.id)
+                    case nil: nil
+                    }
+                },
+                set: { key in
+                    switch key {
+                    case .session(let session)?: selected = .session(session)
+                    case .draft(let key)?:
+                        // The open prompt's own row keeps its unsaved state; another draft opens from the host's copy.
+                        if case .newSession(let prompt)? = selected, prompt.id == key { return }
+                        if let draft = store.drafts.first(where: { $0.key == key }),
+                            let prompt = NewPrompt(draft: draft)
+                        {
+                            selected = .newSession(prompt)
+                        }
+                    case nil: selected = nil
+                    }
+                })
         #endif
     }
 
-    private func row(_ session: SessionInfo) -> some View {
+    /// A session not created yet: its first line, where it'll run, and a menu to delete it.
+    private func draftRow(_ draft: Draft) -> some View {
+        let isSelected: Bool = {
+            if case .newSession(let prompt) = selected { prompt.id == draft.key } else { false }
+        }()
+        return Group {
+            #if os(macOS)
+                Button {
+                    if let prompt = NewPrompt(draft: draft) { selected = .newSession(prompt) }
+                } label: {
+                    DraftRow(draft: draft, selected: isSelected).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            #else
+                DraftRow(draft: draft, selected: isSelected).tag(RowKey.draft(draft.key))
+            #endif
+        }
+        .listRowStyle()
+        .contextMenu {
+            Button("Delete Draft", systemImage: "trash", role: .destructive) {
+                Task {
+                    _ = try? await store.saveDraft(
+                        key: draft.key, target: draft.target, text: "", at: UInt64(Date().timeIntervalSince1970 * 1000))
+                    if isSelected { selected = nil }
+                }
+            }
+        }
+    }
+
+    private func row(_ session: SessionEntry) -> some View {
         Group {
             #if os(macOS)
                 Button {
-                    selection = session.key
+                    selected = .session(session.key)
                 } label: {
                     SessionRow(session: session, selected: selection == session.key)
                         .contentShape(Rectangle())
@@ -89,17 +182,17 @@ public struct SessionListView: View {
                 .accessibilityAddTraits(selection == session.key ? .isSelected : [])
             #else
                 SessionRow(session: session, selected: selection == session.key)
-                    .tag(session.key)
+                    .tag(RowKey.session(session.key))
             #endif
         }
         .id(session.key)
         .listRowStyle()
-        .contextMenu {
-            Button("Stop Session…", systemImage: "xmark", role: .destructive) { actions.confirmStop(session) }
-        }
+        .contextMenu { SessionMenuItems(store: store, session: session) }
         .swipeActions(edge: .trailing) {
-            Button("Stop", systemImage: "xmark") { actions.confirmStop(session) }
-                .tint(.red)
+            if session.live != nil {
+                Button("Stop", systemImage: "xmark") { actions.confirmStop(session) }
+                    .tint(.red)
+            }
         }
     }
 
@@ -129,9 +222,10 @@ extension View {
     }
 }
 
-/// A project's name and session count, above its sessions.
-struct ProjectHeader: View {
+/// A project's name and session count, above its sessions, with its menu: new sessions there, and its history.
+struct ProjectHeader<Actions: View>: View {
     let project: ProjectGroup
+    @ViewBuilder let menu: () -> Actions
     @Environment(\.typography) private var typography
 
     var body: some View {
@@ -142,6 +236,15 @@ struct ProjectHeader: View {
             Text("\(project.sessionCount)")
                 .font(typography.data(.label))
                 .foregroundStyle(Theme.dim)
+            Menu {
+                menu()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(Theme.secondary)
+            }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .fixedSize()
         }
         .padding(.top, 16)
         .padding(.bottom, 4)
@@ -149,33 +252,57 @@ struct ProjectHeader: View {
     }
 }
 
+/// The fold for a project's stopped sessions.
+struct StoppedToggle: View {
+    let count: Int
+    let unfolded: Bool
+    let toggle: () -> Void
+    @Environment(\.typography) private var typography
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Image(systemName: unfolded ? "chevron.down" : "chevron.right")
+                Text(unfolded ? "Hide stopped" : "\(count) stopped")
+            }
+            .font(typography.data(.caption))
+            .foregroundStyle(Theme.dim)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct SessionRow: View {
-    let session: SessionInfo
+    let session: SessionEntry
     let selected: Bool
     @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                SectionLabel(checkoutLabel, color: Theme.secondary)
+                SectionLabel(session.checkout.label, color: Theme.secondary)
                     .layoutPriority(1)
                 Spacer(minLength: 8)
-                StatusDot(status: session.status)
-                SectionLabel(session.status.label, color: Theme.status(session.status))
+                StatusDot(state: session.state)
+                SectionLabel(session.state.label, color: Theme.state(session.state))
                     .fixedSize(horizontal: true, vertical: false)
             }
-            Text(session.title ?? "New session")
+            Text(session.displayTitle)
                 .font(typography.content())
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(session.isStopped ? Theme.secondary : Theme.text)
                 .lineLimit(1)
             HStack(spacing: 10) {
                 switch session.mode {
                 case .sandbox: Text("sandbox")
                 case .host: Text("host").foregroundStyle(Theme.warning)
                 }
-                if session.clients > 0 {
-                    Label("\(session.clients)", systemImage: "macbook.and.iphone")
+                if let clients = session.live?.clients, clients > 0 {
+                    Label("\(clients)", systemImage: "macbook.and.iphone")
                         .labelStyle(.titleAndIcon)
+                }
+                if let reference = session.item?.reference {
+                    Text(reference)
                 }
             }
             .font(typography.data(.caption))
@@ -183,25 +310,74 @@ struct SessionRow: View {
         }
         .panel(border: selected ? Theme.accent : Theme.hairline)
     }
-
-    private var checkoutLabel: String {
-        switch session.checkout {
-        case .source: "origin"
-        case .worker(_, let name): name
-        }
-    }
-
 }
 
 struct StatusDot: View {
-    let status: SessionStatus
+    let state: SessionState
 
     var body: some View {
         Circle()
-            .fill(Theme.status(status))
+            .fill(Theme.state(state))
             .frame(width: 6, height: 6)
-            .shadow(color: Theme.status(status).opacity(0.8), radius: 3)
-            .accessibilityLabel(status.label)
+            .shadow(color: Theme.state(state).opacity(0.8), radius: 3)
+            .accessibilityLabel(state.label)
+    }
+}
+
+extension SessionEntry {
+    var isStopped: Bool {
+        switch state {
+        case .stopped: true
+        case .creating, .live, .failed: false
+        }
+    }
+
+    /// The title, else its prompt's first line, else "New session".
+    var displayTitle: String {
+        if let title { return title }
+        return draft.flatMap { $0.text.split(separator: "\n").first.map(String.init) } ?? "New session"
+    }
+}
+
+/// A session not created yet, in the sidebar: where it'll run and its first line.
+struct DraftRow: View {
+    let draft: Draft
+    let selected: Bool
+    @Environment(\.typography) private var typography
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                SectionLabel(checkoutLabel, color: Theme.secondary)
+                Spacer(minLength: 8)
+                SectionLabel("Draft", color: Theme.secondary)
+            }
+            Text(draft.text.split(separator: "\n").first.map(String.init) ?? "")
+                .font(typography.content())
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+        .panel(border: selected ? Theme.accent : Theme.hairline)
+    }
+
+    private var checkoutLabel: String {
+        guard case .newSession(_, let checkout, _, _) = draft.target else { return "" }
+        switch checkout {
+        case .source: return "source"
+        case .newWorker: return "new worker"
+        case .worker(let name): return name
+        }
+    }
+}
+
+extension Checkout {
+    /// How a row names where the session runs.
+    var label: String {
+        switch self {
+        case .source: "source"
+        case .newWorker: "new worker"
+        case .worker(let name): name
+        }
     }
 }
 

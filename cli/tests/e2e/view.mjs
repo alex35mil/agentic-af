@@ -7,15 +7,33 @@ import { join, resolve } from "node:path";
 import net from "node:net";
 import assert from "node:assert/strict";
 
-import { pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { liveSession, newSession, pitonArgs, testEnv, writeConfig } from "./config.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/// A live session through the creation route (see `liveSession`); fails the test when it doesn't go live.
+async function live(c, project, options) {
+    const session = await liveSession(c, project, options);
+    assert.equal(session.state, "live", JSON.stringify(session));
+    return session;
+}
+
+/// A live session whose first prompt ("hi") is answered and settled, watched by `c`: what a test that sends its own
+/// messages starts from. Its view holds that first exchange (a user and an assistant item).
+async function settled(c, project, options) {
+    const { key } = await live(c, project, options);
+    await c.req("session.watch", { session: key });
+    await c.wait(() => c.model(key).state?.status === "idle" && c.model(key).items.some((i) => i.type === "assistant" && !i.streaming), 20000);
+    return key;
+}
+
 /// `options.roots: false` leaves `roots` out of the config, as for a user who hasn't set any. `options.agentApart` puts pi's
-/// agent folder outside the daemon's state folder, as a sandboxed launch needs.
+/// agent folder outside the daemon's state folder, as a sandboxed launch (a title run, a new worker's Git) needs. pi's
+/// settings load the faux extension, so a title run (which loads only the model's provider extension) finds the faux
+/// model.
 function setup(options = {}) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "piton-view-")));
     // Native apps start sessions only in checkouts under a root.
@@ -25,6 +43,7 @@ function setup(options = {}) {
     mkdirSync(join(ws, ".git"), { recursive: true });
     mkdirSync(join(root, "group", "inner", ".git"), { recursive: true });
     if (!options.agentApart) mkdirSync(agent);
+    writeFileSync(join(agent, "settings.json"), JSON.stringify({ extensions: [ext] }));
     const socket = join(dir, "piton.sock");
     const config = writeConfig(dir, {
         daemon: {
@@ -36,7 +55,7 @@ function setup(options = {}) {
             integrations: { mise: { enabled: false }, fnox: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "host", stop_empty_session_after: "60s", ...(options.roots === false ? {} : { roots: [root] }) },
+        host: { default_attach_mode: "host", ...(options.roots === false ? {} : { roots: [root] }) },
     });
     return { dir, root, ws, socket, config, env: testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_TPS: "40" }) };
 }
@@ -142,12 +161,10 @@ function agentRequest(socket, token, request) {
 const tests = {
     async "protected writes: asked of the user in every client, written by the daemon"(ctx) {
         const c = viewClient(ctx, "mac");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
-        await c.req("session.watch", { session: key });
         // The pi gets its token and the socket from the daemon.
-        await c.req("session.send", { session: key, message_id: "e", text: "env" });
-        await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && c.model(key).items.some((i) => i.type === "tool" && i.status === "done"), 20000);
+        const key = (await live(c, ctx.ws, { prompt: "env" })).key;
+        await c.req("session.watch", { session: key });
+        await c.wait(() => c.model(key).items.some((i) => i.type === "tool" && i.status === "done") && c.model(key).state?.status === "idle", 20000);
         const tool = c.model(key).items.find((i) => i.type === "tool");
         const { token, socket, relay, childRelay, factVariables } = JSON.parse((await c.req("session.tool_output", { session: key, call_id: tool.call_id })).content[0].text);
         assert.equal(socket, join(ctx.dir, "agent.sock"));
@@ -328,58 +345,68 @@ const tests = {
         },
     },
 
-    async "trust: a repository with grants is asked about first; the answer is for the grants shown"(ctx) {
+    async "trust: a project is asked about when it's chosen, before any prompt; the answer is for the grants shown"(ctx) {
         const repo = join(ctx.root, "group", "inner");
         mkdirSync(join(repo, ".piton"), { recursive: true });
         writeFileSync(join(repo, ".piton/config.toml"), '[sandbox]\npresets = ["rust"]\n[tools.permissions]\ndeny = ["bash(rm *)"]\n');
         const c = viewClient(ctx, "mac");
-        const asked = await c.req("session.start", { workspace: repo, mode: "host" });
-        assert.equal(asked.session, undefined, "nothing launched");
-        assert.deepEqual(asked.trust_needed.grants, ['sandbox.presets "rust"']);
-        assert.deepEqual(asked.trust_needed.added, asked.trust_needed.grants);
+        const open = () => c.req("project.open", { project: repo });
+        const asked = await open();
+        assert.equal(asked.state, "trust_needed", "asked before anything else");
+        assert.deepEqual(asked.needed.grants, ['sandbox.presets "rust"']);
+        assert.deepEqual(asked.needed.added, asked.needed.grants);
+        // Creating is refused the same way until it's decided.
+        const early = await c.req("session.create", { target: newSession(repo), text: "hi" });
+        assert.ok(early.trust_needed && !early.session, "no session before the decision");
         // The grants changed after they were shown: refused, so the user never trusts what they didn't see.
         writeFileSync(join(repo, ".piton/config.toml"), '[sandbox]\npresets = ["rust", "node"]\n');
-        const stale = await c.reqRaw("trust.decide", { workspace: repo, decision: "trusted", grants: asked.trust_needed.grants });
+        const stale = await c.reqRaw("trust.decide", { workspace: repo, decision: "trusted", grants: asked.needed.grants });
         assert.equal(stale.ok, false);
         assert.match(stale.error, /changed since they were shown/);
-        const again = await c.req("session.start", { workspace: repo, mode: "host" });
-        const { trust } = await c.req("trust.decide", { workspace: repo, decision: "trusted", grants: again.trust_needed.grants });
+        const again = await open();
+        const { trust } = await c.req("trust.decide", { workspace: repo, decision: "trusted", grants: again.needed.grants });
         assert.equal(trust.state, "trusted");
-        const { session } = await c.req("session.start", { workspace: repo, mode: "host" });
-        assert.ok(session.key, "launched once decided");
-        await c.req("session.stop", { session: session.key });
-        // A repository with nothing to trust starts without a question.
-        assert.ok((await c.req("session.start", { workspace: ctx.ws, mode: "host" })).session);
+        const opened = await open();
+        assert.equal(opened.state, "ready", "open once decided");
+        // Workflows are on and the project has `.piton/`, but no tracker or forge.
+        assert.deepEqual([opened.project.workflows, opened.project.tracker], ["ready", "none"]);
+        // A repository with nothing to trust, and no `.piton/`, opens as not set up.
+        const plain = await c.req("project.open", { project: ctx.ws });
+        assert.deepEqual([plain.state, plain.project.workflows], ["ready", "not_set_up"]);
         c.close();
     },
 
     async "start, watch, prompt, stream, settle"(ctx) {
         const c = viewClient(ctx, "phone");
         await c.req("sessions.subscribe");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
+        const key = (await live(c, ctx.ws, { title: "Streaming" })).key;
         await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === key));
         await c.req("session.watch", { session: key });
         await c.wait((m) => m.type === "snapshot" && m.session === key);
+        await c.wait(() => c.model(key).state?.status === "idle" && c.model(key).items.length >= 2, 20000);
+        const before = c.lines.length;
         await c.req("session.send", { session: key, message_id: "m1", text: "slow 30" });
-        await c.wait((m) => m.type === "change" && m.change.op === "delta");
-        await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && c.lines.some((l) => l.change?.op === "delta"), 20000);
+        await c.waitNew((m) => m.type === "change" && m.change.op === "delta");
+        // Settled after this run's deltas: four items, the last one done streaming.
+        await c.wait(() => {
+            const { items } = c.model(key);
+            return items.length === 4 && items[3].streaming === false && c.lines.slice(before).some((l) => l.change?.op === "delta");
+        }, 20000);
         const { items, state } = c.model(key);
         const kinds = items.map((i) => i.type);
-        assert.deepEqual(kinds, ["user", "assistant"]);
-        assert.equal(items[1].streaming, false);
-        assert.match(items[1].content[0].text, /^word0 word1 .* word29$/);
-        assert.equal(state.title, "slow 30");
-        const list = await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === key && s.title === "slow 30"));
+        assert.deepEqual(kinds, ["user", "assistant", "user", "assistant"]);
+        assert.equal(items[3].streaming, false);
+        assert.match(items[3].content[0].text, /^word0 word1 .* word29$/);
+        // The session's title names pi's session from its launch.
+        assert.equal(state.title, "Streaming");
+        const list = await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === key && s.title === "Streaming" && s.state === "live"));
         assert.ok(list);
         c.close();
     },
 
     async "tools and dialogs; answering from the view"(ctx) {
         const c = viewClient(ctx, "phone");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
-        await c.req("session.watch", { session: key });
+        const key = await settled(c, ctx.ws);
         await c.req("session.send", { session: key, message_id: "m1", text: "ask" });
         const st = await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.dialogs.length === 1);
         assert.equal(st.change.state.status, "needs_input");
@@ -404,9 +431,7 @@ const tests = {
 
     async "images travel as references; session.image returns the data"(ctx) {
         const c = viewClient(ctx, "phone");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
-        await c.req("session.watch", { session: key });
+        const key = await settled(c, ctx.ws);
         await c.req("session.send", { session: key, message_id: "m1", text: "picture" });
         await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && c.model(key).items.some((i) => i.type === "tool" && i.status === "done"), 20000);
         await sleep(300);
@@ -461,9 +486,10 @@ const tests = {
 
         const c = viewClient(ctx, "phone");
         const { sessions } = await c.req("sessions.list");
-        const s = sessions.find((x) => x.id === st.data.sessionId);
+        const s = sessions.find((x) => x.pi_id === st.data.sessionId);
         assert.ok(s, "nvim's session is listed");
         assert.equal(s.clients, 1);
+        assert.equal(s.kept, false, "a bare pi has no record");
         await c.req("session.watch", { session: s.key });
         const snap = await c.wait((m) => m.type === "snapshot" && m.session === s.key);
         assert.equal(snap.items[0].type, "user");
@@ -480,10 +506,7 @@ const tests = {
 
     async "resume from seq after a drop, or a snapshot"(ctx) {
         const a = viewClient(ctx, "a");
-        const { session } = await a.req("session.start", { workspace: ctx.ws, mode: "host", prompt: "first" });
-        const key = session.key;
-        await a.req("session.watch", { session: key });
-        await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 2, 20000);
+        const key = await settled(a, ctx.ws, { prompt: "first" });
         const lastSeq = Math.max(...a.lines.filter((m) => m.session === key && m.seq).map((m) => m.seq));
         a.close();
         // Something happens while the client is away.
@@ -508,23 +531,22 @@ const tests = {
 
     async "a repeated message id reaches pi once"(ctx) {
         const a = viewClient(ctx, "phone");
-        const { session } = await a.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
-        await a.req("session.watch", { session: key });
+        const key = await settled(a, ctx.ws);
         // The phone sends, then its connection drops before the reply; it sends again on a new connection, and once
         // more after the run (a late retry). Both repeats get the first reply.
         const first = a.req("session.send", { session: key, message_id: "walk-1", text: "slow 20" });
         const b = viewClient(ctx, "phone-again");
         const repeat = await b.req("session.send", { session: key, message_id: "walk-1", text: "slow 20" });
         assert.deepEqual(repeat, await first);
-        await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 2, 20000);
+        await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 4, 20000);
         const late = await b.req("session.send", { session: key, message_id: "walk-1", text: "slow 20" });
         assert.deepEqual(late, await first);
         await sleep(500);
-        assert.deepEqual(a.model(key).items.map((i) => i.type), ["user", "assistant"], "one message, one reply");
+        // The first prompt's exchange, then one message and one reply.
+        assert.deepEqual(a.model(key).items.map((i) => i.type), ["user", "assistant", "user", "assistant"], "one message, one reply");
         // A new id is a new message.
         await b.req("session.send", { session: key, message_id: "walk-2", text: "again" });
-        await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 4, 20000);
+        await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 6, 20000);
         const missing = await b.reqRaw("session.send", { session: key, text: "no id" });
         assert.equal(missing.ok, false, "message_id is required");
         a.close();
@@ -534,10 +556,7 @@ const tests = {
     async "a slow request doesn't hold up the connection; messages keep their order"(ctx) {
         const c = viewClient(ctx, "phone");
         await c.req("sessions.subscribe");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
-        await c.req("session.watch", { session: key });
-        await c.wait((m) => m.type === "snapshot" && m.session === key);
+        const key = await settled(c, ctx.ws);
         // Three messages written back to back, without waiting for replies: pi gets them in that order (the first a
         // prompt, the others follow-ups queued behind it).
         const sent = ["slow 20", "second", "third"].map((text, i) =>
@@ -547,13 +566,13 @@ const tests = {
         const text = (i) => (typeof i.content === "string" ? i.content : i.content.find((b) => b.type === "text")?.text);
         await c.wait((m) => m.type === "change" && m.change.op === "replace" && m.change.item.type === "assistant" && text(m.change.item) === "echo: third", 30000);
         const users = c.model(key).items.filter((i) => i.type === "user").map(text);
-        assert.deepEqual(users, ["slow 20", "second", "third"], JSON.stringify(c.model(key).items.map((i) => [i.type, text(i)])));
+        assert.deepEqual(users, ["hi", "slow 20", "second", "third"], JSON.stringify(c.model(key).items.map((i) => [i.type, text(i)])));
 
         // A stop that waits for pi to exit (a frozen pi: the grace periods, then SIGKILL) doesn't hold up requests
         // behind it.
-        const other = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        process.kill(other.session.pid, "SIGSTOP");
-        const stopping = c.req("session.stop", { session: other.session.key });
+        const other = await live(c, ctx.ws);
+        process.kill(other.pid, "SIGSTOP");
+        const stopping = c.req("session.stop", { session: other.key });
         const t = Date.now();
         await c.req("daemon.state");
         assert.ok(Date.now() - t < 1000, "daemon.state answered while the stop was pending");
@@ -563,8 +582,8 @@ const tests = {
 
     async "history pages and errors"(ctx) {
         const c = viewClient(ctx, "phone");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        const key = session.key;
+        const { key } = await live(c, ctx.ws, { prompt: "zero" });
+        await sleep(700);
         for (const t of ["one", "two", "three"]) {
             await c.req("session.send", { session: key, message_id: t, text: t });
             await sleep(700);
@@ -574,7 +593,7 @@ const tests = {
         assert.equal(snap.items.length, 2);
         assert.equal(snap.has_more, true);
         const page = await c.req("session.history", { session: key, before: snap.items[0].id, limit: 10 });
-        assert.equal(page.items.length, 4);
+        assert.equal(page.items.length, 6);
         assert.equal(page.has_more, false);
         const bad = await c.reqRaw("session.watch", { session: 424242 });
         assert.equal(bad.ok, false);
@@ -592,8 +611,8 @@ const tests = {
         const keepAwake = (on) => c.req("settings.set", { scope: "host", key: "keep_awake", value: on });
         await keepAwake(true);
         await daemonLine((s) => s.keep_awake === true && s.awake === false);
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        // Held for an idle session: no prompt was sent.
+        const session = await live(c, ctx.ws);
+        // Held for an idle session too.
         await daemonLine((s) => s.awake === true && s.sessions === 1);
         const off = await keepAwake(false);
         assert.equal(off.state.keep_awake, false);
@@ -621,6 +640,8 @@ const tests = {
             awake: false,
             sessions: 0,
             logging: { policy: { mode: "info" }, default: "info" },
+            // The test writes no client file.
+            keyboard_shortcuts: [],
         });
         c.close();
         // The choice is configuration: it's in the host file for the next start.
@@ -653,7 +674,8 @@ const tests = {
         // Refused before anything is written.
         assert.equal((await c.reqRaw("settings.set", { scope: "host", key: "socket", value: "/elsewhere" })).ok, false);
         assert.equal((await c.reqRaw("settings.set", { scope: "host", key: "roots", value: "not a list" })).ok, false);
-        assert.equal((await c.reqRaw("settings.set", { scope: "host", key: "stop_empty_session_after", value: 61000 })).ok, false);
+        assert.equal((await c.reqRaw("settings.set", { scope: "host", key: "stop.kill_after", value: 61000 })).ok, false);
+        assert.equal((await c.reqRaw("settings.set", { scope: "host", key: "stop_empty_session_after", value: "61s" })).ok, false, "removed");
         assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "roots", value: [], section: "default" })).ok, false);
         // A client setting is set per device section: no Local, and a section is required.
         assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "appearance.text_font", value: "x", local: true })).ok, false);
@@ -669,10 +691,10 @@ const tests = {
 
         // Changes to two files at once: both kept, each in its own file.
         await Promise.all([
-            set("host", "stop_empty_session_after", "61s"),
+            set("host", "approval_timeout", "61s"),
             c.req("settings.set", { scope: "client", key: "appearance.text_font", value: "Iosevka", section: "default" }),
         ]);
-        assert.match(readFileSync(hostFile, "utf8"), /stop_empty_session_after = "61s"/);
+        assert.match(readFileSync(hostFile, "utf8"), /approval_timeout = "61s"/);
         assert.match(readFileSync(clientFile, "utf8"), /\[appearance\]\ntext_font = "Iosevka"/);
 
         // A file linked into a dotfiles folder after the daemon started: edits there apply too, and app writes keep
@@ -748,13 +770,430 @@ const tests = {
         const outside = await c.reqRaw("workspaces.browse", { path: ctx.dir });
         assert.equal(outside.ok, false);
         assert.match(outside.error, /isn't under a configured root/);
-        const escape = await c.reqRaw("session.start", { workspace: join(ctx.root, ".."), mode: "host" });
-        assert.equal(escape.ok, false, "no session outside the roots");
-        const notCheckout = await c.reqRaw("session.start", { workspace: join(ctx.root, "group"), mode: "host" });
+        const save = (project) =>
+            c.reqRaw("draft.save", { draft: `d-${Math.random().toString(36).slice(2)}`, target: newSession(project), text: "hi", at: Date.now() });
+        const escape = await save(join(ctx.root, ".."));
+        assert.equal(escape.ok, false, "no draft outside the roots");
+        const notCheckout = await save(join(ctx.root, "group"));
         assert.match(notCheckout.error, /isn't a git checkout/);
-        const ok = await c.req("session.start", { workspace: join(ctx.root, "group", "inner"), mode: "host" });
-        assert.ok(ok.session.key);
+        const ok = await save(join(ctx.root, "group", "inner"));
+        assert.equal(ok.data.draft.text, "hi");
+        // Workers and the folders that hold them aren't offered.
+        mkdirSync(join(ctx.root, "group", "inner.workers", "w", ".git"), { recursive: true });
+        const listed = (await c.req("workspaces.browse", { path: join(ctx.root, "group") })).entries.map((e) => e.name);
+        assert.deepEqual(listed, ["inner"]);
+        // Projects only under the roots too.
+        assert.equal((await c.reqRaw("project.sessions", { project: ctx.dir })).ok, false);
         c.close();
+    },
+
+    "the creation route: drafts survive a restart, submit runs the steps, failures keep the prompt, stopped sessions resume": {
+        setup: { agentApart: true },
+        async run(ctx) {
+        let daemon = ctx.daemon;
+        const c0 = viewClient(ctx, "mac");
+        // A draft: saved under the client's id, listed with its text, nothing launched; no session until it's submitted.
+        const draftKey = "draft-e2e-1";
+        const save = (client, text, at, target = newSession(ctx.ws)) =>
+            client.req("draft.save", { draft: draftKey, target, text, at });
+        const first = await save(c0, "half a thought", 1);
+        assert.equal(first.draft.text, "half a thought");
+        // A save racing the first one with the same id updates it, never makes a second.
+        await save(c0, "a whole thought", 2);
+        const listed = await c0.req("sessions.list");
+        assert.deepEqual(listed.drafts.map((d) => [d.key, d.text]), [[draftKey, "a whole thought"]]);
+        assert.equal(listed.sessions.length, 0, "a draft isn't a session");
+        // An older save loses and gets the kept draft back.
+        const older = await save(c0, "stale", 1);
+        assert.equal(older.draft.text, "a whole thought");
+        assert.equal((await c0.reqRaw("draft.save", { draft: draftKey, target: newSession(ctx.ws), text: "x".repeat(256 * 1024 + 1), at: 3 })).ok, false, "bounded");
+        // Emptied, it's gone; typed again, it's back.
+        assert.equal((await save(c0, "", 4)).draft, undefined);
+        assert.equal((await c0.req("sessions.list")).drafts.length, 0);
+        await save(c0, "a whole thought", 5);
+        // Where it runs is the draft's; switching it is checked as a new one is.
+        await c0.req("draft.retarget", { draft: draftKey, target: newSession(ctx.ws, "new_worker") });
+        assert.equal((await c0.reqRaw("draft.retarget", { draft: draftKey, target: newSession(ctx.ws, { worker: "nope" }) })).ok, false);
+        await c0.req("draft.retarget", { draft: draftKey, target: newSession(ctx.ws) });
+        c0.close();
+
+        // The daemon restarts: the draft and its text are there.
+        daemon.kill("SIGTERM");
+        await daemon.exited;
+        daemon = ctx.daemon = await startDaemon(ctx);
+        const c = viewClient(ctx, "mac");
+        await c.req("sessions.subscribe");
+        const entry = async (key) => (await c.req("sessions.list")).sessions.find((s) => s.key === key);
+        const until = async (key, pred, what) => {
+            for (let i = 0; i < 400; i++) {
+                const e = await entry(key);
+                if (pred(e)) return e;
+                await sleep(50);
+            }
+            throw new Error(`session ${key} never ${what}: ${JSON.stringify(await entry(key))}`);
+        };
+        const kept = (await c.req("sessions.list")).drafts;
+        assert.deepEqual(kept.map((d) => d.text), ["a whole thought"], "the draft survives a restart");
+
+        // Submitting with no title model: the session is created, the title step fails, and the prompt stays with it.
+        const { session: draft } = await c.req("session.create", { draft: draftKey });
+        const failed = await until(draft.key, (e) => e.state === "failed", "failed");
+        assert.deepEqual([failed.run, failed.step, failed.error.kind], ["first", "title", "title"]);
+        assert.deepEqual([failed.draft.key, failed.draft.text], [draftKey, "a whole thought"]);
+        assert.equal((await c.req("sessions.list")).drafts.length, 0, "the draft is the session's now");
+        assert.ok(failed.message.length > 0);
+        // Clearing a failed run's prompt clears only its text: the session and its error stay.
+        await c.req("draft.save", { draft: draftKey, target: { kind: "session", session: draft.key }, text: "", at: 10 });
+        assert.equal((await entry(draft.key)).state, "failed");
+        await c.req("draft.save", { draft: draftKey, target: { kind: "session", session: draft.key }, text: "a whole thought", at: 11 });
+        // A title model fixes it: the retry runs the steps from there, and the title names pi's session.
+        mkdirSync(join(ctx.ws, ".piton"), { recursive: true });
+        writeFileSync(join(ctx.ws, ".piton/config.local.toml"), '[models]\ntitles = "faux/faux-1"\n');
+        await c.req("session.retry", { session: draft.key });
+        const lived = await until(draft.key, (e) => e.state === "live", "went live");
+        assert.equal(lived.title, "echo: a whole thought", "the faux model echoes the prompt as the title");
+        assert.equal(lived.draft, undefined, "the first prompt is sent: the draft is done");
+        await c.req("session.watch", { session: draft.key });
+        await c.wait(() => c.model(draft.key).items.some((i) => i.type === "assistant" && !i.streaming), 20000);
+        assert.equal(c.model(draft.key).state.title, "echo: a whole thought");
+        // A live session's composer keeps a draft too; sending the message ends it.
+        const composer = { kind: "session", session: draft.key };
+        await c.req("draft.save", { draft: "composer-e2e", target: composer, text: "next thing", at: 20 });
+        assert.equal((await entry(draft.key)).draft.text, "next thing");
+        await c.req("session.send", { session: draft.key, message_id: "m-composer", text: "next thing" });
+        await c.wait(() => c.model(draft.key).items.filter((i) => i.type === "assistant" && !i.streaming).length >= 2, 20000);
+        assert.equal((await entry(draft.key)).draft, undefined, "sent: the composer's draft is gone");
+        const file = (await entry(draft.key)).pi_file;
+        assert.ok(file);
+
+        // Renaming a live session renames pi's session too.
+        await c.req("session.rename", { session: draft.key, title: "Renamed" });
+        await c.wait(() => c.model(draft.key).state.title === "Renamed");
+
+        // Stopped isn't gone: listed, resumable, and resuming keeps the key and the conversation.
+        await c.req("session.stop", { session: draft.key });
+        await until(draft.key, (e) => e.state === "stopped", "stopped");
+        const history = await c.req("project.sessions", { project: ctx.ws });
+        assert.deepEqual(history.sessions.map((s) => [s.kind, s.key]), [["session", draft.key]]);
+        await c.req("session.resume", { session: draft.key });
+        const resumed = await until(draft.key, (e) => e.state === "live", "resumed");
+        assert.equal(resumed.pi_file, file, "the same conversation");
+        assert.equal(resumed.title, "Renamed");
+        await c.req("session.unwatch", { session: draft.key });
+        await c.req("session.watch", { session: draft.key });
+        await c.wait((m) => m.type === "snapshot" && m.session === draft.key && m.items.some((i) => i.type === "user"));
+        // An unsent composer draft, kept across the restart below.
+        await c.req("draft.save", { draft: "composer-kept", target: composer, text: "half a reply", at: 30 });
+
+        // A restart brings it back as it was: live, on the same conversation, its composer draft with it.
+        daemon.kill("SIGTERM");
+        await daemon.exited;
+        daemon = ctx.daemon = await startDaemon(ctx);
+        const restored = viewClient(ctx, "mac");
+        let after;
+        for (let i = 0; i < 400; i++) {
+            after = (await restored.req("sessions.list")).sessions.find((s) => s.key === draft.key);
+            if (after.state === "live") break;
+            await sleep(50);
+        }
+        assert.deepEqual([after.state, after.pi_file], ["live", file], JSON.stringify(after));
+        assert.deepEqual([after.draft?.key, after.draft?.text], ["composer-kept", "half a reply"], JSON.stringify(after));
+        // Stopped by hand, it stays stopped across a restart.
+        await restored.req("session.stop", { session: draft.key });
+        for (let i = 0; i < 400; i++) {
+            after = (await restored.req("sessions.list")).sessions.find((s) => s.key === draft.key);
+            if (after.state === "stopped") break;
+            await sleep(50);
+        }
+        restored.close();
+        daemon.kill("SIGTERM");
+        await daemon.exited;
+        daemon = ctx.daemon = await startDaemon(ctx);
+        const d = viewClient(ctx, "mac");
+        after = (await d.req("sessions.list")).sessions.find((s) => s.key === draft.key);
+        assert.equal(after.state, "stopped");
+
+        // pi's files with no record are the project's history too, and resume as a new kept session.
+        const nvim = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
+        let out = "";
+        nvim.stdout.on("data", (b) => (out += b));
+        nvim.stdin.write(JSON.stringify({ id: "p", type: "prompt", message: "from a bare pi" }) + "\n");
+        for (let i = 0; i < 200 && !out.includes("agent_settled"); i++) await sleep(50);
+        nvim.stdin.write(JSON.stringify({ id: "s", type: "get_state" }) + "\n");
+        for (let i = 0; i < 100 && !out.includes('"id":"s"'); i++) await sleep(50);
+        const bareFile = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.id === "s").data.sessionFile;
+        // While its pi runs, it isn't offered, and resuming it is refused.
+        const whileOpen = await d.req("project.sessions", { project: ctx.ws });
+        assert.ok(!whileOpen.sessions.some((s) => s.file === bareFile), "a file a live pi holds isn't listed");
+        const inUse = await d.reqRaw("session.resume", { project: ctx.ws, file: bareFile });
+        assert.equal(inUse.ok, false);
+        assert.match(inUse.error, /has this conversation open/);
+        // Detaching leaves a bare pi with messages running: stop it.
+        nvim.stdin.end();
+        const bare = (await d.req("sessions.list")).sessions.find((s) => s.pi_file === bareFile);
+        assert.equal(bare.kept, false);
+        await d.req("session.stop", { session: bare.key });
+        for (let i = 0; i < 100 && (await d.req("sessions.list")).sessions.some((s) => s.pi_file === bareFile); i++) await sleep(100);
+        const found = (await d.req("project.sessions", { project: ctx.ws })).sessions.find((s) => s.file === bareFile);
+        assert.deepEqual([found.kind, found.title, found.checkout.kind], ["file", "from a bare pi", "source"]);
+        const { session: adopted } = await d.req("session.resume", { project: ctx.ws, file: bareFile });
+        assert.equal(adopted.kept, true);
+        assert.ok(!(await d.req("project.sessions", { project: ctx.ws })).sessions.some((s) => s.file === bareFile), "recorded now");
+
+        // A stopped session isn't discarded (discard is for a failed run).
+        assert.equal((await d.reqRaw("session.discard", { session: draft.key })).ok, false, "a stopped session isn't discarded");
+        // A stopped session's prompt box takes no draft.
+        assert.equal(
+            (await d.reqRaw("draft.save", { draft: "late", target: { kind: "session", session: draft.key }, text: "x", at: 30 })).ok,
+            false,
+        );
+
+        // Delete: a live session is refused; a stopped one goes with its file. An unrecorded file in History is
+        // deleted by path; a recorded one's file isn't, and neither is a file outside the project's session folders.
+        // (`c` was the daemon before the restarts: these ask `d`.)
+        const entryNow = async (key) => (await d.req("sessions.list")).sessions.find((s) => s.key === key);
+        const untilNow = async (key, pred, what) => {
+            for (let i = 0; i < 400; i++) {
+                const e = await entryNow(key);
+                if (pred(e)) return e;
+                await sleep(50);
+            }
+            throw new Error(`session ${key} never ${what}: ${JSON.stringify(await entryNow(key))}`);
+        };
+        await d.req("session.resume", { session: draft.key });
+        await untilNow(draft.key, (e) => e.state === "live", "resumed again");
+        const liveDelete = await d.reqRaw("session.delete", { session: draft.key });
+        assert.equal(liveDelete.ok, false);
+        assert.match(liveDelete.error, /stop it first/);
+        assert.equal((await d.reqRaw("session.delete", { project: ctx.ws, file })).ok, false, "a recorded file isn't deleted by path");
+        await d.req("session.stop", { session: draft.key });
+        await untilNow(draft.key, (e) => e.state === "stopped", "stopped again");
+        await d.req("session.delete", { session: draft.key });
+        assert.ok(!(await d.req("sessions.list")).sessions.some((s) => s.key === draft.key));
+        assert.ok(!existsSync(file), "its conversation went with it");
+        const stray = join(ctx.dir, "stray.jsonl");
+        writeFileSync(stray, '{"type":"session","id":"x","cwd":"/"}\n');
+        const outside = await d.reqRaw("session.delete", { project: ctx.ws, file: stray });
+        assert.equal(outside.ok, false);
+        assert.ok(existsSync(stray), "a file outside the project's sessions stays");
+        // The adopted session went live on its file; stopped, it deletes with it.
+        const adoptedFile = bareFile;
+        await untilNow(adopted.key, (e) => e.state === "live" || e.state === "stopped" || e.state === "failed", "settled");
+        if ((await entryNow(adopted.key)).state === "live") await d.req("session.stop", { session: adopted.key });
+        await untilNow(adopted.key, (e) => e.state === "stopped" || e.state === "failed", "adopted stopped");
+        await d.req("session.delete", { session: adopted.key });
+        assert.ok(!existsSync(adoptedFile));
+        d.close();
+        c.close();
+        },
+    },
+
+    "the creation route in workers: an existing worker, a new one, any number of sessions in each": {
+        setup: { agentApart: true },
+        async run(ctx) {
+        // A real repository with an origin, so workers can be created.
+        const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" }).toString().trim();
+        const origin = join(ctx.dir, "origin.git");
+        const repo = join(ctx.root, "repo");
+        execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+        mkdirSync(repo);
+        git(repo, "init", "-q", "-b", "main");
+        git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+        git(repo, "remote", "add", "origin", origin);
+        git(repo, "push", "-q", "-u", "origin", "main");
+        git(repo, "remote", "set-head", "origin", "main");
+        const c = viewClient(ctx, "mac");
+        // A new worker, named from the title.
+        const created = await live(c, repo, { checkout: "new_worker", title: "Fix login" });
+        assert.deepEqual(created.checkout, { kind: "worker", name: "fix-login" });
+        assert.equal(created.workspace, join(ctx.root, "repo.workers", "fix-login"));
+        assert.ok(existsSync(join(ctx.root, "repo.workers", "fix-login", ".git")));
+        // The project's workers, for the sheet.
+        const { workers } = await c.req("project.workers", { project: repo });
+        assert.deepEqual(workers.map((w) => w.name), ["fix-login"]);
+        // A second session in that worker, and two in the source checkout, side by side.
+        const second = await live(c, repo, { checkout: { worker: "fix-login" } });
+        assert.equal(second.workspace, created.workspace);
+        await live(c, repo);
+        await live(c, repo);
+        const { sessions } = await c.req("sessions.list");
+        assert.equal(sessions.filter((s) => s.state === "live").length, 4);
+        // A worker that isn't there is refused.
+        assert.equal((await c.reqRaw("session.create", { target: newSession(repo, { worker: "nope" }), text: "hi" })).ok, false);
+        // Projects: the route made this one recent.
+        const projects = await c.req("projects.list");
+        assert.ok(projects.recent.some((p) => p.path === repo && p.state === "available"));
+
+        // A tracker item: its title is the session's (no title step), and it names the worker and becomes the worker's
+        // item. Its prompt is the item's (the app sends what the daemon gave it).
+        const item = { id: "github:me/repo#12", reference: "#12", title: "Fix login flow" };
+        await c.req("draft.save", { draft: "item-12", target: newSession(repo, "new_worker", "host", item), text: "/task #12 Fix login flow ", at: 1 });
+        const { session: drafted } = await c.req("session.create", { draft: "item-12" });
+        assert.equal(drafted.title, "Fix login flow");
+        let itemSession;
+        for (let i = 0; i < 400 && itemSession?.state !== "live"; i++) {
+            itemSession = (await c.req("sessions.list")).sessions.find((s) => s.key === drafted.key);
+            if (itemSession.state === "failed") assert.fail(itemSession.message);
+            await sleep(50);
+        }
+        assert.deepEqual(itemSession.checkout, { kind: "worker", name: "12-fix-login-flow" });
+        const itemWorker = (await c.req("project.workers", { project: repo })).workers.find((w) => w.name === "12-fix-login-flow");
+        assert.equal(itemWorker.item_id, "github:me/repo#12");
+
+        // A failed first run in a new worker: discarding it removes the session; its worker stays. A trust question at
+        // launch fails the launch step: the grant is committed right after the session is created, while its worker
+        // step copies the repository (creation itself checked trust before).
+        const { session: failing } = await c.req("session.create", {
+            target: newSession(repo, "new_worker"), text: "hi", title: "Doomed",
+        });
+        mkdirSync(join(repo, ".piton"), { recursive: true });
+        writeFileSync(join(repo, ".piton/config.toml"), '[sandbox]\npresets = ["rust"]\n');
+        let doomed;
+        for (let i = 0; i < 400 && doomed?.state !== "failed"; i++) {
+            doomed = (await c.req("sessions.list")).sessions.find((s) => s.key === failing.key);
+            await sleep(50);
+        }
+        assert.deepEqual([doomed.step, doomed.error.kind], ["launch", "trust_needed"]);
+        assert.deepEqual(doomed.checkout, { kind: "worker", name: "doomed" });
+        assert.ok(existsSync(join(ctx.root, "repo.workers", "doomed")));
+        await c.req("session.discard", { session: failing.key });
+        assert.ok(existsSync(join(ctx.root, "repo.workers", "doomed")), "discard leaves the worker");
+        assert.ok(!(await c.req("sessions.list")).sessions.some((s) => s.key === failing.key));
+        rmSync(join(repo, ".piton"), { recursive: true, force: true });
+
+        // Deleting a worker: the check lists its sessions and what the deletion does to each; the deletion archives a
+        // stopped session (out of the list, into History, not resumable) and stops a live one first.
+        const fixWorker = join(ctx.root, "repo.workers", "fix-login");
+        await c.req("session.stop", { session: second.key });
+        for (let i = 0; i < 200 && (await c.req("sessions.list")).sessions.find((s) => s.key === second.key)?.state !== "stopped"; i++) await sleep(50);
+        const check = await c.req("worker.delete_check", { path: fixWorker });
+        assert.deepEqual(
+            check.sessions.map((s) => [s.key, s.fate]).sort(),
+            [[created.key, "stops"], [second.key, "archived"]].sort(),
+        );
+        assert.deepEqual(check.leftovers, []);
+        // A stale confirmation is refused: a session added after the check wasn't seen.
+        const late = await live(c, repo, { checkout: { worker: "fix-login" } });
+        const stale = await c.req("worker.delete", { path: fixWorker, seen: check.seen });
+        assert.equal(stale.refused.kind, "changed");
+        assert.ok(existsSync(fixWorker));
+        const fresh = await c.req("worker.delete_check", { path: fixWorker });
+        const deleted = await c.req("worker.delete", { path: fixWorker, seen: fresh.seen });
+        assert.equal(deleted.refused, undefined, JSON.stringify(deleted));
+        assert.ok(!existsSync(fixWorker));
+        const listed = (await c.req("sessions.list")).sessions;
+        for (const key of [created.key, second.key, late.key]) assert.ok(!listed.some((s) => s.key === key), `session ${key} left the list`);
+        const history = (await c.req("project.sessions", { project: repo })).sessions;
+        const archived = history.filter((s) => s.kind === "archived").map((s) => [s.key, s.worker]).sort();
+        assert.deepEqual(archived, [[created.key, "fix-login"], [second.key, "fix-login"], [late.key, "fix-login"]].sort());
+        const notResumable = await c.reqRaw("session.resume", { session: second.key });
+        assert.equal(notResumable.ok, false);
+        // An archived session deletes like any other: its record and its file.
+        await c.req("session.delete", { session: second.key });
+        assert.ok(!(await c.req("project.sessions", { project: repo })).sessions.some((s) => s.key === second.key));
+
+        // "Delete all worker sessions": the item's worker goes with its sessions and their files.
+        const itemPath = join(ctx.root, "repo.workers", "12-fix-login-flow");
+        const itemFile = itemSession.pi_file;
+        const itemCheck = await c.req("worker.delete_check", { path: itemPath });
+        await c.req("worker.delete", { path: itemPath, seen: itemCheck.seen, delete_sessions: true });
+        assert.ok(!existsSync(itemPath));
+        assert.ok(!existsSync(itemFile), "the session's conversation went with it");
+        assert.ok(!(await c.req("project.sessions", { project: repo })).sessions.some((s) => s.key === drafted.key));
+
+        // A worker deleted outside Piton: its stopped session is archived at the next resume instead of failing.
+        const outside = await live(c, repo, { checkout: { worker: "doomed" } });
+        await c.req("session.stop", { session: outside.key });
+        for (let i = 0; i < 200 && (await c.req("sessions.list")).sessions.find((s) => s.key === outside.key)?.state !== "stopped"; i++) await sleep(50);
+        rmSync(join(ctx.root, "repo.workers", "doomed"), { recursive: true, force: true });
+        await c.req("session.resume", { session: outside.key });
+        let gone;
+        for (let i = 0; i < 200; i++) {
+            gone = (await c.req("project.sessions", { project: repo })).sessions.find((s) => s.key === outside.key);
+            if (gone?.kind === "archived") break;
+            await sleep(50);
+        }
+        assert.equal(gone?.kind, "archived");
+
+        // A worker deleted while its session resumes: the deletion waits for the launch, then stops the pi it started,
+        // so no pi is left running in the deleted folder.
+        const racePath = join(ctx.root, "repo.workers", "race");
+        const race = await live(c, repo, { checkout: "new_worker", title: "Race" });
+        await c.req("session.stop", { session: race.key });
+        for (let i = 0; i < 200 && (await c.req("sessions.list")).sessions.find((s) => s.key === race.key)?.state !== "stopped"; i++) await sleep(50);
+        const raceCheck = await c.req("worker.delete_check", { path: racePath });
+        await c.req("session.resume", { session: race.key });
+        const raced = await c.req("worker.delete", { path: racePath, seen: raceCheck.seen });
+        assert.equal(raced.refused, undefined, JSON.stringify(raced));
+        assert.ok(!existsSync(racePath));
+        const after = (await c.req("sessions.list")).sessions;
+        assert.ok(!after.some((s) => s.key === race.key), "no live pi left for it");
+        assert.ok(
+            (await c.req("project.sessions", { project: repo })).sessions.some((s) => s.key === race.key && s.kind === "archived"),
+        );
+
+        // A worker removed by hand while the daemon is down, with a live session in it: at the next start the session
+        // is archived, and no pi is launched in the missing folder.
+        const downPath = join(ctx.root, "repo.workers", "down");
+        const down = await live(c, repo, { checkout: "new_worker", title: "Down" });
+        c.close();
+        ctx.daemon.kill("SIGTERM");
+        await ctx.daemon.exited;
+        rmSync(downPath, { recursive: true, force: true });
+        ctx.daemon = await startDaemon(ctx);
+        const d = viewClient(ctx, "mac");
+        const afterStart = (await d.req("project.sessions", { project: repo })).sessions;
+        assert.equal(afterStart.find((s) => s.key === down.key)?.kind, "archived");
+        assert.ok(!(await d.req("sessions.list")).sessions.some((s) => s.key === down.key));
+        assert.ok(!readFileSync(join(ctx.dir, "piton.log"), "utf8").includes(`session ${down.key}: resuming`), "not resumed");
+        d.close();
+        },
+    },
+
+    "the creation route from the CLI: not limited by roots; the apps don't resume what's outside them": {
+        setup: { roots: false },
+        async run(ctx) {
+        const start = (args) =>
+            new Promise((res) => {
+                const p = spawn(piton, pitonArgs(ctx.dir, ["start", ...args]), { env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+                let out = "";
+                let err = "";
+                p.stdout.on("data", (d) => (out += d));
+                p.stderr.on("data", (d) => (err += d));
+                p.on("exit", (code) => res({ code, out, err }));
+            });
+        // No roots at all: the CLI still saves a draft (--draft), and starts a session.
+        const drafted = await start([ctx.ws, "--host", "--prompt", "later", "--draft"]);
+        assert.equal(drafted.code, 0, drafted.err);
+        assert.match(drafted.out, /^drafted \S+/);
+        const submitted = await start([ctx.ws, "--host", "--title", "From the CLI", "--prompt", "hi"]);
+        assert.equal(submitted.code, 0, submitted.err);
+        assert.match(submitted.out, /^started \d+ in /);
+        const c = viewClient(ctx, "phone");
+        const sessions = async () => (await c.req("sessions.list")).sessions;
+        let cli;
+        for (let i = 0; i < 200 && cli?.state !== "live"; i++) {
+            cli = (await sessions()).find((s) => s.title === "From the CLI");
+            await sleep(50);
+        }
+        assert.equal(cli.state, "live");
+        const file = cli.pi_file;
+        assert.ok(file);
+        assert.deepEqual(
+            (await c.req("sessions.list")).drafts.map((d) => d.text),
+            ["later"],
+            "the draft is listed for the apps",
+        );
+        // Stopped, it's outside the apps' roots: they can't resume it, by key or by file.
+        await c.req("session.stop", { session: cli.key });
+        for (let i = 0; i < 100 && (await sessions()).find((s) => s.key === cli.key).state !== "stopped"; i++) await sleep(50);
+        const byKey = await c.reqRaw("session.resume", { session: cli.key });
+        assert.equal(byKey.ok, false);
+        assert.match(byKey.error, /no workspace roots configured/);
+        const byFile = await c.reqRaw("session.resume", { project: ctx.ws, file });
+        assert.equal(byFile.ok, false);
+        c.close();
+        },
     },
 
     "workspaces: without roots, the apps can't browse or start sessions": {
@@ -764,7 +1203,7 @@ const tests = {
             const browse = await c.reqRaw("workspaces.browse");
             assert.equal(browse.ok, false);
             assert.match(browse.error, /no workspace roots configured/);
-            const start = await c.reqRaw("session.start", { workspace: ctx.ws, mode: "host" });
+            const start = await c.reqRaw("session.create", { target: newSession(ctx.ws), text: "hi" });
             assert.equal(start.ok, false);
             assert.match(start.error, /no workspace roots configured/);
             c.close();
@@ -779,17 +1218,18 @@ for (const [name, test] of Object.entries(tests)) {
     // A test is a function, or `{ setup, run }` when it needs a different config.
     const { setup: options, run } = typeof test === "function" ? { run: test } : test;
     const ctx = setup(options);
-    const daemon = await startDaemon(ctx);
+    // A test that restarts the daemon replaces `ctx.daemon`.
+    ctx.daemon = await startDaemon(ctx);
     const t = Date.now();
     try {
         await run(ctx);
         console.log(`ok   ${name} (${Date.now() - t} ms)`);
     } catch (e) {
         failed++;
-        console.log(`FAIL ${name}\n     ${e.stack?.split("\n").slice(0, 5).join("\n     ")}\n     daemon: ${daemon.err().slice(-1500)}`);
+        console.log(`FAIL ${name}\n     ${e.stack?.split("\n").slice(0, 25).join("\n     ")}\n     daemon: ${ctx.daemon.err().slice(-1500)}`);
     } finally {
-        daemon.kill("SIGTERM");
-        await daemon.exited;
+        ctx.daemon.kill("SIGTERM");
+        await ctx.daemon.exited;
     }
 }
 process.exit(failed ? 1 : 0);

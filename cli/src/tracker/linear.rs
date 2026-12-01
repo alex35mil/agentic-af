@@ -204,13 +204,17 @@ pub fn issues_of(config: &LinearTracker, nodes: &[Value]) -> Vec<(Item, Option<u
                 },
                 None => Parent::None,
             };
+            let reference = node.get("identifier")?.as_str()?.to_string();
+            let title = node.get("title")?.as_str()?.to_string();
+            let kind = ItemKind::Task { parent };
             Some((
                 Item {
                     id: format!("linear:issue:{}", node.get("id")?.as_str()?),
-                    reference: Some(node.get("identifier")?.as_str()?.to_string()),
-                    title: node.get("title")?.as_str()?.to_string(),
+                    prompt: super::prompt_for(&kind, Some(&reference), &title),
+                    reference: Some(reference),
+                    title,
                     url: node.get("url")?.as_str()?.to_string(),
-                    kind: ItemKind::Task { parent },
+                    kind,
                     status,
                     priority: priority.as_ref().map(|(_, name)| name.clone()),
                     created_at: node.get("createdAt")?.as_str()?.to_string(),
@@ -227,11 +231,13 @@ pub fn projects_of(config: &LinearTracker, nodes: &[Value]) -> Vec<(Item, Option
         .filter_map(|node| {
             let status = status(node, "status", &config.statuses.projects)?;
             let priority = priority(node);
+            let title = node.get("name")?.as_str()?.to_string();
             Some((
                 Item {
                     id: format!("linear:project:{}", node.get("id")?.as_str()?),
+                    prompt: super::prompt_for(&ItemKind::Epic, None, &title),
                     reference: None,
-                    title: node.get("name")?.as_str()?.to_string(),
+                    title,
                     url: node.get("url")?.as_str()?.to_string(),
                     kind: ItemKind::Epic,
                     status,
