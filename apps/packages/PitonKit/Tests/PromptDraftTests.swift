@@ -12,19 +12,21 @@ private final class FakeHost {
     /// While set, saves wait here until released.
     var gate: CheckedContinuation<Void, Never>?
     var holding = false
+    /// While set, saves throw (the connection dropped) without reaching the host.
+    var failing = false
+
+    struct Disconnected: Error {}
 
     func save(_ key: String, _ target: DraftTarget, _ text: String, _ at: UInt64) async throws -> Draft? {
         saves.append((key, text))
         if holding { await withCheckedContinuation { gate = $0 } }
+        if failing { throw Disconnected() }
         if let kept = drafts[key], kept.updatedAt > at { return kept }
         if text.isEmpty {
             drafts[key] = nil
             return nil
         }
-        let draft = try JSON.object([
-            "key": .string(key), "text": .string(text), "updated_at": .integer(Int64(at)),
-            "target": .object(["kind": .string("session"), "session": .integer(1)]),
-        ]).decode(Draft.self)
+        let draft = try makeDraft(key, text, at)
         drafts[key] = draft
         return draft
     }
@@ -36,18 +38,30 @@ private final class FakeHost {
     }
 }
 
+private func makeDraft(_ key: String, _ text: String, _ at: UInt64) throws -> Draft {
+    try JSON.object([
+        "key": .string(key), "text": .string(text), "updated_at": .integer(Int64(at)),
+        "target": .object(["kind": .string("session"), "session": .integer(1)]),
+    ]).decode(Draft.self)
+}
+
 @MainActor
-private func box(_ host: FakeHost, clock: @escaping @MainActor () -> UInt64) -> PromptDraft {
-    PromptDraft(target: .session(1), key: "k", save: host.save, now: clock)
+private func box(_ host: FakeHost, existing: String? = nil, clock: @escaping @MainActor () -> UInt64) -> PromptDraft {
+    PromptDraft(target: .session(1), key: "k", existing: existing, save: host.save, now: clock)
+}
+
+@MainActor
+private func ticking() -> @MainActor () -> UInt64 {
+    var now: UInt64 = 1
+    return {
+        now += 1
+        return now
+    }
 }
 
 @Test @MainActor func typingDuringTheFirstSaveMergesIntoOne() async throws {
     let host = FakeHost()
-    var now: UInt64 = 1
-    let draft = box(host) {
-        now += 1
-        return now
-    }
+    let draft = box(host, clock: ticking())
     host.holding = true
     draft.edit("f")
     let first = Task { await draft.commit() }
@@ -55,22 +69,18 @@ private func box(_ host: FakeHost, clock: @escaping @MainActor () -> UInt64) -> 
     // Typed while the first save is in flight: held, not a second create.
     draft.edit("fix")
     await draft.commit()
-    #expect(draft.state == .saving(pending: "fix"))
+    #expect(draft.state == .saving(onHost: false, again: true))
     host.release()
     await first.value
     #expect(host.saves.map(\.text) == ["f", "fix"], "one key, the pending text sent once the first returns")
     #expect(host.drafts.count == 1)
     #expect(host.drafts["k"]?.text == "fix")
-    #expect(draft.state == .saved)
+    #expect(draft.state == .synced(onHost: true))
 }
 
 @Test @MainActor func emptyingBeforeTheReplyDeletesAfterIt() async throws {
     let host = FakeHost()
-    var now: UInt64 = 1
-    let draft = box(host) {
-        now += 1
-        return now
-    }
+    let draft = box(host, clock: ticking())
     host.holding = true
     draft.edit("oops")
     let first = Task { await draft.commit() }
@@ -80,7 +90,7 @@ private func box(_ host: FakeHost, clock: @escaping @MainActor () -> UInt64) -> 
     host.release()
     await first.value
     #expect(host.drafts.isEmpty, "emptied: no draft left")
-    #expect(draft.state == .unsaved)
+    #expect(draft.state == .synced(onHost: false))
     // Nothing typed and nothing saved: nothing to send.
     await draft.commit()
     #expect(host.saves.count == 2)
@@ -90,10 +100,7 @@ private func box(_ host: FakeHost, clock: @escaping @MainActor () -> UInt64) -> 
     let host = FakeHost()
     let draft = box(host) { 5 }
     // Another device saved later text.
-    host.drafts["k"] = try JSON.object([
-        "key": .string("k"), "text": .string("from the phone"), "updated_at": .integer(9),
-        "target": .object(["kind": .string("session"), "session": .integer(1)]),
-    ]).decode(Draft.self)
+    host.drafts["k"] = try makeDraft("k", "from the phone", 9)
     draft.edit("from the mac")
     await draft.commit()
     #expect(draft.text == "from the phone")
@@ -102,5 +109,129 @@ private func box(_ host: FakeHost, clock: @escaping @MainActor () -> UInt64) -> 
     draft.follow("edited again")
     #expect(draft.text == "edited again")
     draft.follow(nil)
-    #expect(draft.text.isEmpty && draft.state == .unsaved)
+    #expect(draft.text.isEmpty && draft.state == .synced(onHost: false))
+}
+
+@Test @MainActor func typingAfterASaveKeepsTheTextWhenItsCopyArrives() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    draft.edit("Fix the")
+    await draft.commit()
+    #expect(draft.state == .synced(onHost: true))
+    // The user keeps typing; the list broadcast for the save above arrives after.
+    draft.edit("Fix the login bug")
+    draft.follow("Fix the")
+    #expect(draft.text == "Fix the login bug", "typed text isn't replaced by the host's older copy")
+    #expect(draft.state == .edited(onHost: true))
+    await draft.commit()
+    #expect(host.drafts["k"]?.text == "Fix the login bug")
+    #expect(draft.state == .synced(onHost: true))
+}
+
+@Test @MainActor func typingThroughASaveWithoutAnotherCommitStaysEdited() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    host.holding = true
+    draft.edit("one")
+    let first = Task { await draft.commit() }
+    while host.gate == nil { await Task.yield() }
+    // Typed while it saves; the debounced commit hasn't fired yet.
+    draft.edit("one two")
+    host.release()
+    await first.value
+    #expect(draft.state == .edited(onHost: true))
+    draft.follow("one")
+    #expect(draft.text == "one two")
+    await draft.commit()
+    #expect(host.drafts["k"]?.text == "one two")
+}
+
+@Test @MainActor func aFailedSaveKeepsTheTextAndTheHostCopyDoesNotReplaceIt() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    draft.edit("first sentence.")
+    await draft.commit()
+    // The connection drops: the next save fails, and the user keeps typing.
+    host.failing = true
+    draft.edit("first sentence. Second one.")
+    await draft.commit()
+    #expect(draft.error != nil)
+    #expect(draft.state == .edited(onHost: true))
+    draft.edit("first sentence. Second one. Third.")
+    // Reconnected: the list carries the host's copy, the last save that reached it.
+    host.failing = false
+    draft.follow("first sentence.")
+    #expect(draft.text == "first sentence. Second one. Third.")
+    await draft.commit()
+    #expect(draft.error == nil)
+    #expect(host.drafts["k"]?.text == "first sentence. Second one. Third.")
+    #expect(draft.state == .synced(onHost: true))
+}
+
+@Test @MainActor func aLostReplyStillLetsRetargetReachTheDraft() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    draft.edit("draft")
+    // The save reaches the host, but its reply is lost.
+    host.drafts["k"] = try makeDraft("k", "draft", 2)
+    host.failing = true
+    await draft.commit()
+    #expect(draft.state == .edited(onHost: false))
+    draft.edit("draft and more")
+    // Reconnected: the host has the draft, with other text.
+    host.failing = false
+    draft.follow("draft")
+    #expect(draft.text == "draft and more")
+    #expect(draft.state == .edited(onHost: true))
+    var sent: [String] = []
+    await draft.retarget(.session(1)) { key, _ in
+        sent.append(key)
+        return true
+    }
+    #expect(sent == ["k"], "the host has the draft: retarget reaches it")
+}
+
+@Test @MainActor func aLostReplyTheHostMatchesClearsTheError() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    draft.edit("new session prompt")
+    // The save reaches the host, but its reply is lost.
+    host.drafts["k"] = try makeDraft("k", "new session prompt", 2)
+    host.failing = true
+    await draft.commit()
+    #expect(draft.error != nil)
+    // Reconnected: the list carries the same text.
+    host.failing = false
+    draft.follow("new session prompt")
+    #expect(draft.state == .synced(onHost: true))
+    #expect(draft.error == nil, "the host has the text: nothing failed any more")
+    // Submitting saves the text it shows, and nothing fails.
+    draft.edit("new session prompt")
+    await draft.commit()
+    #expect(draft.error == nil)
+}
+
+@Test @MainActor func anEditedBoxTheHostMatchesFollowsAgain() async throws {
+    let host = FakeHost()
+    let draft = box(host, existing: "sent text", clock: ticking())
+    // Sent while offline: the box empties, its save fails.
+    host.failing = true
+    draft.edit("")
+    await draft.commit()
+    #expect(draft.state == .edited(onHost: true))
+    // The host dropped the sent draft: the box matches it again, and follows another device's new draft.
+    draft.follow(nil)
+    #expect(draft.state == .synced(onHost: false))
+    draft.follow("from the mac")
+    #expect(draft.text == "from the mac")
+    #expect(draft.state == .synced(onHost: true))
+}
+
+@Test @MainActor func settingTheShownTextIsNotAnEdit() async throws {
+    let host = FakeHost()
+    let draft = box(host, existing: "kept", clock: ticking())
+    draft.edit("kept")
+    #expect(draft.state == .synced(onHost: true))
+    await draft.commit()
+    #expect(host.saves.isEmpty)
 }

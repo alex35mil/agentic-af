@@ -822,7 +822,9 @@ once there's any; submitting creates the session from it, and the steps show whe
 A selected session that isn't live shows its state where the history will be: the steps as they run, a failure with
 Retry (asking the protected-files or trust question first when that's the error) and Discard, its prompt in the box
 below, or Resume. Every prompt box (a new session's, a live composer, a failed run's) saves its draft after a pause in
-typing. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
+typing. Text typed in a box and not saved yet (a save in flight, a failed one) is never replaced by the host's copy: the
+box follows the host's copy (another device's text, the draft sent or deleted) only while it shows what was last saved,
+and another device's later save wins only when this box's save reaches the host. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
 Resume, Discard, or Cancel Resume; Delete Session (confirmed); and for a session in a worker, New Session in This
 Worker and Delete Worker. That opens a confirmation from
 `worker.delete_check`: plain when only the asking session is affected, otherwise naming the running sessions that will
