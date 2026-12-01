@@ -229,6 +229,19 @@ fn prerequisites(host: &Host) -> Status {
             instructions.push(format!("pi: {PI_INSTALL}"));
         }
     }
+    // Piton's pi package: every launch loads it, and refuses without it.
+    let package = crate::launch::package::PiPackage::locate(host.config, Some(&host.binary));
+    match package.folder() {
+        Ok(folder) => found.push(format!("pi package: {}", folder.display())),
+        Err(e) => {
+            problems.push(e.to_string());
+            instructions.push(
+                "pi package: install Piton.app, which bundles it, or set [pi] package in config.host.toml to a \
+                 development checkout's `pi/`"
+                    .into(),
+            );
+        }
+    }
     let integrations = crate::integrations::Integrations::resolve(host.config, host.env);
     for integration in Integration::ALL {
         let name = integration.name();
@@ -537,6 +550,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The pi package bundled beside the app's binary.
+        for part in ["extensions", "skills", "workflows/extensions", "workflows/skills"] {
+            std::fs::create_dir_all(root.join("Piton.app/Contents/Resources/pi").join(part)).unwrap();
+        }
         let paths = Paths {
             home: root.clone(),
             global: root.join(".config/piton"),
@@ -683,6 +700,38 @@ mod tests {
         assert_eq!(detail, "clients connect to my-mac.example.ts.net, port 7357");
         // The link is repaired.
         assert!(matches!(apply(&host, "cli").unwrap().status, Status::Ok { .. }));
+    }
+
+    /// The pi package: the bundled copy, `[pi] package` over it, and neither, which names both.
+    #[test]
+    fn the_pi_package() {
+        let f = fixture();
+        let mut host = host(&f);
+        let report = check(&host);
+        let Status::Ok { detail } = status(&report, Step::Prerequisites) else {
+            panic!("{report}")
+        };
+        assert!(
+            detail.contains("pi package: ") && detail.contains("Resources/pi"),
+            "{detail}"
+        );
+
+        host.binary = f.root.join("elsewhere/piton");
+        let report = check(&host);
+        let Status::Missing {
+            problems,
+            fix: Fix::Manual { instructions },
+        } = status(&report, Step::Prerequisites)
+        else {
+            panic!("{report}")
+        };
+        assert!(problems[0].contains("[pi] package"), "{problems:?}");
+        assert!(instructions[0].starts_with("pi package:"));
+
+        let mut config = f.config.clone();
+        config.pi.package = Some(f.root.join("Piton.app/Contents/Resources/pi"));
+        host.config = &config;
+        assert!(matches!(status(&check(&host), Step::Prerequisites), Status::Ok { .. }));
     }
 
     /// Integrations: missing and unset is fine and reported as off; enabled but missing is the step's problem, and

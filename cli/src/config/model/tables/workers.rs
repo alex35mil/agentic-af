@@ -33,7 +33,8 @@ pub struct WorkerPermissions {
     /// A session's agent deleting a worker (`delete_worker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_by_agent: Option<PermissionMode>,
-    /// A source update that changes protected files, before creating or after deleting a worker, whoever asked.
+    /// Protected files the sandbox can't write, whoever asked: a new worker's that differ from the source's, and the
+    /// source's update after a worker is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected_files_update: Option<PermissionMode>,
 }

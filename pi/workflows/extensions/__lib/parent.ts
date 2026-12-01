@@ -13,7 +13,7 @@ import {
     readEntityStatus,
     readPlanTaskDirectories,
 } from "./entity.js"
-import * as Git from "./git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import {
     type BranchRelation,
     hasPlanTasksSection,

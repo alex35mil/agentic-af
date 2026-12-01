@@ -22,7 +22,6 @@ import { withToolExecution } from "./extension-context-fixture.ts"
 
 import {
     assertConfiguredPriority,
-    integrationPresence,
     loadIntegrationRoles,
     requireTracker,
     RoleUnavailableError,
@@ -587,9 +586,6 @@ describe("workflow integration configuration", () => {
             assert.deepEqual(trackerOnly.tracker, { state: "on", config: config() })
             assert.equal(trackerOnly.forge.state, "off")
             assert.ok(trackerOnly.forge.state === "off" && trackerOnly.forge.reason === "disabled")
-            // Both roles off: still configured, so the workflow rules stay in the system prompt.
-            writeProjectConfig(cwd, { tracker: { provider: "none" }, forge: { provider: "none" } })
-            assert.deepEqual(integrationPresence(cwd), { kind: "configured" })
             writeInvalidIntegrations(cwd, { tracker: { provider: "none", mcpServer: "github" }, forge: forgeConfig() })
             assert.throws(
                 () => loadIntegrationRoles(cwd),

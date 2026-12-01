@@ -6,7 +6,8 @@ import { describe, it } from "node:test"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 
 import { daemonDecides } from "../extensions/permissions/index.ts"
-import workers, { WORKER_TOOLS } from "../extensions/workers/index.ts"
+import { WORKER_TOOLS } from "../extensions/__lib/workers.ts"
+import workers from "../extensions/workers/index.ts"
 
 // Requests to the daemon: tests/sockets/workers.test.ts.
 describe("workers extension", () => {

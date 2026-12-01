@@ -10,7 +10,6 @@ local config = require("piton.config")
 local log = require("piton.notify")
 local lookup = require("piton.lookup")
 local tabs = require("piton.tabs")
-local create = require("piton.create")
 
 local M = {}
 
@@ -97,13 +96,7 @@ function M.pick()
                     if entry.kind == "source" then
                         tabs.switch_to_source(entry.path, relative_file)
                     elseif entry.kind == "agent" then
-                        tabs.switch_to(entry.agent, relative_file)
-                    end
-                else
-                    local filter = picker.input:get()
-                    if filter and filter ~= "" then
-                        picker:close()
-                        create.create({ kind = "named", name = filter })
+                        tabs.switch_to(entry.agent, relative_file, entry.sessions)
                     end
                 end
             end,

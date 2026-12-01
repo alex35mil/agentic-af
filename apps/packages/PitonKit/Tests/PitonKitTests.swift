@@ -239,42 +239,122 @@ private let decoder = JSONDecoder()
             == HostLogging(policy: .debug(expiration: .until(unixMS: 1234)), default: .info))
 }
 
-@Test func groupsSessionsByProjectWithWorkersAfterTheSource() throws {
-    func session(_ key: SessionKey, _ workspace: String, _ checkout: Checkout, _ status: SessionStatus) throws
-        -> SessionInfo
+@Test func groupsSessionsByProjectWithClonesAfterTheSource() throws {
+    /// A session in `project`, its checkout `checkout` (`nil`: the source checkout, else a worker's name), in `state`.
+    func session(_ key: SessionKey, _ project: String, _ worker: String?, _ state: [String: JSON]) throws
+        -> SessionEntry
     {
         var fields: [String: JSON] = [
-            "key": .integer(Int64(key)), "workspace": .string(workspace), "mode": .string("sandbox"),
-            "status": .string(status.rawValue), "clients": .integer(0),
+            "key": .integer(Int64(key)), "project": .string(project), "mode": .string("sandbox"),
+            "updated_at": .integer(Int64(key)),
+            "checkout": worker.map { .object(["kind": .string("worker"), "name": .string($0)]) }
+                ?? .object(["kind": .string("source")]),
         ]
-        fields["checkout"] = try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(checkout))
-        return try JSON.object(fields).decode(SessionInfo.self)
+        fields.merge(state) { _, new in new }
+        return try JSON.object(fields).decode(SessionEntry.self)
     }
-    let groups = Store.group([
-        try session(1, "/p/app", .source, .idle),
-        try session(2, "/p/app.workers/fix", .worker(source: "/p/app", name: "fix"), .idle),
-        try session(3, "/p/app.workers/add", .worker(source: "/p/app", name: "add"), .idle),
-        // A project named like a workers folder is still a project, not a worker of `site`: the daemon decides.
-        try session(4, "/p/site.workers", .source, .needsInput),
-        try session(5, "/p/app", .source, .working),
-    ])
-    #expect(groups.map(\.name) == ["site.workers", "app"], "the project with a session needing input first")
+    let live = { (status: String) -> [String: JSON] in
+        ["state": .string("live"), "status": .string(status), "clients": .integer(0)]
+    }
+    let groups = Store.group(
+        [
+            try session(1, "/p/app", nil, live("idle")),
+            try session(2, "/p/app", "fix", live("idle")),
+            try session(3, "/p/app", "add", ["state": .string("stopped")]),
+            // A project named like a workers folder is still a project, not a worker of `site`: the daemon decides.
+            try session(4, "/p/site.workers", nil, live("needs_input")),
+            try session(5, "/p/app", nil, live("working")),
+            try session(6, "/p/app", nil, ["state": .string("stopped")]),
+        ],
+        drafts: [
+            try JSON.object([
+                "key": .string("d1"), "text": .string("later"), "updated_at": .integer(9),
+                "target": .object([
+                    "kind": .string("new_session"), "project": .string("/p/new"),
+                    "checkout": .object(["kind": .string("new_worker")]), "mode": .string("sandbox"),
+                ]),
+            ]).decode(Draft.self)
+        ])
+    #expect(
+        groups.map(\.name) == ["site.workers", "app", "new"],
+        "the project needing input first; a project with only a draft is listed too")
     let app = groups[1]
-    #expect(app.checkouts.map(\.workspace) == ["/p/app", "/p/app.workers/add", "/p/app.workers/fix"])
-    #expect(app.checkouts[0].sessions.map(\.key) == [5, 1], "working before idle")
-    #expect(app.sessionCount == 4)
+    #expect(app.checkouts.map(\.checkout) == [.source, .worker(name: "add"), .worker(name: "fix")])
+    #expect(app.checkouts[0].sessions.map(\.key) == [5, 1, 6], "working, idle, then stopped")
+    #expect(app.sessionCount == 5)
+    #expect(groups[2].drafts.map(\.text) == ["later"])
+    #expect(groups[2].sessionCount == 1)
 }
 
 @Test func decodesSessionsAndReplies() throws {
-    guard case .sessions(let sessions) = try decoder.decode(Incoming.self, from: fixture("sessions.json")) else {
+    guard case .sessions(let list) = try decoder.decode(Incoming.self, from: fixture("sessions.json")) else {
         Issue.record("not a session list")
         return
     }
-    #expect(sessions.first?.key == 7)
-    #expect(sessions.first?.status == .working)
-    #expect(sessions.first?.title == "run it")
-    #expect(sessions.first?.checkout == .worker(source: "/Users/me/Projects/app", name: "fix-login"))
-    #expect(sessions.first?.project == "/Users/me/Projects/app")
+    let sessions = list.sessions
+    // Every state: live (with a composer draft), one waiting for its new worker for a tracker item, creating, a failed
+    // new worker with its protected files, a stopped one in a worker, and a failed resume.
+    #expect(sessions.map(\.key) == [7, 8, 9, 10, 11, 12])
+    let live = sessions[0]
+    #expect(live.live?.status == .working)
+    #expect(live.live?.piFile == "/Users/me/.config/pi/agent/sessions/--app--/s.jsonl")
+    #expect(live.title == "Fix login")
+    #expect(live.checkout == .worker(name: "fix-login"))
+    #expect(live.project == "/Users/me/Projects/app")
+    #expect(live.draft?.text == "and then")
+    #expect(sessions[1].state == .creating(run: .first, step: .title))
+    #expect(sessions[1].draft?.text == "/task #12 Fix login ")
+    #expect(sessions[1].checkout == .newWorker)
+    // A session not created yet: a draft.
+    #expect(list.drafts.map(\.key) == ["new-1"])
+    #expect(
+        list.drafts[0].target
+            == .newSession(
+                project: "/Users/me/Projects/app", checkout: .newWorker, mode: .sandbox,
+                item: SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login")))
+    #expect(sessions[1].workspace == nil)
+    #expect(sessions[1].item == SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login"))
+    #expect(sessions[2].state == .creating(run: .first, step: .launch))
+    #expect(sessions[2].checkout == .source)
+    #expect(sessions[3].draft?.text == "go")
+    guard case .failed(.first, .worker, .worker(let files?), let message) = sessions[3].state else {
+        Issue.record("a failed new worker: \(sessions[3].state)")
+        return
+    }
+    #expect(files.files == [".pi/settings.json"])
+    #expect(files.target == String(repeating: "a", count: 40))
+    #expect(message.contains("protected files"))
+    #expect(sessions[4].state == .stopped)
+    #expect(sessions[4].checkout == .worker(name: "done"))
+    guard case .failed(.resume, .launch, .timedOut, _) = sessions[5].state else {
+        Issue.record("a failed resume: \(sessions[5].state)")
+        return
+    }
+
+    let projects = try decoder.decode(Projects.self, from: fixture("projects.json"))
+    #expect(projects.favorites.map(\.name) == ["app"])
+    #expect(projects.favorites[0].unavailable == nil)
+    #expect(projects.recent[0].unavailable?.contains("configured root") == true)
+    let history = try decoder.decode(ProjectHistory.self, from: fixture("project-sessions.json"))
+    #expect(history.hasMore)
+    #expect(
+        history.sessions == [
+            .session(key: 11, title: "Fix login", checkout: .worker(name: "fix-login"), updatedAt: 5),
+            .archived(key: 14, title: "Old work", worker: "old-work", updatedAt: 4),
+            .file(
+                file: "/Users/me/.config/pi/agent/sessions/--app--/old.jsonl", title: nil, checkout: .source,
+                updatedAt: 3),
+        ])
+    let check = try decoder.decode(WorkerDeleteCheck.self, from: fixture("worker-delete-check.json"))
+    #expect(check.worker.name == "fix-login")
+    #expect(check.sessions.map(\.fate) == [.stops, .archived, .removed])
+    #expect(check.leftovers.first == "Uncommitted changes:")
+    #expect(check.seen["sessions"] == .array([.integer(7), .integer(11), .integer(15)]))
+    let workers = try #require(
+        try JSONDecoder().decode(JSON.self, from: fixture("project-workers.json"))["workers"]?.decode(
+            [ProjectWorker].self))
+    #expect(workers.map(\.name) == ["fix-login"])
+    #expect(workers[0].itemID == "github:me/app#12")
 
     let replies = try lines("replies.jsonl").map { try decoder.decode(Incoming.self, from: $0) }
     #expect(replies[0] == .reply(.ok(id: .string("r1"), data: .object([:]))))
@@ -282,7 +362,7 @@ private let decoder = JSONDecoder()
         Issue.record("reply 2")
         return
     }
-    #expect(data["session"]?["key"] == .integer(7))
+    #expect(data["session"]?["key"] == .integer(8))
     #expect(replies[2] == .reply(.failed(id: .string("r3"), error: "no live session 9")))
     #expect(
         replies[3] == .reply(.failed(id: .string("r4"), error: "that question was already answered or expired")))
@@ -316,6 +396,36 @@ private let decoder = JSONDecoder()
     let send = Request.sessionSend(7, messageID: "m1", text: "hi", mode: .followUp).json(id: "y")
     #expect(send["mode"]?.string == "follow_up")
     #expect(send["message_id"]?.string == "m1")
+    let target = NewSession(
+        project: "/p/app", checkout: .worker("fix"), mode: .host,
+        item: SessionItem(id: "github:o/r#1", reference: "#1", title: "T")
+    ).target
+    let save = Request.draftSave(key: "d1", target: target, text: "go", at: 5).json(id: "s")
+    #expect(save["type"]?.string == "draft.save")
+    #expect(save["draft"]?.string == "d1")
+    #expect(save["at"] == .integer(5))
+    #expect(save["target"]?["kind"]?.string == "new_session")
+    #expect(save["target"]?["checkout"] == .object(["kind": .string("worker"), "name": .string("fix")]))
+    #expect(save["target"]?["mode"]?.string == "host")
+    #expect(save["target"]?["item"]?["reference"]?.string == "#1")
+    #expect(
+        Request.draftSave(key: "d2", target: .session(7), text: "x", at: 1).json(id: "s")["target"]
+            == .object(["kind": .string("session"), "session": .integer(7)]))
+    let create = Request.sessionCreate(draft: "d1").json(id: "c")
+    #expect(create["type"]?.string == "session.create")
+    #expect(create["draft"]?.string == "d1")
+    #expect(Request.projectOpen(project: "/p").json(id: "o")["type"]?.string == "project.open")
+    #expect(
+        Request.draftRetarget(key: "d1", target: NewSession(project: "/p").target).json(id: "r")["target"]?[
+            "checkout"] == .object(["kind": .string("new_worker")]))
+    let retry = Request.sessionRetry(3, approve: "abc").json(id: "r")
+    #expect(retry["type"]?.string == "session.retry")
+    #expect(retry["approve"]?.string == "abc")
+    #expect(Request.sessionResume(3).json(id: "r")["type"]?.string == "session.resume")
+    let file = Request.sessionResumeFile(project: "/p", file: "/s.jsonl").json(id: "r")
+    #expect(file["type"]?.string == "session.resume" && file["session"] == nil && file["file"]?.string == "/s.jsonl")
+    #expect(Request.sessionRename(3, title: "x").json(id: "r")["title"]?.string == "x")
+    #expect(Request.projectSessions(project: "/p", before: 20, limit: nil).json(id: "r")["before"] == .integer(20))
     let trust = Request.trustDecide(workspace: "/r", decision: .declined, grants: ["a", "b"]).json(id: "t")
     #expect(trust["type"]?.string == "trust.decide")
     #expect(trust["decision"]?.string == "declined")
@@ -336,8 +446,8 @@ private let decoder = JSONDecoder()
     #expect(!needed.isNew(#"sandbox.presets "rust""#))
     let firstTime = TrustNeeded(source: "/r", grants: ["a"], added: ["a"], resources: .init(pi: [], mcpServers: []))
     #expect(!firstTime.isNew("a"), "nothing is new when nothing was trusted")
-    #expect(StartOutcome.trustNeeded(needed).started == nil)
-    #expect(throws: Connection.RequestError.self) { try StartOutcome.trustNeeded(needed).session() }
+    #expect(CreateOutcome.trustNeeded(needed).created == nil)
+    #expect(throws: Connection.RequestError.self) { try CreateOutcome.trustNeeded(needed).session() }
 }
 
 @Test func contentBlocksAreTyped() throws {
@@ -454,6 +564,64 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
     #expect(Diagnostics.failure(Connection.RequestError.disconnected) == "disconnected")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.refused("secret URL")) == "websocket_open_failed")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.closed) == "websocket_closed")
+}
+
+@Test func decodesTrackerReplies() throws {
+    let replies = try lines("tracker.jsonl")
+    guard case .ready(.github?, let items, let problems) = try decoder.decode(TrackerListing.self, from: replies[0])
+    else {
+        Issue.record("not a ready GitHub listing")
+        return
+    }
+    #expect(problems.isEmpty)
+    #expect(items.map(\.reference) == ["#473", "#208", "#9", "#12", "#10", "#77"])
+    #expect(items[0].prompt == "/task #473 Tracker issues for creation ")
+    #expect(items[3].prompt == "#12 Tracker issues for creation ", "unclassified: the agent decides")
+    #expect(items[5].kind == .pullRequest)
+    #expect(items[5].prompt == "/pr #77 Tracker issues for creation ")
+    #expect(items[0].kind == .task(parent: .epic(reference: "#208", title: "Sessions")))
+    #expect(items[0].status == .set(name: "In Progress", lifecycle: .inProgress))
+    #expect(items[0].priority == "High")
+    #expect(items[0].createdAt == "2026-11-30T09:50:59Z")
+    #expect(items[1].kind == .epic)
+    #expect(items[1].priority == nil)
+    #expect(items[2].kind == .task(parent: .none))
+    #expect(items[2].status == .unset)
+    #expect(items[3].kind == .unclassified)
+    #expect(items[4].status == .set(name: "Triage", lifecycle: nil))
+
+    #expect(
+        try decoder.decode(TrackerListing.self, from: replies[1])
+            == .workflowsOff(path: "/h/.config/piton/config.toml"))
+    #expect(try decoder.decode(TrackerListing.self, from: replies[2]) == .noTracker(.absent))
+    #expect(
+        try decoder.decode(TrackerListing.self, from: replies[3])
+            == .noTracker(.disabled(path: "/r/.piton/config.toml")))
+    guard case .ready(.linear?, let found, let failed) = try decoder.decode(TrackerListing.self, from: replies[4])
+    else {
+        Issue.record("not a ready Linear search")
+        return
+    }
+    #expect(failed.count == 1, "the forge failed, the tracker read")
+    #expect(found.map(\.reference) == ["ALE-7"])
+    guard case .ready(nil, let pulls, _) = try decoder.decode(TrackerListing.self, from: replies[5]) else {
+        Issue.record("not a forge-only listing")
+        return
+    }
+    #expect(pulls.map(\.kind) == [.pullRequest])
+    #expect(found[0].kind == .task(parent: .epic(reference: nil, title: "Probes")))
+    #expect(found[0].status == .set(name: "In Progress", lifecycle: .inReview))
+}
+
+@Test func encodesTrackerRequests() {
+    let priority = Request.trackerIssues(workspace: "/p/r", list: .priority).json(id: "1")
+    #expect(priority["type"]?.string == "tracker.issues")
+    #expect(priority["workspace"]?.string == "/p/r")
+    #expect(priority["list"]?.string == "priority")
+    #expect(Request.trackerIssues(workspace: "/p/r", list: .recent).json(id: "2")["list"]?.string == "recent")
+    let search = Request.trackerSearch(workspace: "/p/r", query: "#473").json(id: "3")
+    #expect(search["type"]?.string == "tracker.search")
+    #expect(search["query"]?.string == "#473")
 }
 
 @Test func diagnosticsBoundUnderlyingErrorChains() {

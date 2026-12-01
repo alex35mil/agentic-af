@@ -40,23 +40,33 @@ struct Cli {
 enum Cmd {
     /// Run the daemon in the foreground.
     Daemon,
-    /// Connect stdio to a new pi in the current directory (pi.nvim's connector).
+    /// Connect stdio to a running session of the current checkout (pi.nvim's connector).
     Attach,
     /// List live sessions.
     Ls {
         #[usage(long)]
         json: bool,
     },
-    /// Start a session in a workspace.
+    /// Create a session in a project's checkout (its source, or one of its workers) with its first prompt, or, with
+    /// --draft, save the prompt as a draft the apps show.
     Start {
-        /// Workspace (default: current directory).
+        /// The checkout (default: current directory).
         workspace: Option<PathBuf>,
         /// Run pi on the host instead of in the sandbox.
         #[usage(long)]
         host: bool,
-        /// First prompt to send.
+        /// Run it in a new worker of the project.
         #[usage(long)]
-        prompt: Option<String>,
+        new_worker: bool,
+        /// The session's title (default: generated from the first prompt).
+        #[usage(long)]
+        title: Option<String>,
+        /// The first prompt.
+        #[usage(long)]
+        prompt: String,
+        /// Save the prompt as a draft the apps show, instead of starting the session.
+        #[usage(long)]
+        draft: bool,
     },
     /// Stop a session: pi session id, session file, or piton key.
     Stop {
@@ -241,7 +251,7 @@ enum ConfigAction {
         global: bool,
     },
     /// Print one resolved part as JSON, by its name in `config resolve`: a table (sandbox, workers, tools,
-    /// branches, tracker, forge, web_search, trust, rules), mcp, mcp_global, policies, or instructions.
+    /// branches, tracker, forge, web_search, trust, rules, workflows), mcp, mcp_global, policies, or instructions.
     Get {
         part: String,
         #[usage(long)]
@@ -342,7 +352,8 @@ pub enum WhyAccess {
 
 #[derive(Subcommands)]
 enum WorkerAction {
-    /// Clone SOURCE into `<parent>/<repo>.workers/<name>`.
+    /// Clone SOURCE's working tree as it is into `<parent>/<repo>.workers/<name>`, then check out the remote's default
+    /// branch in the clone. SOURCE isn't changed.
     Create {
         name: String,
         /// The source checkout or any of its workers (default: current directory).
@@ -353,9 +364,9 @@ enum WorkerAction {
         /// The stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is for.
         #[usage(long)]
         item_id: Option<String>,
-        /// Approve this commit's changes to protected files: Piton writes them, the rest of the update runs in the sandbox.
+        /// Approve the new worker's protected files at this commit: Piton writes them, the rest runs in the sandbox.
         #[usage(long, value_name = "SHA")]
-        approve_source_update: Option<String>,
+        approve_protected_files: Option<String>,
     },
     /// List the workers of SOURCE, with their live sessions.
     Ls {
@@ -369,7 +380,7 @@ enum WorkerAction {
         /// Default: current directory.
         path: Option<PathBuf>,
     },
-    /// Stop the worker's sessions and delete it.
+    /// Stop the worker's sessions and delete it, then fast-forward the source when it's clean on its default branch.
     Delete {
         path: PathBuf,
         /// Delete despite uncommitted changes or unpushed commits.
@@ -385,9 +396,9 @@ enum WorkerAction {
 #[derive(usage_rs::ArgGroup)]
 #[usage(name = "source-update")]
 enum SourceUpdateFlag {
-    /// Approve this commit's changes to protected files: Piton writes them, the rest of the update runs in the sandbox.
-    #[usage(long = "approve-source-update", value_name = "SHA")]
-    ApproveSourceUpdate(String),
+    /// Approve the source's protected files at this commit: Piton writes them, the rest runs in the sandbox.
+    #[usage(long = "approve-protected-files", value_name = "SHA")]
+    ApproveProtectedFiles(String),
     /// Leave the source as it is.
     #[usage(long = "skip-source-update")]
     SkipSourceUpdate,
@@ -585,8 +596,24 @@ async fn run(command: Cmd, config: crate::config::DaemonConfig, view: crate::age
         Cmd::Start {
             workspace,
             host,
+            new_worker,
+            title,
             prompt,
-        } => sessions::start(&config, workspace, host, prompt).await,
+            draft,
+        } => {
+            sessions::start(
+                &config,
+                workspace,
+                sessions::Start {
+                    host,
+                    new_worker,
+                    title,
+                    prompt,
+                    draft,
+                },
+            )
+            .await
+        }
         Cmd::Stop { session } => sessions::stop(&config, session).await,
         Cmd::Worker { action, json } => worker::run(&config, action, json).await,
         Cmd::Logging { action } => logging::run(action, &config).await,

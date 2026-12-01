@@ -183,6 +183,9 @@ pub fn run(action: &ConfigAction, config_home: Option<&Path>) -> ExitCode {
                     eprintln!("piton: warning: {note}");
                 }
                 print_trust(&paths, &resolved);
+                if let Some(line) = workflows_line(&resolved) {
+                    println!("{line}");
+                }
                 if errors.is_empty() {
                     ExitCode::SUCCESS
                 } else {
@@ -277,6 +280,15 @@ fn workspace_protected(
     }))
 }
 
+/// `piton config check`'s workflows line: on, or off with the file that turned them off. None when `[workflows]` can't
+/// be read: the check reports that with the other parts' errors.
+fn workflows_line(resolved: &Resolved) -> Option<String> {
+    match resolved.workflows.as_ref().ok()? {
+        crate::config::Workflows::On => Some("workflows: on".into()),
+        crate::config::Workflows::Off { path } => Some(format!("workflows: off ({})", path.display())),
+    }
+}
+
 /// `piton config check`'s trust line: whether the repository's committed grants apply, and which are left out.
 fn print_trust(paths: &Paths, resolved: &Resolved) {
     let Ok(workspace) = crate::launch::resolve_workspace(&resolved.workspace) else {
@@ -336,7 +348,7 @@ fn validate(table: &str, value: &str) -> Result<serde_json::Value, String> {
     crate::config::validate_table(table, &value).map_err(|e| e.to_string())
 }
 
-/// One resolved part, for tools that need only that (the Neovim plugin's tracker queue): its value, or why its files
+/// One resolved part, for tools that need only that: its value, or why its files
 /// can't be used. `None` for a name that isn't a part (each part serializes as `{ok}` or `{error: {message}}`).
 fn get(resolved: &Resolved, part: &str) -> Option<Result<serde_json::Value, String>> {
     let mut json = serde_json::to_value(resolved).ok()?;
@@ -518,6 +530,9 @@ mod tests {
         let absent = serde_json::json!({"state": "off", "reason": "absent"});
         assert_eq!(json["tracker"]["ok"], absent);
         assert_eq!(get(&resolved, "tracker").unwrap().unwrap(), absent);
+        // Unset everywhere: workflows are on.
+        assert_eq!(json["workflows"]["ok"], serde_json::json!({"state": "on"}));
+        assert_eq!(workflows_line(&resolved).as_deref(), Some("workflows: on"));
         assert!(get(&resolved, "branches").unwrap().is_err());
         assert!(get(&resolved, "watch").is_none());
         assert!(

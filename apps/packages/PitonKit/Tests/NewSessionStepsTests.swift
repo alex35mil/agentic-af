@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+
+@testable import PitonKit
+
+/// A project the fake host opens, its next step `next`.
+private func opened(_ path: String, next: String, checkout: String? = nil) throws -> ProjectOpen {
+    var nextJSON: [String: JSON] = ["step": .string(next)]
+    if let checkout { nextJSON["checkout"] = .string(checkout) }
+    return try JSON.object([
+        "state": .string("ready"),
+        "project": .object([
+            "path": .string(path), "name": .string(URL(fileURLWithPath: path).lastPathComponent),
+            "workflows": .string("ready"), "tracker": .string("available"), "next": .object(nextJSON),
+        ]),
+    ]).decode(ProjectOpen.self)
+}
+
+private func trustNeeded(_ path: String) throws -> ProjectOpen {
+    try JSON.object([
+        "state": .string("trust_needed"),
+        "needed": .object([
+            "source": .string(path), "grants": .array([.string("sandbox.presets \"rust\"")]), "added": .array([]),
+            "resources": .object(["pi": .array([]), "mcp_servers": .array([])]),
+        ]),
+    ]).decode(ProjectOpen.self)
+}
+
+@MainActor
+private final class Opened {
+    var prompts: [(NewSession, String)] = []
+    var decided: [TrustDecision] = []
+}
+
+@MainActor
+private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen, _ log: Opened) -> NewSessionSteps {
+    NewSessionSteps(
+        host: .init(
+            open: { try answer($0) },
+            decideTrust: { _, decision, _ in log.decided.append(decision) },
+            workers: { _ in [] }),
+        selected: "/p/app", open: { log.prompts.append(($0, $1)) })
+}
+
+@Test @MainActor func continueGoesWhereTheHostSays() async throws {
+    let log = Opened()
+    let toTracker = steps({ try opened($0, next: "tracker") }, log)
+    await toTracker.go(.next)
+    guard case .tracker(let project) = toTracker.step else {
+        Issue.record("not the tracker step: \(toTracker.step)")
+        return
+    }
+    #expect(project.path == "/p/app")
+    // An item's prompt opens in a new worker; Esc (back) returns to the projects with the project still selected.
+    #expect(toTracker.back())
+    #expect(toTracker.step == .project && toTracker.selected == "/p/app")
+    #expect(!toTracker.back(), "on the projects, back is the flow's close")
+
+    let toSource = steps({ try opened($0, next: "prompt", checkout: "source") }, log)
+    await toSource.go(.next)
+    #expect(log.prompts.last?.0.checkout == .source)
+    // ⌘↩ asks for a new worker whatever the host's next step is.
+    await toSource.go(.prompt(.newWorker))
+    #expect(log.prompts.last?.0.checkout == .newWorker)
+}
+
+@Test @MainActor func trustIsAskedBeforeAnythingElse() async throws {
+    let log = Opened()
+    var trusted = false
+    let flow = steps({ trusted ? try opened($0, next: "tracker") : try trustNeeded($0) }, log)
+    await flow.go(.next)
+    guard case .trust(let project, _) = flow.step else {
+        Issue.record("not the trust question: \(flow.step)")
+        return
+    }
+    #expect(project == "/p/app")
+    #expect(log.prompts.isEmpty, "no prompt before the decision")
+    // Cancelled: back to the projects, nothing decided.
+    await flow.answered(nil)
+    #expect(flow.step == .project && log.decided.isEmpty)
+    // Decided: the flow goes on where it was going.
+    await flow.go(.next)
+    trusted = true
+    await flow.answered(.trusted)
+    #expect(log.decided == [.trusted])
+    if case .tracker = flow.step {} else { Issue.record("not on to the tracker: \(flow.step)") }
+}
+
+@Test @MainActor func anItemOpensItsPromptInANewWorker() async throws {
+    let log = Opened()
+    let flow = steps({ try opened($0, next: "tracker") }, log)
+    await flow.go(.next)
+    let item = try JSON.object([
+        "id": .string("github:o/r#12"), "reference": .string("#12"), "title": .string("Fix login"),
+        "url": .string("u"), "kind": .object(["kind": .string("unclassified")]),
+        "status": .object(["state": .string("unset")]), "created_at": .string("t"),
+        "prompt": .string("#12 Fix login "),
+    ]).decode(TrackerItem.self)
+    flow.chose(item: item)
+    let (session, text) = try #require(log.prompts.last)
+    #expect(session.checkout == .newWorker)
+    #expect(session.item?.reference == "#12")
+    #expect(text == "#12 Fix login ", "the host's prompt, as is")
+    // No item: an empty prompt.
+    await flow.go(.next)
+    flow.chose(item: nil)
+    #expect(log.prompts.last?.1 == "")
+}

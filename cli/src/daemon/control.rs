@@ -6,10 +6,7 @@ use super::{
     Daemon,
     protocol::{ControlRequest, ControlResponse},
 };
-use crate::{
-    launch::SessionArg,
-    session::{Internal, SessionCmd, StopReason, lock},
-};
+use crate::session::{StopReason, lock};
 
 impl Daemon {
     pub(super) async fn control(self: &Arc<Self>, request: ControlRequest) -> ControlResponse {
@@ -18,25 +15,13 @@ impl Daemon {
                 let sessions = lock(&self.sessions).values().map(|s| s.snapshot().info()).collect();
                 ControlResponse::Sessions { sessions }
             }
-            ControlRequest::Start {
-                workspace,
-                mode,
-                prompt,
-            } => match self
-                .launch_in(&workspace, mode, SessionArg::New, super::TrustCheck::Ask)
-                .await
-            {
-                Ok(handle) => {
-                    if let Some(text) = prompt {
-                        let _ = handle.tx.send(SessionCmd::Internal(Internal::Prompt { text }));
-                    }
-                    ControlResponse::Started {
-                        session: handle.snapshot().info(),
-                    }
-                }
-                Err(crate::launch::LaunchError::TrustNeeded(needed)) => {
-                    ControlResponse::TrustNeeded { needed: *needed }
-                }
+            ControlRequest::Create(request) => match self.create_session(request, super::Caller::Cli).await {
+                Ok(super::Created::Session(session)) => ControlResponse::Created { session },
+                Ok(super::Created::TrustNeeded(needed)) => ControlResponse::TrustNeeded { needed },
+                Err(e) => ControlResponse::Error { message: e.to_string() },
+            },
+            ControlRequest::Draft { target, text } => match self.new_draft(target, text, super::Caller::Cli) {
+                Ok(draft) => ControlResponse::Drafted { draft },
                 Err(e) => ControlResponse::Error { message: e.to_string() },
             },
             ControlRequest::TrustStatus { workspace } => {
@@ -78,7 +63,10 @@ impl Daemon {
                 Err(refusal) => ControlResponse::WorkerRefused { refusal },
             },
             ControlRequest::WorkerDelete { path, force, update } => {
-                match self.delete_worker(path, force, update).await {
+                match self
+                    .delete_worker(path, super::DeleteConsent::Leftovers { force }, update)
+                    .await
+                {
                     Ok(super::Deleted { stopped, warning }) => ControlResponse::WorkerDeleted { stopped, warning },
                     Err(refusal) => ControlResponse::WorkerRefused { refusal },
                 }

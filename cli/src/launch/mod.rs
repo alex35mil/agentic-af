@@ -6,6 +6,8 @@ pub mod fnox;
 pub mod git;
 pub mod handoff;
 mod mode;
+pub mod oneoff;
+pub mod package;
 pub mod sandbox;
 
 use std::{
@@ -62,6 +64,9 @@ pub enum LaunchError {
     TrustNeeded(Box<crate::trust::TrustNeeded>),
     #[error("state database: {0}")]
     State(crate::state::StateError),
+    /// Without the pi package a session would run without the permissions extension.
+    #[error(transparent)]
+    Package(#[from] package::PackageError),
 }
 
 /// Which session pi starts with.
@@ -233,7 +238,7 @@ fn launch_warnings(resolution: &sandbox::Resolution, env: &Env, proxy: Option<&f
     match claude_code.login {
         ClaudeLogin::Token => {
             let in_env = env.get(CLAUDE_CODE_TOKEN).is_some_and(|v| !v.trim().is_empty());
-            let from_proxy = proxy.is_some_and(|p| p.variables.iter().any(|v| v == CLAUDE_CODE_TOKEN));
+            let from_proxy = proxy.is_some_and(|p| p.variables().any(|v| v == CLAUDE_CODE_TOKEN));
             if !in_env && !from_proxy {
                 warnings.push(LaunchWarning::NoClaudeToken);
             }
@@ -437,26 +442,29 @@ pub fn resolve_config(
     Ok(crate::config::resolve_launch(workspace, &config.paths, filter)?)
 }
 
-/// The full argument vector for pi in `mode`. A sandboxed pi starts through `helper sandbox-exec` (this binary), which
-/// applies the policy in [`sandbox::POLICY_ENV`] and then runs pi. pi's project trust is Piton's decision, never asked
-/// or saved by pi: `--approve` or `--no-approve` (after the user's own arguments, so it wins).
+/// The pi package's parts a launch in `workspace` loads: refused when the package can't be found.
+pub fn package_load(config: &DaemonConfig, workspace: &Workspace) -> Result<package::PackageLoad, LaunchError> {
+    let workflows = crate::config::resolve_workflows(workspace, &config.paths);
+    Ok(package::PackageLoad::decide(
+        &package::PiPackage::current(config),
+        &workflows,
+    )?)
+}
+
+/// A session's pi command line: the pi package's parts follow the user's arguments. pi's project trust is Piton's
+/// decision, never asked or saved by pi: `--approve` or `--no-approve` (after the user's own arguments, so it wins).
+/// [`process`] starts it in the launch.
 pub fn command_line(
     config: &DaemonConfig,
-    mode: LaunchMode,
     session: &SessionArg,
     project_trusted: bool,
-    helper: &Path,
+    package: &package::PackageLoad,
 ) -> Vec<String> {
     let mut pi: Vec<String> = config.pi.command.clone();
     pi.extend(["--mode".into(), "rpc".into()]);
     pi.extend(config.pi.args.iter().cloned());
-    pi.push(
-        match project_trusted {
-            true => "--approve",
-            false => "--no-approve",
-        }
-        .into(),
-    );
+    pi.extend(package.args());
+    pi.push(approve_flag(project_trusted).into());
     match session {
         SessionArg::New => {}
         SessionArg::Resume(file) => {
@@ -464,23 +472,82 @@ pub fn command_line(
             pi.push(file.to_string_lossy().into_owned());
         }
     }
-    match mode {
-        LaunchMode::Host => pi,
-        LaunchMode::Sandbox => {
-            let mut argv = vec![
-                helper.to_string_lossy().into_owned(),
-                "sandbox-exec".into(),
-                "--".into(),
-            ];
-            // The helper starts pi with pi's environment from the handoff, finding it through pi's PATH.
-            argv.extend(pi);
-            argv
-        }
+    pi
+}
+
+/// pi's project-trust flag for the user's decision.
+pub fn approve_flag(project_trusted: bool) -> &'static str {
+    match project_trusted {
+        true => "--approve",
+        false => "--no-approve",
     }
 }
 
-/// This binary: the sandbox helper. In Piton.app it's the bundled `piton`.
+/// A process as a launch starts it: the program, its arguments, and its environment.
+#[derive(Debug)]
+pub struct Process {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Env,
+}
+
+/// `argv` (a program and its arguments, found through `env`'s `PATH`) started in a launch in `mode` with the
+/// environment `env`: a sandboxed one through `helper sandbox-exec` (this binary), which applies the policy in
+/// [`sandbox::POLICY_ENV`] and runs the program; behind fnox's `proxy` when the launch has one, with the environment
+/// travelling past fnox in the handoff (`launch-exec` for a host launch). `extra` is the helper's own variables (the
+/// policy, the launch token): they never reach the program.
+pub fn process(
+    mode: LaunchMode,
+    argv: Vec<String>,
+    env: &Env,
+    proxy: Option<&fnox::Proxy>,
+    extra: Env,
+    helper: &Path,
+) -> Result<Process, LaunchError> {
+    let encoding = |e: serde_json::Error| LaunchError::Spawn {
+        program: "launch environment".into(),
+        source: std::io::Error::other(e),
+    };
+    let through = |command: &str, argv: Vec<String>| {
+        let mut through = vec![helper.to_string_lossy().into_owned(), command.into(), "--".into()];
+        through.extend(argv);
+        through
+    };
+    let (argv, launched_env) = match (proxy, mode) {
+        (None, LaunchMode::Host) => (argv, env.clone()),
+        // The helper is unsandboxed until it applies the policy, and the environment includes the workspace's (which a
+        // sandboxed agent could have set, `DYLD_*` included): it reaches only the program, through the handoff.
+        (None, LaunchMode::Sandbox) => (
+            through("sandbox-exec", argv),
+            handoff::for_helper(env, extra).map_err(encoding)?,
+        ),
+        // Behind fnox, fnox runs with the daemon's base environment and the program's travels past it in the handoff,
+        // which this binary unpacks.
+        (Some(proxy), LaunchMode::Sandbox) => (
+            proxy.wrap(through("sandbox-exec", argv)),
+            proxy.environment(env, &extra).map_err(encoding)?,
+        ),
+        (Some(proxy), LaunchMode::Host) => (
+            proxy.wrap(through("launch-exec", argv)),
+            proxy.environment(env, &extra).map_err(encoding)?,
+        ),
+    };
+    let (program, args) = argv.split_first().expect("a command line is never empty");
+    Ok(Process {
+        // Through the program's own PATH: under launchd the daemon's PATH doesn't have pi.
+        program: resolve_program(program, env),
+        args: args.to_vec(),
+        env: launched_env,
+    })
+}
+
+/// This binary: the sandbox helper. In Piton.app it's the bundled `piton`. A test binary isn't one: its tests that
+/// start a launch through the helper name the built `piton` in `PITON_TEST_HELPER`.
 pub fn helper() -> Result<PathBuf, LaunchError> {
+    #[cfg(test)]
+    if let Some(built) = std::env::var_os("PITON_TEST_HELPER") {
+        return std::fs::canonicalize(built).map_err(LaunchError::Helper);
+    }
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(LaunchError::Helper)
@@ -579,25 +646,39 @@ mod tests {
         let config = DaemonConfig::for_tests();
         let argv = command_line(
             &config,
-            LaunchMode::Sandbox,
             &SessionArg::Resume("/s.jsonl".into()),
             false,
-            Path::new("/app/piton"),
+            &package::PackageLoad::for_tests("/p", false),
         );
-        assert_eq!(
+        let env: Env = [("PATH".to_string(), "/nonexistent".to_string())].into();
+        let started = process(
+            LaunchMode::Sandbox,
             argv,
+            &env,
+            None,
+            Env::new(),
+            Path::new("/app/piton"),
+        )
+        .unwrap();
+        assert_eq!(started.program, "/app/piton");
+        assert_eq!(
+            started.args,
             [
-                "/app/piton",
                 "sandbox-exec",
                 "--",
                 "pi",
                 "--mode",
                 "rpc",
+                "--extension",
+                "/p",
                 "--no-approve",
                 "--session",
                 "/s.jsonl"
             ]
         );
+        // The program's environment travels in the handoff, past the unsandboxed helper.
+        assert!(started.env.contains_key(handoff::HANDOFF_ENV));
+        assert!(!started.env.contains_key("PATH"));
     }
 
     /// piton's own variable is set after mise's, so a repository's `mise.toml` can't change it.
@@ -722,7 +803,14 @@ mod tests {
             },
             files: vec![],
             env: Env::new(),
-            variables,
+            rules: variables
+                .into_iter()
+                .map(|variable| fnox::ProxyRule {
+                    source: fnox::RuleSource::Secret { name: variable.clone() },
+                    domain: "api.anthropic.com".into(),
+                    variable,
+                })
+                .collect(),
         };
 
         assert!(launch_warnings(&resolution(None), &Env::new(), None).is_empty());
@@ -803,12 +891,26 @@ mod tests {
         let config = DaemonConfig::for_tests();
         let argv = command_line(
             &config,
-            LaunchMode::Host,
             &SessionArg::New,
             true,
-            Path::new("/app/piton"),
+            &package::PackageLoad::for_tests("/p", true),
         );
-        assert_eq!(argv, ["pi", "--mode", "rpc", "--approve"]);
+        let expected = [
+            "pi",
+            "--mode",
+            "rpc",
+            "--extension",
+            "/p",
+            "--extension",
+            "/p/workflows",
+            "--approve",
+        ];
+        assert_eq!(argv, expected);
+        let env: Env = [("PATH".to_string(), "/nonexistent".to_string())].into();
+        let started = process(LaunchMode::Host, argv, &env, None, Env::new(), Path::new("/app/piton")).unwrap();
+        assert_eq!(started.program, "pi");
+        assert_eq!(started.args, expected[1..]);
+        assert_eq!(started.env, env);
     }
 
     #[test]

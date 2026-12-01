@@ -12,7 +12,7 @@ import {
     resolveEntityPath,
 } from "../workflows/extensions/__lib/entity.ts"
 import { TrackerRecordValidator } from "../workflows/extensions/integrations/records.ts"
-import { parseReviewReport } from "../workflows/extensions/review/findings.ts"
+import { parseReviewReport } from "../extensions/review/engine/findings.ts"
 import { RecordReviewResponseValidator } from "../workflows/extensions/review/index.ts"
 
 const branch = {

@@ -1,0 +1,17 @@
+{
+  "favorites": [
+    {
+      "path": "/Users/me/Projects/app",
+      "name": "app",
+      "state": "available"
+    }
+  ],
+  "recent": [
+    {
+      "path": "/Users/me/old",
+      "name": "old",
+      "state": "unavailable",
+      "reason": "/Users/me/old isn't under a configured root"
+    }
+  ]
+}

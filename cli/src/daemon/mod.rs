@@ -8,10 +8,15 @@
 
 mod awake;
 mod control;
+mod drafts;
+mod projects;
 mod protocol;
 mod refusals;
+mod route;
 mod rpc;
 mod socket;
+mod titles;
+mod tracker;
 mod watch;
 mod workers;
 
@@ -30,12 +35,23 @@ use tokio::{
 };
 
 pub use self::{
+    drafts::TargetRequest as DraftTargetRequest,
+    projects::HISTORY_PAGE,
     protocol::{
         AttachControl, ControlRequest, ControlResponse, EndReason, FRAME_CONTROL, FRAME_RECORD, Hello,
         PROTOCOL_VERSION, WorkerEntry,
     },
     refusals::Refusal,
-    workers::Deleted,
+    route::{Caller, CreateRequest as SessionCreate, Created, RetryAnswers, RouteError, WorkerSessions},
+    workers::{DeleteConsent, DeleteSeen, Deleted},
+};
+#[cfg(test)]
+pub use self::{
+    projects::{
+        History, HistoryEntry, NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectOpen, ProjectState,
+        ProjectWorker, Projects, TrackerState, WorkflowsState,
+    },
+    workers::{DeleteCheck, DeleteCheckSession, DeleteCheckWorker, SessionFate},
 };
 use crate::{
     config::DaemonConfig,
@@ -55,6 +71,9 @@ pub struct Daemon {
     /// PATH.
     integrations: crate::integrations::Integrations,
     sessions: Mutex<BTreeMap<SessionKey, SessionHandle>>,
+    /// Every Piton session's record and draft (`route`).
+    records: route::Records,
+    drafts: drafts::Drafts,
     next_key: AtomicU64,
     next_client: AtomicU64,
     status_changed: Arc<Notify>,
@@ -70,6 +89,8 @@ pub struct Daemon {
     agent_tokens: Arc<crate::agent::Tokens>,
     /// One lock per source checkout: worker operations there run one at a time, whoever asks.
     worker_locks: workers::SourceLocks,
+    /// Which model each pi model pattern names, and its provider's extension (`pi::providers`).
+    providers: crate::pi::providers::Cache,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,15 +101,6 @@ pub enum DaemonError {
     Socket { path: PathBuf, source: std::io::Error },
     #[error("state database: {0}")]
     State(#[from] crate::state::StateError),
-}
-
-/// Whether a launch asks the user about trust when a decision is needed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustCheck {
-    /// Refuse with [`LaunchError::TrustNeeded`], so the client asks: every launch a person started.
-    Ask,
-    /// Launch with what was decided (a launch the daemon starts on its own).
-    KeepDecided,
 }
 
 /// Why a trust decision can't be recorded or read.
@@ -185,6 +197,8 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         base_env,
         integrations,
         sessions: Mutex::new(BTreeMap::new()),
+        records: route::Records::default(),
+        drafts: drafts::Drafts::default(),
         next_key: AtomicU64::new(first_session_key()),
         next_client: AtomicU64::new(1),
         status_changed: Arc::new(Notify::new()),
@@ -194,7 +208,10 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         logging_changed: Arc::new(Notify::new()),
         agent_tokens: Arc::new(crate::agent::Tokens::default()),
         worker_locks: workers::SourceLocks::default(),
+        providers: crate::pi::providers::Cache::default(),
     });
+    daemon.load_sessions()?;
+    daemon.resume_restored();
     tokio::spawn(crate::daemon::awake::run(daemon.clone()));
     tokio::spawn(logging_expiry(daemon.clone()));
     crate::daemon::watch::spawn(daemon.clone());
@@ -459,10 +476,6 @@ impl Daemon {
         })
     }
 
-    pub fn sessions_info(&self) -> Vec<crate::session::SessionInfo> {
-        lock(&self.sessions).values().map(|s| s.snapshot().info()).collect()
-    }
-
     async fn shutdown(&self) {
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
@@ -472,12 +485,19 @@ impl Daemon {
         while stops.join_next().await.is_some() {}
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one launch's parts, each decided by the caller"
+    )]
     fn launch(
         self: &Arc<Self>,
         workspace: Workspace,
         session: SessionArg,
+        key: SessionKey,
+        name: Option<String>,
         prepared: launch::Prepared,
         launch_config: crate::config::LaunchConfig,
+        package: launch::package::PackageLoad,
         trust: &crate::trust::TrustState,
     ) -> Result<SessionHandle, LaunchError> {
         let config = self.config();
@@ -538,7 +558,6 @@ impl Daemon {
                 )
             }
         };
-        let key = self.next_key.fetch_add(1, Ordering::Relaxed);
         // The launch's tag: the kernel's record of a refusal by this session's sandbox (pi's, and any command the daemon
         // runs for it) carries it, so the log watcher routes it here.
         let tag = format!("{key}-{}", crate::agent::random_hex(8));
@@ -589,16 +608,25 @@ impl Daemon {
         };
         let weak = Arc::downgrade(self);
         let hooks = Hooks {
-            ended: Box::new(move |key| {
+            ended: Box::new(move |key, reason| {
                 if let Some(folder) = &sockets {
                     launch::claude_sockets::remove(folder);
                 }
                 if let Some(daemon) = weak.upgrade() {
                     daemon.agent_tokens.forget(key);
                     lock(&daemon.sessions).remove(&key);
+                    daemon.pi_ended(key, reason);
                     let _ = daemon.list_changed.send(());
                 }
             }),
+            identity: {
+                let daemon = Arc::downgrade(self);
+                Box::new(move |key, identity| {
+                    if let Some(daemon) = daemon.upgrade() {
+                        daemon.pi_identity(key, identity);
+                    }
+                })
+            },
             status_changed: self.status_changed.clone(),
             list_changed: self.list_changed.clone(),
             network_entry_saved: {
@@ -668,6 +696,8 @@ impl Daemon {
             warnings,
             network,
             project_trusted: trust.pi_trusts(),
+            package,
+            name,
         };
         let resume = match &spec.session {
             SessionArg::New => "new".to_string(),
@@ -698,12 +728,20 @@ impl Daemon {
         Ok(handle)
     }
 
+    /// A new session key: never one in use, and never a saved session's.
+    pub(crate) fn next_key(&self) -> SessionKey {
+        self.next_key.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Launches the pi of session `key` in `workspace`, its pi session named `name` (the session's title). A repository
+    /// whose trust the user hasn't decided refuses with [`LaunchError::TrustNeeded`], so the client asks.
     pub async fn launch_in(
         self: &Arc<Self>,
         workspace: &Path,
         mode: LaunchMode,
         session: SessionArg,
-        trust: TrustCheck,
+        key: SessionKey,
+        name: Option<String>,
     ) -> Result<SessionHandle, LaunchError> {
         match mode {
             LaunchMode::Sandbox => {
@@ -716,16 +754,13 @@ impl Daemon {
         let state = self
             .trust_state(&workspace)
             .inspect_err(|e| crate::log!("launch refused: {e}"))?;
-        match (&state, trust) {
-            (
-                crate::trust::TrustState::Needed {
-                    grants,
-                    resources,
-                    added,
-                    ..
-                },
-                TrustCheck::Ask,
-            ) => {
+        match &state {
+            crate::trust::TrustState::Needed {
+                grants,
+                resources,
+                added,
+                ..
+            } => {
                 let needed = crate::trust::TrustNeeded {
                     source: workspace.source().to_path_buf(),
                     grants: grants.clone(),
@@ -735,16 +770,13 @@ impl Daemon {
                 crate::log!("launch refused: {needed}");
                 return Err(LaunchError::TrustNeeded(Box::new(needed)));
             }
-            (crate::trust::TrustState::Needed { .. }, TrustCheck::KeepDecided)
-            | (
-                crate::trust::TrustState::NothingToTrust
-                | crate::trust::TrustState::Trusted { .. }
-                | crate::trust::TrustState::Declined { .. },
-                TrustCheck::Ask | TrustCheck::KeepDecided,
-            ) => {}
+            crate::trust::TrustState::NothingToTrust
+            | crate::trust::TrustState::Trusted { .. }
+            | crate::trust::TrustState::Declined { .. } => {}
         }
         let launch_config = launch::resolve_config(&config, &workspace, &state.filter())
             .inspect_err(|e| crate::log!("launch refused: {e}"))?;
+        let package = launch::package_load(&config, &workspace).inspect_err(|e| crate::log!("launch refused: {e}"))?;
         let prepared = launch::prepare(
             &config,
             &self.integrations,
@@ -755,7 +787,7 @@ impl Daemon {
         )
         .await
         .inspect_err(|e| crate::log!("launch refused: {e}"))?;
-        self.launch(workspace, session, prepared, launch_config, &state)
+        self.launch(workspace, session, key, name, prepared, launch_config, package, &state)
     }
 
     /// A workspace's trust, from its configuration and the user's recorded decision.
@@ -794,7 +826,7 @@ impl Daemon {
     }
 
     /// The live session that has `file` open, other than `except`.
-    fn live_with_file(&self, file: &str, except: SessionKey) -> Option<SessionHandle> {
+    pub(crate) fn live_with_file(&self, file: &str, except: SessionKey) -> Option<SessionHandle> {
         lock(&self.sessions)
             .values()
             .find(|s| s.key != except && s.snapshot().file.as_deref() == Some(file))

@@ -315,6 +315,7 @@ public struct Keymap: Sendable, Hashable {
     public static let defaults: [KeymapBlock] = [
         KeymapBlock(bindings: [
             (KeySequence(KeyChord(.n, [.command])), .action(.newSession)),
+            (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),
         ]),
@@ -323,6 +324,15 @@ public struct Keymap: Sendable, Hashable {
             bindings: [
                 (KeySequence(KeyChord(.down)), .action(.nextSession)),
                 (KeySequence(KeyChord(.up)), .action(.previousSession)),
+            ]),
+        KeymapBlock(
+            context: [.newSessionPicker],
+            bindings: [
+                (KeySequence(KeyChord(.return)), .action(.newSessionContinue)),
+                (KeySequence(KeyChord(.return, [.command])), .action(.newSessionNewWorker)),
+                (KeySequence(KeyChord(.return, [.option])), .action(.newSessionSource)),
+                (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
+                (KeySequence(KeyChord(.k, [.command])), .action(.newSessionActions)),
             ]),
     ]
 

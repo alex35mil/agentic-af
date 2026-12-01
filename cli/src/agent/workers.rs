@@ -22,7 +22,7 @@ use crate::{
     daemon::{Daemon, Deleted, WorkerEntry},
     project::{
         CreateRequest, WorkerInfo, WorkerRefusal,
-        source::{Blocked, CreateUpdate, DeleteUpdate},
+        update::{Blocked, CreateUpdate, DeleteUpdate, UpdateTarget},
     },
     session::{SessionCmd, SessionKey},
 };
@@ -103,12 +103,12 @@ pub enum Asked {
         lines: Vec<String>,
         reply: oneshot::Sender<WorkerAnswer>,
     },
-    /// Creating fast-forwards the source, which changes protected files.
+    /// The new worker's protected files differ from its base branch's, which the daemon writes.
     CreateUpdate {
         blocked: Blocked,
         reply: oneshot::Sender<Approval>,
     },
-    /// Deleting fast-forwards the source afterwards, which changes protected files.
+    /// Deleting fast-forwards the worker's base branch checked out in the source, which changes protected files.
     DeleteUpdate {
         blocked: Blocked,
         reply: oneshot::Sender<DeleteUpdateAnswer>,
@@ -165,7 +165,7 @@ impl Asked {
             Asked::CreateUpdate { .. } => vec![
                 ask_again,
                 (
-                    "Write these files and continue".into(),
+                    "Write these files and create the worker".into(),
                     Choice::Approval(Approval::Approved),
                 ),
                 ("Don't create the worker".into(), Choice::Approval(Approval::Denied)),
@@ -201,20 +201,33 @@ impl Asked {
             Asked::Operation { op, lines, .. } => {
                 format!("The agent asks to {} a worker.\n\n{}", op.verb(), lines.join("\n"))
             }
-            Asked::CreateUpdate { blocked, .. } | Asked::DeleteUpdate { blocked, .. } => format!(
-                "Updating {} to {} ({}) changes protected files, which the sandbox can't write:\n{}\n\nPiton writes \
-                 exactly these files from that commit; the rest of the update, Git hooks included, runs in the \
-                 sandbox.",
-                blocked.checkout.display(),
-                blocked.upstream,
-                blocked.target,
-                blocked
+            Asked::CreateUpdate { blocked, .. } | Asked::DeleteUpdate { blocked, .. } => {
+                let files = blocked
                     .files
                     .iter()
                     .map(|f| format!("- {f}"))
                     .collect::<Vec<_>>()
-                    .join("\n")
-            ),
+                    .join("\n");
+                let what = match &blocked.into {
+                    UpdateTarget::NewWorker { source, worker } => format!(
+                        "The new worker {} gets {} ({}), whose protected files differ from {}:",
+                        worker.display(),
+                        blocked.upstream,
+                        blocked.target,
+                        source.display()
+                    ),
+                    UpdateTarget::Source { checkout } => format!(
+                        "Updating {} to {} ({}) changes protected files:",
+                        checkout.display(),
+                        blocked.upstream,
+                        blocked.target
+                    ),
+                };
+                format!(
+                    "{what}\n{files}\n\nThe sandbox can't write them, so Piton writes exactly these files from that \
+                     commit; the rest of the update, Git hooks included, runs in the sandbox."
+                )
+            }
             Asked::Leftovers { path, lines, .. } => {
                 format!("{} has work that isn't pushed:\n{}", path.display(), lines.join("\n"))
             }
@@ -315,7 +328,7 @@ pub enum Answered {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerResponse {
     WorkerCreated {
-        worker: WorkerInfo,
+        worker: Box<WorkerInfo>,
     },
     Workers {
         workers: Vec<WorkerEntry>,
@@ -363,9 +376,15 @@ pub async fn serve(daemon: std::sync::Arc<Daemon>, session: SessionKey, request:
             Err(refusal) => WorkerResponse::WorkerRefused { refusal },
         },
         WorkerRequest::Create { name, label, item_id } => {
+            // An unusable name is refused before the user is asked about it.
+            let Some(slug) = crate::project::name::slug(&name) else {
+                return WorkerResponse::WorkerRefused {
+                    refusal: crate::project::WorkerRefusal::InvalidName { name },
+                };
+            };
             let lines = vec![
                 format!("Source: {}", source.display()),
-                format!("Worker: {}", crate::project::worker_path(&source, &name).display()),
+                format!("Worker: {}", crate::project::worker_path(&source, &slug).display()),
                 format!("Label: {}", label.as_deref().unwrap_or(&name)),
                 format!("Item: {}", item_id.as_deref().unwrap_or("none")),
             ];
@@ -539,14 +558,18 @@ async fn create(daemon: std::sync::Arc<Daemon>, session: SessionKey, mut request
         match daemon.create_worker(request.clone()).await {
             Ok(worker) => {
                 crate::log!("session {session}: created worker {}", worker.path.display());
-                return WorkerResponse::WorkerCreated { worker };
+                return WorkerResponse::WorkerCreated {
+                    worker: Box::new(worker),
+                };
             }
             Err(WorkerRefusal::ProtectedFilesUpdate(blocked)) if matches!(request.update, CreateUpdate::Ask) => {
                 let target = blocked.target.clone();
                 let (reply, answer) = oneshot::channel();
                 match ask(&daemon, session, Asked::CreateUpdate { blocked, reply }, answer).await {
                     Ok(Approval::Approved) => request.update = CreateUpdate::Approve { target },
-                    Ok(Approval::Denied) => return not_done("the user declined the source update; nothing changed"),
+                    Ok(Approval::Denied) => {
+                        return not_done("the user declined the new worker's protected files; nothing was created");
+                    }
                     Err(response) => return response,
                 }
             }
@@ -560,7 +583,14 @@ async fn delete(daemon: std::sync::Arc<Daemon>, session: SessionKey, source: Pat
     let mut force = false;
     let mut update = DeleteUpdate::Ask;
     loop {
-        match daemon.delete_worker(path.clone(), force, update.clone()).await {
+        match daemon
+            .delete_worker(
+                path.clone(),
+                crate::daemon::DeleteConsent::Leftovers { force },
+                update.clone(),
+            )
+            .await
+        {
             Ok(Deleted { stopped, warning }) => {
                 crate::log!(
                     "session {session}: deleted worker {} (in {})",
@@ -674,9 +704,11 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Approval::Approved);
 
         let blocked = Blocked {
-            checkout: "/p/r".into(),
+            into: UpdateTarget::Source {
+                checkout: "/p/r".into(),
+            },
             upstream: "origin/main".into(),
-            target: crate::project::source::Sha::try_from("a".repeat(40)).unwrap(),
+            target: crate::project::update::Sha::try_from("a".repeat(40)).unwrap(),
             files: vec![".piton/config.toml".into()],
         };
         let (reply, mut rx) = oneshot::channel();

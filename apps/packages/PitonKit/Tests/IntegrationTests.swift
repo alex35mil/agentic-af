@@ -59,15 +59,21 @@ private final class Daemon: @unchecked Sendable {
         // Passed as `--config-home`; sessions get it from the daemon.
         config = dir.appendingPathComponent("config")
         try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        // Every launch needs the pi package: an empty stand-in with every part the daemon loads, so pi loads only the
+        // faux extension (as the CLI's e2e suites do, `emptyPackage` in cli/tests/e2e/config.mjs).
+        let package = dir.appendingPathComponent("pi-package")
+        for part in ["extensions", "skills", "workflows/extensions", "workflows/skills"] {
+            try FileManager.default.createDirectory(
+                at: package.appendingPathComponent(part), withIntermediateDirectories: true)
+        }
         try """
         socket = "\(socket)"
         log = "\(log.path)"
-        default_attach_mode = "host"
-        stop_empty_session_after = "60s"
         roots = ["\(root.path)"]
         keep_awake = false
         [pi]
         args = ["-e", "\(ext)", "--model", "faux/faux-1"]
+        package = "\(package.path)"
         [env]
         login_shell = false
         [stop]
@@ -220,6 +226,23 @@ private func settledModel(_ key: SessionKey, where check: @escaping @Sendable (S
     }
 }
 
+extension Connection {
+    /// A live host session in `project` through the creation route, its first prompt `prompt` (the title is set, so no
+    /// title model runs): its key, once the session is live.
+    func live(_ project: String, prompt: String = "hi", title: String = "test") async throws -> SessionKey {
+        let key = try await start(project: project, title: title, prompt: prompt).session().key
+        for _ in 0..<400 {
+            let entry = try await sessions().first { $0.key == key }
+            switch entry?.state {
+            case .live?: return key
+            case .failed(_, _, _, let message)?: throw Connection.RequestError.refused(message)
+            case .creating?, .stopped?, nil: try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        throw Connection.RequestError.badReply("session \(key) didn't go live")
+    }
+}
+
 private func assistantText(_ model: SessionModel) -> String? {
     for item in model.items.reversed() {
         if case .assistant(let message) = item, !message.streaming {
@@ -236,10 +259,12 @@ struct IntegrationTests {
         defer { daemon.stop() }
         let connection = try await daemon.connect("pitonkit-test")
         try await connection.subscribeSessions()
-        let session = try await connection.start(workspace: daemon.workspace.path, mode: .host).session()
-        let listed = try await next(connection.events) { event -> [SessionInfo]? in
-            guard case .sessions(let list) = event, list.contains(where: { $0.key == session.key }) else { return nil }
-            return list
+        let session = (key: try await connection.live(daemon.workspace.path, title: "Streaming"), ())
+        let listed = try await next(connection.events) { event -> [SessionEntry]? in
+            guard case .sessions(let list) = event,
+                list.sessions.contains(where: { $0.key == session.key && $0.live != nil })
+            else { return nil }
+            return list.sessions
         }
         // The daemon reports the workspace as pi sees it: with symlinks resolved (/var -> /private/var).
         let realWorkspace = try #require(
@@ -250,10 +275,12 @@ struct IntegrationTests {
         #expect(listed.first { $0.key == session.key }?.workspace == realWorkspace)
 
         try await connection.watch(session.key)
+        _ = try await next(connection.events, settledModel(session.key) { assistantText($0) == "echo: hi" })
         try await connection.sendMessage(session.key, text: "slow 20")
-        let model = try await next(connection.events, settledModel(session.key) { assistantText($0) != nil })
+        let model = try await next(
+            connection.events, settledModel(session.key) { assistantText($0)?.hasPrefix("word0") == true })
         #expect(assistantText(model) == (0..<20).map { "word\($0)" }.joined(separator: " "))
-        #expect(model.state?.title == "slow 20")
+        #expect(model.state?.title == "Streaming", "the session's title names pi's session")
         await connection.close()
     }
 
@@ -261,8 +288,9 @@ struct IntegrationTests {
         let daemon = try Daemon()
         defer { daemon.stop() }
         let connection = try await daemon.connect("pitonkit-test")
-        let session = try await connection.start(workspace: daemon.workspace.path, mode: .host).session()
+        let session = (key: try await connection.live(daemon.workspace.path), ())
         try await connection.watch(session.key)
+        _ = try await next(connection.events, settledModel(session.key) { assistantText($0) == "echo: hi" })
         try await connection.sendMessage(session.key, text: "ask")
         let dialog = try await next(connection.events) { event -> Dialog? in
             guard case .session(let model) = event, let dialog = model.state?.dialogs.first else { return nil }
@@ -289,8 +317,7 @@ struct IntegrationTests {
         let daemon = try Daemon()
         defer { daemon.stop() }
         var connection = try await daemon.connect("pitonkit-test")
-        let session = try await connection.start(workspace: daemon.workspace.path, mode: .host, prompt: "first")
-            .session()
+        let session = (key: try await connection.live(daemon.workspace.path, prompt: "first"), ())
         try await connection.watch(session.key)
         let before = try await next(connection.events, settledModel(session.key) { assistantText($0) != nil })
         await connection.close()
@@ -333,17 +360,15 @@ struct IntegrationTests {
         let daemon = try Daemon()
         defer { daemon.stop() }
         let local = try await daemon.connect("mac")
-        let session = try await local.start(workspace: daemon.workspace.path, mode: .host, prompt: "from the mac")
-            .session()
+        let session = (key: try await local.live(daemon.workspace.path, prompt: "from the mac", title: "Mac"), ())
 
         let phone = try await daemon.connectWebSocket("iphone")
         try await phone.subscribeSessions()
-        // The title appears once the first prompt is in the conversation; the list is pushed again then.
-        let listed = try await next(phone.events) { event -> SessionInfo? in
+        let listed = try await next(phone.events) { event -> SessionEntry? in
             guard case .sessions(let list) = event else { return nil }
-            return list.first { $0.key == session.key && $0.title != nil }
+            return list.sessions.first { $0.key == session.key && $0.live != nil }
         }
-        #expect(listed.title == "from the mac")
+        #expect(listed.title == "Mac")
         try await phone.watch(session.key)
         _ = try await next(phone.events, settledModel(session.key) { assistantText($0) == "echo: from the mac" })
         try await phone.sendMessage(session.key, text: "from the phone")
@@ -395,17 +420,29 @@ struct IntegrationTests {
         store.start()
         defer { store.stop() }
         let describe = { @MainActor in
-            "link=\(store.link) sessions=\(store.sessions.map { "\($0.key):\($0.status):\($0.title ?? "-")" }) "
+            "link=\(store.link) sessions=\(store.sessions.map { "\($0.key):\($0.state):\($0.title ?? "-")" }) "
                 + "models=\(store.models.mapValues { m in "\(m.state?.status as Any) items=\(m.items.count)" }) "
                 + "error=\(store.lastError ?? "-")"
         }
         try await eventually(state: describe) { store.link == .connected }
 
-        let key = try #require(
-            await store.startSession(workspace: daemon.workspace.path, mode: .host, prompt: "hello store")?.started)
+        // A draft, saved as it's typed and listed with its text; submitted, it goes live and its item names it.
+        let target = DraftTarget.newSession(
+            project: daemon.workspace.path, checkout: .source, mode: .host,
+            item: SessionItem(id: "test:hello", reference: nil, title: "Hello"))
+        let box = PromptDraft(store: store, target: target)
+        box.edit("hello store")
+        await box.commit()
+        try await eventually(state: describe) { store.drafts.first?.text == "hello store" }
+        box.edit("hello store!")
+        await box.commit()
+        try await eventually(state: describe) { store.drafts.first?.text == "hello store!" }
+        let key = try #require(await store.createSession(draft: box.key)?.created)
+        try await eventually(state: describe) { store.drafts.isEmpty }
+        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.live != nil }
         store.watch(key)
-        try await eventually(state: describe) { store.models[key].flatMap(assistantText) == "echo: hello store" }
-        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.title == "hello store" }
+        try await eventually(state: describe) { store.models[key].flatMap(assistantText) == "echo: hello store!" }
+        #expect(store.sessions.first { $0.key == key }?.title == "Hello")
 
         store.send(key, text: "ask")
         try await eventually(state: describe) { store.models[key]?.state?.dialogs.isEmpty == false }
@@ -416,16 +453,47 @@ struct IntegrationTests {
             store.models[key]?.state?.status == .idle && store.models[key]?.state?.dialogs.isEmpty == true
         }
 
-        // The daemon restarts: its sessions end, the store reconnects and sees an empty list.
+        // Its composer keeps unsent text.
+        let composer = PromptDraft(store: store, target: .session(key))
+        composer.edit("half a reply")
+        await composer.commit()
+        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.draft?.text == "half a reply" }
+
+        // The daemon restarts: its pi ends with it, and the session comes back live by itself, its composer text too.
         try daemon.restart()
         try await eventually(state: describe) { if case .retrying = store.link { true } else { false } }
         try await eventually(state: describe) { store.link == .connected }
-        try await eventually(state: describe) { store.sessions.isEmpty && store.models[key] == nil }
-        // And it works again.
-        let again = try #require(
-            await store.startSession(workspace: daemon.workspace.path, mode: .host, prompt: "after restart")?.started)
-        store.watch(again)
-        try await eventually { store.models[again].flatMap(assistantText) == "echo: after restart" }
+        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.live != nil }
+        let kept = try #require(store.sessions.first { $0.key == key }?.draft)
+        #expect(kept.key == composer.key && kept.text == "half a reply")
+        store.unwatch(key)
+        store.watch(key)
+        // The resumed conversation: the first prompt is still its first message.
+        try await eventually(state: describe) {
+            store.models[key]?.items.contains {
+                if case .user(let user) = $0 {
+                    user.content.array?.first?["text"]?.string == "hello store!"
+                } else {
+                    false
+                }
+            } == true
+        }
+        store.send(key, text: "after restart")
+        try await eventually { store.models[key].flatMap(assistantText) == "echo: after restart" }
+
+        // Stopped by hand, then resumed: the same session and conversation.
+        #expect(await store.stopSession(key))
+        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.state == .stopped }
+        #expect(await store.resume(key))
+        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.live != nil }
+
+        // Stopped again and deleted: gone from the list, its conversation file too.
+        let file = try #require(store.sessions.first { $0.key == key }?.live?.piFile)
+        #expect(await store.stopSession(key))
+        try await eventually(state: describe) { store.sessions.first { $0.key == key }?.state == .stopped }
+        #expect(await store.deleteSession(key))
+        try await eventually(state: describe) { !store.sessions.contains { $0.key == key } }
+        #expect(!FileManager.default.fileExists(atPath: file))
     }
 
     /// A message sent while disconnected waits in the outbox and goes out once the store reconnects; a message the
@@ -434,7 +502,7 @@ struct IntegrationTests {
         let daemon = try Daemon()
         defer { daemon.stop() }
         let local = try await daemon.connect("seed")
-        let session = try await local.start(workspace: daemon.workspace.path, mode: .host).session()
+        let session = (key: try await local.live(daemon.workspace.path), ())
         let store = Store(endpoint: .local(socket: daemon.socket), client: "outbox", device: .mac)
         store.start()
         defer { store.stop() }
@@ -452,7 +520,7 @@ struct IntegrationTests {
             state: { "\(store.outbox)" },
             { store.outbox.isEmpty && store.models[session.key].flatMap(assistantText) == "echo: while offline" })
         let users = store.models[session.key]?.items.filter { if case .user = $0 { true } else { false } }
-        #expect(users?.count == 1, "sent once")
+        #expect(users?.count == 2, "the first prompt, then the message, sent once")
 
         // Several messages written quickly reach pi in the order they were written.
         for text in ["slow 20", "second", "third"] { store.send(session.key, text: text) }
@@ -466,7 +534,7 @@ struct IntegrationTests {
                 nil
             }
         }
-        #expect(texts == ["while offline", "slow 20", "second", "third"])
+        #expect(texts == ["hi", "while offline", "slow 20", "second", "third"])
 
         // Refused: the session isn't live.
         store.send(424242, text: "nowhere")
@@ -495,7 +563,14 @@ struct IntegrationTests {
         try await eventually { mac.daemon?.keepAwake == false && phone.daemon?.keepAwake == false }
         #expect(await mac.setKeepAwake(true))
         try await eventually { phone.daemon?.keepAwake == true && phone.daemon?.awake == false }
-        _ = try #require(await mac.startSession(workspace: daemon.workspace.path, mode: .host, prompt: nil)?.started)
+        let awake = PromptDraft(
+            store: mac,
+            target: .newSession(
+                project: daemon.workspace.path, checkout: .source, mode: .host,
+                item: SessionItem(id: "test:awake", reference: nil, title: "Awake")))
+        awake.edit("hi")
+        await awake.commit()
+        _ = try #require(await mac.createSession(draft: awake.key)?.created)
         try await eventually(
             state: { "\(String(describing: phone.daemon))" },
             { phone.daemon?.awake == true && phone.daemon?.sessions == 1 })
@@ -575,7 +650,7 @@ struct IntegrationTests {
         let daemon = try Daemon()
         defer { daemon.stop() }
         let local = try await daemon.connect("seed")
-        let session = try await local.start(workspace: daemon.workspace.path, mode: .host, prompt: "seed").session()
+        let session = (key: try await local.live(daemon.workspace.path, prompt: "seed"), ())
         let url = try await daemon.webSocketURL()
         for endpoint in [Endpoint.local(socket: daemon.socket), .remote(url: url)] {
             let store = Store(endpoint: endpoint, client: "reopen", device: .mac)

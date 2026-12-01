@@ -41,8 +41,18 @@ public struct RootView: View {
 
     private var selection: SessionKey? { actions.selection }
 
+    /// The column a compact split view (iPhone) shows: the detail whenever something is selected, so a selection with no
+    /// list row (a new prompt from the picker, not saved yet) navigates too; going back clears the selection.
+    private var compactColumn: Binding<NavigationSplitViewColumn> {
+        Binding(
+            get: { actions.selected == nil ? .sidebar : .detail },
+            set: { column in
+                if column == .sidebar { actions.selected = nil }
+            })
+    }
+
     public var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: compactColumn) {
             sidebar
                 // Room for a title and the workspace/status line; the user can still drag it.
                 .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 480)
@@ -68,16 +78,29 @@ public struct RootView: View {
         .readingType()
         // Every modal joins the window's modal stack, so Esc and ⌘W close the topmost one. Inside `.environment` below:
         // they read the handler from it.
-        .sheet(isPresented: $actions.creating) {
-            NewSessionView(store: store) { key in
-                actions.creating = false
-                if let key { actions.selection = key }
+        .sheet(item: $actions.picking) { start in
+            NewSessionPicker(store: store, start: start) { session, text in
+                actions.picking = nil
+                actions.selected = .newSession(NewPrompt(session: session, text: text))
+            } close: {
+                actions.picking = nil
             }
             .modalKeys()
         }
-        .modalDismissal(isPresented: actions.creating) { actions.creating = false }
+        .modalDismissal(isPresented: actions.picking != nil) { actions.picking = nil }
         .stopSessionConfirmation(store: store, session: $actions.stopping)
         .modalDismissal(isPresented: actions.stopping != nil) { actions.stopping = nil }
+        .renameSessionPrompt(store: store, session: $actions.renaming)
+        .modalDismissal(isPresented: actions.renaming != nil) { actions.renaming = nil }
+        .deleteSessionConfirmation(store: store, session: $actions.deleting)
+        .modalDismissal(isPresented: actions.deleting != nil) { actions.deleting = nil }
+        .sheet(item: $actions.deletingWorker) { worker in
+            DeleteWorkerSheet(store: store, worker: worker, current: actions.selection) {
+                actions.deletingWorker = nil
+            }
+            .modalKeys()
+        }
+        .modalDismissal(isPresented: actions.deletingWorker != nil) { actions.deletingWorker = nil }
         .overlay {
             if let path = actions.palette {
                 CommandPalette(handler: actions, path: path)
@@ -102,23 +125,34 @@ public struct RootView: View {
         .keyDispatch(actions)
         // The selection is the source of truth for which session is watched: it changes only when the user navigates
         // (on iPhone, going back clears it). View appear/disappear events aren't reliable for this on iPhone. It stays
-        // watched while the iPad shows the settings, so switching back finds it current.
-        .onChange(of: selection, initial: true) { old, new in
+        // watched while the iPad shows the settings, so switching back finds it current. Only a live session has a view
+        // to watch: a draft is watched once it goes live, and a session that stops is let go.
+        .onChange(of: watched, initial: true) { old, new in
             guard old != new else { return }
             if let old { store.unwatch(old) }
             if let new { store.watch(new) }
         }
     }
 
+    /// The selected session while it's live.
+    private var watched: SessionKey? {
+        guard let selection, store.sessions.first(where: { $0.key == selection })?.live != nil else { return nil }
+        return selection
+    }
+
+    private var selectedBinding: Binding<Selected?> {
+        Binding(get: { actions.selected }, set: { actions.selected = $0 })
+    }
+
     @ViewBuilder private var sidebar: some View {
         switch (mode, settings) {
         case (.sessions, _), (.settings, nil):
-            SessionListView(store: store, selection: $actions.selection)
+            SessionListView(store: store, selected: selectedBinding)
         case (.settings, .some):
             #if os(iOS)
                 SettingsSidebar(sections: deviceSections, section: $section)
             #else
-                SessionListView(store: store, selection: $actions.selection)
+                SessionListView(store: store, selected: selectedBinding)
             #endif
         }
     }
@@ -140,7 +174,14 @@ public struct RootView: View {
     }
 
     @ViewBuilder private var sessionDetail: some View {
-        if let selection, store.sessions.contains(where: { $0.key == selection }) {
+        if case .newSession(let prompt) = actions.selected {
+            NewSessionView(store: store, prompt: prompt) { key in actions.select(key) }
+                .id(prompt.id)
+                .canvasBars()
+                #if os(iOS)
+                    .toolbar(.hidden, for: .tabBar)
+                #endif
+        } else if let selection, store.sessions.contains(where: { $0.key == selection }) {
             SessionView(store: store, session: selection)
                 .id(selection)
                 .canvasBars()

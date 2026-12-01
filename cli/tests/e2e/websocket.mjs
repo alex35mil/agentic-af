@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 
-import { pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { liveSession, pitonArgs, testEnv, writeConfig } from "./config.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
@@ -45,7 +45,7 @@ function setup() {
                 tailscale: { enabled: true, command: [fakeTailscale], port: 0, heartbeat: "300ms", retry: "200ms" },
             },
         },
-        host: { default_attach_mode: "host", stop_empty_session_after: "60s", roots: [root] },
+        host: { roots: [root] },
     });
     const stopped = join(dir, "tailscale-stopped");
     const env = testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_TPS: "40", PITON_FAKE_WHOIS: whoisFile, PITON_FAKE_STOPPED: stopped, PITON_LOGS_DIR: join(dir, "logging") });
@@ -95,10 +95,13 @@ function wsClient(ctx, name, device = "mac") {
             setTimeout(() => rej(new Error(`${name}: timeout; last ${JSON.stringify(c.lines.slice(-2)).slice(0, 400)}`)), ms);
         });
     };
-    c.req = async (type, args = {}) => {
+    c.reqRaw = async (type, args = {}) => {
         const id = `${name}-${++c.n}`;
         sock.send(JSON.stringify({ id, type, ...args }));
-        const reply = await c.wait((m) => m.type === "reply" && m.id === id);
+        return c.wait((m) => m.type === "reply" && m.id === id);
+    };
+    c.req = async (type, args = {}) => {
+        const reply = await c.reqRaw(type, args);
         if (!reply.ok) throw new Error(`${type}: ${reply.error}`);
         return reply.data;
     };
@@ -112,7 +115,8 @@ const tests = {
         const c = wsClient(ctx, "iphone", "iphone");
         assert.equal(await c.opened, true);
         await c.req("sessions.subscribe");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
+        const session = await liveSession(c, ctx.ws);
+        assert.equal(session.state, "live", JSON.stringify(session));
         await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === session.key));
         await c.req("session.watch", { session: session.key });
         await c.wait((m) => m.type === "snapshot" && m.session === session.key);
@@ -130,7 +134,8 @@ const tests = {
     async "logging policy changes at runtime without replacing sessions"(ctx) {
         const a = wsClient(ctx, "info");
         assert.equal(await a.opened, true);
-        const { session } = await a.req("session.start", { workspace: ctx.ws, mode: "host" });
+        const session = await liveSession(a, ctx.ws);
+        assert.equal(session.state, "live", JSON.stringify(session));
         a.close();
         await a.closedP;
         await sleep(100);

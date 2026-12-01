@@ -5,12 +5,13 @@ Piton: the user's setup for running pi coding agents on macOS.
 ## Areas
 
 - `pi/`: the pi package (TypeScript): extensions, skills, and the Epic and Task workflows. Rules for it are in
-  `.agents/rules/` and load by path.
+  `.agents/rules/` and load by path. The workflows (`pi/workflows/`) are optional per project: nothing outside them
+  imports from them (`pi/tests/package-boundaries.test.ts`); shared code lives in `pi/extensions/`.
 - `cli/`: the Rust crate for the `piton` binary (daemon + CLI). Owns `pi --mode rpc` processes so sessions outlive their clients, creates
-  and deletes worker clones, and serves the apps. pi.nvim (public) attaches through `piton attach`.
+  and deletes worker clones, and serves the apps. pi.nvim (public) joins running sessions through `piton attach`.
 - `apps/`: the Swift side (iOS, iPadOS, macOS). All code lives in Swift packages under `apps/packages/`; app targets
   (`apps/ios`, `apps/macos`) stay thin.
-- `nvim/`: the Neovim plugin (Lua) over `piton worker`: agent pickers, tabs, the tracker queue. Public API and
+- `nvim/`: the Neovim plugin (Lua) over `piton worker`: the agent picker, tabs, worker deletion. Public API and
   integration hooks are in `nvim/README.md`; no globals or built-in keymaps. Snacks and pi.nvim are dependencies,
   not the user's dotfiles. `mise run nvim:test` loads every module and tests the UI boundaries in clean Neovim.
 
@@ -28,6 +29,9 @@ Piton: the user's setup for running pi coding agents on macOS.
 
 - Piton hasn't shipped: never add compatibility for earlier versions (format or schema version bumps, migrations,
   aliases, messages naming removed keys). Change formats in place.
+- Clients hold no logic. Branches, names, and every other decision live in the piton core (`cli/`); the apps, the
+  Neovim plugin, and the pi package's tools send intent and show results. Design for the native apps first; the
+  Neovim plugin adapts to the core afterwards.
 - Piton is a product: design for every user's setup. This machine's configuration, Git settings, and checkout state
   are one example, never the basis for a design decision. Use them only to reproduce or verify behavior.
 - Run project tasks through mise from the repository root: `mise run <task>` (`pi:test`, `pi:typecheck`,
@@ -39,7 +43,8 @@ Piton: the user's setup for running pi coding agents on macOS.
   commit them; Info.plist keys go in the target's `info.properties`.
 - Piton must not change how pi works: the daemon runs `pi --mode rpc` as the user would and never touches pi's
   settings, agent directory, session files, or extensions, except to write a change to a protected file (pi's agent
-  directory included) that the user approved as a diff.
+  directory included) that the user approved as a diff, and to delete a session's file when the user confirmed deleting
+  that session.
 - Domain modeling: sum types matched exhaustively, no wildcard arms over domain enums (enforced by clippy lints in
   `cli/Cargo.toml`), typed errors.
 - Installing or launching (`cli:install`, running an app), device-log collection (`logs:install`,

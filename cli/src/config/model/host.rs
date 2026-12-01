@@ -22,12 +22,6 @@ pub struct HostFile {
     pub roots: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorites: Option<Vec<String>>,
-    /// Launch mode for `piton attach` when none is given.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_attach_mode: Option<crate::launch::LaunchMode>,
-    /// Stop a pi with no messages, no run, and no pending dialog this long after its last client leaves.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_empty_session_after: Option<ConfigDuration>,
     /// How long an approval (a blocked command, a held connection) waits for an answer before the action doesn't happen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_timeout: Option<Timeout>,
@@ -55,6 +49,9 @@ pub struct PiTable {
     pub command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// The pi package's folder, instead of the one bundled with Piton: a development install's checkout `pi/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -199,12 +196,11 @@ impl HostFile {
         nearer(&mut self.log, n.log);
         nearer(&mut self.roots, n.roots);
         nearer(&mut self.favorites, n.favorites);
-        nearer(&mut self.default_attach_mode, n.default_attach_mode);
-        nearer(&mut self.stop_empty_session_after, n.stop_empty_session_after);
         nearer(&mut self.approval_timeout, n.approval_timeout);
         nearer(&mut self.keep_awake, n.keep_awake);
         nearer(&mut self.pi.command, n.pi.command);
         nearer(&mut self.pi.args, n.pi.args);
+        nearer(&mut self.pi.package, n.pi.package);
         nearer(&mut self.env.login_shell, n.env.login_shell);
         nearer(&mut self.stop.terminate_after, n.stop.terminate_after);
         nearer(&mut self.stop.kill_after, n.stop.kill_after);
@@ -285,10 +281,9 @@ mod tests {
 
     #[test]
     fn durations_are_strings_and_only_the_question_may_never_time_out() {
-        let file: HostFile =
-            toml::from_str("approval_timeout = \"never\"\nstop_empty_session_after = \"30s\"\n").unwrap();
+        let file: HostFile = toml::from_str("approval_timeout = \"never\"\n[stop]\nkill_after = \"30s\"\n").unwrap();
         assert_eq!(file.approval_timeout, Some(Timeout::Never));
-        assert!(toml::from_str::<HostFile>("stop_empty_session_after = \"never\"\n").is_err());
+        assert!(toml::from_str::<HostFile>("[stop]\nkill_after = \"never\"\n").is_err());
         assert!(toml::from_str::<HostFile>("approval_timeout = 600000\n").is_err());
         assert!(toml::from_str::<HostFile>("approval_timeout = \"0s\"\n").is_err());
         assert!(toml::from_str::<HostFile>("[integrations.tailscale]\nretry = \"never\"\n").is_err());

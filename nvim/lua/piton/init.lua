@@ -1,4 +1,4 @@
--- Agent pickers, tracker queue, and editor integration over `piton worker`.
+-- Agent pickers, tabs, and worker deletion over `piton worker`; pi.nvim joins the sessions Piton runs.
 -- No globals, keymaps, or commands: the caller decides how to expose these actions.
 
 local M = {}
@@ -6,11 +6,6 @@ local M = {}
 ---@param opts? PitonOptions
 function M.setup(opts)
     require("piton.config").setup(opts)
-end
-
---- Pick queued work (Todo/Backlog), or type a name, and create an agent.
-function M.new()
-    require("piton.new").pick()
 end
 
 --- Pick an existing agent or its source checkout.

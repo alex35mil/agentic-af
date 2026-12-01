@@ -5,9 +5,11 @@
 ```sh
 mise run cli:build
 cli/target/debug/piton daemon                # foreground; ctrl-c stops every pi
-cli/target/debug/piton start ~/Projects/foo  # new session in the sandbox
-cli/target/debug/piton start ~/Projects/foo --host --prompt "hello"
-cli/target/debug/piton ls
+cli/target/debug/piton start ~/Projects/foo --prompt "later" --draft  # a draft the apps show, in the sandbox
+cli/target/debug/piton start ~/Projects/foo --host --prompt "hello"   # started at once: title, launch, prompt
+cli/target/debug/piton start ~/Projects/foo --new-worker --title "Fix login" --prompt "hello"  # in a new worker
+cli/target/debug/piton start ~/Projects/foo.workers/fix-login --prompt "hi"  # in that existing worker
+cli/target/debug/piton ls                    # live pis
 cli/target/debug/piton stop --session <pi session id | session file | piton key>
 cli/target/debug/piton trust status ~/Projects/foo  # whether its committed grants apply (Repository trust, below)
 
@@ -18,6 +20,19 @@ piton setup check                               # what this host needs, each ste
 piton setup apply cli                           # do a step piton can: configuration, cli, or state
 tail -f ~/.local/state/piton/logs/daemon/current.log  # bounded daemon log
 ```
+
+## Sessions
+
+The daemon keeps every session the apps or `piton start` create, in its state database: its steps as they run, a
+failed step (retry or discard it), live, and stopped. Until a session is created, its prompt is a draft, which every
+client shows; so is each prompt box's unsent text (a live session's composer), kept while it has text. Stopping a session stops its pi; the session
+stays listed and resumes from the apps. Restarting the daemon ends every pi, and the daemon resumes the sessions that
+were live when it starts again. A project's history in the apps also lists pi's own session files there that Piton
+never recorded.
+
+Deleting a worker, from any client, archives its sessions: they leave the list, and their conversations stay in the
+project's history (they can't resume without the worker). The apps can delete a session for good, with its pi session
+file, and can delete a worker with all its sessions. See "Sessions" in [design.md](design.md).
 
 ## Workers
 
@@ -34,6 +49,10 @@ piton worker delete ../<repo>.workers/fix-login [--force]
 Each repository's workers live in one folder beside it, `<repo>.workers/`, created with the first worker and removed
 with the last. Workers stay inside the repository's parent folders, so mise, fnox, and `AGENTS.md` files there apply in
 workers as in the repository.
+
+A worker's folder is its name as a slug: letters transliterated to ASCII (`Ünïcödé` → `unicode`, `Привет` →
+`privet`), lowercased, every other run of characters one `-`, cut at a word boundary to 48 characters. A name with
+nothing left (only emoji) is refused.
 
 `--item-id` records the stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is
 for, as `agent.itemId` in the worker's Git config.
@@ -55,26 +74,36 @@ skip = ["apps/.build/index-build"]
 # "ask" | "allow" | "deny"; every key defaults to "ask".
 create_by_agent = "ask"          # a session's create_worker; "Always" in the question saves "allow" here
 delete_by_agent = "ask"          # a session's delete_worker
-protected_files_update = "ask"   # a source update that changes .piton/ or .pi/, whoever asked
+protected_files_update = "ask"   # a new worker's .pi/ differing from yours, or a source update changing .piton/ or .pi/
 ```
 
 `create_by_agent` and `delete_by_agent` apply only to an agent's requests: `piton worker` and the Neovim plugin are
 you. Each key can go in any level's `config.toml` or `config.local.toml`; the nearest that sets it wins. A repository's
 committed `"allow"` counts only once you trust the repository.
 
-Creating or deleting a worker fast-forwards its source checkout. The fetch and the fast-forward run in the sandbox a
-session in the source gets, with your hooks on; nothing of it runs outside the sandbox. The fetch authenticates the way
-an agent's Git does: over SSH through your SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the
-`standard` profile's entries), over HTTPS with the keychain readable (`"~/Library/Keychains" = "read"` in
-`[sandbox.filesystem]`). When it can't, creating a worker fails naming that; deleting one leaves the source as it is, with a warning.
+Creating a worker copies your checkout as it is, on any branch and with uncommitted work, and never changes it. In the
+copy, Piton fetches the worker's base branch, checks it out at the remote's commit, deletes the other local branches,
+and runs `git clean -fd`; ignored files such as build caches stay. The base is the branch the work starts from: for a
+worker made for a workflow item (`--item-id`), Piton finds it in the workflow's records, so an Epic's Task under an
+umbrella branch starts there; otherwise it's the default branch. `piton worker create` prints the base and why.
 
-An update that changes protected files (`.piton/`, `.pi/`) needs your approval, since the sandbox can't write them.
-Piton asks before changing anything, naming the files. Approved, Piton writes exactly those files from the upstream
-commit itself, and the rest of the update, with your hooks, still runs in the sandbox, so a hook can't change any
-other protected file. Declined, nothing changes (when deleting, you can delete without updating the source). The
-Neovim plugin and a session's question ask; `piton worker` refuses (`protected_files_update`) and prints the flag that
-answers it (`--approve-source-update <sha>`, or `--skip-source-update` when deleting). To answer once for all updates,
-set `protected_files_update` in `[workers.permissions]`: `"allow"` applies the files without asking; `"deny"` refuses
+Deleting a worker brings that base branch in your checkout up to the remote (the worker's shipped changes are there):
+it fast-forwards it when you're on it and clean, moves it when you're on another branch, and creates it when you
+don't have it. Uncommitted changes on it, or local commits the remote lacks, leave it as it is with a warning. The
+fetch, checkout, and fast-forward run in the sandbox a session in that checkout gets, with your hooks on; nothing of
+them runs outside the sandbox. Moving or creating a branch you don't have checked out changes no files. The fetch authenticates the way an agent's Git does: over SSH through your
+SSH agent with `~/.ssh/config` and `~/.ssh/known_hosts` readable (the `standard` profile's entries), over HTTPS with
+the keychain readable (`"~/Library/Keychains" = "read"` in `[sandbox.filesystem]`). When it can't, creating a worker
+fails naming that; deleting one leaves the source as it is, with a warning.
+
+Protected files the sandbox can't write need your approval: a new worker's `.pi/` (or fnox files) that would differ
+from yours, since pi loads them there, and a source update that changes `.piton/` or `.pi/`. Piton asks before
+changing anything, naming the files. Approved, Piton writes exactly those files from the upstream commit itself, and
+the rest, with your hooks, still runs in the sandbox, so a hook can't change any other protected file. Declined,
+nothing is created (when deleting, you can delete without updating the source). The Neovim plugin and a session's
+question ask; `piton worker` refuses (`protected_files_update`) and prints the flag that answers it
+(`--approve-protected-files <sha>`, or `--skip-source-update` when deleting). To answer once for all of them, set
+`protected_files_update` in `[workers.permissions]`: `"allow"` writes the files without asking; `"deny"` refuses
 creating a worker and leaves the source as it is when deleting one.
 
 Operations on one source run one at a time, whoever asks: a second create or delete there waits for the first.
@@ -89,8 +118,11 @@ process = {
 }
 ```
 
-`piton attach` launches a fresh pi in the tab's workspace (sandboxed), relays pi RPC, and exits 0 on detach, 3 when pi
-ended, 1 when the connection was lost. `:PiContinue` / `:PiResume` onto a session that's live in Piton attach to it.
+`piton attach` joins a running session of the checkout the tab is in (the one that changed last, when several run there)
+and relays pi RPC; it launches nothing. Start sessions in the apps or with `piton start`. It exits 0 on detach, 3 when
+there's nothing to join (the session's pi ended, or the checkout has no running session), 1 when the connection was
+lost. `:PiContinue` / `:PiResume` move the tab to another of the checkout's sessions, resuming it first when it
+isn't running. See "Attaching from pi.nvim" in [design](design.md).
 
 ## Configuration
 
@@ -102,7 +134,7 @@ for tests). Inside a session, `piton` uses the session's (it asks the daemon). E
 - **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, and `[keyboard]` for the keymap), each for every device or per device
   (below); the host serves each client the values for its device.
 - **`config.toml`** (and `config.local.toml`): the defaults every project inherits, the chain's farthest level. The
-  daemon reads its `[sandbox]` and `[workers]` for each launch.
+  daemon reads its `[sandbox]` and `[workers]` for each launch, and its `[models]` (below) for its own model runs.
 
 Unknown keys are refused. The daemon watches the files: a change applies to the next session at once, and the apps
 show `log`, `[env]`, and `[integrations]` changes as waiting for a restart (`piton service install`). An invalid edit keeps
@@ -124,9 +156,7 @@ socket = "~/.local/state/piton/piton.sock"  # debug builds only, for tests: rele
 log = "~/.local/state/piton/logs/daemon/current.log" # five files, 2 MiB each
 roots = []                # where the apps may browse and start sessions; none until you list some,
                           # e.g. ["~/Projects"]; piton attach and the CLI aren't limited
-favorites = []
-default_attach_mode = "sandbox"   # mode for `piton attach` when none is given
-stop_empty_session_after = "10s"  # stop a pi with no messages this long after its last client leaves
+favorites = []            # projects the apps' new-session sheet offers first, e.g. ["~/Projects/app"]
 approval_timeout = "10m"  # an approval (a blocked command, a held connection, a protected write, delete, or
                           # rename, a lift, a worker operation) waits this long for your answer, counted from when it's shown; then the
                           # action doesn't happen. "never" waits until it's answered, dismissed, or the run ends
@@ -136,6 +166,7 @@ keep_awake = true         # hold the Mac awake while sessions are live; toggled 
 [pi]
 command = ["pi"]
 args = []                 # added after `--mode rpc`
+# package = "~/Projects/piton/pi"  # the pi package; unset: the copy bundled with Piton (below)
 
 [env]
 login_shell = true        # base environment from `$SHELL -l`
@@ -234,6 +265,62 @@ globally (`piton config set rules.claims true --local`). A name that matches no 
 the rules widget; it fails nothing. A file of the same name at the top of your rules folder (`agents/rules/claims.md`)
 replaces the base rule under the same switch; `pi/extensions/rules/README.md` has the details.
 
+### The pi package and workflows
+
+Every pi the daemon launches gets Piton's pi package on its command line, not through pi's own `packages` setting:
+`--extension <package>` for the general extensions and skills, and `--extension <package>/workflows` for the Epic
+and Task workflows when the project uses them. Remove the package from pi's `packages` setting (`settings.json` in
+pi's agent directory), or a session loads it twice; Piton never writes pi's settings.
+
+- **Where the package is:** `[pi] package` in `config.host.toml`, else the copy bundled with Piton
+  (`Piton.app/Contents/Resources/pi/`, beside the bundled `piton`). A development install sets `[pi] package` to its
+  checkout's `pi/`. A launch is refused when neither exists, or the folder lacks `extensions/`, `skills/`, or the
+  same under `workflows/`: a session without the package would run without the permissions extension. `piton setup
+  check` reports it under prerequisites.
+- **Whether a project uses workflows:** `[workflows] enabled`, in any `config.toml` or `config.local.toml` at any
+  level; the nearest value wins, and unset is on. Set it globally for your default, and in a project to override it:
+
+  ```toml
+  [workflows]
+  enabled = false           # no workflow commands, skills, tools, rule, or Project Policies
+  ```
+
+  It doesn't depend on `[tracker]` or `[forge]`: with workflows on and neither set, `/project-setup` is how a project
+  gets them. An invalid value loads the workflows and the session reports the error. `piton config check` prints
+  `workflows: on` or `workflows: off (<file>)`, and `piton config resolve` has it as the `workflows` part. A change
+  applies to the next session; a running one drops the workflow rule and Project Policies on its next run but keeps
+  the workflow tools until it restarts.
+
+### Tracker issues in the apps
+
+With workflows on and a `[tracker]`, the apps' creation route lists the project's open issues (and Linear Projects)
+that none of its workers is for yet, in two tabs (by Priority, and most recent) and a search, read by the daemon with
+the credential your sessions use there: the variable the tracker's MCP server names in its
+`Authorization: Bearer ${VAR}` header.
+
+- **Behind fnox:** add a `[[proxy.rules]]` secret rule for the tracker's API host, not only its MCP host. The daemon
+  runs `fnox get` for the secret of the rule that fills `VAR` for that host:
+
+  ```toml
+  [[proxy.rules]]
+  secret = "GITHUB_PERSONAL_ACCESS_TOKEN"
+  domain = "api.github.com"      # Linear: "api.linear.app"
+  header = "authorization"
+  ```
+
+  A variable fnox fills only for other hosts, or from a lease, holds a placeholder: the list fails and names the rule
+  to add.
+- **Without fnox:** `VAR` must be in the environment a session gets in the project (your login shell's, or the
+  project's mise environment). A missing variable fails with its name.
+
+The daemon itself connects to the tracker's API (`api.github.com` or `api.linear.app`): a network filter such as
+Little Snitch must allow `piton` to reach it, or each request fails after the connection is reset. The value is used
+for the request only; it's never cached, stored, or logged. Behind fnox, every list and search
+waits for fnox to read the secret: about 2 s from 1Password, against tens of milliseconds from the keychain. To pay
+that once per session of fnox's own daemon instead, turn it on in your fnox config (`[daemon] enabled = true`); it
+keeps read secrets in its memory until it stops (8 h idle by default). The daemon's log names each request's steps
+with their times (`tracker priority list in <project>: 10 items in …ms (config …, workers …, credential …, tracker …)`).
+
 ### Integrations
 
 Piton runs mise, fnox, and tailscale when they're there and works without them. Each has an `[integrations.<name>]`
@@ -250,6 +337,26 @@ Remote access has no switch of its own: the apps are served on the tailnet exact
 
 The daemon decides each integration's state when it starts, so changes apply after a restart. `piton setup check`
 requires only pi and lists the integrations with their state.
+
+### Models
+
+`[models]` in `config.toml`, at any level of the chain (a global default, a project's override), names the model each
+of Piton's own model runs uses. Each value is a pi model pattern, passed to `pi --model` as written: `provider/id`,
+a bare pattern, and an optional `:<thinking>` suffix. Unset: pi's default model. Write the provider: a bare pattern
+like `haiku` takes pi's first match, which can be another provider's model.
+
+```toml
+[models]
+titles = "claude-code/haiku"   # a new session's title, from its first prompt
+```
+
+A run loads only the extension that provides its model, so an extension provider (`claude-code` from
+pi-claude-code) works and nothing else of yours loads. It runs where the project's sessions run: the same mode,
+environment, credential proxy, and sandbox, and the project trust you decided. Nobody is asked about a host the
+sandbox's network doesn't allow: the run's connection is refused and logged. A title that fails or doesn't finish
+within 30 s (launch, provider lookup, and the model's answer together) is an error the app shows; there's no
+fallback title. Finding the model's extension loads all of yours once (a few seconds), then is cached until pi's
+settings, `models.json`, packages, or extensions change: a first title takes about 10 s, later ones about 4.
 
 ### Credential proxy (fnox, experimental)
 
@@ -950,9 +1057,9 @@ prompts, themes, and MCP servers, `.agents/skills`, and the servers in `.piton/m
 Piton's sessions.
 
 **When you're asked.** Before the first session in a repository that has grants or such files: the apps show the
-question when you start a session, the Neovim plugin before it opens an agent's tab, and `piton start` in the terminal
-(or, with no terminal, it fails and names `piton trust allow`). `piton attach` (pi.nvim on its own) can't ask: it fails
-with the same message. The question lists every grant and what pi would load; the answer is kept for the grants it
+question when you start a session, and `piton start` in the terminal
+(or, with no terminal, it fails and names `piton trust allow`). pi.nvim can't ask: a resume it asks for (`:PiResume`)
+fails with the same message. The question lists every grant and what pi would load; the answer is kept for the grants it
 showed, per source checkout, so workers share it. Until you answer, nothing launches; if you don't trust it, sessions
 start with its restrictions only.
 

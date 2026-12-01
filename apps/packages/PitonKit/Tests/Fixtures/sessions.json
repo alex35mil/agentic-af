@@ -3,19 +3,155 @@
   "sessions": [
     {
       "key": 7,
-      "id": "01a1-session",
-      "file": "/Users/me/.config/pi/agent/sessions/--app--/s.jsonl",
-      "workspace": "/Users/me/Projects/app.workers/fix-login",
+      "project": "/Users/me/Projects/app",
       "checkout": {
         "kind": "worker",
-        "source": "/Users/me/Projects/app",
         "name": "fix-login"
       },
+      "workspace": "/Users/me/Projects/app.workers/fix-login",
       "mode": "sandbox",
+      "title": "Fix login",
+      "state": "live",
       "status": "working",
       "clients": 2,
       "pid": 4242,
-      "title": "run it"
+      "pi_id": "01a1-session",
+      "pi_file": "/Users/me/.config/pi/agent/sessions/--app--/s.jsonl",
+      "draft": {
+        "key": "composer-7",
+        "text": "and then",
+        "updated_at": 4
+      },
+      "updated_at": 2
+    },
+    {
+      "key": 8,
+      "project": "/Users/me/Projects/app",
+      "checkout": {
+        "kind": "new_worker"
+      },
+      "mode": "sandbox",
+      "item": {
+        "id": "github:me/app#12",
+        "reference": "#12",
+        "title": "Fix login"
+      },
+      "state": "creating",
+      "run": "first",
+      "step": "title",
+      "draft": {
+        "key": "first-8",
+        "text": "/task #12 Fix login ",
+        "updated_at": 4
+      },
+      "updated_at": 2
+    },
+    {
+      "key": 9,
+      "project": "/Users/me/Projects/app",
+      "checkout": {
+        "kind": "source"
+      },
+      "workspace": "/Users/me/Projects/app",
+      "mode": "sandbox",
+      "title": "Fix login",
+      "state": "creating",
+      "run": "first",
+      "step": "launch",
+      "draft": {
+        "key": "first-9",
+        "text": "go",
+        "updated_at": 4
+      },
+      "updated_at": 2
+    },
+    {
+      "key": 10,
+      "project": "/Users/me/Projects/app",
+      "checkout": {
+        "kind": "new_worker"
+      },
+      "mode": "sandbox",
+      "title": "Fix login",
+      "state": "failed",
+      "run": "first",
+      "step": "worker",
+      "error": {
+        "kind": "worker",
+        "refusal": {
+          "kind": "protected_files_update",
+          "into": {
+            "kind": "new_worker",
+            "source": "/Users/me/Projects/app",
+            "worker": "/Users/me/Projects/app.workers/fix-login"
+          },
+          "upstream": "origin/main",
+          "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "files": [
+            ".pi/settings.json"
+          ]
+        }
+      },
+      "message": "updating the new worker /Users/me/Projects/app.workers/fix-login to origin/main (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) changes protected files, which the sandbox can't write: .pi/settings.json",
+      "draft": {
+        "key": "first-10",
+        "text": "go",
+        "updated_at": 4
+      },
+      "updated_at": 2
+    },
+    {
+      "key": 11,
+      "project": "/Users/me/Projects/app",
+      "checkout": {
+        "kind": "worker",
+        "name": "done"
+      },
+      "workspace": "/Users/me/Projects/app.workers/done",
+      "mode": "sandbox",
+      "title": "Fix login",
+      "state": "stopped",
+      "updated_at": 2
+    },
+    {
+      "key": 12,
+      "project": "/Users/me/Projects/app",
+      "checkout": {
+        "kind": "source"
+      },
+      "workspace": "/Users/me/Projects/app",
+      "mode": "sandbox",
+      "title": "Fix login",
+      "state": "failed",
+      "run": "resume",
+      "step": "launch",
+      "error": {
+        "kind": "timed_out",
+        "step": "launch",
+        "after_secs": 60
+      },
+      "message": "the launch step didn't finish within 60s",
+      "updated_at": 2
+    }
+  ],
+  "drafts": [
+    {
+      "key": "new-1",
+      "text": "/task #12 Fix login ",
+      "target": {
+        "kind": "new_session",
+        "project": "/Users/me/Projects/app",
+        "checkout": {
+          "kind": "new_worker"
+        },
+        "mode": "sandbox",
+        "item": {
+          "id": "github:me/app#12",
+          "reference": "#12",
+          "title": "Fix login"
+        }
+      },
+      "updated_at": 6
     }
   ]
 }

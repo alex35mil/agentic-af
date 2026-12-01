@@ -161,7 +161,7 @@ pub fn daemon_lenient(config_home: Option<&Path>) -> DaemonConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::ConfigDuration, launch::LaunchMode};
+    use crate::config::ConfigDuration;
 
     #[test]
     fn the_host_file_overrides_defaults() {
@@ -170,7 +170,7 @@ mod tests {
         std::fs::create_dir_all(&global).unwrap();
         std::fs::write(
             global.join("config.host.toml"),
-            "socket = \"/tmp/s.sock\"\nroots = [\"~/p\"]\ndefault_attach_mode = \"host\"\n[stop]\nterminate_after = \"5ms\"\n[debugging]\nlog_level = \"debug\"\n",
+            "socket = \"/tmp/s.sock\"\nroots = [\"~/p\"]\n[stop]\nterminate_after = \"5ms\"\n[debugging]\nlog_level = \"debug\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -185,11 +185,9 @@ mod tests {
             (ConfigDuration::from_millis(5), ConfigDuration::from_millis(7))
         );
         assert_eq!(config.roots, ["~/p"]);
-        assert_eq!(config.default_attach_mode, LaunchMode::Host);
         assert_eq!(config.logging.mode, crate::logging::Mode::Debug);
         assert!(!config.keep_awake);
         assert_eq!(config.pi.command, ["pi"]);
-        assert_eq!(config.stop_empty_session_after, ConfigDuration::from_millis(10_000));
         assert_eq!(
             config.approval_timeout,
             crate::config::Timeout::After(ConfigDuration::from_millis(600_000))

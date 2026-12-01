@@ -6,8 +6,8 @@ import Foundation
 /// session with `watch(_:from:)` using the model's `seq`, which gets the missed changes or a fresh snapshot.
 public actor Connection {
     public enum Event: Sendable, Hashable {
-        /// The session list (after `subscribeSessions`, then on every change).
-        case sessions([SessionInfo])
+        /// The session list and new-session drafts (after `subscribeSessions`, then on every change).
+        case sessions(SessionList)
         /// Daemon-wide state (after `subscribeSessions`, then on every change).
         case daemon(DaemonState)
         /// A watched session's model changed.
@@ -109,8 +109,12 @@ public actor Connection {
         }
     }
 
-    public func sessions() async throws -> [SessionInfo] {
-        try decode(try await send(.sessionsList)["sessions"], as: [SessionInfo].self)
+    public func sessions() async throws -> [SessionEntry] {
+        try await sessionList().sessions
+    }
+
+    public func sessionList() async throws -> SessionList {
+        try decode(try await send(.sessionsList), as: SessionList.self)
     }
 
     public func subscribeSessions() async throws {
@@ -149,15 +153,114 @@ public actor Connection {
         try decode(try await send(.workspacesBrowse(path: path))["entries"], as: [WorkspaceEntry].self)
     }
 
-    /// Starts a session, or says the repository needs the user's trust first (nothing is launched then).
-    public func start(workspace: String, mode: LaunchMode = .sandbox, prompt: String? = nil) async throws
-        -> StartOutcome
-    {
-        let reply = try await send(.sessionStart(workspace: workspace, mode: mode, prompt: prompt))
+    /// One list (a creation route tab) of `workspace`'s tracker's open items that no worker is for yet, or why it offers
+    /// none.
+    public func trackerIssues(workspace: String, list: TrackerList) async throws -> TrackerListing {
+        try decode(try await send(.trackerIssues(workspace: workspace, list: list)), as: TrackerListing.self)
+    }
+
+    /// The open items of `workspace`'s tracker that `query` finds: the item a reference (`#12`, `ENG-12`) names, or a
+    /// text search.
+    public func searchTracker(workspace: String, query: String) async throws -> TrackerListing {
+        try decode(try await send(.trackerSearch(workspace: workspace, query: query)), as: TrackerListing.self)
+    }
+
+    /// A project chosen for a new session: the repository's trust question first, or what the flow does next.
+    public func openProject(_ project: String) async throws -> ProjectOpen {
+        try decode(try await send(.projectOpen(project: project)), as: ProjectOpen.self)
+    }
+
+    /// Saves a prompt box's text under `key`: creates, saves, or (empty) deletes the draft. The draft as the host keeps
+    /// it: this one, a newer one from another device, or nil (deleted).
+    public func saveDraft(key: String, target: DraftTarget, text: String, at: UInt64) async throws -> Draft? {
+        let reply = try await send(.draftSave(key: key, target: target, text: text, at: at))
+        guard let draft = reply["draft"] else { return nil }
+        return try decode(draft, as: Draft.self)
+    }
+
+    /// Changes what a new session's draft is for.
+    public func retargetDraft(key: String, target: DraftTarget) async throws {
+        try await send(.draftRetarget(key: key, target: target))
+    }
+
+    /// Creates a session from a saved new-session draft, or says the repository needs the user's trust first.
+    public func create(draft: String) async throws -> CreateOutcome {
+        let reply = try await send(.sessionCreate(draft: draft))
         if let needed = reply["trust_needed"] {
             return .trustNeeded(try decode(needed, as: TrustNeeded.self))
         }
-        return .started(try decode(reply["session"], as: SessionInfo.self))
+        return .created(try decode(reply["session"], as: SessionEntry.self))
+    }
+
+    /// Creates a host session in `project` and sends `prompt` at once: what tests that need a running pi use. The title
+    /// comes from an item so the title model isn't needed.
+    public func start(project: String, mode: LaunchMode = .host, title: String = "test", prompt: String) async throws
+        -> CreateOutcome
+    {
+        let key = UUID().uuidString
+        let item = SessionItem(id: "test:\(key)", reference: nil, title: title)
+        let target = DraftTarget.newSession(project: project, checkout: .source, mode: mode, item: item)
+        _ = try await saveDraft(key: key, target: target, text: prompt, at: UInt64(Date().timeIntervalSince1970 * 1000))
+        return try await create(draft: key)
+    }
+
+    public func retry(_ session: SessionKey, approve: String? = nil) async throws {
+        try await send(.sessionRetry(session, approve: approve))
+    }
+
+    public func resume(_ session: SessionKey) async throws {
+        try await send(.sessionResume(session))
+    }
+
+    /// Resumes a project's pi session file that no record has; returns the session it becomes.
+    public func resume(project: String, file: String) async throws -> SessionEntry {
+        try decode(try await send(.sessionResumeFile(project: project, file: file))["session"], as: SessionEntry.self)
+    }
+
+    public func discard(_ session: SessionKey) async throws {
+        try await send(.sessionDiscard(session))
+    }
+
+    public func rename(_ session: SessionKey, title: String) async throws {
+        try await send(.sessionRename(session, title: title))
+    }
+
+    public func delete(_ session: SessionKey) async throws {
+        try await send(.sessionDelete(session))
+    }
+
+    public func delete(project: String, file: String) async throws {
+        try await send(.sessionDeleteFile(project: project, file: file))
+    }
+
+    public func workerDeleteCheck(_ path: String) async throws -> WorkerDeleteCheck {
+        try decode(try await send(.workerDeleteCheck(path: path)), as: WorkerDeleteCheck.self)
+    }
+
+    /// Deletes a worker the user confirmed from `check`. A protected-files question on the source's update isn't asked
+    /// here: the daemon reports it as a refusal to show.
+    public func deleteWorker(_ check: WorkerDeleteCheck, deleteSessions: Bool) async throws -> WorkerDeleteOutcome {
+        let reply = try await send(
+            .workerDelete(path: check.worker.path, seen: check.seen, deleteSessions: deleteSessions))
+        guard let refused = reply["refused"] else { return .deleted(warning: reply["warning"]?.string) }
+        if refused["kind"]?.string == "changed" { return .changed }
+        return .refused(reply["message"]?.string ?? refused["kind"]?.string ?? "refused")
+    }
+
+    public func projects() async throws -> Projects {
+        try decode(try await send(.projectsList), as: Projects.self)
+    }
+
+    public func projectWorkers(_ project: String) async throws -> [ProjectWorker] {
+        try decode(try await send(.projectWorkers(project: project))["workers"], as: [ProjectWorker].self)
+    }
+
+    /// A page of `project`'s stopped sessions, older than `before` (the last page's oldest `updatedAt`) when given.
+    public func projectHistory(_ project: String, before: UInt64? = nil, limit: Int? = nil) async throws
+        -> ProjectHistory
+    {
+        try decode(
+            try await send(.projectSessions(project: project, before: before, limit: limit)), as: ProjectHistory.self)
     }
 
     /// Records the user's answer for the grants they were shown; refused when the grants changed since.

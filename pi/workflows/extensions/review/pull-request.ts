@@ -18,10 +18,19 @@ import {
     type IncomingRevision,
 } from "../integrations/forge/github/incoming-pr-context.js"
 import { readProjectPolicies } from "../__lib/project-config.js"
-import { fence, REVIEW_AUTHORITY_INSTRUCTIONS, REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "./context.js"
-import { ReviewResponseFindingInputSchema, reviewResponseFindings, reviewAgentOutputInstructions } from "./findings.js"
-import { executeReviewRound, recordRoundResponse, renderReviewRoundResult } from "./round.js"
-import { reviewerEnvironment } from "./model.js"
+import {
+    ReviewResponseFindingInputSchema,
+    reviewResponseFindings,
+    reviewAgentOutputInstructions,
+} from "../../../extensions/review/engine/findings.js"
+import { reviewerEnvironment } from "../../../extensions/review/engine/model.js"
+import { fence, REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../../../extensions/review/engine/prompt.js"
+import {
+    executeReviewRound,
+    recordRoundResponse,
+    renderReviewRoundResult,
+} from "../../../extensions/review/engine/round.js"
+import { REVIEW_AUTHORITY_INSTRUCTIONS } from "./checks.js"
 
 const revisionProperties = {
     reference: Type.String({ minLength: 1, description: "Selected GitHub PR URL or #NN" }),

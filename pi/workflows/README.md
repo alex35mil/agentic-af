@@ -2,12 +2,14 @@
 
 Reusable Epic and Task planning and delivery for pi.
 
+Optional, per project: Piton's daemon loads this folder (`--extension <package>/workflows`) only where `[workflows] enabled` isn't `false` in the configuration chain; unset, it's on. Set it in the global `config.toml` for a default, and in a project's `config.toml` or `config.local.toml` to override it. Off, a session has no workflow commands, skills, tools, rule, or Project Policies. A change applies to the next session; a running one drops the rule and policies on its next run.
+
 - **Epic**: an initiative and ordered plan of Tasks; accepting it creates a queued tracker issue per Task, so Epic progress reflects the whole plan. It does not implement them.
 - **Task**: a Deliverable whose parent is an Epic or nothing (standalone).
 - **Deliverable**: the shared Task lifecycle, with Feature, Bugfix, Refactor, Research, Audit, and Chore strategies.
 - **Tracker**: optional GitHub or Linear work tracking. The tracker object (`#12`, `ENG-12`, or a Linear Project) is the entity's identity and holds native lifecycle, Phase, and Priority. Without one, standalone Tasks run locally (`<YYYYMMDD>-<slug>`); Epics and their Tasks need it.
 - **Forge**: optional GitHub pull requests. With one, every Deliverable ships through a merged PR; without one, work stops after local commits.
-- **Standalone tools**: steps such as `review` work in any session, without an entity, tracker, or forge. The Epic and Task lifecycle composes them.
+- **Standalone tools**: general tools such as `review` ([review extension](../extensions/review/)) work in any session, with or without workflows. Workflow reviews use the same reviewer engine.
 - **Artifacts**: plans, notes, and reviews live under `.piton/.local/` and never enter Git.
 
 ## Commands
@@ -29,7 +31,7 @@ A Task whose plan splits the work into a `## Subtasks` list becomes a parent Tas
 
 A standalone Task that turns out too big can become an Epic before it's implemented (no commits, no PR). Ask for it and confirm once. On GitHub it keeps the issue, its discussion, board state, and plan comment. On Linear a new Project replaces the issue, which is canceled with a link to it. See [Epic conversion](references/deliverable/epic-conversion.md).
 
-Ask for a review of any change (uncommitted work, a commit, a range, a branch, or files) and the agent runs the standalone `review`: the same independent reviewer, findings in chat, nothing saved.
+Ask for a review of any change (uncommitted work, a commit, a range, a branch, or files) and the agent runs the general `review` tool: the same independent reviewer, findings in chat, nothing saved. It doesn't read Project Policies; the agent passes the ones that apply.
 
 `/pr` reviews an existing contribution privately. It uses the configured GitHub forge and needs no initialized entity or tracker.
 

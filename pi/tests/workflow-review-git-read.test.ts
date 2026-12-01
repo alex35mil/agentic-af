@@ -12,7 +12,7 @@ import registerGitRead, {
     GIT_READ_TOOL,
     runGitRead,
     type GitReadInput,
-} from "../workflows/extensions/review/git-read.ts"
+} from "../extensions/review/engine/git-read.ts"
 
 function git(cwd: string, args: string[]): string {
     return cp.execFileSync("git", args, { cwd, encoding: "utf-8" }).trim()

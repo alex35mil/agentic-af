@@ -11,7 +11,7 @@ use super::{
 use crate::{
     config::DaemonConfig,
     daemon::{ControlRequest, ControlResponse},
-    project::source::{CreateUpdate, DeleteUpdate, Sha},
+    project::update::{CreateUpdate, DeleteUpdate, Sha},
 };
 
 /// Exit code for a refused worker operation, so callers can tell it from a failure.
@@ -19,7 +19,7 @@ const EXIT_REFUSED: u8 = 4;
 
 pub async fn run(config: &DaemonConfig, action: WorkerAction, json: bool) -> ExitCode {
     let here = || std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let sha = |value: String| Sha::try_from(value).map_err(|e| format!("--approve-source-update: {e}"));
+    let sha = |value: String| Sha::try_from(value).map_err(|e| format!("--approve-protected-files: {e}"));
     let is_delete = match &action {
         WorkerAction::Delete { .. } => true,
         WorkerAction::Create { .. } | WorkerAction::Ls { .. } | WorkerAction::Info { .. } => false,
@@ -39,9 +39,9 @@ pub async fn run(config: &DaemonConfig, action: WorkerAction, json: bool) -> Exi
             source,
             label,
             item_id,
-            approve_source_update,
+            approve_protected_files,
         } => {
-            let update = match approve_source_update.map(sha).transpose() {
+            let update = match approve_protected_files.map(sha).transpose() {
                 Ok(None) => CreateUpdate::Ask,
                 Ok(Some(target)) => CreateUpdate::Approve { target },
                 Err(message) => return report(Err(message)),
@@ -65,7 +65,7 @@ pub async fn run(config: &DaemonConfig, action: WorkerAction, json: bool) -> Exi
             let update = match source_update {
                 None => DeleteUpdate::Ask,
                 Some(SourceUpdateFlag::SkipSourceUpdate) => DeleteUpdate::Skip,
-                Some(SourceUpdateFlag::ApproveSourceUpdate(value)) => match sha(value) {
+                Some(SourceUpdateFlag::ApproveProtectedFiles(value)) => match sha(value) {
                     Ok(target) => DeleteUpdate::Approve { target },
                     Err(message) => return report(Err(message)),
                 },
@@ -88,7 +88,8 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
         }
         ControlResponse::WorkerRefused { .. } => ExitCode::from(EXIT_REFUSED),
         ControlResponse::Sessions { .. }
-        | ControlResponse::Started { .. }
+        | ControlResponse::Created { .. }
+        | ControlResponse::Drafted { .. }
         | ControlResponse::Stopped { .. }
         | ControlResponse::Logging { .. }
         | ControlResponse::TrustNeeded { .. }
@@ -101,7 +102,10 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
         return code;
     }
     match response {
-        ControlResponse::Worker { worker } => println!("{}", worker.path.display()),
+        ControlResponse::Worker { worker } => {
+            println!("{}", worker.path.display());
+            eprintln!("piton: base {}", worker.base.describe());
+        }
         ControlResponse::Workers { workers } => {
             for w in workers {
                 println!(
@@ -122,9 +126,7 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
         }
         ControlResponse::WorkerRefused { refusal } => {
             eprintln!("piton: {refusal}");
-            if let crate::project::WorkerRefusal::Leftovers { lines, .. }
-            | crate::project::WorkerRefusal::SourceDirty { status: lines, .. } = &refusal
-            {
+            if let crate::project::WorkerRefusal::Leftovers { lines, .. } = &refusal {
                 for line in lines {
                     eprintln!("  {line}");
                 }
@@ -132,7 +134,7 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
             if let crate::project::WorkerRefusal::ProtectedFilesUpdate(blocked) = &refusal {
                 eprintln!(
                     "  Approving lets Piton write exactly these files from {}; the rest of the update, hooks \
-                     included, runs in the sandbox. To approve, run the command again with --approve-source-update \
+                     included, runs in the sandbox. To approve, run the command again with --approve-protected-files \
                      {}{}",
                     blocked.target,
                     blocked.target,
@@ -144,7 +146,8 @@ fn print(response: ControlResponse, json: bool, is_delete: bool) -> ExitCode {
             }
         }
         other @ (ControlResponse::Sessions { .. }
-        | ControlResponse::Started { .. }
+        | ControlResponse::Created { .. }
+        | ControlResponse::Drafted { .. }
         | ControlResponse::Stopped { .. }
         | ControlResponse::Logging { .. }
         | ControlResponse::TrustNeeded { .. }

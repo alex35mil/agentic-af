@@ -25,67 +25,543 @@ public enum SessionStatus: String, Codable, Sendable {
     case stopping
 }
 
-public struct SessionInfo: Codable, Sendable, Hashable, Identifiable {
-    /// piton's key for the pi process: the stable identity while it runs.
+/// One entry of the session list: a Piton session in any state but archived. See "Sessions" in docs/design.md.
+public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
+    /// Piton's session key: the session's identity from its draft on, kept across restarts.
     public let key: SessionKey
-    /// pi's current session id; changes on `switch_session` / `new_session`.
-    public let sessionID: String?
-    public let file: String?
-    public let workspace: String
-    /// What `workspace` is: a project's own checkout or a worker of one.
+    /// The project: its source checkout.
+    public let project: String
     public let checkout: Checkout
+    /// The folder pi runs in; nil until a new worker is created.
+    public let workspace: String?
     public let mode: LaunchMode
-    public let status: SessionStatus
-    public let clients: Int
-    public let pid: UInt32?
     public let title: String?
+    /// The tracker item the session was created for.
+    public let item: SessionItem?
+    public let state: SessionState
+    /// Its prompt box's draft: a live session's composer, or a failed first run's kept prompt.
+    public let draft: SessionDraft?
+    /// Unix milliseconds of its last change.
+    public let updatedAt: UInt64
 
     public var id: SessionKey { key }
 
-    /// The project's checkout: the workspace itself, or the worker's source.
-    public var project: String {
-        switch checkout {
-        case .source: workspace
-        case .worker(let source, _): source
+    /// The live pi's state, while it runs.
+    public var live: LiveSession? {
+        switch state {
+        case .live(let live): live
+        case .creating, .failed, .stopped: nil
         }
     }
 
-    enum CodingKeys: String, CodingKey {
-        case key, file, workspace, checkout, mode, status, clients, pid, title
-        case sessionID = "id"
+    private enum Keys: String, CodingKey {
+        case key, project, checkout, workspace, mode, title, item, draft
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        key = try c.decode(SessionKey.self, forKey: .key)
+        project = try c.decode(String.self, forKey: .project)
+        checkout = try c.decode(Checkout.self, forKey: .checkout)
+        workspace = try c.decodeIfPresent(String.self, forKey: .workspace)
+        mode = try c.decode(LaunchMode.self, forKey: .mode)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        item = try c.decodeIfPresent(SessionItem.self, forKey: .item)
+        draft = try c.decodeIfPresent(SessionDraft.self, forKey: .draft)
+        updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
+        state = try SessionState(from: decoder)
     }
 }
 
-/// A session's workspace relative to its project. The daemon decides it from the worker's git config and folder layout
-/// (`<repo>.workers/<name>` next to `<repo>`), so clients never parse folder names.
-public enum Checkout: Codable, Sendable, Hashable {
-    case source
-    case worker(source: String, name: String)
+/// A session's prompt box text, as the list carries it: its key (saves go under it), its text, and when it was typed.
+public struct SessionDraft: Decodable, Sendable, Hashable {
+    public let key: String
+    public let text: String
+    public let updatedAt: UInt64
 
-    private enum Keys: String, CodingKey { case kind, source, name }
+    enum CodingKeys: String, CodingKey {
+        case key, text
+        case updatedAt = "updated_at"
+    }
+}
+
+/// The unsent text of a prompt box, kept by the daemon so every client shows it. One model for every prompt box: a
+/// session not created yet, a live session's composer, a failed first run's kept prompt. It exists only while it has
+/// text. See "Drafts" in docs/design.md.
+public struct Draft: Decodable, Sendable, Hashable, Identifiable {
+    /// The client's id for it (a UUID made when its prompt box opened).
+    public let key: String
+    public let text: String
+    public let target: DraftTarget
+    /// Unix milliseconds of when its text was typed: the newer save wins.
+    public let updatedAt: UInt64
+
+    public var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, text, target
+        case updatedAt = "updated_at"
+    }
+}
+
+/// What a draft is for.
+public enum DraftTarget: Sendable, Hashable, Codable {
+    /// A session that doesn't exist yet: its project (the source checkout) and choices.
+    case newSession(project: String, checkout: CheckoutChoice, mode: LaunchMode, item: SessionItem?)
+    /// An existing session's prompt box.
+    case session(SessionKey)
+
+    private enum Keys: String, CodingKey { case kind, project, checkout, mode, item, session }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .kind) {
-        case "source": self = .source
-        case "worker":
-            self = .worker(
-                source: try c.decode(String.self, forKey: .source), name: try c.decode(String.self, forKey: .name))
-        case let kind: throw UnknownVariant(kind: "checkout", value: kind)
+        case "new_session":
+            self = .newSession(
+                project: try c.decode(String.self, forKey: .project),
+                checkout: try c.decode(CheckoutChoice.self, forKey: .checkout),
+                mode: try c.decode(LaunchMode.self, forKey: .mode),
+                item: try c.decodeIfPresent(SessionItem.self, forKey: .item))
+        case "session": self = .session(try c.decode(SessionKey.self, forKey: .session))
+        case let kind: throw UnknownVariant(kind: "draft target", value: kind)
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case .source:
-            try c.encode("source", forKey: .kind)
-        case .worker(let source, let name):
+        case .newSession(let project, let checkout, let mode, let item):
+            try c.encode("new_session", forKey: .kind)
+            try c.encode(project, forKey: .project)
+            try c.encode(checkout, forKey: .checkout)
+            try c.encode(mode, forKey: .mode)
+            try c.encodeIfPresent(item, forKey: .item)
+        case .session(let key):
+            try c.encode("session", forKey: .kind)
+            try c.encode(key, forKey: .session)
+        }
+    }
+
+    var json: JSON {
+        // Encoding a plain value can't fail.
+        (try? JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(self))) ?? .null
+    }
+}
+
+/// Where in its project a session runs. The daemon decides it from the worker's git config and folder layout
+/// (`<repo>.workers/<name>` next to `<repo>`), so clients never parse folder names.
+public enum Checkout: Sendable, Hashable, Decodable {
+    /// The project's source checkout.
+    case source
+    /// A new worker the session creates when it's submitted.
+    case newWorker
+    /// A worker of the project, `<repo>.workers/<name>`.
+    case worker(name: String)
+
+    private enum Keys: String, CodingKey { case kind, name }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "source": self = .source
+        case "new_worker": self = .newWorker
+        case "worker": self = .worker(name: try c.decode(String.self, forKey: .name))
+        case let kind: throw UnknownVariant(kind: "checkout", value: kind)
+        }
+    }
+}
+
+/// The tracker item a session was created for.
+public struct SessionItem: Codable, Sendable, Hashable {
+    public let id: String
+    /// `#12` or `ENG-12`; nil for a Linear Project.
+    public let reference: String?
+    public let title: String
+
+    public init(id: String, reference: String?, title: String) {
+        self.id = id
+        self.reference = reference
+        self.title = title
+    }
+}
+
+/// A session's state, with what each state's view needs. A session exists from its submit on; until then its prompt is
+/// a `Draft`.
+public enum SessionState: Sendable, Hashable, Decodable {
+    /// Running its steps.
+    case creating(run: SessionRun, step: SessionStep)
+    case live(LiveSession)
+    /// A step failed or timed out. A first run's prompt is its `draft`, to edit before a retry.
+    case failed(run: SessionRun, step: SessionStep, error: StepError, message: String)
+    /// Its pi ended: it resumes (`session.resume`) any time.
+    case stopped
+
+    private enum Keys: String, CodingKey { case state, run, step, error, message }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .state) {
+        case "creating":
+            self = .creating(
+                run: try c.decode(SessionRun.self, forKey: .run), step: try c.decode(SessionStep.self, forKey: .step))
+        case "live": self = .live(try LiveSession(from: decoder))
+        case "failed":
+            self = .failed(
+                run: try c.decode(SessionRun.self, forKey: .run), step: try c.decode(SessionStep.self, forKey: .step),
+                error: try c.decode(StepError.self, forKey: .error),
+                message: try c.decode(String.self, forKey: .message))
+        case "stopped": self = .stopped
+        case let state: throw UnknownVariant(kind: "session state", value: state)
+        }
+    }
+}
+
+/// A live session's pi.
+public struct LiveSession: Decodable, Sendable, Hashable {
+    public let status: SessionStatus
+    public let clients: Int
+    public let pid: UInt32?
+    /// pi's current session id and file; they change on `switch_session` / `new_session`.
+    public let piID: String?
+    public let piFile: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, clients, pid
+        case piID = "pi_id"
+        case piFile = "pi_file"
+    }
+}
+
+/// Which run of the steps: the first, which ends by sending the draft, or a resume.
+public enum SessionRun: String, Decodable, Sendable {
+    case first
+    case resume
+}
+
+/// A creation step, in the order a first run takes them.
+public enum SessionStep: String, Decodable, Sendable, CaseIterable {
+    case title
+    case worker
+    case launch
+    case prompt
+}
+
+/// Why a step failed, with what a retry needs to answer.
+public enum StepError: Sendable, Hashable, Decodable {
+    case title
+    /// The new worker was refused; a protected-files refusal carries what the user approves before a retry.
+    case worker(protectedFiles: ProtectedFilesUpdate?)
+    /// The repository needs the user's trust first: decide, then retry.
+    case trustNeeded(TrustNeeded)
+    case launch
+    case prompt
+    case timedOut
+    case interrupted
+    case fileInUse(session: SessionKey)
+
+    private enum Keys: String, CodingKey { case kind, refusal, needed, session }
+    private enum RefusalKeys: String, CodingKey { case kind }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "title": self = .title
+        case "worker":
+            let refusal = try c.nestedContainer(keyedBy: RefusalKeys.self, forKey: .refusal)
+            switch try refusal.decode(String.self, forKey: .kind) {
+            case "protected_files_update":
+                self = .worker(protectedFiles: try c.decode(ProtectedFilesUpdate.self, forKey: .refusal))
+            default: self = .worker(protectedFiles: nil)
+            }
+        case "trust_needed": self = .trustNeeded(try c.decode(TrustNeeded.self, forKey: .needed))
+        case "launch": self = .launch
+        case "prompt": self = .prompt
+        case "timed_out": self = .timedOut
+        case "interrupted": self = .interrupted
+        case "file_in_use": self = .fileInUse(session: try c.decode(SessionKey.self, forKey: .session))
+        case let kind: throw UnknownVariant(kind: "step error", value: kind)
+        }
+    }
+}
+
+/// A new worker's checkout would change protected files: the user approves `target`'s changes, then the session retries.
+public struct ProtectedFilesUpdate: Decodable, Sendable, Hashable {
+    public let upstream: String
+    /// The commit the approval names.
+    public let target: String
+    /// The files it changes, relative to the worker.
+    public let files: [String]
+}
+
+// MARK: Projects
+
+/// A project the apps offer: a favorite or a recent one.
+public struct ProjectEntry: Decodable, Sendable, Hashable, Identifiable {
+    public let path: String
+    public let name: String
+    /// nil when sessions can start there; else why not.
+    public let unavailable: String?
+
+    public var id: String { path }
+
+    /// A project offered as it is: one chosen from the folder tree (the host checks it when it opens).
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+        self.unavailable = nil
+    }
+
+    private enum Keys: String, CodingKey { case path, name, state, reason }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        path = try c.decode(String.self, forKey: .path)
+        name = try c.decode(String.self, forKey: .name)
+        switch try c.decode(String.self, forKey: .state) {
+        case "available": unavailable = nil
+        case "unavailable": unavailable = try c.decode(String.self, forKey: .reason)
+        case let state: throw UnknownVariant(kind: "project state", value: state)
+        }
+    }
+}
+
+/// A project chosen for a new session: the repository's trust question first, or what the flow does next.
+public enum ProjectOpen: Sendable, Hashable, Decodable {
+    case trustNeeded(TrustNeeded)
+    case ready(OpenedProject)
+
+    private enum Keys: String, CodingKey { case state, needed, project }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .state) {
+        case "trust_needed": self = .trustNeeded(try c.decode(TrustNeeded.self, forKey: .needed))
+        case "ready": self = .ready(try c.decode(OpenedProject.self, forKey: .project))
+        case let state: throw UnknownVariant(kind: "project open", value: state)
+        }
+    }
+}
+
+/// What the new-session flow knows about a chosen project, decided by the host under the trust the user gave.
+public struct OpenedProject: Decodable, Sendable, Hashable {
+    public let path: String
+    public let name: String
+    public let workflows: WorkflowsState
+    public let tracker: TrackerAvailability
+    /// Where Continue goes, as the host decides it.
+    public let next: NewSessionNext
+}
+
+/// Where the new-session flow goes after the project: the tracker step, or an empty prompt in a checkout.
+public enum NewSessionNext: Sendable, Hashable, Decodable {
+    case tracker
+    case prompt(CheckoutChoice)
+
+    private enum Keys: String, CodingKey { case step, checkout }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .step) {
+        case "tracker": self = .tracker
+        case "prompt":
+            switch try c.decode(String.self, forKey: .checkout) {
+            case "source": self = .prompt(.source)
+            case "new_worker": self = .prompt(.newWorker)
+            case let checkout: throw UnknownVariant(kind: "next checkout", value: checkout)
+            }
+        case let step: throw UnknownVariant(kind: "next step", value: step)
+        }
+    }
+}
+
+public enum WorkflowsState: String, Decodable, Sendable {
+    case off
+    case notSetUp = "not_set_up"
+    case ready
+}
+
+public enum TrackerAvailability: String, Decodable, Sendable {
+    case none
+    case available
+}
+
+public struct Projects: Decodable, Sendable, Hashable {
+    public let favorites: [ProjectEntry]
+    public let recent: [ProjectEntry]
+}
+
+/// A project's clone, for the new-session sheet.
+public struct ProjectWorker: Decodable, Sendable, Hashable, Identifiable {
+    public let name: String
+    public let path: String
+    public let label: String
+    public let itemID: String?
+
+    public var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name, path, label
+        case itemID = "item_id"
+    }
+}
+
+/// One entry of a project's history.
+public enum HistorySession: Sendable, Hashable, Identifiable, Decodable {
+    /// When it last changed: the next page asks for older ones than the last page's oldest.
+    public var updatedAt: UInt64 {
+        switch self {
+        case .session(_, _, _, let at), .archived(_, _, _, let at), .file(_, _, _, let at): at
+        }
+    }
+
+    /// A stopped session, resumed by key.
+    case session(key: SessionKey, title: String?, checkout: Checkout, updatedAt: UInt64)
+    /// A session whose worker was deleted: kept, not resumable.
+    case archived(key: SessionKey, title: String?, worker: String, updatedAt: UInt64)
+    /// A pi session file no record has, resumed by its file.
+    case file(file: String, title: String?, checkout: Checkout, updatedAt: UInt64)
+
+    public var id: String {
+        switch self {
+        case .session(let key, _, _, _), .archived(let key, _, _, _): "session:\(key)"
+        case .file(let file, _, _, _): "file:\(file)"
+        }
+    }
+
+    public var title: String? {
+        switch self {
+        case .session(_, let title, _, _), .archived(_, let title, _, _), .file(_, let title, _, _): title
+        }
+    }
+
+    private enum Keys: String, CodingKey {
+        case kind, key, file, title, checkout, worker
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let title = try c.decodeIfPresent(String.self, forKey: .title)
+        let updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "session":
+            self = .session(
+                key: try c.decode(SessionKey.self, forKey: .key), title: title,
+                checkout: try c.decode(Checkout.self, forKey: .checkout), updatedAt: updatedAt)
+        case "archived":
+            self = .archived(
+                key: try c.decode(SessionKey.self, forKey: .key), title: title,
+                worker: try c.decode(String.self, forKey: .worker), updatedAt: updatedAt)
+        case "file":
+            self = .file(
+                file: try c.decode(String.self, forKey: .file), title: title,
+                checkout: try c.decode(Checkout.self, forKey: .checkout), updatedAt: updatedAt)
+        case let kind: throw UnknownVariant(kind: "history entry", value: kind)
+        }
+    }
+}
+
+/// What deleting a worker does, for the confirmation: every session in it with what happens to it, and the work the
+/// worker would lose. `seen` goes back with the deletion.
+public struct WorkerDeleteCheck: Decodable, Sendable, Hashable {
+    public struct Worker: Decodable, Sendable, Hashable {
+        public let name: String
+        public let path: String
+        public let label: String?
+    }
+
+    public struct Session: Decodable, Sendable, Hashable, Identifiable {
+        public let key: SessionKey
+        public let title: String?
+        public let fate: Fate
+        public var id: SessionKey { key }
+    }
+
+    /// What the deletion does to a session (unless all its sessions are deleted).
+    public enum Fate: String, Decodable, Sendable {
+        /// Its pi runs: it stops, then is archived.
+        case stops
+        /// Kept in the project's History.
+        case archived
+        /// No conversation yet: removed.
+        case removed
+    }
+
+    public let worker: Worker
+    public let sessions: [Session]
+    /// Uncommitted changes and unpushed commits.
+    public let leftovers: [String]
+    public let seen: JSON
+}
+
+/// A worker deletion's outcome: done, or refused with a reason to show (`changed`: check again).
+public enum WorkerDeleteOutcome: Sendable, Hashable {
+    case deleted(warning: String?)
+    /// The worker changed since the check: show the confirmation again.
+    case changed
+    case refused(String)
+}
+
+/// A page of a project's stopped sessions, newest first.
+public struct ProjectHistory: Decodable, Sendable, Hashable {
+    public let sessions: [HistorySession]
+    public let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case sessions
+        case hasMore = "has_more"
+    }
+}
+
+/// Where a new session runs.
+public enum CheckoutChoice: Sendable, Hashable, Codable {
+    case source
+    case newWorker
+    /// An existing worker, by name.
+    case worker(String)
+
+    private enum Keys: String, CodingKey { case kind, name }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "source": self = .source
+        case "new_worker": self = .newWorker
+        case "worker": self = .worker(try c.decode(String.self, forKey: .name))
+        case let kind: throw UnknownVariant(kind: "new session checkout", value: kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .source: try c.encode("source", forKey: .kind)
+        case .newWorker: try c.encode("new_worker", forKey: .kind)
+        case .worker(let name):
             try c.encode("worker", forKey: .kind)
-            try c.encode(source, forKey: .source)
             try c.encode(name, forKey: .name)
         }
     }
+}
+
+/// A session not created yet: its project and choices, as a new-session draft holds them.
+public struct NewSession: Sendable, Hashable {
+    public var project: String
+    public var checkout: CheckoutChoice
+    public var mode: LaunchMode
+    public var item: SessionItem?
+
+    public init(
+        project: String, checkout: CheckoutChoice = .newWorker, mode: LaunchMode = .sandbox, item: SessionItem? = nil
+    ) {
+        self.project = project
+        self.checkout = checkout
+        self.mode = mode
+        self.item = item
+    }
+
+    public var target: DraftTarget { .newSession(project: project, checkout: checkout, mode: mode, item: item) }
 }
 
 // MARK: Items
@@ -858,10 +1334,29 @@ public enum SettingApplies: Codable, Sendable, Hashable {
     }
 }
 
+/// The session list: every session, and the drafts of sessions not created yet (newest first).
+public struct SessionList: Decodable, Sendable, Hashable {
+    public let sessions: [SessionEntry]
+    public let drafts: [Draft]
+
+    public init(sessions: [SessionEntry], drafts: [Draft]) {
+        self.sessions = sessions
+        self.drafts = drafts
+    }
+
+    private enum Keys: String, CodingKey { case sessions, drafts }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        sessions = try c.decode([SessionEntry].self, forKey: .sessions)
+        drafts = try c.decodeIfPresent([Draft].self, forKey: .drafts) ?? []
+    }
+}
+
 /// One line from the daemon on a `view` connection.
 public enum Incoming: Sendable, Hashable {
     case reply(Reply)
-    case sessions([SessionInfo])
+    case sessions(SessionList)
     case daemon(DaemonState)
     case snapshot(Snapshot)
     case change(ChangeLine)
@@ -881,7 +1376,7 @@ extension Incoming: Decodable {
             } else {
                 self = .reply(.failed(id: id, error: try c.decode(String.self, forKey: .error)))
             }
-        case "sessions": self = .sessions(try c.decode([SessionInfo].self, forKey: .sessions))
+        case "sessions": self = .sessions(try SessionList(from: decoder))
         case "daemon": self = .daemon(try c.decode(DaemonState.self, forKey: .state))
         case "snapshot": self = .snapshot(try Snapshot(from: decoder))
         case "change": self = .change(try ChangeLine(from: decoder))
@@ -898,24 +1393,24 @@ extension Incoming: Decodable {
 public enum WorkspaceEntry: Sendable, Hashable, Identifiable, Decodable {
     /// A folder to browse further.
     case group(name: String, path: String)
-    /// A git checkout to start sessions in; `source` when it's a worker clone.
-    case workspace(name: String, path: String, source: String?)
+    /// A project to start sessions in (workers aren't listed).
+    case workspace(name: String, path: String)
 
     public var id: String { path }
 
     public var path: String {
         switch self {
-        case .group(_, let path), .workspace(_, let path, _): path
+        case .group(_, let path), .workspace(_, let path): path
         }
     }
 
     public var name: String {
         switch self {
-        case .group(let name, _), .workspace(let name, _, _): name
+        case .group(let name, _), .workspace(let name, _): name
         }
     }
 
-    private enum Keys: String, CodingKey { case kind, name, path, source }
+    private enum Keys: String, CodingKey { case kind, name, path }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -924,11 +1419,192 @@ public enum WorkspaceEntry: Sendable, Hashable, Identifiable, Decodable {
         let path = try c.decode(String.self, forKey: .path)
         switch kind {
         case "group": self = .group(name: name, path: path)
-        case "workspace":
-            self = .workspace(name: name, path: path, source: try c.decodeIfPresent(String.self, forKey: .source))
+        case "workspace": self = .workspace(name: name, path: path)
         default: throw UnknownVariant(kind: "workspace entry", value: kind)
         }
     }
+}
+
+// MARK: Tracker
+
+/// Which tracker list the creation route shows: each is a tab, asked for when it opens.
+public enum TrackerList: String, Sendable, Hashable {
+    /// By Priority, then the tracker's manual order.
+    case priority
+    /// Newest first.
+    case recent
+}
+
+/// What a workspace's tracker returned for a list (`tracker.issues`) or a search (`tracker.search`). Items a worker of
+/// the project is already for are left out.
+public enum TrackerListing: Sendable, Hashable, Decodable {
+    /// The workspace doesn't use workflows: no tracker step. `path` is the file that turned them off.
+    case workflowsOff(path: String)
+    /// Workflows are on, but there's no tracker to read.
+    case noTracker(TrackerOff)
+    /// The items, in the list's or the search's order: the tracker's, then the forge's incoming pull requests.
+    /// `provider` is the tracker's (nil with only a forge); `problems` are roles that failed while the other read.
+    case ready(provider: TrackerProvider?, items: [TrackerItem], problems: [String])
+
+    private enum Keys: String, CodingKey { case state, path, provider, items, problems }
+    private struct Problem: Decodable { let message: String }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let state = try c.decode(String.self, forKey: .state)
+        switch state {
+        case "workflows_off": self = .workflowsOff(path: try c.decode(String.self, forKey: .path))
+        case "no_tracker": self = .noTracker(try TrackerOff(from: decoder))
+        case "ready":
+            self = .ready(
+                provider: try c.decodeIfPresent(TrackerProvider.self, forKey: .provider),
+                items: try c.decode([TrackerItem].self, forKey: .items),
+                problems: (try c.decodeIfPresent([Problem].self, forKey: .problems) ?? []).map(\.message))
+        default: throw UnknownVariant(kind: "tracker listing", value: state)
+        }
+    }
+}
+
+/// Why a workspace with workflows on has no tracker.
+public enum TrackerOff: Sendable, Hashable, Decodable {
+    /// No `[tracker]` in its configuration chain.
+    case absent
+    /// `provider = "none"` in the nearest `[tracker]`, at `path`.
+    case disabled(path: String)
+
+    private enum Keys: String, CodingKey { case reason, path }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let reason = try c.decode(String.self, forKey: .reason)
+        switch reason {
+        case "absent": self = .absent
+        case "disabled": self = .disabled(path: try c.decode(String.self, forKey: .path))
+        default: throw UnknownVariant(kind: "tracker off reason", value: reason)
+        }
+    }
+}
+
+public enum TrackerProvider: String, Sendable, Hashable, Decodable {
+    case github
+    case linear
+}
+
+/// One open item: a GitHub issue, or a Linear issue or Project.
+public struct TrackerItem: Sendable, Hashable, Identifiable, Decodable {
+    /// Stable identity (`github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`, `linear:project:<uuid>`).
+    public let id: String
+    /// `#12` or `ENG-12`; nil for a Linear Project.
+    public let reference: String?
+    public let title: String
+    public let url: String
+    public let kind: TrackerItemKind
+    public let status: TrackerStatus
+    /// The Priority's name; nil when unset.
+    public let priority: String?
+    /// ISO 8601, as the tracker reports it.
+    public let createdAt: String
+    /// The first prompt that starts work on it (`/task #12 Title `), as the daemon builds it.
+    public let prompt: String
+
+    private enum Keys: String, CodingKey {
+        case id, reference, title, url, kind, status, priority, prompt
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decode(String.self, forKey: .id)
+        reference = try c.decodeIfPresent(String.self, forKey: .reference)
+        title = try c.decode(String.self, forKey: .title)
+        url = try c.decode(String.self, forKey: .url)
+        kind = try c.decode(TrackerItemKind.self, forKey: .kind)
+        status = try c.decode(TrackerStatus.self, forKey: .status)
+        priority = try c.decodeIfPresent(String.self, forKey: .priority)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        prompt = try c.decode(String.self, forKey: .prompt)
+    }
+
+    /// What a session made for it keeps: its id, reference, and title.
+    public var sessionItem: SessionItem { SessionItem(id: id, reference: reference, title: title) }
+}
+
+/// What starting an item makes.
+public enum TrackerItemKind: Sendable, Hashable, Decodable {
+    case epic
+    case task(parent: TrackerParent)
+    /// An incoming pull request of the forge: reviewing it.
+    case pullRequest
+    /// Top-level work on a tracker with no Epic Kind label to tell an Epic from a standalone Task: the agent decides.
+    case unclassified
+
+    private enum Keys: String, CodingKey { case kind, parent }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "epic": self = .epic
+        case "task": self = .task(parent: try c.decode(TrackerParent.self, forKey: .parent))
+        case "pull_request": self = .pullRequest
+        case "unclassified": self = .unclassified
+        default: throw UnknownVariant(kind: "tracker item kind", value: kind)
+        }
+    }
+}
+
+public enum TrackerParent: Sendable, Hashable, Decodable {
+    /// An Epic's Task; `reference` is nil for a Linear Project.
+    case epic(reference: String?, title: String)
+    /// A standalone Task.
+    case none
+
+    private enum Keys: String, CodingKey { case kind, reference, title }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "epic":
+            self = .epic(
+                reference: try c.decodeIfPresent(String.self, forKey: .reference),
+                title: try c.decode(String.self, forKey: .title))
+        case "none": self = .none
+        default: throw UnknownVariant(kind: "tracker parent", value: kind)
+        }
+    }
+}
+
+/// An item's Status.
+public enum TrackerStatus: Sendable, Hashable, Decodable {
+    /// The tracker's own name, and the open lifecycle it maps to in the configuration (nil when the configuration
+    /// doesn't name it).
+    case set(name: String, lifecycle: TrackerLifecycle?)
+    /// A GitHub Project item with no Status.
+    case unset
+
+    private enum Keys: String, CodingKey { case state, name, lifecycle }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let state = try c.decode(String.self, forKey: .state)
+        switch state {
+        case "set":
+            self = .set(
+                name: try c.decode(String.self, forKey: .name),
+                lifecycle: try c.decodeIfPresent(TrackerLifecycle.self, forKey: .lifecycle))
+        case "unset": self = .unset
+        default: throw UnknownVariant(kind: "tracker status", value: state)
+        }
+    }
+}
+
+/// The lifecycle values an open item can have: adopting queued work differs from resuming started work.
+public enum TrackerLifecycle: String, Sendable, Hashable, Decodable {
+    case backlog
+    case todo
+    case inProgress = "in_progress"
+    case inReview = "in_review"
 }
 
 public enum SendMode: String, Sendable {
@@ -990,24 +1666,25 @@ public enum TrustDecision: String, Sendable {
     case declined
 }
 
-/// What starting a session came to: it started, or the repository needs the user's trust first.
-public enum StartOutcome: Sendable, Hashable {
-    case started(SessionInfo)
+/// What creating a session came to: a session (a draft, or running its steps when submitted at once), or the
+/// repository's trust question first.
+public enum CreateOutcome: Sendable, Hashable {
+    case created(SessionEntry)
     case trustNeeded(TrustNeeded)
 
-    /// The started session; throws when the repository needed trust (for callers that start only where nothing is
+    /// The created session; throws when the repository needed trust (for callers that create only where nothing is
     /// left to decide, such as tests in a scratch checkout).
-    public func session() throws -> SessionInfo {
+    public func session() throws -> SessionEntry {
         switch self {
-        case .started(let info): info
+        case .created(let entry): entry
         case .trustNeeded(let needed): throw Connection.RequestError.refused("\(needed.source) needs your trust first")
         }
     }
 
-    /// The started session's key; nil when the repository needed trust.
-    public var started: SessionKey? {
+    /// The created session's key; nil when the repository needed trust.
+    public var created: SessionKey? {
         switch self {
-        case .started(let info): info.key
+        case .created(let entry): entry.key
         case .trustNeeded: nil
         }
     }
@@ -1028,8 +1705,43 @@ public enum Request: Sendable, Hashable {
     case daemonLogging(LoggingPolicy)
     /// Folders under the daemon's roots, one level (the roots when `path` is nil).
     case workspacesBrowse(path: String?)
-    case sessionStart(workspace: String, mode: LaunchMode, prompt: String?)
-    /// The user's answer to a start that came back `trustNeeded`, for the grants they were shown.
+    /// One list of the workspace's tracker's open items that no worker is for yet, for a creation route tab.
+    case trackerIssues(workspace: String, list: TrackerList)
+    /// The open items of the workspace's tracker that `query` finds: the item a reference names, or a text search.
+    case trackerSearch(workspace: String, query: String)
+    /// Favorites and recent projects.
+    case projectsList
+    /// A project's workers.
+    case projectWorkers(project: String)
+    /// A page of a project's stopped sessions.
+    case projectSessions(project: String, before: UInt64?, limit: Int?)
+    /// A project chosen for a new session: its trust question first, else what the flow does next.
+    case projectOpen(project: String)
+    /// Saves a prompt box's text under its draft id: creates, saves, or (empty) deletes the draft. `at` is when it was
+    /// typed (Unix ms).
+    case draftSave(key: String, target: DraftTarget, text: String, at: UInt64)
+    /// Changes what a new session's draft is for.
+    case draftRetarget(key: String, target: DraftTarget)
+    /// Creates a session from a saved new-session draft.
+    case sessionCreate(draft: String)
+    /// Runs a failed session's steps again; `approve` answers a new worker's protected-files question.
+    case sessionRetry(SessionKey, approve: String?)
+    /// Resumes a stopped session.
+    case sessionResume(SessionKey)
+    /// Resumes a project's pi session file that no record has.
+    case sessionResumeFile(project: String, file: String)
+    /// Discards a draft or a failed first run; cancels a failed resume.
+    case sessionDiscard(SessionKey)
+    case sessionRename(SessionKey, title: String)
+    /// Deletes a session for good: its record and pi's file.
+    case sessionDelete(SessionKey)
+    /// Deletes a project's pi session file that no record has.
+    case sessionDeleteFile(project: String, file: String)
+    /// What deleting a worker would do.
+    case workerDeleteCheck(path: String)
+    /// Deletes a worker the user confirmed, with the check's `seen`.
+    case workerDelete(path: String, seen: JSON, deleteSessions: Bool)
+    /// The user's answer to a create that came back `trustNeeded`, for the grants they were shown.
     case trustDecide(workspace: String, decision: TrustDecision, grants: [String])
     case sessionStop(SessionKey)
     case sessionWatch(SessionKey, from: UInt64?, limit: Int?)
@@ -1087,11 +1799,73 @@ public enum Request: Sendable, Hashable {
         case .workspacesBrowse(let path):
             fields["type"] = .string("workspaces.browse")
             if let path { fields["path"] = .string(path) }
-        case .sessionStart(let workspace, let mode, let prompt):
-            fields["type"] = .string("session.start")
+        case .trackerIssues(let workspace, let list):
+            fields["type"] = .string("tracker.issues")
             fields["workspace"] = .string(workspace)
-            fields["mode"] = .string(mode.rawValue)
-            if let prompt { fields["prompt"] = .string(prompt) }
+            fields["list"] = .string(list.rawValue)
+        case .trackerSearch(let workspace, let query):
+            fields["type"] = .string("tracker.search")
+            fields["workspace"] = .string(workspace)
+            fields["query"] = .string(query)
+        case .projectsList:
+            fields["type"] = .string("projects.list")
+        case .projectWorkers(let project):
+            fields["type"] = .string("project.workers")
+            fields["project"] = .string(project)
+        case .projectSessions(let project, let before, let limit):
+            fields["type"] = .string("project.sessions")
+            fields["project"] = .string(project)
+            if let before { fields["before"] = .integer(Int64(before)) }
+            if let limit { fields["limit"] = .integer(Int64(limit)) }
+        case .projectOpen(let project):
+            fields["type"] = .string("project.open")
+            fields["project"] = .string(project)
+        case .draftSave(let key, let target, let text, let at):
+            fields["type"] = .string("draft.save")
+            fields["draft"] = .string(key)
+            fields["target"] = target.json
+            fields["text"] = .string(text)
+            fields["at"] = .integer(Int64(at))
+        case .draftRetarget(let key, let target):
+            fields["type"] = .string("draft.retarget")
+            fields["draft"] = .string(key)
+            fields["target"] = target.json
+        case .sessionCreate(let draft):
+            fields["type"] = .string("session.create")
+            fields["draft"] = .string(draft)
+        case .sessionRetry(let key, let approve):
+            fields["type"] = .string("session.retry")
+            session(key)
+            if let approve { fields["approve"] = .string(approve) }
+        case .sessionResume(let key):
+            fields["type"] = .string("session.resume")
+            session(key)
+        case .sessionResumeFile(let project, let file):
+            fields["type"] = .string("session.resume")
+            fields["project"] = .string(project)
+            fields["file"] = .string(file)
+        case .sessionDiscard(let key):
+            fields["type"] = .string("session.discard")
+            session(key)
+        case .sessionRename(let key, let title):
+            fields["type"] = .string("session.rename")
+            session(key)
+            fields["title"] = .string(title)
+        case .sessionDelete(let key):
+            fields["type"] = .string("session.delete")
+            session(key)
+        case .sessionDeleteFile(let project, let file):
+            fields["type"] = .string("session.delete")
+            fields["project"] = .string(project)
+            fields["file"] = .string(file)
+        case .workerDeleteCheck(let path):
+            fields["type"] = .string("worker.delete_check")
+            fields["path"] = .string(path)
+        case .workerDelete(let path, let seen, let deleteSessions):
+            fields["type"] = .string("worker.delete")
+            fields["path"] = .string(path)
+            fields["seen"] = seen
+            fields["delete_sessions"] = .bool(deleteSessions)
         case .trustDecide(let workspace, let decision, let grants):
             fields["type"] = .string("trust.decide")
             fields["workspace"] = .string(workspace)

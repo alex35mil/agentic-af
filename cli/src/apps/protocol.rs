@@ -5,8 +5,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::launch::LaunchMode;
-
 /// A request on a `view` connection. Replies echo `id`: `{"type":"reply","id":..,"ok":true,"data":..}` or
 /// `{"type":"reply","id":..,"ok":false,"error":..}`. Pushed lines have no id: `sessions` (the session list, after
 /// `sessions.subscribe` and on every change), `snapshot`, `change`, and `history` (see crate::session's view).
@@ -66,15 +64,89 @@ pub enum ViewRequest {
         #[serde(default)]
         path: Option<PathBuf>,
     },
-    /// Start a session in a checkout under the configured roots.
-    #[serde(rename = "session.start")]
-    SessionStart {
-        workspace: PathBuf,
+    /// Favorites and recent projects, each with whether sessions can start there.
+    #[serde(rename = "projects.list")]
+    ProjectsList,
+    /// A project's workers, for the new-session sheet's checkout choice.
+    #[serde(rename = "project.workers")]
+    ProjectWorkers { project: PathBuf },
+    /// A page of a project's stopped sessions, newest first: recorded ones, and pi's files no record has.
+    #[serde(rename = "project.sessions")]
+    ProjectSessions {
+        project: PathBuf,
+        /// Unix ms: only sessions older than this (the previous page's oldest `updated_at`).
         #[serde(default)]
-        mode: Option<LaunchMode>,
+        before: Option<u64>,
         #[serde(default)]
-        prompt: Option<String>,
+        limit: Option<usize>,
     },
+    /// Opens a draft session in a project under the configured roots: replies with its list entry, or the
+    /// repository's trust question first.
+    #[serde(rename = "session.create")]
+    SessionCreate(crate::daemon::SessionCreate),
+    /// Saves a prompt box's text under the client's draft id: creates the draft, saves it, or (empty) deletes it. `at`
+    /// is when the text was typed (Unix ms): an older save loses and the reply carries the kept draft.
+    #[serde(rename = "draft.save")]
+    DraftSave {
+        draft: crate::session::DraftKey,
+        target: crate::daemon::DraftTargetRequest,
+        text: String,
+        at: u64,
+    },
+    /// Changes what a new session's draft is for: where it runs, sandbox or host.
+    #[serde(rename = "draft.retarget")]
+    DraftRetarget {
+        draft: crate::session::DraftKey,
+        target: crate::daemon::DraftTargetRequest,
+    },
+    /// A project chosen for a new session: its trust question first, else what the new-session flow does next.
+    #[serde(rename = "project.open")]
+    ProjectOpen { project: PathBuf },
+    /// Runs a failed session's steps again from the failed one, with the answers it needs.
+    #[serde(rename = "session.retry")]
+    SessionRetry {
+        session: u64,
+        #[serde(default, flatten)]
+        answers: crate::daemon::RetryAnswers,
+    },
+    /// Resumes a stopped session by key, or a pi session file of a project that no record has.
+    #[serde(rename = "session.resume")]
+    SessionResume(ResumeTarget),
+    /// Discards a draft or a failed first run; cancels a failed resume.
+    #[serde(rename = "session.discard")]
+    SessionDiscard { session: u64 },
+    /// Renames a session in any state.
+    #[serde(rename = "session.rename")]
+    SessionRename { session: u64, title: String },
+    /// Deletes a session for good (its record and pi's file), or a pi session file of a project that no record has.
+    #[serde(rename = "session.delete")]
+    SessionDelete(ResumeTarget),
+    /// What deleting a worker would do: its sessions and the work it would lose, for the confirmation.
+    #[serde(rename = "worker.delete_check")]
+    WorkerDeleteCheck { path: PathBuf },
+    /// Deletes a worker the user confirmed: `seen` is the check's, refused with `changed` when the worker differs.
+    #[serde(rename = "worker.delete")]
+    WorkerDelete {
+        path: PathBuf,
+        seen: crate::daemon::DeleteSeen,
+        /// Delete the worker's sessions too, with their pi files; otherwise their conversations are archived.
+        #[serde(default)]
+        delete_sessions: bool,
+        /// The user's answer to the source checkout's protected-files update, as for `piton worker rm`.
+        #[serde(default)]
+        update: crate::project::update::DeleteUpdate,
+    },
+    /// One list of the workspace's tracker's open items that no worker is for yet, for the creation route's tabs:
+    /// `priority` or `recent`. Replies `workflows_off`, `no_tracker`, or `ready` with the items.
+    #[serde(rename = "tracker.issues")]
+    TrackerIssues {
+        workspace: PathBuf,
+        list: crate::tracker::List,
+    },
+    /// The open items of the workspace's tracker that `query` finds: the item a reference (`#12`, `ENG-12`) names, or
+    /// a text search.
+    #[serde(rename = "tracker.search")]
+    TrackerSearch { workspace: PathBuf, query: String },
     /// The user's answer to a start refused with `trust_needed`: `trusted` or `declined`, for the grants they were shown
     /// (refused when the repository's grants changed since). Replies with the repository's trust state.
     #[serde(rename = "trust.decide")]
@@ -136,6 +208,15 @@ pub enum ViewRequest {
         question: String,
         answer: serde_json::Value,
     },
+}
+
+/// What `session.resume` resumes and `session.delete` deletes: a session by key, or a project's pi session file that
+/// no record has.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ResumeTarget {
+    Session { session: u64 },
+    File { project: PathBuf, file: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

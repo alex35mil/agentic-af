@@ -100,9 +100,9 @@ function cleanup(ctx) {
 }
 
 /// Declines every question as it comes, and counts them: a refused probe must be reported.
-function session(ctx) {
+async function session(ctx) {
     let asked = 0;
-    const a = attach(ctx, {
+    const a = await attach(ctx, {
         onRecord(rec, c) {
             if (rec.type !== "extension_ui_request" || rec.method !== "select") return;
             const decline = rec.options?.find((o) => o === "Deny" || o === "Not now");
@@ -206,7 +206,7 @@ async function probes(ctx, a) {
 const profileTest = async (ctx) => {
     // The workspace has pi project files: decided first, so pi gets `--approve` and loads them.
     await trust(ctx);
-    const a = session(ctx);
+    const a = await session(ctx);
     try {
         await startup(ctx, a);
         await probes(ctx, a);

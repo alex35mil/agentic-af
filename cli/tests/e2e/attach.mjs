@@ -1,14 +1,15 @@
-// End-to-end tests of the piton daemon and `piton attach` against real pi with the faux extension.
+// End-to-end tests of the piton daemon and `piton attach` against real pi with the faux extension: attach joins a
+// running session of its checkout (started with `piton start`) and launches nothing.
 // Usage (in cli/): cargo build && node tests/e2e/attach.mjs [test-name...], or `mise run cli:test`
 // Host mode (sandboxes don't nest, so a sandboxed session can't start a sandboxed pi); mise and the login-shell
 // environment are off.
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 
-import { pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { pitonArgs, startSession, testEnv, writeConfig } from "./config.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
@@ -19,7 +20,7 @@ function setup() {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "piton-e2e-")));
     const ws = join(dir, "ws");
     const agent = join(dir, "agent");
-    mkdirSync(ws);
+    mkdirSync(join(ws, ".git"), { recursive: true });
     mkdirSync(agent);
     const socket = join(dir, "piton.sock");
     const config = writeConfig(dir, {
@@ -31,7 +32,6 @@ function setup() {
             integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "host", stop_empty_session_after: "1500ms" },
     });
     const env = testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_TPS: "40" });
     return { dir, ws, agent, socket, config, env };
@@ -51,8 +51,8 @@ async function startDaemon(ctx) {
     return d;
 }
 
-function attach(ctx, name) {
-    const child = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
+function attach(ctx, name, cwd = ctx.ws) {
+    const child = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
     const c = { name, child, records: [], waiters: [], stderr: "", n: 0 };
     let buf = "";
     child.stdout.on("data", (chunk) => {
@@ -88,9 +88,9 @@ function attach(ctx, name) {
         const from = c.records.length;
         return c.wait((r) => c.records.indexOf(r) >= from && pred(r), ms);
     };
-    c.call = async (cmd) => {
+    c.call = async (cmd, ms) => {
         const id = c.send(cmd);
-        return c.wait((r) => r.type === "response" && r.id === id);
+        return c.wait((r) => r.type === "response" && r.id === id, ms);
     };
     c.close = () => {
         child.stdin.end();
@@ -114,27 +114,51 @@ async function ls(ctx) {
     return JSON.parse(out);
 }
 
+/// A session started in the workspace, then joined: the attached client and the session's state.
+async function joined(ctx, name, options) {
+    const key = await startSession(piton, ctx, ctx.ws, options);
+    const c = attach(ctx, name);
+    const state = await c.call({ type: "get_state" });
+    return { c, key, state };
+}
+
 const tests = {
-    async "relay and detach keeps pi running"(ctx) {
-        const a = attach(ctx, "a");
-        const st = await a.call({ type: "get_state" });
+    async "attach joins the checkout's session; detach keeps pi running"(ctx) {
+        const { c: a, key, state: st } = await joined(ctx, "a");
         assert.equal(st.success, true);
+        assert.ok(st.data.messageCount > 0, "the session's conversation, not a fresh pi's");
         a.send({ type: "prompt", message: "hello" });
-        await a.wait((r) => r.type === "agent_settled");
+        await a.waitNew((r) => r.type === "agent_settled");
         assert.ok(a.records.some((r) => r.type === "message_end" && r.message.role === "user"), "user message relayed");
         const res = await a.close();
         assert.equal(res.code, 0, "detach exits 0");
         const sessions = await ls(ctx);
-        assert.equal(sessions.length, 1, "pi still running after detach");
-        assert.equal(sessions[0].clients, 0);
-        assert.equal(sessions[0].id, st.data.sessionId);
+        assert.deepEqual(sessions.map((s) => [s.key, s.clients]), [[key, 0]], "the session's pi still runs, nothing else");
+    },
+
+    async "no running session in the checkout: attach exits 3 and launches nothing"(ctx) {
+        const a = attach(ctx, "a");
+        const { code } = await a.exited;
+        assert.equal(code, 3);
+        assert.match(a.stderr, /no running session in .*piton start/);
+        assert.deepEqual(await ls(ctx), [], "no pi launched");
+    },
+
+    async "two live sessions: attach joins the one that changed last"(ctx) {
+        const first = await startSession(piton, ctx, ctx.ws, { title: "first" });
+        const second = await startSession(piton, ctx, ctx.ws, { title: "second" });
+        const a = attach(ctx, "a");
+        const st = await a.call({ type: "get_state" });
+        const live = await ls(ctx);
+        assert.equal(st.data.sessionFile, live.find((s) => s.key === second).file);
+        assert.notEqual(first, second);
+        await a.close();
     },
 
     async "prompts sent together all run"(ctx) {
         // pi 1.5 drops a prompt that arrives while the previous one is still starting its run (it answers "started"
         // to both and runs only the first), so piton sends pi one prompt at a time.
-        const a = attach(ctx, "a");
-        await a.call({ type: "get_state" });
+        const { c: a } = await joined(ctx, "a");
         const lines = ["slow 10", "second", "third"].map((message, i) =>
             JSON.stringify({ type: "prompt", message, streamingBehavior: "followUp", id: `p${i}` }),
         );
@@ -150,25 +174,19 @@ const tests = {
         await a.close();
     },
 
-    async "every attach gets a fresh pi"(ctx) {
-        const a = attach(ctx, "a");
-        const b = attach(ctx, "b");
-        const sa = await a.call({ type: "get_state" });
-        const sb = await b.call({ type: "get_state" });
-        assert.notEqual(sa.data.sessionId, sb.data.sessionId);
-        assert.equal(sa.data.messageCount, 0);
-        await Promise.all([a.close(), b.close()]);
-    },
-
     async "switch_session to a live session moves the connection, with replay mid-stream"(ctx) {
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
+        const first = await startSession(piton, ctx, ctx.ws, { title: "first" });
+        const { c: a, state: sa } = await joined(ctx, "a", { title: "second" });
+        assert.notEqual(sa.data.sessionFile, (await ls(ctx)).find((s) => s.key === first).file);
+        const firstFile = (await ls(ctx)).find((s) => s.key === first).file;
+        // a's session streams; b joins the first one, then moves to a's.
         a.send({ type: "prompt", message: "slow 120" });
         await a.wait((r) => r.assistantMessageEvent?.type === "text_delta");
+        const b = attach(ctx, "b");
+        const sw0 = await b.call({ type: "switch_session", sessionPath: firstFile });
+        assert.equal(sw0.success, true);
         await sleep(300);
 
-        const b = attach(ctx, "b");
-        await b.call({ type: "get_state" });
         const sw = b.send({ type: "switch_session", sessionPath: sa.data.sessionFile });
         const resp = await b.wait((r) => r.type === "response" && r.id === sw);
         assert.equal(resp.success, true);
@@ -183,9 +201,8 @@ const tests = {
         const st = await b.call({ type: "get_state" });
         assert.equal(st.data.sessionId, sa.data.sessionId, "b now talks to a's pi");
         assert.equal(st.data.isStreaming, true);
-        // b sees the same message end as a.
-        const endA = await a.wait((r) => r.type === "message_end" && r.message.role === "assistant");
-        const endB = await b.wait((r) => r.type === "message_end" && r.message.role === "assistant");
+        const endA = await a.wait((r) => r.type === "message_end" && r.message.role === "assistant" && r.message.content[0]?.text?.startsWith("word"));
+        const endB = await b.wait((r) => r.type === "message_end" && r.message.role === "assistant" && r.message.content[0]?.text?.startsWith("word"));
         assert.equal(endB.message.content[0].text, endA.message.content[0].text);
         // Reconstructing text from b's replay + live deltas gives the whole message.
         const startIdx = b.records.indexOf(after[0]);
@@ -196,17 +213,58 @@ const tests = {
             .join("");
         assert.equal(text, endA.message.content[0].text, "replay + live has no gap or duplicate");
         await Promise.all([a.close(), b.close()]);
-        // b's original empty pi is stopped after the empty grace period.
-        await sleep(2500);
-        const sessions = await ls(ctx);
-        assert.equal(sessions.length, 1, "empty pi left behind by the move was stopped");
+        assert.equal((await ls(ctx)).length, 2, "both sessions keep running");
+    },
+
+    async "switch_session to a stopped session resumes it and moves there"(ctx) {
+        const stopped = await startSession(piton, ctx, ctx.ws, { title: "stopped", prompt: "saved one" });
+        const file = (await ls(ctx)).find((s) => s.key === stopped).file;
+        assert.equal((await pitonCli(ctx, ["stop", "--session", String(stopped)])).code, 0);
+        const { c: a, key } = await joined(ctx, "a", { title: "live" });
+        const sw = await a.call({ type: "switch_session", sessionPath: file }, 60000);
+        assert.equal(sw.success, true, sw.error);
+        const st = await a.call({ type: "get_state" });
+        assert.equal(st.data.sessionFile, file);
+        assert.ok(st.data.messageCount > 0);
+        const live = await ls(ctx);
+        assert.deepEqual(live.map((s) => s.key).sort(), [key, stopped].sort(), "the stopped session runs again, as itself");
+        await a.close();
+    },
+
+    async "switch_session to a pi file of the project with no record resumes it as a session"(ctx) {
+        const { c: a, key, state } = await joined(ctx, "a");
+        // pi's own new conversation: its old file has no record once the session moved to the new one.
+        const old = state.data.sessionFile;
+        const ns = await a.call({ type: "new_session" });
+        assert.equal(ns.success, true, "new_session goes to pi");
+        a.send({ type: "prompt", message: "in the new one" });
+        await a.waitNew((r) => r.type === "agent_settled");
+        const moved = await a.call({ type: "get_state" });
+        assert.notEqual(moved.data.sessionFile, old);
+        const sw = await a.call({ type: "switch_session", sessionPath: old }, 60000);
+        assert.equal(sw.success, true, sw.error);
+        const st = await a.call({ type: "get_state" });
+        assert.equal(st.data.sessionFile, old);
+        const live = await ls(ctx);
+        assert.equal(live.length, 2, "a second session for the old conversation");
+        assert.ok(live.some((s) => s.key === key && s.file === moved.data.sessionFile), "the first stays on its new file");
+        await a.close();
+    },
+
+    async "a switch_session the route refuses answers false and stays"(ctx) {
+        const { c: a, state } = await joined(ctx, "a");
+        const sw = await a.call({ type: "switch_session", sessionPath: join(ctx.dir, "elsewhere.jsonl") });
+        assert.equal(sw.success, false);
+        assert.match(sw.error, /pi session files/);
+        const st = await a.call({ type: "get_state" });
+        assert.equal(st.data.sessionId, state.data.sessionId);
+        await a.close();
     },
 
     async "responses go only to the client that asked; events go to all"(ctx) {
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
+        const { c: a } = await joined(ctx, "a");
         const b = attach(ctx, "b");
-        await b.call({ type: "switch_session", sessionPath: sa.data.sessionFile }).catch(() => {});
+        await b.call({ type: "get_state" });
         // Same request id from both clients.
         a.send({ id: "same", type: "get_state" });
         b.send({ id: "same", type: "get_session_stats" });
@@ -223,95 +281,43 @@ const tests = {
     },
 
     async "pending dialog is replayed to a new client; first answer wins"(ctx) {
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
+        const { c: a } = await joined(ctx, "a");
         a.send({ type: "prompt", message: "ask" });
         const req = await a.wait((r) => r.type === "extension_ui_request" && r.method === "select");
         const b = attach(ctx, "b");
-        const sw = b.send({ type: "switch_session", sessionPath: sa.data.sessionFile });
-        await b.wait((r) => r.type === "response" && r.id === sw);
         const replayed = await b.wait((r) => r.type === "extension_ui_request" && r.id === req.id);
         assert.equal(replayed.title, "Pick one");
         const status = await ls(ctx);
-        assert.equal(status.find((s) => s.id === sa.data.sessionId).status, "needs_input");
+        assert.equal(status[0].status, "needs_input");
         b.raw({ type: "extension_ui_response", id: req.id, value: "beta" });
         // Two connections race; answer from a only once b's answer reached pi (the tool finished).
         await a.wait((r) => r.type === "tool_execution_end");
         a.raw({ type: "extension_ui_response", id: req.id, value: "alpha" });
-        await a.wait((r) => r.type === "agent_settled");
+        await a.waitNew((r) => r.type === "agent_settled");
         const last = await a.call({ type: "get_last_assistant_text" });
         assert.match(last.data.text, /picked beta/);
         await Promise.all([a.close(), b.close()]);
     },
 
-    async "new_session on a shared pi gives this client a fresh pi"(ctx) {
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
-        a.send({ type: "prompt", message: "keep me" });
-        await a.wait((r) => r.type === "agent_settled");
-        const b = attach(ctx, "b");
-        await b.call({ type: "switch_session", sessionPath: sa.data.sessionFile });
-        const ns = await b.call({ type: "new_session" });
-        assert.equal(ns.success, true);
-        const sb = await b.call({ type: "get_state" });
-        assert.notEqual(sb.data.sessionId, sa.data.sessionId);
-        assert.equal(sb.data.messageCount, 0);
-        const sa2 = await a.call({ type: "get_state" });
-        assert.equal(sa2.data.sessionId, sa.data.sessionId, "a's conversation untouched");
-        const fork = await a.call({ type: "fork", entryId: "x" });
-        assert.equal(fork.success, false, "fork is forwarded when unshared (pi rejects the bad entry id)");
-        await Promise.all([a.close(), b.close()]);
-    },
-
-    async "switch_session to a saved session on a shared pi launches a new pi"(ctx) {
-        const old = attach(ctx, "old");
-        const so = await old.call({ type: "get_state" });
-        old.send({ type: "prompt", message: "saved one" });
-        await old.wait((r) => r.type === "agent_settled");
-        await pitonCli(ctx, ["stop", "--session", so.data.sessionId]);
-        await old.exited;
-
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
-        a.send({ type: "prompt", message: "live one" });
-        await a.wait((r) => r.type === "agent_settled");
-        const b = attach(ctx, "b");
-        await b.call({ type: "switch_session", sessionPath: sa.data.sessionFile });
-        const sw = await b.call({ type: "switch_session", sessionPath: so.data.sessionFile });
-        assert.equal(sw.success, true);
-        const sb = await b.call({ type: "get_state" });
-        assert.equal(sb.data.sessionId, so.data.sessionId);
-        assert.equal(sb.data.messageCount > 0, true);
-        const sa2 = await a.call({ type: "get_state" });
-        assert.equal(sa2.data.sessionId, sa.data.sessionId, "a stays on its conversation");
-        await Promise.all([a.close(), b.close()]);
-    },
-
     async "piton stop: all connections exit 3"(ctx) {
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
-        a.send({ type: "prompt", message: "x" });
-        await a.wait((r) => r.type === "agent_settled");
+        const { c: a, key } = await joined(ctx, "a");
         const b = attach(ctx, "b");
-        await b.call({ type: "switch_session", sessionPath: sa.data.sessionFile });
-        const stop = await pitonCli(ctx, ["stop", "--session", sa.data.sessionId]);
+        await b.call({ type: "get_state" });
+        const stop = await pitonCli(ctx, ["stop", "--session", String(key)]);
         assert.equal(stop.code, 0, stop.err);
         const [ea, eb] = await Promise.all([a.exited, b.exited]);
         assert.equal(ea.code, 3);
         assert.equal(eb.code, 3);
-        const sessions = await ls(ctx);
-        assert.equal(sessions.filter((s) => s.id === sa.data.sessionId).length, 0);
+        assert.deepEqual(await ls(ctx), []);
     },
 
     async "commands in flight get an error when the connection moves"(ctx) {
-        const a = attach(ctx, "a");
-        const sa = await a.call({ type: "get_state" });
-        const b = attach(ctx, "b");
-        await b.call({ type: "get_state" });
-        // A prompt on b's own pi stays pending only briefly, so use a bash command that takes a while.
+        const other = await startSession(piton, ctx, ctx.ws, { title: "other" });
+        const otherFile = (await ls(ctx)).find((s) => s.key === other).file;
+        const { c: b } = await joined(ctx, "b", { title: "mine" });
         const slow = b.send({ type: "bash", command: "sleep 2; echo hi" });
         await sleep(200);
-        const sw = b.send({ type: "switch_session", sessionPath: sa.data.sessionFile });
+        const sw = b.send({ type: "switch_session", sessionPath: otherFile });
         const failed = await b.wait((r) => r.type === "response" && r.id === slow);
         assert.equal(failed.success, false);
         assert.equal(failed.error, "connection moved to another session");
@@ -319,15 +325,26 @@ const tests = {
         assert.ok(b.records.indexOf(failed) < b.records.indexOf(ok), "error before the move's success");
         await sleep(2500);
         assert.equal(b.records.filter((r) => r.id === slow).length, 1, "no late response from the old pi");
-        await Promise.all([a.close(), b.close()]);
+        await b.close();
     },
 
-    async "daemon shutdown: attach exits 1; daemon not running: attach fails fast"(ctx, daemon) {
-        const a = attach(ctx, "a");
-        await a.call({ type: "get_state" });
+    async "daemon restart: a reconnect joins the resumed session"(ctx, daemon) {
+        const { c: a, key, state } = await joined(ctx, "a");
         daemon.kill("SIGTERM");
         const ea = await a.exited;
-        assert.equal(ea.code, 1);
+        assert.equal(ea.code, 1, "a shutdown isn't exit 3, so pi.nvim reconnects");
+        await daemon.exited;
+        ctx.daemon = await startDaemon(ctx);
+        // Right away, as pi.nvim's reconnect does: the session is still resuming.
+        const b = attach(ctx, "b");
+        const st = await b.call({ type: "get_state" }, 60000);
+        assert.equal(st.data.sessionFile, state.data.sessionFile, "the same conversation");
+        assert.deepEqual((await ls(ctx)).map((s) => s.key), [key]);
+        await b.close();
+    },
+
+    async "daemon not running: attach fails fast"(ctx, daemon) {
+        daemon.kill("SIGTERM");
         await daemon.exited;
         const t = Date.now();
         const b = attach(ctx, "b");
@@ -343,18 +360,18 @@ let failed = 0;
 for (const [name, fn] of Object.entries(tests)) {
     if (only.length && !only.some((o) => name.includes(o))) continue;
     const ctx = setup();
-    const daemon = await startDaemon(ctx);
+    ctx.daemon = await startDaemon(ctx);
     const t = Date.now();
     try {
-        await fn(ctx, daemon);
+        await fn(ctx, ctx.daemon);
         console.log(`ok   ${name} (${Date.now() - t} ms)`);
     } catch (e) {
         failed++;
-        console.log(`FAIL ${name}\n     ${e.stack?.split("\n").slice(0, 4).join("\n     ")}\n     daemon: ${daemon.stderrText().slice(-800)}`);
+        console.log(`FAIL ${name}\n     ${e.stack?.split("\n").slice(0, 4).join("\n     ")}\n     daemon: ${ctx.daemon.stderrText().slice(-800)}`);
     } finally {
-        if (daemon.exitCode === null) {
-            daemon.kill("SIGTERM");
-            await daemon.exited;
+        if (ctx.daemon.exitCode === null) {
+            ctx.daemon.kill("SIGTERM");
+            await ctx.daemon.exited;
         }
     }
 }

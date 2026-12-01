@@ -23,7 +23,7 @@ import {
     taskParent,
 } from "../__lib/entity.js"
 import { listsParentTasks, type Parent, parentPlan, readParent } from "../__lib/parent.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import { assertArtifactPersistencePrepared, readProjectPolicies as readPolicies } from "../__lib/project-config.js"
 import {
     CANDIDATE_FILE,
@@ -37,13 +37,26 @@ import {
     type ReviewPhase,
     writeReviewPass,
 } from "../__lib/review-rounds.js"
-import { executeReviewRound, recordEntityResponses, renderReviewRoundResult, REVIEW_REPORT_FILE } from "./round.js"
-import { reviewerEnvironment } from "./model.js"
-import { branchDiff } from "./diff.js"
+import { branchDiff } from "../../../extensions/review/engine/diff.js"
+import { reviewAgentOutputInstructions, ReviewResponseSchema } from "../../../extensions/review/engine/findings.js"
+import { reviewerEnvironment } from "../../../extensions/review/engine/model.js"
+import {
+    fence,
+    MAX_EMBEDDED_FILE_BYTES,
+    readOptional,
+    REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
+    REVIEW_DOCUMENT_INSTRUCTIONS,
+    REVIEW_GIT_INSTRUCTIONS,
+    truncate,
+} from "../../../extensions/review/engine/prompt.js"
+import {
+    executeReviewRound,
+    recordEntityResponses,
+    renderReviewRoundResult,
+    REVIEW_REPORT_FILE,
+} from "../../../extensions/review/engine/round.js"
 import { registerPullRequestReview } from "./pull-request.js"
-import { registerStandaloneReview } from "./standalone.js"
 import { buildEpicReviewPrompt } from "./epic.js"
-import { reviewAgentOutputInstructions, ReviewResponseSchema } from "./findings.js"
 import {
     chooseReviewPass,
     NO_PASS_PROMPT,
@@ -55,18 +68,11 @@ import {
 } from "./pass.js"
 import {
     CODE_STRUCTURE_RULE,
-    fence,
     FINAL_CODE_LAYOUT_CHECKS,
-    MAX_EMBEDDED_FILE_BYTES,
     parentTaskListChecks,
     PLAN_CODE_LAYOUT_CHECKS,
-    readOptional,
     REVIEW_AUTHORITY_INSTRUCTIONS,
-    REVIEW_CREDIBLE_CASE_INSTRUCTIONS,
-    REVIEW_DOCUMENT_INSTRUCTIONS,
-    REVIEW_GIT_INSTRUCTIONS,
-    truncate,
-} from "./context.js"
+} from "./checks.js"
 
 /** Review categories whose rounds copy the reviewed document into `candidate.md`. */
 type SnapshotPhase = "plan" | "final"
@@ -267,7 +273,6 @@ const PASS_MODEL =
 export default function (pi: ExtensionAPI) {
     const tools = workflowTools(pi, "reviews")
     registerPullRequestReview(pi)
-    registerStandaloneReview(pi)
     const reviews = [
         ["epic", EpicToolParameters],
         ["task", deliverableToolParameters(TASK_DIRECTORY)],

@@ -12,6 +12,11 @@
 
 mod check;
 mod model;
+
+/// The tables' schemas, for code that reads a resolved table (the tracker reader).
+pub mod tables {
+    pub use super::model::tables::{forge, integration, tracker};
+}
 mod read;
 mod write;
 
@@ -21,8 +26,11 @@ use std::path::PathBuf;
 pub use self::model::{
     client as model_client_file_for_tests,
     keyboard::{ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier},
+    level::LevelKind,
     tables::{SandboxTable, TrustTable},
 };
+#[cfg(test)]
+pub use self::read::resolve::McpServer;
 pub use self::{
     check::portability::warnings as portability_warnings,
     model::{
@@ -36,7 +44,7 @@ pub use self::{
         tables::{
             AllGrant, ClaudeCodeOptions, ClaudeLogin, CommandGrant, CommandPattern, CommandRuntime, Effect, FileAccess,
             Grant, GrantEntries, Listed, NetworkTarget, Origin, PathKey, PermissionMode, Preset, Profile, Reconfirm,
-            ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions,
+            ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions, Workflows,
         },
     },
     read::{
@@ -45,7 +53,10 @@ pub use self::{
             resolve_global,
         },
         parse::validate_table,
-        resolve::{LaunchConfig, Resolved, Runtime, TrustInputs, launch_levels, resolve, resolve_launch, trust_inputs},
+        resolve::{
+            LaunchConfig, Resolved, ResolvedMcp, Role, RoleOff, Runtime, TrustInputs, launch_levels, resolve,
+            resolve_launch, resolve_workflows, trust_inputs,
+        },
     },
     write::{
         edit::{EditError, Placement},

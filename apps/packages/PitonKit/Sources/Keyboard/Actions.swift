@@ -6,11 +6,13 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     case app
     case sessionList = "session_list"
     case conversation
+    /// The new-session flow's project picker.
+    case newSessionPicker = "new_session_picker"
 
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
-        case .sessionList, .conversation: .app
+        case .sessionList, .conversation, .newSessionPicker: .app
         }
     }
 
@@ -29,6 +31,8 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .sessionList: false
         // The composer.
         case .conversation: true
+        // A list without a field: plain keys (↩) are its own.
+        case .newSessionPicker: false
         }
     }
 
@@ -40,6 +44,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .app: "Everywhere"
         case .sessionList: "Session list"
         case .conversation: "Conversation"
+        case .newSessionPicker: "New session: project"
         }
     }
 }
@@ -48,6 +53,18 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
 /// context, devices, and a handler before it compiles. Default keys live in `Keymap.defaults`, not here.
 public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case newSession = "new_session"
+    /// The chosen project's default next step: its tracker, or an empty prompt.
+    case newSessionContinue = "new_session_continue"
+    /// An empty prompt in a new worker of the chosen project.
+    case newSessionNewWorker = "new_session_new_worker"
+    /// An empty prompt in the chosen project's source checkout.
+    case newSessionSource = "new_session_source"
+    /// A prompt in one of the chosen project's existing workers.
+    case newSessionExistingWorker = "new_session_existing_worker"
+    /// Everything the chosen project offers, in a menu.
+    case newSessionActions = "new_session_actions"
+    /// Renames the active session.
+    case renameSession = "rename_session"
     /// Stops the active session: the one selected and shown.
     case stopSession = "stop_session"
     case commandPalette = "command_palette"
@@ -59,6 +76,12 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var title: String {
         switch self {
         case .newSession: "New Session"
+        case .newSessionContinue: "Continue"
+        case .newSessionNewWorker: "Empty Prompt in a New Worker"
+        case .newSessionSource: "Empty Prompt in the Source"
+        case .newSessionExistingWorker: "In an Existing Worker…"
+        case .newSessionActions: "Project Actions"
+        case .renameSession: "Rename Session"
         case .stopSession: "Stop Session"
         case .commandPalette: "Command Palette"
         case .nextSession: "Next Session"
@@ -69,15 +92,21 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// The context it runs in. It can be bound there or in any context inside it, never outside.
     public var context: KeymapContext {
         switch self {
-        case .newSession, .stopSession, .commandPalette: .app
+        case .newSession, .renameSession, .stopSession, .commandPalette: .app
         case .nextSession, .previousSession: .sessionList
+        case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
+            .newSessionActions:
+            .newSessionPicker
         }
     }
 
     /// Where it applies; elsewhere it isn't offered, bound, or shown.
     public var devices: Set<ClientDevice> {
         switch self {
-        case .newSession, .stopSession, .commandPalette, .nextSession, .previousSession: Set(ClientDevice.allCases)
+        case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession,
+            .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
+            .newSessionActions:
+            Set(ClientDevice.allCases)
         }
     }
 

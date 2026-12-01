@@ -87,6 +87,7 @@ const PARTS = [
     "policies",
     "instructions",
     "rules",
+    "workflows",
 ] as const satisfies readonly (keyof ResolvedSettings)[]
 
 /** Every part whose files can't be used, with the resolver's message. */
@@ -151,9 +152,14 @@ export interface ResolvedSettings {
     }>
     /** `[rules]`: base rule names to on or off, each rule's nearest; an absent name is on. */
     rules: Section<Record<string, boolean>>
+    /** `[workflows]`: whether the workspace uses workflows, and which file turned them off. */
+    workflows: Section<ResolvedWorkflows>
     files: { path: string; level: LevelKind }[]
     watch: string[]
 }
+
+/** Whether a workspace uses workflows: on unless the nearest `[workflows] enabled = false` (in `path`) turns them off. */
+export type ResolvedWorkflows = { state: "on" } | { state: "off"; path: string }
 
 /** `piton config resolve --global`: the global tier's settings for the pi package, from `config.host.toml`. */
 export interface GlobalSettings {

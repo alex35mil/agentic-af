@@ -219,6 +219,17 @@ use the attempt stages, error codes, event timestamps, and collector freshness a
   sandbox from a host shell.
 - Installing the daemon and launching apps are host-only.
 
+## Loading the checkout's pi package
+
+The daemon passes the pi package to every pi it launches ([daemon docs](daemon.md#the-pi-package-and-workflows)). A
+development install has no bundled copy, so point the daemon at the checkout in the global `config.host.toml`, and
+keep the package out of pi's own `packages` setting:
+
+```toml
+[pi]
+package = "~/Projects/piton/pi"   # this checkout's pi/
+```
+
 ## Workflow reports and session analysis
 
 The pi package knows it's a development install when it runs from a git checkout of Piton (its folder is the

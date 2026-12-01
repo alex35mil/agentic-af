@@ -19,9 +19,6 @@ import {
     type WorkerOutcome,
 } from "../__lib/agent.js"
 
-/** The tools this extension registers: the daemon decides them, so the permissions extension doesn't. */
-export const WORKER_TOOLS = ["create_worker", "list_workers", "delete_worker"] as const
-
 const ASKS =
     "piton's daemon asks the user unless their settings answer; if it isn't done, tell the user why and don't retry unless they ask."
 
@@ -60,7 +57,7 @@ export function registerWorkerTools(pi: ExtensionAPI, session: SessionChannel): 
         async execute(_id, params, signal) {
             const { name, label, item_id } = params as { name: string; label?: string; item_id?: string }
             const outcome = await createWorker(session, { name, label, item_id }, signal)
-            return result(outcome, (worker) => `Created ${worker.path}`)
+            return result(outcome, (worker) => `Created ${worker.path} on ${worker.base.branch}`)
         },
     })
 

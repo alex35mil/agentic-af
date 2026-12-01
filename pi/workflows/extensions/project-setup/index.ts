@@ -15,7 +15,7 @@ import {
     settingsErrors,
 } from "../../../extensions/__lib/settings.js"
 import { EPIC_ROOT, TASK_ROOT } from "../__lib/domain.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
 import {
     globalConfigPaths,
     LOCAL_SETTINGS_EXCLUDE,

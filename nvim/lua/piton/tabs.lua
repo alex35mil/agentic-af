@@ -30,10 +30,12 @@ function M.relative_file(root)
     return nil
 end
 
+--- Opens the agent's tab, and its chat when a session runs there: pi.nvim joins it (`piton attach`). With none, the tab
+--- opens without chat: sessions start in the Piton app or with `piton start`.
 ---@param agent {path: string, label: string}
 ---@param relative_file string?
----@param draft string?
-local function open(agent, relative_file, draft)
+---@param sessions PitonSession[] The agent's live sessions.
+function M.open(agent, relative_file, sessions)
     local opts = config.get()
     opts.tabs.new()
     vim.cmd("tcd " .. vim.fn.fnameescape(agent.path))
@@ -46,21 +48,12 @@ local function open(agent, relative_file, draft)
         end
     end
 
-    log.info("Agent: " .. agent.path)
-    require("pi").show({ layout = "float", draft = draft })
-end
-
---- Opens the agent's tab and its Pi. A repository that needs the user's trust is asked about first, so its Pi starts
---- with the decision made; cancelling the question, or a refusal (the daemon not running), opens nothing.
----@param agent {path: string, label: string}
----@param relative_file string?
----@param draft string? Text to pre-fill in the Pi prompt.
-function M.open(agent, relative_file, draft)
-    require("piton.util").async(function()
-        if require("piton.trust").ensure(agent.path) then
-            open(agent, relative_file, draft)
-        end
-    end)
+    if #sessions > 0 then
+        log.info("Agent: " .. agent.path)
+        require("pi").show({ layout = "float" })
+    else
+        log.info("Agent: " .. agent.path .. " (no running session to join: start one in the Piton app)")
+    end
 end
 
 ---@param path string
@@ -76,12 +69,13 @@ end
 
 ---@param agent Agent
 ---@param relative_file string?
-function M.switch_to(agent, relative_file)
+---@param sessions PitonSession[] The agent's live sessions.
+function M.switch_to(agent, relative_file, sessions)
     local tab = M.find(agent.path)
     if tab then
         vim.api.nvim_set_current_tabpage(tab)
     else
-        M.open(agent, relative_file)
+        M.open(agent, relative_file, sessions)
     end
 end
 

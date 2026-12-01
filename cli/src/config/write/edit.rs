@@ -606,12 +606,12 @@ mod tests {
         std::fs::write(&files.shared, "roots = []\n").unwrap();
         let mut edited = false;
         let shared = files.shared.clone();
-        let debug = Item::Value(Value::from("debug"));
+        let off = Item::Value(Value::from(false));
         write_key_with(
             &files.shared,
             &[Change {
-                key: &["default_attach_mode"],
-                value: Some(&debug),
+                key: &["keep_awake"],
+                value: Some(&off),
             }],
             &|_, _| Ok(()),
             &mut || {
@@ -624,7 +624,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             std::fs::read_to_string(&files.shared).unwrap(),
-            "roots = [\"~/hand\"]\ndefault_attach_mode = \"debug\"\n"
+            "roots = [\"~/hand\"]\nkeep_awake = false\n"
         );
     }
 

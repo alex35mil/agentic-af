@@ -8,7 +8,6 @@ use super::{
     host::HostFile,
     paths::{Paths, expand_home},
 };
-use crate::launch::LaunchMode;
 
 /// How the daemon runs: the host file with defaults applied.
 #[derive(Debug, Clone)]
@@ -21,15 +20,11 @@ pub struct DaemonConfig {
     pub ignored_socket: Option<PathBuf>,
     /// Daemon log file (appended). Lines also go to stderr.
     pub log: Option<PathBuf>,
-    /// Mode for sessions launched by `piton attach` when none is given.
-    pub default_attach_mode: LaunchMode,
     /// Hold the Mac awake while sessions are live.
     pub keep_awake: bool,
     pub pi: PiConfig,
     pub env: EnvConfig,
     pub stop: StopConfig,
-    /// How long a pi with no messages, no run, and no pending dialog may stay without clients.
-    pub stop_empty_session_after: ConfigDuration,
     /// How long an approval (the block question about a command, the network question about a held connection) waits
     /// for the user before the action doesn't happen (`agent/block.rs`).
     pub approval_timeout: Timeout,
@@ -40,6 +35,8 @@ pub struct DaemonConfig {
     /// start sessions until the owner lists some. `piton attach` and the CLI aren't limited. A leading `~/` is
     /// expanded.
     pub roots: Vec<String>,
+    /// Projects the apps offer first when creating a session, in order, as written (`~/` expanded where they're read).
+    pub favorites: Vec<String>,
     /// Where configuration lives: home and the global tier.
     pub paths: Paths,
 }
@@ -67,6 +64,8 @@ pub struct PiConfig {
     /// pi executable and leading arguments; piton adds `--mode rpc`, then `args`, then session arguments.
     pub command: Vec<String>,
     pub args: Vec<String>,
+    /// `[pi] package`, `~` expanded: the pi package's folder instead of the bundled one.
+    pub package: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,11 +169,11 @@ impl DaemonConfig {
                     .map(|l| expand_home(&l, &home))
                     .unwrap_or_else(|| crate::logging::root().join("daemon/current.log")),
             ),
-            default_attach_mode: host.default_attach_mode.unwrap_or(LaunchMode::Sandbox),
             keep_awake: host.keep_awake.unwrap_or(true),
             pi: PiConfig {
                 command: host.pi.command.unwrap_or_else(|| vec!["pi".into()]),
                 args: host.pi.args.unwrap_or_default(),
+                package: host.pi.package.map(|p| expand_home(&p, &home)),
             },
             env: EnvConfig {
                 login_shell: host.env.login_shell.unwrap_or(true),
@@ -183,9 +182,6 @@ impl DaemonConfig {
                 terminate_after: host.stop.terminate_after.unwrap_or(ConfigDuration::from_millis(15_000)),
                 kill_after: host.stop.kill_after.unwrap_or(ConfigDuration::from_millis(3_000)),
             },
-            stop_empty_session_after: host
-                .stop_empty_session_after
-                .unwrap_or(ConfigDuration::from_millis(10_000)),
             approval_timeout: host
                 .approval_timeout
                 .unwrap_or(Timeout::After(ConfigDuration::from_millis(600_000))),
@@ -211,6 +207,7 @@ impl DaemonConfig {
                 mode: host.debugging.log_level.unwrap_or_default(),
             },
             roots: host.roots.unwrap_or_default(),
+            favorites: host.favorites.unwrap_or_default(),
             paths,
         }
     }

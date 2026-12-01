@@ -17,7 +17,8 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import * as Git from "../__lib/git.js"
+import * as Git from "../../../extensions/__lib/git.js"
+import * as Branch from "../__lib/branch.js"
 import {
     nextParts,
     partArchiveName,
@@ -212,7 +213,7 @@ async function returnToBase(
     context: PartContext,
     branch: string,
     commit: string | undefined,
-    runner: Git.ProgramRunner | undefined,
+    runner: Branch.ProgramRunner | undefined,
 ) {
     const { root } = context
     const base = context.status.branch.target
@@ -227,7 +228,7 @@ async function returnToBase(
     if (!local) return { base, baseCommit, deletedBranch: undefined, branchSettings: { kind: "none" as const } }
     if (commit && local.toLowerCase() !== commit.toLowerCase())
         throw new Error(`the local part branch ${branch} has moved past its PR's head; nothing was deleted`)
-    const branchSettings = await Git.deleteBranch(
+    const branchSettings = await Branch.deleteBranch(
         root,
         branch,
         local,
@@ -251,7 +252,7 @@ export async function recordClosedPart(
     },
     readPullRequest: PullRequestReader,
     tools: McpToolCatalog,
-    runner?: Git.ProgramRunner,
+    runner?: Branch.ProgramRunner,
 ) {
     const context = partContext(cwd, input.entityDir, "Recording a part")
     const recorded = await withMetadata(context.directory, async () => {
@@ -293,7 +294,7 @@ export async function recordClosedPart(
 }
 
 /** Discards the current part's branch when it has no PR, with the user's approval, and puts the Task between parts. */
-export async function discardPart(cwd: string, entityDir: string, runner?: Git.ProgramRunner) {
+export async function discardPart(cwd: string, entityDir: string, runner?: Branch.ProgramRunner) {
     const context = partContext(cwd, entityDir, "Discarding a part")
     const discarded = await withMetadata(context.directory, () => {
         const status = requireDeliverable(readEntityStatus(context.directory), "Discarding a part")

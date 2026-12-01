@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import net from "node:net";
 import assert from "node:assert/strict";
 
-import { pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { liveSession, pitonArgs, testEnv, writeConfig } from "./config.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
@@ -39,7 +39,7 @@ function setup({ fnox = { enabled: true, command: [fakeFnox] }, files = {}, proj
             integrations: { mise: { enabled: mise }, tailscale: { enabled: false }, fnox },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "host", stop_empty_session_after: "60s", roots: [projects] },
+        host: { roots: [projects] },
         project,
     });
     // The daemon's own FNOX_PROFILE reaches pi; a workspace's would not (mise is off here, so only the base sets it).
@@ -115,7 +115,8 @@ function viewClient(ctx, name) {
     return c;
 }
 
-/// `piton attach` (pi.nvim's way in): pi's records, and the ones the daemon adds.
+/// `piton attach` (pi.nvim's way in), joining the workspace's running session: pi's records, and the ones the daemon
+/// adds.
 function attach(ctx) {
     const child = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
     const a = { records: [], waiters: [], stderr: "", n: 0 };
@@ -142,10 +143,10 @@ function attach(ctx) {
             setTimeout(() => rej(new Error(`attach: timeout; stderr ${a.stderr}`)), ms);
         });
     };
-    a.call = async (cmd) => {
+    a.call = async (cmd, ms) => {
         const id = `a-${++a.n}`;
         child.stdin.write(JSON.stringify({ ...cmd, id }) + "\n");
-        return a.wait((r) => r.type === "response" && r.id === id);
+        return a.wait((r) => r.type === "response" && r.id === id, ms);
     };
     a.close = () => {
         child.stdin.end();
@@ -167,8 +168,16 @@ function agentLine(socket, token, request) {
 }
 
 /// Runs the faux `env` tool in `session` and returns what pi's environment held.
+/// A live host session in `ctx.ws` through the creation route, its first prompt `prompt`, watched by `c`: its key.
+async function live(c, ctx, prompt = "env") {
+    const session = await liveSession(c, ctx.ws, { prompt });
+    assert.equal(session.state, "live", JSON.stringify(session));
+    await c.req("session.watch", { session: session.key });
+    return session.key;
+}
+
+/// pi's environment, from the `env` tool the session's first prompt called.
 async function piEnv(c, session) {
-    await c.req("session.send", { session, message_id: "env", text: "env" });
     const done = (i) => i.type === "tool" && i.status === "done";
     await c.wait(() => c.items(session).some(done), 20000);
     const tool = c.items(session).find(done);
@@ -179,8 +188,7 @@ async function piEnv(c, session) {
 const tests = {
     async "pi starts behind the proxy with the daemon's fnox variables"(ctx) {
         const c = viewClient(ctx, "mac");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        await c.req("session.watch", { session: session.key });
+        const session = { key: await live(c, ctx) };
         const env = await piEnv(c, session.key);
         assert.equal(env.fnox, "1", "pi runs under fnox");
         assert.equal(env.githubToken, "fnox_proxy_0000", "pi holds the placeholder");
@@ -199,9 +207,7 @@ const tests = {
     async "no [proxy] for the workspace: pi starts without fnox"(ctx) {
         writeFileSync(join(ctx.ws, "fake-fnox-no-proxy"), "");
         const c = viewClient(ctx, "mac");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        await c.req("session.watch", { session: session.key });
-        const env = await piEnv(c, session.key);
+        const env = await piEnv(c, await live(c, ctx));
         assert.equal(env.fnox, null);
         c.close();
     },
@@ -209,8 +215,8 @@ const tests = {
     async "a broken fnox config refuses the launch with fnox's error"(ctx) {
         writeFileSync(join(ctx.ws, "fake-fnox-broken"), "");
         const c = viewClient(ctx, "mac");
-        const reply = await c.reqRaw("session.start", { workspace: ctx.ws, mode: "host" });
-        assert.equal(reply.ok, false);
+        const reply = await liveSession(c, ctx.ws);
+        assert.equal(reply.entry.step, "launch");
         assert.match(reply.error, /fnox's configuration .* is invalid: .*unknown field `hosts`/s);
         c.close();
     },
@@ -219,17 +225,19 @@ const tests = {
         writeFileSync(join(ctx.ws, "fake-fnox-missing"), "GITHUB_TOKEN\nCLAUDE_CODE_OAUTH_TOKEN\n");
         // A conversation to resume, so the warning has history to follow.
         const first = viewClient(ctx, "first");
-        const { session: s1 } = await first.req("session.start", { workspace: ctx.ws, mode: "host", prompt: "hello" });
-        await first.req("session.watch", { session: s1.key });
+        const s1 = { key: await live(first, ctx, "hello") };
         await first.wait(() => first.items(s1.key).some((i) => i.type === "assistant" && !i.streaming), 20000);
-        const file = (await first.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.session_file)).change.state.session_file;
+        const file = (await first.req("sessions.list")).sessions.find((s) => s.key === s1.key).pi_file;
+        assert.ok(file);
         await first.req("session.stop", { session: s1.key });
         first.close();
 
-        // pi.nvim resumes it: a warning notification and the status entry.
+        // The app resumes it, and pi.nvim joins it: a warning notification and the status entry.
+        const c = viewClient(ctx, "mac");
+        await c.req("session.resume", { session: s1.key });
         const a = attach(ctx);
-        const sw = await a.call({ type: "switch_session", sessionPath: file });
-        assert.equal(sw.success, true);
+        const st = await a.call({ type: "get_state" }, 60000);
+        assert.equal(st.data.sessionFile, file);
         const notify = await a.wait((r) => r.type === "extension_ui_request" && r.method === "notify" && /CLAUDE_CODE_OAUTH_TOKEN/.test(r.message ?? ""));
         assert.equal(notify.notifyType, "warning");
         assert.match(notify.message, /GITHUB_TOKEN \(op: not signed in\)/);
@@ -237,13 +245,10 @@ const tests = {
         assert.equal(status.statusKey, "piton-fnox");
 
         // An app watching that pi sees the warning after the resumed history.
-        const st = await a.call({ type: "get_state" });
-        const c = viewClient(ctx, "mac");
-        const { sessions } = await c.req("sessions.list");
-        const live = sessions.find((s) => s.id === st.data.sessionId);
-        await c.req("session.watch", { session: live.key });
-        await c.wait(() => c.items(live.key).some((i) => i.type === "notice"));
-        const items = c.items(live.key);
+        const attached = { key: s1.key };
+        await c.req("session.watch", { session: attached.key });
+        await c.wait(() => c.items(attached.key).some((i) => i.type === "notice"));
+        const items = c.items(attached.key);
         const kinds = items.map((i) => i.type);
         assert.deepEqual(kinds.slice(-1), ["notice"], JSON.stringify(kinds));
         assert.ok(kinds.indexOf("user") < kinds.indexOf("notice"), "after the history");
@@ -253,7 +258,6 @@ const tests = {
 
         // A client that attaches later gets the status and the notification too.
         const late = attach(ctx);
-        await late.call({ type: "switch_session", sessionPath: file });
         await late.wait((r) => r.method === "setStatus" && r.statusKey === "piton-fnox");
         await late.wait((r) => r.method === "notify" && /GITHUB_TOKEN/.test(r.message ?? ""));
         await Promise.all([a.close(), late.close()]);
@@ -265,14 +269,20 @@ const tests = {
 const keychainExposed = {
     async "keychain exposed: sandboxed launches and the source's Git for workers are refused"(ctx) {
         const c = viewClient(ctx, "mac");
-        const reply = await c.reqRaw("session.start", { workspace: ctx.ws, mode: "sandbox" });
-        assert.equal(reply.ok, false);
+        const reply = await liveSession(c, ctx.ws, { mode: "sandbox" });
         assert.match(reply.error, /the sandbox can read your keychain/);
         c.close();
         // Creating a worker runs the source's Git in a launch's sandbox: refused the same way, before any Git runs.
+        // A repository with an origin: a worker starts from its default branch.
         rmSync(join(ctx.ws, ".git"), { recursive: true });
-        execFileSync("git", ["-C", ctx.ws, "init", "-q", "-b", "main"]);
-        execFileSync("git", ["-C", ctx.ws, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        const origin = join(ctx.dir, "origin.git");
+        const git = (...args) => execFileSync("git", ["-C", ctx.ws, ...args]);
+        execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+        git("init", "-q", "-b", "main");
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+        git("remote", "add", "origin", origin);
+        git("push", "-q", "-u", "origin", "main");
+        git("remote", "set-head", "origin", "main");
         const created = await new Promise((res) => {
             const p = spawn(piton, pitonArgs(ctx.dir, ["worker", "create", "x", "--json"]), { env: ctx.env, cwd: ctx.ws, stdio: ["ignore", "pipe", "pipe"] });
             let out = "";
@@ -288,9 +298,7 @@ const keychainExposed = {
 const workspaceEnvironment = {
     async "fnox runs with the daemon's environment; pi gets the workspace's"(ctx) {
         const c = viewClient(ctx, "mac");
-        const { session } = await c.req("session.start", { workspace: ctx.ws, mode: "host" });
-        await c.req("session.watch", { session: session.key });
-        const env = await piEnv(c, session.key);
+        const env = await piEnv(c, await live(c, ctx));
         assert.equal(env.workspaceMarker, "from-mise", "pi gets the workspace's environment");
         assert.equal(env.githubToken, "fnox_proxy_0000", "fnox's changes reach pi");
         assert.equal(env.fnoxProfile, "agent", "the daemon's FNOX_PROFILE reaches pi");
@@ -302,8 +310,7 @@ const workspaceEnvironment = {
 const enabledButMissing = {
     async "fnox enabled but not installed: no session starts"(ctx) {
         const c = viewClient(ctx, "mac");
-        const reply = await c.reqRaw("session.start", { workspace: ctx.ws, mode: "host" });
-        assert.equal(reply.ok, false);
+        const reply = await liveSession(c, ctx.ws);
         assert.match(reply.error, /fnox is enabled \(\[integrations\.fnox\] enabled = true\)/);
         c.close();
     },

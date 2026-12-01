@@ -29,7 +29,7 @@ const curl = (host) => `bash curl -s -o /dev/null -w 'code=%{http_code}' --max-t
 
 const tests = {
     async "a listed host passes without a question; the network is otherwise closed"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const ok = await a.bash(curl(LISTED));
         assert.match(ok, /code=(200|30\d)/, ok);
         assert.ok(!a.records.some((r) => NETWORK.test(r.title ?? "")), "no question");
@@ -40,7 +40,7 @@ const tests = {
     },
 
     async "an unlisted host waits for the user: allowing for the session lets it through, and asks once"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         const dialog = a.waitNew((r) => r.type === "extension_ui_request" && NETWORK.test(r.title ?? ""));
         const done = a.bash(curl("www.iana.org"));
         const q = await dialog;
@@ -59,7 +59,7 @@ const tests = {
     },
 
     async "denying refuses it with the gate's reason; allowing in this project saves the entry"(ctx) {
-        const a = attach(ctx);
+        const a = await attach(ctx);
         let dialog = a.waitNew((r) => r.type === "extension_ui_request" && NETWORK.test(r.title ?? ""));
         // `curl -f` fails on the gate's 403, so the call fails and its result lists the refusal.
         let done = a.bash("bash curl -sf -o /dev/null --max-time 20 http://www.iana.org/");

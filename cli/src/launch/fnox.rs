@@ -34,8 +34,81 @@ pub struct Proxy {
     pub program: Program,
     pub files: Vec<PathBuf>,
     pub env: Env,
-    /// The variables fnox sets to a placeholder in pi's environment: one per proxy rule (`fnox proxy rules`).
-    pub variables: Vec<String>,
+    /// The proxy's rules (`fnox proxy rules`): each sets a placeholder variable in pi's environment.
+    pub rules: Vec<ProxyRule>,
+}
+
+/// One `[[proxy.rules]]` entry: what fnox puts in the requests to `domain`, and the variable that holds its placeholder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyRule {
+    pub source: RuleSource,
+    /// The TLS server name, or a `*.` pattern.
+    pub domain: String,
+    pub variable: String,
+}
+
+/// Where a rule's value comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleSource {
+    /// A secret of the active profile: `fnox get <name>` resolves it.
+    Secret { name: String },
+    /// A lease fnox mints when a request needs it; nothing outside the proxy can read its value.
+    Lease { name: String },
+}
+
+impl Proxy {
+    /// The variables fnox sets to a placeholder in pi's environment, each once.
+    pub fn variables(&self) -> impl Iterator<Item = &str> {
+        let mut seen: Vec<&str> = Vec::new();
+        self.rules.iter().filter_map(move |rule| {
+            let var = rule.variable.as_str();
+            match seen.contains(&var) {
+                true => None,
+                false => {
+                    seen.push(var);
+                    Some(var)
+                }
+            }
+        })
+    }
+
+    /// The value of `secret`, as fnox resolves it in `workspace` with the environment its checks ran with:
+    /// `fnox --non-interactive get <secret>`. An unresolved secret is an error with fnox's message, never an empty
+    /// value.
+    pub async fn get(&self, secret: &str, workspace: &Path) -> Result<String, FnoxError> {
+        let out = Command::new(&self.program.program)
+            .args(&self.program.args)
+            .args(["--non-interactive", "--if-missing", "error", "get", secret])
+            .current_dir(workspace)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(FnoxError::Spawn)?;
+        let value = String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        match (out.status.success(), value.is_empty()) {
+            (true, false) => Ok(value),
+            (true, true) | (false, _) => Err(FnoxError::Get {
+                secret: secret.to_string(),
+                message: first_error(&strip_ansi(&String::from_utf8_lossy(&out.stderr))),
+            }),
+        }
+    }
+}
+
+/// The line of fnox's error report that says what went wrong: the first `×` line, else the first non-empty one.
+fn first_error(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines
+        .iter()
+        .find_map(|l| l.strip_prefix('×').map(str::trim))
+        .or(lines.first().copied())
+        .unwrap_or("it printed nothing")
+        .to_string()
 }
 
 impl Proxy {
@@ -123,6 +196,8 @@ pub enum FnoxError {
     Config { workspace: PathBuf, message: String },
     #[error("the sandbox can read your keychain, where fnox's secret-source credentials live, because of {opened_by}")]
     Keychain { opened_by: KeychainOpener },
+    #[error("fnox couldn't resolve {secret}: {message}")]
+    Get { secret: String, message: String },
 }
 
 /// Whether `workspace`'s launches go behind the proxy: `None` when no `[proxy]` applies there. `env` is the daemon's
@@ -166,22 +241,40 @@ pub async fn prepare(program: &Program, env: &Env, workspace: &Path) -> Result<O
         program: program.clone(),
         files,
         env: env.clone(),
-        variables: rule_variables(&strip_ansi(&String::from_utf8_lossy(&rules.stdout))),
+        rules: parse_rules(&strip_ansi(&String::from_utf8_lossy(&rules.stdout))),
     }))
 }
 
-/// The placeholder variables `fnox proxy rules` names: each rule's line ends with `env=<VAR>` (fnox 1.48).
-fn rule_variables(rules: &str) -> Vec<String> {
-    let mut variables: Vec<String> = Vec::new();
-    for line in rules.lines() {
-        let Some(var) = line.split_whitespace().find_map(|word| word.strip_prefix("env=")) else {
-            continue;
-        };
-        if !var.is_empty() && !variables.iter().any(|v| v == var) {
-            variables.push(var.to_string());
-        }
-    }
-    variables
+/// The rules `fnox proxy rules` prints (fnox 1.48 to 1.50), one line each after the `egress:` and `audit:` lines:
+/// `<secret> -> https://<domain> methods=.. paths=.. header=.. env=<VAR>`, a lease as `lease:<name> -> ..`. A rule's
+/// `env` can rename the variable, so the secret is read from the line, never taken from the variable's name. A line
+/// of another form is skipped.
+fn parse_rules(output: &str) -> Vec<ProxyRule> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let source = words.next()?;
+            if words.next()? != "->" {
+                return None;
+            }
+            let target = words.next()?;
+            let domain = target.strip_prefix("https://").unwrap_or(target).trim_end_matches('/');
+            let variable = words.find_map(|word| word.strip_prefix("env="))?;
+            if domain.is_empty() || variable.is_empty() {
+                return None;
+            }
+            let source = match source.strip_prefix("lease:") {
+                Some(name) => RuleSource::Lease { name: name.into() },
+                None => RuleSource::Secret { name: source.into() },
+            };
+            Some(ProxyRule {
+                source,
+                domain: domain.to_string(),
+                variable: variable.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// pi's environment behind the proxy: `FNOX_*` variables only as the daemon's base environment has them, so a
@@ -361,7 +454,7 @@ mod tests {
             },
             files: vec![],
             env: Env::new(),
-            variables: vec![],
+            rules: vec![],
         };
         assert_eq!(
             proxy.wrap(vec!["pi".into(), "--mode".into(), "rpc".into()]),
@@ -381,18 +474,68 @@ mod tests {
         );
     }
 
-    /// `fnox proxy rules` as fnox 1.48 prints it: each rule's placeholder variable is read.
+    /// `fnox proxy rules` as fnox 1.50 prints it (captured): a secret rule, one whose `env` renames the variable, and
+    /// a lease rule. Each rule's source, domain, and placeholder variable are read; the variables are listed once.
     #[test]
-    fn reads_the_rules_placeholder_variables() {
-        let output = "egress: Permissive\naudit: true\n\
+    fn reads_the_rules() {
+        let output = "egress: Strict\naudit: true\n\
             CLAUDE_CODE_OAUTH_TOKEN -> https://api.anthropic.com methods=* paths=* header=authorization env=CLAUDE_CODE_OAUTH_TOKEN\n\
+            A -> https://api.example.com methods=* paths=* header=authorization env=B\n\
             GH -> https://api.githubcopilot.com methods=* paths=* header=authorization env=GITHUB_PERSONAL_ACCESS_TOKEN\n\
-            GH -> https://api.github.com methods=* paths=* header=authorization env=GITHUB_PERSONAL_ACCESS_TOKEN\n";
+            GH -> https://api.github.com methods=* paths=* header=authorization env=GITHUB_PERSONAL_ACCESS_TOKEN\n\
+            lease:forge -> https://forge.example.com methods=* paths=* header=private-token env=GITLAB_TOKEN credential=GITLAB_TOKEN\n";
+        let rules = parse_rules(output);
+        let secret = |name: &str| RuleSource::Secret { name: name.into() };
+        let rule = |source: RuleSource, domain: &str, variable: &str| ProxyRule {
+            source,
+            domain: domain.into(),
+            variable: variable.into(),
+        };
         assert_eq!(
-            rule_variables(output),
-            ["CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"]
+            rules,
+            [
+                rule(
+                    secret("CLAUDE_CODE_OAUTH_TOKEN"),
+                    "api.anthropic.com",
+                    "CLAUDE_CODE_OAUTH_TOKEN"
+                ),
+                rule(secret("A"), "api.example.com", "B"),
+                rule(secret("GH"), "api.githubcopilot.com", "GITHUB_PERSONAL_ACCESS_TOKEN"),
+                rule(secret("GH"), "api.github.com", "GITHUB_PERSONAL_ACCESS_TOKEN"),
+                rule(
+                    RuleSource::Lease { name: "forge".into() },
+                    "forge.example.com",
+                    "GITLAB_TOKEN"
+                ),
+            ]
         );
-        assert!(rule_variables("egress: Permissive\naudit: true\n").is_empty());
+        let proxy = Proxy {
+            program: Program {
+                program: "fnox".into(),
+                args: vec![],
+            },
+            files: vec![],
+            env: Env::new(),
+            rules,
+        };
+        assert_eq!(
+            proxy.variables().collect::<Vec<_>>(),
+            [
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "B",
+                "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "GITLAB_TOKEN"
+            ]
+        );
+        assert!(parse_rules("egress: Permissive\naudit: true\n").is_empty());
+    }
+
+    #[test]
+    fn reports_fnox_s_own_error_line() {
+        let stderr = "Error: fnox::secret::not_found (https://fnox.jdx.dev)\n\n  \u{d7} Secret 'X' not found in profile 'default'\n  help: ...\n";
+        assert_eq!(first_error(stderr), "Secret 'X' not found in profile 'default'");
+        assert_eq!(first_error("boom\n"), "boom");
+        assert_eq!(first_error(""), "it printed nothing");
     }
 
     #[test]
@@ -450,7 +593,7 @@ mod tests {
             },
             files: vec!["/w/shared/secrets.toml".into(), "/h/.config/fnox/config.toml".into()],
             env: Env::new(),
-            variables: vec![],
+            rules: vec![],
         };
         let home = Path::new("/h");
         // Reads are open by default; deny the keychain as the built-in policy does.

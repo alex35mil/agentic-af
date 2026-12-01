@@ -9,6 +9,10 @@ local tabs = require("piton.tabs")
 
 local M = {}
 
+--- What approving a protected update does.
+M.PROTECTED_UPDATE_NOTE =
+    "The sandbox can't write them, so Piton writes exactly these files from that commit; the rest, your Git hooks included, runs in the sandbox."
+
 ---@param agent Agent
 function M.close_tab(agent)
     require("snacks").picker({
@@ -37,21 +41,22 @@ end
 
 --- The answer to an update of the source that changes protected files: nil keeps the agent.
 ---@param agent Agent
----@param refusal { kind: "protected_files_update", target: string, checkout: string }
----@return PitonSourceUpdate?
+---@param refusal { kind: "protected_files_update", target: string, into: { kind: "source", checkout: string } }
+---@return PitonProtectedUpdate?
 local function source_update(agent, refusal)
+    local checkout = refusal.into.checkout
     local question = cli.describe(refusal)
         .. "\n\n"
-        .. require("piton.create").PROTECTED_UPDATE_NOTE
+        .. M.PROTECTED_UPDATE_NOTE
         .. "\n\nDelete agent "
         .. agent.label
         .. " and apply these changes to "
-        .. refusal.checkout
+        .. checkout
         .. "?"
     if config.confirm(question) then
         return { kind = "approve", target = refusal.target }
     end
-    if config.confirm("Delete agent " .. agent.label .. " without updating " .. refusal.checkout .. "?") then
+    if config.confirm("Delete agent " .. agent.label .. " without updating " .. checkout .. "?") then
         return { kind = "skip" }
     end
     return nil
@@ -91,7 +96,7 @@ function M.delete(agent)
             result = cli.delete(agent.path, force, update)
         end
         if result.kind == "refused" and result.refusal.kind == "protected_files_update" then
-            update = source_update(agent, result.refusal --[[@as { kind: "protected_files_update", target: string, checkout: string }]])
+            update = source_update(agent, result.refusal --[[@as { kind: "protected_files_update", target: string, into: { kind: "source", checkout: string } }]])
             if not update then
                 log.info("Kept agent: " .. agent.path)
                 return

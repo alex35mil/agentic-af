@@ -12,8 +12,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
 import { acceptTaskList, phaseValues, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 import type { Program, RunOptions } from "../extensions/__lib/run.ts"
-import * as Git from "../workflows/extensions/__lib/git.ts"
-import type { ProgramRunner } from "../workflows/extensions/__lib/git.ts"
+import * as Branch from "../workflows/extensions/__lib/branch.ts"
+import type { ProgramRunner } from "../workflows/extensions/__lib/branch.ts"
 import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
 import registerDeliverable, { githubMergeProof } from "../workflows/extensions/deliverable/index.ts"
 import {
@@ -376,13 +376,13 @@ describe("Deliverable branch cleanup", () => {
             git(root, ["commit", "--allow-empty", "-m", "later"])
             const later = git(root, ["rev-parse", "main"])
             git(root, ["branch", "-f", "moved", later])
-            await assert.rejects(Git.deleteBranch(root, "moved", at, "r"), /is at .* but expected/)
+            await assert.rejects(Branch.deleteBranch(root, "moved", at, "r"), /is at .* but expected/)
             assert.equal(cloneBranchExists(root, "moved"), true)
-            await assert.rejects(Git.deleteBranch(root, "main", later, "r"), /checked out/)
+            await assert.rejects(Branch.deleteBranch(root, "main", later, "r"), /checked out/)
             assert.equal(cloneBranchExists(root, "main"), true)
 
             // Outside a session the default runner removes the settings here, and only that branch's.
-            assert.deepEqual(await Git.deleteBranch(root, "moved", later, "r"), { kind: "removed" })
+            assert.deepEqual(await Branch.deleteBranch(root, "moved", later, "r"), { kind: "removed" })
             assert.equal(cloneBranchExists(root, "moved"), false)
             assert.deepEqual(branchSettings(root, "moved"), [])
             assert.deepEqual(branchSettings(root, "moved.x"), ["branch.moved.x.remote"])

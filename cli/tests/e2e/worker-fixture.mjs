@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import net from "node:net";
 import assert from "node:assert/strict";
 
-import { pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { liveSession, pitonArgs, testEnv, writeConfig } from "./config.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 export const piton = join(root, "target/debug/piton");
@@ -55,8 +55,8 @@ function setup() {
             integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        // The apps' `session.start` (used to watch a session's dialogs) takes checkouts under a root.
-        host: { default_attach_mode: "sandbox", stop_empty_session_after: "60s", roots: [dir] },
+        // The apps' `session.create` (used to watch a session's dialogs) takes checkouts under a root.
+        host: { roots: [dir] },
         project: { sandbox: { presets: ["rust"], filesystem: { "/global-grant": "write" } } },
     });
     const env = testEnv({ PI_CODING_AGENT_DIR: agent });
@@ -114,10 +114,13 @@ export function viewClient(socketPath) {
         const from = c.lines.length;
         return c.wait((m) => c.lines.indexOf(m) >= from && pred(m), ms);
     };
-    c.req = async (type, args = {}) => {
+    c.reqRaw = async (type, args = {}) => {
         const id = `t-${++c.n}`;
         sock.write(JSON.stringify({ id, type, ...args }) + "\n");
-        const reply = await c.wait((m) => m.type === "reply" && m.id === id);
+        return c.wait((m) => m.type === "reply" && m.id === id);
+    };
+    c.req = async (type, args = {}) => {
+        const reply = await c.reqRaw(type, args);
         if (!reply.ok) throw new Error(`${type}: ${reply.error}`);
         return reply.data;
     };
@@ -154,15 +157,23 @@ export function agentRequest(socket, token, request, onSent) {
     });
 }
 
-/// Starts a host session in `workspace` and returns its key, pi's token, and the relay that sends as pi.
+/// Starts a host session in `workspace` (a checkout: the source or a clone) through the creation route, its first prompt
+/// `env`, and returns its key, pi's token, and the relay that sends as pi.
 export async function piSession(c, workspace) {
-    const { session } = await c.req("session.start", { workspace, mode: "host" });
+    const session = await liveSession(c, workspace, { prompt: "env" });
+    assert.equal(session.state, "live", JSON.stringify(session));
     const key = session.key;
     await c.req("session.watch", { session: key });
-    await c.req("session.send", { session: key, message_id: "e", text: "env" });
-    const done = await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && c.lines.some((l) => l.session === key && l.change?.item?.type === "tool" && l.change.item.status === "done"));
-    assert.ok(done);
-    const tool = c.lines.find((l) => l.session === key && l.change?.item?.type === "tool" && l.change.item.status === "done").change.item;
+    // The prompt's tool call may have finished before the watch: in the snapshot, or in a change after it. The run must
+    // have settled too: a question asked during it would end with it.
+    const lines = () => c.lines.filter((l) => l.session === key);
+    const doneTool = () =>
+        lines()
+            .flatMap((l) => (l.type === "snapshot" ? l.items : l.change?.item ? [l.change.item] : []))
+            .find((i) => i?.type === "tool" && i.status === "done");
+    const status = () => lines().map((l) => (l.type === "snapshot" ? l.state?.status : l.change?.op === "state" ? l.change.state.status : undefined)).filter(Boolean).at(-1);
+    await c.wait(() => doneTool() !== undefined && status() === "idle");
+    const tool = doneTool();
     const { token, relay } = JSON.parse((await c.req("session.tool_output", { session: key, call_id: tool.call_id })).content[0].text);
     return { key, token, relay };
 }

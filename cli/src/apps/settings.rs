@@ -118,17 +118,6 @@ pub static CATALOG: &[Entry] = &[
     host("keep_awake", Bool, Live, |c| json!(c.keep_awake)),
     host("roots", TextList, Live, empty),
     host("favorites", TextList, Live, empty),
-    host(
-        "default_attach_mode",
-        ValueType::Choice {
-            options: &["sandbox", "host"],
-        },
-        Live,
-        |c| json!(c.default_attach_mode),
-    ),
-    host("stop_empty_session_after", DURATION, Live, |c| {
-        json!(c.stop_empty_session_after)
-    }),
     host("approval_timeout", ValueType::Duration { never: true }, Live, |c| {
         json!(c.approval_timeout)
     }),
@@ -220,6 +209,8 @@ pub static CATALOG: &[Entry] = &[
     project("workers.permissions.create_by_agent", WORKER_PERMISSION, ask),
     project("workers.permissions.delete_by_agent", WORKER_PERMISSION, ask),
     project("workers.permissions.protected_files_update", WORKER_PERMISSION, ask),
+    // Unset (`null`): pi's default model.
+    project("models.titles", Text, null),
 ];
 
 /// A `[workers.permissions]` key: unset asks.
@@ -475,7 +466,8 @@ fn project_value(project: Result<Resolved, crate::config::ConfigError>) -> Resul
     let project = project.map_err(|e| e.to_string())?;
     let sandbox = project.sandbox.map_err(|e| e.to_string())?;
     let workers = project.workers.map_err(|e| e.to_string())?;
-    Ok(json!({"sandbox": file_value(&sandbox), "workers": file_value(&workers)}))
+    let models = project.models.map_err(|e| e.to_string())?;
+    Ok(json!({"sandbox": file_value(&sandbox), "workers": file_value(&workers), "models": file_value(&models)}))
 }
 
 fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -858,9 +850,9 @@ mod tests {
         ));
         // Durations are text in their grammar; only the question's timeout may be `never`.
         for (key, value) in [
-            ("stop_empty_session_after", json!(10000)),
-            ("stop_empty_session_after", json!("10")),
-            ("stop_empty_session_after", json!("never")),
+            ("stop.kill_after", json!(10000)),
+            ("stop.kill_after", json!("10")),
+            ("stop.kill_after", json!("never")),
             ("stop.kill_after", json!("0s")),
             ("approval_timeout", json!("1m30s")),
         ] {
@@ -1082,5 +1074,33 @@ mod tests {
             snapshot.check_editable(&change),
             Err(SetError::NotEditable { .. })
         ));
+    }
+
+    /// `models.titles` is shown unset (pi's default) until the global `config.toml` sets it, and a pattern pi can't
+    /// take never reaches the file.
+    #[test]
+    fn the_titles_model_is_a_global_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let titles = |s: &Snapshot| {
+            info(&s.info(Device::Mac), Scope::Project, "models.titles")
+                .value
+                .clone()
+        };
+        let mut snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(titles(&snapshot), Value::Null);
+        let set = |value: Value| {
+            write(
+                &paths,
+                &validate(Scope::Project, "models.titles", &value, file(None)).unwrap(),
+            )
+        };
+        set(json!("claude-code/haiku")).unwrap();
+        snapshot.reload(&paths);
+        assert_eq!(titles(&snapshot), json!("claude-code/haiku"));
+        assert!(set(json!("--help")).is_err());
+        let text = std::fs::read_to_string(paths.global.join("config.toml")).unwrap();
+        assert!(text.contains("titles = \"claude-code/haiku\""), "{text}");
     }
 }

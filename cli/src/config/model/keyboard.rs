@@ -140,11 +140,17 @@ pub const KEYS: &[&str] = &[
 ];
 
 /// The contexts a block may name: every one below the window (the window itself is a block without `context`).
-pub const CONTEXTS: &[&str] = &["session_list", "conversation"];
+pub const CONTEXTS: &[&str] = &["session_list", "conversation", "new_session_picker"];
 
 /// The app actions a binding may run.
 pub const ACTIONS: &[&str] = &[
     "new_session",
+    "new_session_continue",
+    "new_session_new_worker",
+    "new_session_source",
+    "new_session_existing_worker",
+    "new_session_actions",
+    "rename_session",
     "stop_session",
     "command_palette",
     "next_session",
