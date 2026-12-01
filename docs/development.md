@@ -86,8 +86,9 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
   grant = { network = { unix_socket_connections = { "$TMPDIR" = "allow" } } }
   ```
 
-  The command must be exactly that, though it may be piped into safe filters (`mise run test 2>&1 | rg fail`, the
-  list in `docs/daemon.md`). A wrapper (`time mise run …`), a pipe into anything else (`mise run test | sh`), or a
+  The command must be exactly that, alone in its own call, though it may be piped into safe filters
+  (`mise run test 2>&1 | rg fail`, the list in `docs/daemon.md`). Chaining (`git stash && mise run …`,
+  `cargo test; mise run …`), a wrapper (`time mise run …`), a pipe into anything else (`mise run test | sh`), or a
   redirect (`mise run test > log`) matches no entry. The session reads its entries when it starts: after an edit, restart it
   (stop it, then resume it, which keeps the conversation).
 - `cli:test:host` runs only on the host, and gets no entry: a `runtime = "host"` entry would run, unsandboxed and
