@@ -90,7 +90,7 @@ pub enum StepError {
     /// The daemon stopped while the step ran.
     #[error("the daemon restarted during the {} step", step.name())]
     Interrupted { step: Step },
-    /// A live pi (one `piton attach` launched) has the session's file open.
+    /// Another live session's pi has the session's file open (pi switched to it there).
     #[error("session {session} has this conversation open")]
     FileInUse { session: u64 },
 }

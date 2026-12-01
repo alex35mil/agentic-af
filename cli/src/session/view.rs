@@ -1573,7 +1573,7 @@ mod tests {
             title: Some("run it".into()),
         };
         // The session list in every state: a live session, a draft, one creating, a failed one with a new worker's
-        // protected-files question, a stopped one, a failed resume, and a bare pi.
+        // protected-files question, a stopped one, and a failed resume.
         let entries = {
             use crate::session::{
                 Lifecycle, PendingWorkerStatus, Placement, Record, Run, SessionEntry, Step, StepError, TrackerItem,
@@ -1673,15 +1673,7 @@ mod tests {
                 None,
                 None,
             );
-            let bare = Some(SessionEntry::bare(LiveInfo {
-                key: 13,
-                relation: crate::project::Relation::Source,
-                workspace: "/Users/me/Projects/app".into(),
-                title: None,
-                status: SessionStatus::Idle,
-                ..info.clone()
-            }));
-            [live, draft, creating, failed, stopped, failed_resume, bare]
+            [live, draft, creating, failed, stopped, failed_resume]
                 .into_iter()
                 .map(Option::unwrap)
                 .collect::<Vec<_>>()

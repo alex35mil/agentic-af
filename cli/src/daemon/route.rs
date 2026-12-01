@@ -14,7 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Daemon, Owner, TrustCheck};
+use super::Daemon;
 use crate::{
     launch::{LaunchError, LaunchMode, SessionArg},
     project::{
@@ -24,8 +24,8 @@ use crate::{
     },
     session::{
         self, CheckoutOf, DraftKey, DraftTarget, Event, Identity, Lifecycle, NewCheckout, Next, PendingWorkerStatus,
-        Placement, Record, Run, SessionCmd, SessionEntry, SessionKey, Step, StepError, TrackerItem, ViewCommand,
-        WorkerPlacement, lock,
+        Placement, Record, Run, SessionCmd, SessionEntry, SessionHandle, SessionKey, Step, StepError, TrackerItem,
+        ViewCommand, WorkerPlacement, lock,
     },
 };
 
@@ -123,6 +123,29 @@ pub enum Caller {
 pub enum Created {
     Session(Box<SessionEntry>),
     TrustNeeded(crate::trust::TrustNeeded),
+}
+
+/// What a client joining a checkout finds there.
+pub enum Joinable {
+    Live(SessionHandle),
+    /// A run is starting or resuming its pi (as after a daemon restart): wait for it with [`Daemon::await_live`].
+    Starting(SessionKey),
+    Nothing,
+}
+
+/// Why a client can't join a session.
+#[derive(Debug, thiserror::Error)]
+pub enum JoinError {
+    #[error(transparent)]
+    Route(#[from] RouteError),
+    /// Its run failed at a step.
+    #[error("{0}")]
+    Failed(Box<StepError>),
+    /// It stopped, or it has no checkout to run in.
+    #[error("the session is {state}")]
+    NotRunning { state: &'static str },
+    #[error("the session didn't start in time")]
+    TimedOut,
 }
 
 /// What happens to a worker's sessions when the worker is deleted.
@@ -304,7 +327,7 @@ impl Daemon {
         Ok(())
     }
 
-    /// The session list: every record but archived ones, and every bare pi while it runs.
+    /// The session list: every record but archived ones.
     pub fn session_entries(&self) -> Vec<SessionEntry> {
         let live: BTreeMap<SessionKey, session::LiveInfo> = lock(&self.sessions)
             .iter()
@@ -318,16 +341,10 @@ impl Daemon {
                 .find(|d| d.target.session() == Some(key))
                 .map(session::ListedDraft::from)
         };
-        let mut entries: Vec<SessionEntry> = records
+        records
             .values()
             .filter_map(|r| SessionEntry::of(r, live.get(&r.key).cloned(), draft_of(r.key)))
-            .collect();
-        entries.extend(
-            live.into_iter()
-                .filter(|(key, _)| !records.contains_key(key))
-                .map(|(_, info)| SessionEntry::bare(info)),
-        );
-        entries
+            .collect()
     }
 
     /// One session's list entry.
@@ -529,8 +546,14 @@ impl Daemon {
         Ok(())
     }
 
-    /// Resumes a pi session file no record has: a stopped record for it first, then the resume.
-    pub async fn resume_file(self: &Arc<Self>, project: &Path, file: &Path, caller: Caller) -> Result<SessionKey> {
+    /// Resumes a pi session file no record has: a stopped record for it in `mode` first, then the resume.
+    pub async fn resume_file(
+        self: &Arc<Self>,
+        project: &Path,
+        file: &Path,
+        mode: LaunchMode,
+        caller: Caller,
+    ) -> Result<SessionKey> {
         let (project, _) = self.project_of(project, caller)?;
         if let Some(record) = self.records.with_file(file) {
             self.resume_session(record.key, caller).await?;
@@ -563,7 +586,7 @@ impl Daemon {
         let record = Record {
             key: self.next_key(),
             project,
-            mode: LaunchMode::Sandbox,
+            mode,
             title: summary.title(),
             item: None,
             placement,
@@ -574,6 +597,86 @@ impl Daemon {
         self.insert(&record)?;
         self.resume_session(key, caller).await?;
         Ok(key)
+    }
+
+    /// What a client joining `checkout` (the source or a worker, canonical) finds there: the live session that changed
+    /// last, else a run in progress there (a session starting, or resuming: a daemon restart resumes every session that
+    /// was live), else nothing.
+    pub fn joinable_in(&self, checkout: &Path) -> Joinable {
+        let records = self.records.all();
+        let latest = |records: Vec<&Record>| records.into_iter().max_by_key(|r| (r.updated_at, r.key)).map(|r| r.key);
+        let here: Vec<&Record> = records
+            .iter()
+            .filter(|r| r.workspace().as_deref() == Some(checkout))
+            .collect();
+        let live = here.iter().copied().filter(|r| self.session(r.key).is_some()).collect();
+        if let Some(handle) = latest(live).and_then(|key| self.session(key)) {
+            return Joinable::Live(handle);
+        }
+        let starting = here
+            .iter()
+            .copied()
+            .filter(|r| matches!(r.placement.lifecycle(), Some(Lifecycle::Creating { .. })))
+            .collect();
+        match latest(starting) {
+            Some(key) => Joinable::Starting(key),
+            None => Joinable::Nothing,
+        }
+    }
+
+    /// The live session on pi's `file` in `project`, for a client moving to that conversation: a live one as it is, a
+    /// stopped one resumed first, or a pi file of the project no record has resumed as a new session in `mode` (the mode
+    /// of the session the client moves from: pi's own new conversation there made the file). Waits for a resume.
+    pub async fn join_file(
+        self: &Arc<Self>,
+        project: &Path,
+        file: &Path,
+        mode: LaunchMode,
+    ) -> std::result::Result<SessionHandle, JoinError> {
+        let key = match self.records.with_file(file) {
+            Some(record) => {
+                if let Some(handle) = self.session(record.key) {
+                    return Ok(handle);
+                }
+                match record.placement.lifecycle() {
+                    // Resuming already: wait for it.
+                    Some(Lifecycle::Creating { .. }) => {}
+                    Some(Lifecycle::Live { .. } | Lifecycle::Failed { .. } | Lifecycle::Stopped { .. }) | None => {
+                        self.resume_session(record.key, Caller::Cli).await?;
+                    }
+                }
+                record.key
+            }
+            None => self.resume_file(project, file, mode, Caller::Cli).await?,
+        };
+        self.await_live(key).await
+    }
+
+    /// Waits until session `key` is live (its pi's handle) or its run fails.
+    pub async fn await_live(&self, key: SessionKey) -> std::result::Result<SessionHandle, JoinError> {
+        let mut changed = self.list_changed.subscribe();
+        let deadline = tokio::time::Instant::now() + LAUNCH_TIMEOUT + FILE_TIMEOUT;
+        loop {
+            let record = self.record(key)?;
+            match record.placement.lifecycle() {
+                Some(Lifecycle::Live { .. }) => {
+                    if let Some(handle) = self.session(key) {
+                        return Ok(handle);
+                    }
+                }
+                Some(Lifecycle::Creating { .. }) => {}
+                Some(Lifecycle::Failed { error, .. }) => return Err(JoinError::Failed(Box::new(error.clone()))),
+                Some(Lifecycle::Stopped { .. }) | None => {
+                    return Err(JoinError::NotRunning {
+                        state: record.placement.name(),
+                    });
+                }
+            }
+            match tokio::time::timeout_at(deadline, changed.recv()).await {
+                Ok(Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) | Err(_) => return Err(JoinError::TimedOut),
+            }
+        }
     }
 
     /// Discards a draft or a failed first run, or cancels a failed resume. A worker it created stays: deleting it is
@@ -971,12 +1074,8 @@ impl Daemon {
                 };
                 // pi's session is named with the session's title on every launch, so a rename made while it was
                 // stopped holds.
-                let owner = Owner::Session {
-                    key: record.key,
-                    name: record.title.clone(),
-                };
                 match self
-                    .launch_in(&workspace, record.mode, session, owner, TrustCheck::Ask)
+                    .launch_in(&workspace, record.mode, session, record.key, record.title.clone())
                     .await
                 {
                     Ok(handle) => handle,

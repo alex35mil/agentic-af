@@ -261,9 +261,9 @@ The mode is chosen per launch, not per workspace. Seatbelt, through the `nono` l
   the environment; the helper applies it to itself, removes it from the environment, and becomes pi. The daemon is
   never sandboxed. See "Workers" for what "source" means.
 - **Host:** `pi --mode rpc [...]` directly. Only chosen explicitly: `piton start --host`, or the host toggle in the app.
-- `piton attach` (pi.nvim) always launches in sandbox mode. Choosing host from pi.nvim is out of scope for now.
 - A session's mode is recorded with it, and resuming it ("Sessions") launches in that mode; a pi session file with no
-  record resumes in sandbox mode. An attach to a live session keeps whatever mode it runs in.
+  record resumes in sandbox mode from the apps, and in the mode of the session it was switched from when pi.nvim moves
+  to it. `piton attach` (pi.nvim) launches nothing: it joins a session in whatever mode it runs in.
 - No workspace file decides the mode, so an agent can't change how its own pi is launched.
 
 ### Workers
@@ -427,7 +427,7 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   - The creation route's worker step ("Sessions") is the same operation; creating a worker keeps one interface for
     every caller.
 
-The editor keeps its UI (tabs, picker, tracker queue, dialogs) and calls `piton worker` for the rest.
+The editor keeps its UI (tabs, picker, dialogs) and calls `piton worker` for the rest.
 
 ### pi version
 
@@ -473,6 +473,7 @@ skipped.
 - The roots are the boundary for the apps: there are no typed paths. A user who wants more sets a wider root (`~`).
   `session.create` from a `view` client rejects a path that isn't a git checkout under a root.
 - `piton attach` and `piton start` are not limited by roots: they run locally, in a workspace you chose yourself.
+  Neither is a resume that `piton attach` starts ("Attaching from pi.nvim").
 
 ### Projects
 
@@ -565,8 +566,8 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
   (`interrupted`) at its step, so a retry continues it. So a restart brings back what was running, and what was
   stopped stays stopped.
 - **Stopped isn't dead:** listed under its project, and `session.resume` runs `launch` again on its pi file, in its
-  mode, keeping its key and title. A resume whose file a live pi holds (a bare pi's) is refused (`file_in_use`), so
-  two pis never write one file.
+  mode, keeping its key and title. A resume whose file another session's pi holds (pi switched to it there) is refused
+  (`file_in_use`), so two pis never write one file.
 - **A worker is deleted** (through Piton, by any client; or found missing at daemon start, before the restart
   resumes, or by a resume's launch): its pis and steps end first, then each of its sessions takes `checkout_deleted`.
   One with a conversation (stopped, live, resuming, or a first run pi saved) is `archived`; one without (a first run
@@ -583,8 +584,8 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 - **Renaming** (`session.rename`) works in any state; a live session's pi gets the name too (`set_session_name`).
   pi's own name changes (`/name`, an extension) and its session file changes (`switch_session`, `new_session`, `fork`,
   `clone` inside the session) follow into the record.
-- **Bare pis:** a pi `piton attach` launches has a key and no record (`kept: false` in the list): listed while it
-  runs, gone when it ends, until #475 moves pi.nvim onto the route. Attach never creates a session.
+- **Every pi is a session's.** The daemon launches pi only for a session's launch step, so every live pi has a
+  record. `piton attach` joins sessions and never launches one ("Attaching from pi.nvim").
 - Each session's route operations run one at a time.
 
 The daemon also keeps one task per live pi: its workspace, process, pi's session id and file (from `get_state`,
@@ -602,9 +603,8 @@ Piton relies on that generic contract:
   those two don't contain.
 - **Reconnect:** a connector exit other than 3, when pi.nvim didn't ask for it, is a lost connection, retried with the
   same command. When the reached conversation is empty and idle and the previous one had messages, pi.nvim sends
-  `switch_session` back to it. Every new `piton attach` reaches a fresh, empty pi, so this is what returns a tab to its
-  live session.
-- **Exit code 3:** the pi behind the connector ended; no reconnect.
+  `switch_session` back to it; when it's another non-empty one, pi.nvim stays and warns.
+- **Exit code 3:** nothing to reconnect to; pi.nvim shows the connector's stderr and stops retrying.
 
 The global launch spec:
 
@@ -618,31 +618,43 @@ process = {
 
 `piton attach` runs in the tab's workspace (its working directory, symlinks resolved), connects to the daemon's Unix
 socket, sends a hello, and then relays pi RPC records in both directions. Its stdout carries protocol records only;
-diagnostics go to stderr. The connector's environment is not passed to pi; Piton builds pi's environment itself.
+diagnostics go to stderr. It takes no options and launches nothing: it **joins** a running session of the checkout the
+workspace is in (the source or a worker; `daemon/rpc.rs`, `Daemon::joinable_in`):
+
+- the live session there whose record changed last;
+- else one whose run is starting or resuming there (a daemon restart resumes every session that was live, so a
+  reconnect during a restart lands back on it), once it's live;
+- else none: the connection ends with `no_session` and `piton attach` exits 3 with a message naming the checkout and
+  how to start a session (the apps, `piton start`).
+
+The session keeps its mode and everything else. Creating sessions from Neovim is out of scope: it needs a client of the
+`view` protocol (#339).
 
 | pi.nvim action | What pi.nvim sends | What Piton does |
 | --- | --- | --- |
-| `:Pi` | runs the connector | launches a new pi in the workspace |
-| `:PiContinue`, `:PiResume` | `switch_session <path>` | see "Commands Piton intercepts" |
-| `:PiNewSession` | `new_session` (no `abort`) | see "Commands Piton intercepts" |
-| `:PiAbort` | `abort` | passes through, even on a shared pi |
+| `:Pi` | runs the connector | joins the checkout's session, or exits 3 |
+| `:PiContinue`, `:PiResume` | `switch_session <path>` | moves the connection to that conversation's session (below) |
+| `:PiNewSession` | `new_session` (no `abort`) | passes through: the session's pi starts a new conversation |
+| `:PiAbort` | `abort` | passes through |
 | `:PiDetach`, tab close, Neovim exit | closes the connector's stdin | drops the client, exits 0; pi keeps running |
 | `:PiStop` | confirms, runs `terminate` | `piton stop --session <id>`: see below |
-| automatic reconnect | runs the connector, then `switch_session <previous file>` | new pi, then the move rule brings it back |
+| automatic reconnect | runs the connector, then `switch_session <previous file>` | joins again, then moves back |
 
-#### Commands Piton intercepts
+#### `switch_session`
 
-A pi is **shared** when more than one client is connected to it.
+The one command Piton intercepts. With a `sessionPath` (`Daemon::join_file`):
 
-- **`switch_session <path>`, another live pi has that file:** don't forward. Move the connection to that pi (the move
-  sequence below). This is what makes `:PiContinue`/`:PiResume` attach to a running session and what makes reconnect
-  land back on the live pi.
-- **`switch_session <path>`, no live pi has it, this pi shared:** launch a new pi on that file for this client and move
-  the connection there, so the other clients keep their conversation.
-- **`switch_session <path>`, no live pi has it, this pi not shared:** forward; the pi loads it (today's behavior).
-- **`new_session`, this pi shared:** launch a fresh pi in the workspace for this client and move the connection there.
-  Not shared: forward.
-- **`fork`, `clone`, this pi shared:** reject with `success: false` and a clear error. Not shared: forward.
+- **another live session has that file:** move the connection there (the move sequence below);
+- **the current session has it:** forward;
+- **a recorded session that isn't running has it:** resume it through the route (`session.resume`'s operation), wait
+  until it's live, then move;
+- **no record has it:** resume the file as a new session in the current session's mode (`resume_file`: refused unless
+  it's one of the project's pi session files), then move.
+
+A refused or failed resume (trust needed, a launch error, `file_in_use`, not a session file) answers `success: false`
+with the reason, and the connection stays. Everything else, `new_session`, `fork`, and `clone` included, goes to the
+session's pi; the record follows pi's file changes ("Sessions"), and the conversation it left is a pi file in the
+project's History. With other clients on the session, they move to the new conversation with it.
 
 Move sequence, on the client's connection, in order:
 
@@ -656,30 +668,27 @@ Nothing from the old pi is delivered after step 2. pi.nvim runs its restore afte
 and `new_session`, so it rebuilds the chat from whatever pi it now talks to. Limitation: the old pi's
 `session_before_switch` hook doesn't run on a move, because that pi isn't switching.
 
-Not interceptable: an extension's `switch_session` or pi's own `/new` and `/resume` handled inside pi. Piton doesn't
-detect a resulting collision today; whether it can is open question 1 (#210).
+Not interceptable: an extension's `switch_session` or pi's own `/resume` handled inside pi. Piton doesn't detect a
+resulting collision today; whether it can is open question 1 (#210).
+
+With several live sessions in one checkout, attach lands on the one that changed last, and a reconnect may land on
+another one; pi.nvim then warns, and `:PiResume` brings the tab back. With no live session, attach exits 3, so pi.nvim
+can't open `:PiResume` there: resume from the apps first.
 
 #### Ending connections
 
 | `piton attach` exit | When |
 | --- | --- |
 | 0 | its stdin closed (detach); within a second or two |
-| 3 | this session's pi ended (terminated or crashed); pi's last stderr lines are written to stderr first |
+| 3 | nothing to join: this session's pi ended (terminated or crashed; pi's last stderr lines are written to stderr first), or the checkout has no running session |
 | other non-zero | connection lost: the daemon stopped or restarted, the socket dropped, or the daemon isn't running (fails fast) |
 
 pi.nvim reconnects on anything but 3 when it didn't ask to detach or terminate. A daemon shutdown or restart must
-therefore never use 3, so pi.nvim reconnects and resumes the session from its file.
+therefore never use 3, so pi.nvim reconnects and joins the session the restart resumes.
 
 `piton stop --session <id>` stops that pi as described in "pi version" (stdin close, grace period, then signals; a
 forced stop is reported on stderr). It exits 0 only once pi has stopped; every connection on that pi exits 3. Daemon
 shutdown stops every pi the same way, in parallel.
-
-#### Empty pis
-
-When the last client leaves a bare pi (one `piton attach` launched) that has no messages, no run, and no pending
-dialog, Piton stops it after 10 s (so a quick reconnect lands on it; a daemon constant, not a setting). This covers
-`:Pi` then closing the tab, a cancelled `:PiResume` in a fresh tab, and the pi left behind by a move. A Piton
-session's pi is never empty (it starts with its first prompt) and runs until it's stopped.
 
 ### Multiple clients on one session
 
@@ -758,7 +767,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones, and every bare pi while it runs: `{key, project, checkout, workspace?, mode, title?, item?, kept, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `workspace` is absent until a new worker is created; `kept` is false for a bare pi. See "Sessions" |
+| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `workspace` is absent until a new worker is created. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -827,7 +836,7 @@ of one pi is still answering waits for that answer, a repeat of an accepted one 
 pi again, and a refused one is forgotten so a retry tries again. Abort and dialog answers need no id: aborting twice
 is harmless and a second answer is already refused.
 
-A view client counts as a session client (writer rule, empty-pi cleanup). Not yet: devices/presence, images in `send`.
+A view client counts as a session client (writer rule). Not yet: devices/presence, images in `send`.
 An app opens the sessions it creates from its own reply; asking the apps to open a session something else created
 (an agent, the CLI) is #427's.
 
@@ -1102,7 +1111,7 @@ Three families of files, each read by its own consumer:
   committed": this machine's values, secrets, or anything you don't want in a diff (`/.piton/*.local.*` keeps it out
   of Git).
 - **`config.host.toml` / `config.host.local.toml`, global only:** read by the daemon. Top-level keys: `socket`, `log`,
-  `roots`, `favorites`, `default_attach_mode`, `approval_timeout`, `keep_awake`; tables
+  `roots`, `favorites`, `approval_timeout`, `keep_awake`; tables
   `[pi]`, `[env]`, `[stop]`, `[integrations]` (above, with Tailscale's tailnet settings), and `[debugging]` (the host
   log level, and switches for a development install in [development.md](development.md), which the pi package reads
   through `piton config resolve --global` on whichever machine pi runs). Durations are strings: a whole number and
@@ -1166,12 +1175,12 @@ file or placement rules involved.
   - Every resolution takes a `GrantFilter` (`All`, `Only(grants)`, `None`) and leaves out, and lists as `untrusted`,
     the repository's grants it doesn't keep. A committed `"write"` still never reopens a credential or the user's own
     `"deny"`.
-  - A session a person creates (`session.create`, `piton start`) or a launch a person started (`piton attach`) is
-    refused with `TrustNeeded` while the state is `Needed`; the apps ask when a project is chosen (`project.open`),
+  - A session a person creates (`session.create`, `piton start`) is refused with `TrustNeeded` while the state is
+    `Needed`; the apps ask when a project is chosen (`project.open`),
     before any prompt. The client asks,
     records the answer (`trust.decide`, `piton trust allow|deny`), and creates again. A decision is recorded only for
-    the grants the user was shown. A session's launch step checks again (a `trust_needed` step error a retry answers);
-    a launch the daemon starts on its own (a switch inside a session) never asks: it keeps what was decided.
+    the grants the user was shown. Every launch is a session's launch step, which checks again (a `trust_needed` step
+    error a retry answers; a resume `piton attach` starts answers its `switch_session` with that message).
   - pi follows the same decision: the daemon passes `--approve` or `--no-approve` on every launch, so pi's own
     `trust.json` is never used or written. The launch's filter is a fact of the session (`facts`), so `piton config
     resolve` inside the session keeps exactly what the launch kept.
@@ -1208,11 +1217,10 @@ file or placement rules involved.
 - **When read.** The global files at daemon start and on every change (watched; keys that need a restart are
   reported as pending); the project chain at every launch and `worker create`; the pi package's files at pi start and
   `/reload`. `piton config check` validates the workspace's chain and the host and client files, lists the files
-  read, and warns about what doesn't travel (below); `piton config get` serves one resolved part to other tools (the
-  Neovim plugin's queue reads `tracker`, `forge`, and `mcp`); `piton config validate` checks one table's value without
+  read, and warns about what doesn't travel (below); `piton config get` serves one resolved part to other tools; `piton config validate` checks one table's value without
   a file.
 - **One resolver.** The daemon crate's `config` module is the only implementation (layout below). The pi package and
-  the Neovim plugin call `piton config resolve` / `piton config get`, which read files and don't need the daemon
+  other tools call `piton config resolve` / `piton config get`, which read files and don't need the daemon
   running. The daemon passes the binary's path in `PITON_BIN` after the mise environment; the pi package caches the
   result and calls again only when a watched file changed. The result is per part: one per table of `config.toml`,
   named as the table, plus MCP, the global tier's MCP alone, policies, and rule and skill folders. Each is its value or
@@ -2073,8 +2081,8 @@ agent's.
 
 ### v1
 
-1. Daemon: launching pi with the mise environment, registry, Unix socket, `piton attach` relay with its exit codes, id
-   multiplexing, command interception and the move sequence, replay, empty-pi cleanup, writer, `piton stop`, `piton ls`.
+1. Daemon: launching pi with the mise environment, registry, Unix socket, `piton attach` joining sessions with its exit codes,
+   id multiplexing, `switch_session` and the move sequence, replay, writer, `piton stop`, `piton ls`.
 2. Keep-awake assertion.
 3. Session view model and the `view` protocol over the tailnet WebSocket.
 4. Piton.app: session list, session view, send/steer/follow-up/abort, dialogs, start/open sessions.
@@ -2092,7 +2100,8 @@ tracked in the tracker, not here.
   its live sessions from their files when it starts (an in-progress turn is lost).
 - A "dialog resolved" record so other clients close a dialog answered elsewhere.
 - Diff review on the phone (needs workspace file access, cf. pi.nvim #29).
-- Choosing host mode from pi.nvim.
+- Creating sessions from Neovim: pi.nvim only joins sessions; creating needs a Neovim client of the `view` protocol
+  (#339).
 
 ## Upstream watch
 

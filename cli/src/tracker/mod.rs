@@ -113,7 +113,7 @@ pub enum Provider {
 /// One open item: a GitHub issue, or a Linear issue or Project.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
-    /// Stable identity, as the Neovim queue writes it: `github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`,
+    /// Stable identity, as a worker's `item_id` records it: `github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`,
     /// `linear:project:<uuid>`.
     pub id: String,
     /// `#12` or `ENG-12`; none for a Linear Project.

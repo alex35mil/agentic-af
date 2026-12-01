@@ -9,6 +9,10 @@ local tabs = require("piton.tabs")
 
 local M = {}
 
+--- What approving a protected update does.
+M.PROTECTED_UPDATE_NOTE =
+    "The sandbox can't write them, so Piton writes exactly these files from that commit; the rest, your Git hooks included, runs in the sandbox."
+
 ---@param agent Agent
 function M.close_tab(agent)
     require("snacks").picker({
@@ -43,7 +47,7 @@ local function source_update(agent, refusal)
     local checkout = refusal.into.checkout
     local question = cli.describe(refusal)
         .. "\n\n"
-        .. require("piton.create").PROTECTED_UPDATE_NOTE
+        .. M.PROTECTED_UPDATE_NOTE
         .. "\n\nDelete agent "
         .. agent.label
         .. " and apply these changes to "

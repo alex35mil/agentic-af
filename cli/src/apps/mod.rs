@@ -337,7 +337,14 @@ fn handle(
                         }
                         ResumeTarget::File { project, file } => {
                             crate::log!("view client {watcher}: resume a session file of {}", project.display());
-                            daemon.resume_file(&project, &file, crate::daemon::Caller::Apps).await
+                            daemon
+                                .resume_file(
+                                    &project,
+                                    &file,
+                                    crate::launch::LaunchMode::Sandbox,
+                                    crate::daemon::Caller::Apps,
+                                )
+                                .await
                         }
                     }
                     .map_err(|e| e.to_string())?;

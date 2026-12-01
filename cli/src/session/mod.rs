@@ -281,7 +281,7 @@ pub enum LiftsOut {
 
 #[derive(Debug, Clone, Copy)]
 pub enum StopReason {
-    /// `piton stop`, or an empty pi without clients.
+    /// A client stopped it: `piton stop`, the apps, a worker's deletion.
     Requested,
     DaemonShutdown,
 }
@@ -303,7 +303,6 @@ pub struct Shared {
     pub status: SessionStatus,
     pub clients: usize,
     pub pid: Option<u32>,
-    pub has_messages: bool,
     pub title: Option<String>,
 }
 
@@ -427,23 +426,9 @@ pub struct LaunchSpec {
     pub project_trusted: bool,
     /// The pi package's parts pi loads.
     pub package: launch::package::PackageLoad,
-    /// Whether a Piton session keeps this pi's conversation: a bare pi (one `piton attach` launched) isn't kept, and
-    /// stops on its own when it stays empty without clients.
-    pub kept: Kept,
+    /// pi's initial session name (`--name`): the session's title.
+    pub name: Option<String>,
 }
-
-/// Whether a pi belongs to a Piton session.
-#[derive(Debug, Clone)]
-pub enum Kept {
-    /// A Piton session's: `name` is pi's initial session name (`--name`), the session's title.
-    Session { name: Option<String> },
-    /// A bare pi: no record, gone when it ends.
-    Bare,
-}
-
-/// How long a bare pi with no messages, no run, and no pending dialog stays without clients, so a quick reconnect lands
-/// on it.
-const EMPTY_BARE_PI_GRACE: Duration = Duration::from_secs(10);
 
 /// What a session with a filtered network starts its gate with.
 pub struct NetworkSpec {
@@ -491,7 +476,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
     let helper = launch::helper()?;
     let mut argv = launch::command_line(&config, &spec.session, spec.project_trusted, &spec.package);
     // The session's title names pi's session from its start, so naming can't half-fail apart from the launch.
-    if let Kept::Session { name: Some(name) } = &spec.kept {
+    if let Some(name) = &spec.name {
         argv.extend(["--name".into(), name.clone()]);
     }
     let encoding = |e: serde_json::Error| LaunchError::Spawn {
@@ -556,7 +541,6 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         status: SessionStatus::Idle,
         clients: 0,
         pid: child.id(),
-        has_messages: matches!(spec.session, SessionArg::Resume(_)),
         title: None,
     }));
     let handle = SessionHandle {
@@ -596,7 +580,6 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
     });
     let task = SessionTask {
         config,
-        kept: spec.kept,
         identity: None,
         protected: spec.facts.protected,
         questions: Questions::default(),
@@ -620,7 +603,6 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         writer: None,
         stopping: None,
         stop_waiters: Vec::new(),
-        empty_deadline: None,
         pgid: child.id().map(|pid| Pid::from_raw(pid as i32)),
         view: View::new(spec.key),
         watchers: BTreeMap::new(),
@@ -686,8 +668,6 @@ enum StopPhase {
 
 struct SessionTask {
     config: Arc<DaemonConfig>,
-    /// Whether a Piton session keeps this pi's conversation.
-    kept: Kept,
     /// pi's file and name as last reported to the daemon.
     identity: Option<Identity>,
     protected: crate::agent::Protected,
@@ -714,7 +694,6 @@ struct SessionTask {
     writer: Option<ClientId>,
     stopping: Option<(StopPhase, Instant)>,
     stop_waiters: Vec<oneshot::Sender<StopOutcome>>,
-    empty_deadline: Option<Instant>,
     pgid: Option<Pid>,
     view: View,
     watchers: BTreeMap<ClientId, Watcher>,
@@ -890,13 +869,6 @@ impl SessionTask {
                     self.sync_shared();
                     self.publish_view_state();
                 }
-                _ = sleep_until(self.empty_deadline.unwrap_or_else(Instant::now)), if self.empty_deadline.is_some() => {
-                    self.empty_deadline = None;
-                    if self.is_empty_and_unused() {
-                        crate::log!("session {}: stopping empty pi without clients", lock(&self.shared).key);
-                        self.begin_stop(None);
-                    }
-                }
             }
         }
         // Drain the rest of stderr for the report.
@@ -957,7 +929,6 @@ impl SessionTask {
                     let _ = tx.send(Frame::Record(notify));
                 }
                 self.clients.insert(client, tx);
-                self.empty_deadline = None;
                 self.sync_shared();
                 let _ = done.send(());
             }
@@ -979,7 +950,6 @@ impl SessionTask {
                     self.writer = None;
                 }
                 self.sync_shared();
-                self.arm_empty_timer();
                 let _ = done.send(outstanding);
             }
             SessionCmd::FromClient { client, command } => self.handle_client_command(client, command),
@@ -988,7 +958,6 @@ impl SessionTask {
             SessionCmd::Unwatch { watcher } => {
                 self.watchers.remove(&watcher);
                 self.sync_shared();
-                self.arm_empty_timer();
             }
             SessionCmd::History { before, limit, reply } => {
                 let _ = reply.send(Ok(self.view.history(before, limit)));
@@ -1240,7 +1209,6 @@ impl SessionTask {
                 awaiting_snapshot,
             },
         );
-        self.empty_deadline = None;
         self.sync_shared();
     }
 
@@ -1299,10 +1267,7 @@ impl SessionTask {
             let _ = self.hooks.list_changed.send(());
             self.broadcast(vec![change]);
         }
-        match self.kept {
-            Kept::Session { .. } => self.report_identity(),
-            Kept::Bare => {}
-        }
+        self.report_identity();
     }
 
     /// A native client's command: steering commands make it the writer, like pi RPC from an rpc client.
@@ -2685,12 +2650,9 @@ impl SessionTask {
                     let mut shared = lock(&self.shared);
                     shared.id = data.get("sessionId").and_then(Value::as_str).map(str::to_string);
                     shared.file = data.get("sessionFile").and_then(Value::as_str).map(str::to_string);
-                    let count = data.get("messageCount").and_then(Value::as_u64).unwrap_or(0);
-                    shared.has_messages = count > 0;
                     drop(shared);
                     self.view.on_state_data(data);
                 }
-                self.arm_empty_timer();
                 self.publish_view_state();
             }
             "get_entries" => {
@@ -2719,15 +2681,6 @@ impl SessionTask {
         // Not `agent_end`: retries, compaction, steering, and follow-ups continue after it.
         if kind == "agent_settled" {
             self.lifts_settled();
-        }
-        if kind == "message_end" {
-            let role = record
-                .get("message")
-                .and_then(|m| m.get("role"))
-                .and_then(Value::as_str);
-            if matches!(role, Some("user" | "assistant" | "toolResult")) {
-                lock(&self.shared).has_messages = true;
-            }
         }
         self.sync_shared();
     }
@@ -2761,25 +2714,6 @@ impl SessionTask {
         }
         if list_changed {
             let _ = self.hooks.list_changed.send(());
-        }
-    }
-
-    fn is_empty_and_unused(&self) -> bool {
-        let has_messages = lock(&self.shared).has_messages;
-        self.clients.is_empty()
-            && self.watchers.is_empty()
-            && !has_messages
-            && matches!(self.status(), SessionStatus::Idle)
-    }
-
-    /// Only a bare pi stops when it's empty and unused: a Piton session's pi runs until it's stopped.
-    fn arm_empty_timer(&mut self) {
-        let bare = match self.kept {
-            Kept::Bare => true,
-            Kept::Session { .. } => false,
-        };
-        if bare && self.stopping.is_none() && self.is_empty_and_unused() && self.empty_deadline.is_none() {
-            self.empty_deadline = Some(Instant::now() + EMPTY_BARE_PI_GRACE);
         }
     }
 

@@ -8,7 +8,6 @@ use super::{
     host::HostFile,
     paths::{Paths, expand_home},
 };
-use crate::launch::LaunchMode;
 
 /// How the daemon runs: the host file with defaults applied.
 #[derive(Debug, Clone)]
@@ -21,8 +20,6 @@ pub struct DaemonConfig {
     pub ignored_socket: Option<PathBuf>,
     /// Daemon log file (appended). Lines also go to stderr.
     pub log: Option<PathBuf>,
-    /// Mode for sessions launched by `piton attach` when none is given.
-    pub default_attach_mode: LaunchMode,
     /// Hold the Mac awake while sessions are live.
     pub keep_awake: bool,
     pub pi: PiConfig,
@@ -172,7 +169,6 @@ impl DaemonConfig {
                     .map(|l| expand_home(&l, &home))
                     .unwrap_or_else(|| crate::logging::root().join("daemon/current.log")),
             ),
-            default_attach_mode: host.default_attach_mode.unwrap_or(LaunchMode::Sandbox),
             keep_awake: host.keep_awake.unwrap_or(true),
             pi: PiConfig {
                 command: host.pi.command.unwrap_or_else(|| vec!["pi".into()]),

@@ -9,7 +9,7 @@ use crate::launch::LaunchMode;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveInfo {
-    /// piton's session key: the Piton session's, or a bare pi's (one `piton attach` launched).
+    /// The Piton session's key.
     pub key: u64,
     /// pi's current session id and file (they change on `new_session` / `switch_session`).
     pub id: Option<String>,

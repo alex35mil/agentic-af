@@ -2,7 +2,7 @@
 // daemon runs and this host's preferences. Returns the folder; every `piton` a test runs gets it as `--config-home`
 // (`pitonArgs`). Sessions get it from the daemon (`facts`).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /// A TOML value: strings, numbers, booleans, and arrays as JSON writes them; objects as inline tables.
@@ -78,6 +78,24 @@ export async function liveSession(client, project, { mode = "host", prompt = "hi
         await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error(`session ${key} didn't go live`);
+}
+
+/// A session started in the checkout `cwd` with `piton start` (titled, so no title model runs), for a test that then
+/// joins it with `piton attach`: its key, once its pi is idle and its file holds the answer to the first prompt (the
+/// session is live then, and the session of `cwd` that changed last, the one `piton attach` joins). `host: false` runs it
+/// in the sandbox.
+export async function startSession(piton, ctx, cwd, { host = true, prompt = "hi", title = "e2e session" } = {}) {
+    const args = ["start", cwd, "--title", title, "--prompt", prompt, ...(host ? ["--host"] : [])];
+    const out = execFileSync(piton, pitonArgs(ctx.dir, args), { env: ctx.env, encoding: "utf8" });
+    const key = Number(/started (\d+)/.exec(out)?.[1]);
+    if (!key) throw new Error(`piton start: ${out}`);
+    for (let i = 0; i < 600; i++) {
+        const live = JSON.parse(execFileSync(piton, pitonArgs(ctx.dir, ["ls", "--json"]), { env: ctx.env, encoding: "utf8" }));
+        const entry = live.find((s) => s.key === key && s.status === "idle" && s.file);
+        if (entry && existsSync(entry.file) && readFileSync(entry.file, "utf8").includes('"role":"assistant"')) return key;
+        await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`session ${key} didn't start`);
 }
 
 /// A new session's draft target: `checkout` is `"source"`, `"new_worker"`, or `{worker: name}`.

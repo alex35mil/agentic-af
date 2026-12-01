@@ -40,7 +40,7 @@ struct Cli {
 enum Cmd {
     /// Run the daemon in the foreground.
     Daemon,
-    /// Connect stdio to a new pi in the current directory (pi.nvim's connector).
+    /// Connect stdio to a running session of the current checkout (pi.nvim's connector).
     Attach,
     /// List live sessions.
     Ls {

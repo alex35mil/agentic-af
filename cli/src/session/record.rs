@@ -119,8 +119,7 @@ impl From<&Run> for ListedRun {
     }
 }
 
-/// One entry of the session list: a Piton session in any state but archived, or a bare pi (one `piton attach`
-/// launched) while it runs.
+/// One entry of the session list: a Piton session in any state but archived.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionEntry {
     pub key: SessionKey,
@@ -135,8 +134,6 @@ pub struct SessionEntry {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<TrackerItem>,
-    /// Whether the daemon keeps it: `false` for a bare pi, which is gone when it ends.
-    pub kept: bool,
     #[serde(flatten)]
     pub state: ListedState,
     /// Its prompt box's draft: a live session's composer, or a failed first run's kept prompt.
@@ -216,34 +213,10 @@ impl SessionEntry {
             mode: record.mode,
             title: record.title.clone(),
             item: record.item.clone(),
-            kept: true,
             state,
             draft,
             updated_at: record.updated_at,
         })
-    }
-
-    /// A bare pi's entry.
-    pub fn bare(live: super::LiveInfo) -> Self {
-        let (project, checkout) = match &live.relation {
-            crate::project::Relation::Source => (live.workspace.clone(), ListedCheckout::Source),
-            crate::project::Relation::Worker { source, name } => {
-                (source.clone(), ListedCheckout::Worker { name: name.clone() })
-            }
-        };
-        SessionEntry {
-            key: live.key,
-            project,
-            checkout,
-            workspace: Some(live.workspace.clone()),
-            mode: live.mode,
-            title: live.title.clone(),
-            item: None,
-            kept: false,
-            updated_at: 0,
-            state: ListedState::Live { live: live.state() },
-            draft: None,
-        }
     }
 }
 

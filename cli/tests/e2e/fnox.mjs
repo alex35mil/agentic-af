@@ -39,7 +39,7 @@ function setup({ fnox = { enabled: true, command: [fakeFnox] }, files = {}, proj
             integrations: { mise: { enabled: mise }, tailscale: { enabled: false }, fnox },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
-        host: { default_attach_mode: "host", roots: [projects] },
+        host: { roots: [projects] },
         project,
     });
     // The daemon's own FNOX_PROFILE reaches pi; a workspace's would not (mise is off here, so only the base sets it).
@@ -115,7 +115,8 @@ function viewClient(ctx, name) {
     return c;
 }
 
-/// `piton attach` (pi.nvim's way in): pi's records, and the ones the daemon adds.
+/// `piton attach` (pi.nvim's way in), joining the workspace's running session: pi's records, and the ones the daemon
+/// adds.
 function attach(ctx) {
     const child = spawn(piton, pitonArgs(ctx.dir, ["attach"]), { cwd: ctx.ws, env: ctx.env, stdio: ["pipe", "pipe", "pipe"] });
     const a = { records: [], waiters: [], stderr: "", n: 0 };
@@ -142,10 +143,10 @@ function attach(ctx) {
             setTimeout(() => rej(new Error(`attach: timeout; stderr ${a.stderr}`)), ms);
         });
     };
-    a.call = async (cmd) => {
+    a.call = async (cmd, ms) => {
         const id = `a-${++a.n}`;
         child.stdin.write(JSON.stringify({ ...cmd, id }) + "\n");
-        return a.wait((r) => r.type === "response" && r.id === id);
+        return a.wait((r) => r.type === "response" && r.id === id, ms);
     };
     a.close = () => {
         child.stdin.end();
@@ -231,10 +232,12 @@ const tests = {
         await first.req("session.stop", { session: s1.key });
         first.close();
 
-        // pi.nvim resumes it: a warning notification and the status entry.
+        // The app resumes it, and pi.nvim joins it: a warning notification and the status entry.
+        const c = viewClient(ctx, "mac");
+        await c.req("session.resume", { session: s1.key });
         const a = attach(ctx);
-        const sw = await a.call({ type: "switch_session", sessionPath: file });
-        assert.equal(sw.success, true);
+        const st = await a.call({ type: "get_state" }, 60000);
+        assert.equal(st.data.sessionFile, file);
         const notify = await a.wait((r) => r.type === "extension_ui_request" && r.method === "notify" && /CLAUDE_CODE_OAUTH_TOKEN/.test(r.message ?? ""));
         assert.equal(notify.notifyType, "warning");
         assert.match(notify.message, /GITHUB_TOKEN \(op: not signed in\)/);
@@ -242,10 +245,7 @@ const tests = {
         assert.equal(status.statusKey, "piton-fnox");
 
         // An app watching that pi sees the warning after the resumed history.
-        const st = await a.call({ type: "get_state" });
-        const c = viewClient(ctx, "mac");
-        const { sessions } = await c.req("sessions.list");
-        const attached = sessions.find((s) => s.pi_id === st.data.sessionId);
+        const attached = { key: s1.key };
         await c.req("session.watch", { session: attached.key });
         await c.wait(() => c.items(attached.key).some((i) => i.type === "notice"));
         const items = c.items(attached.key);
@@ -258,7 +258,6 @@ const tests = {
 
         // A client that attaches later gets the status and the notification too.
         const late = attach(ctx);
-        await late.call({ type: "switch_session", sessionPath: file });
         await late.wait((r) => r.method === "setStatus" && r.statusKey === "piton-fnox");
         await late.wait((r) => r.method === "notify" && /GITHUB_TOKEN/.test(r.message ?? ""));
         await Promise.all([a.close(), late.close()]);

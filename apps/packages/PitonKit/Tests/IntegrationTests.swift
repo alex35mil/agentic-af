@@ -69,7 +69,6 @@ private final class Daemon: @unchecked Sendable {
         try """
         socket = "\(socket)"
         log = "\(log.path)"
-        default_attach_mode = "host"
         roots = ["\(root.path)"]
         keep_awake = false
         [pi]

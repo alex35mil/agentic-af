@@ -1,5 +1,5 @@
 //! The tracker's credential: the variable its MCP registration authorizes with (`Authorization: Bearer ${VAR}`, as the
-//! pi package and the Neovim queue read it), and that variable's value as a session in the workspace would send it:
+//! pi package reads it), and that variable's value as a session in the workspace would send it:
 //!
 //! - behind fnox, when a `[[proxy.rules]]` secret rule for the tracker's API host fills the variable, the secret's
 //!   value from `fnox get`, run as the launch runs fnox (the daemon's base environment, in the workspace);

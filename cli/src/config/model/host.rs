@@ -22,9 +22,6 @@ pub struct HostFile {
     pub roots: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorites: Option<Vec<String>>,
-    /// Launch mode for `piton attach` when none is given.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_attach_mode: Option<crate::launch::LaunchMode>,
     /// How long an approval (a blocked command, a held connection) waits for an answer before the action doesn't happen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_timeout: Option<Timeout>,
@@ -199,7 +196,6 @@ impl HostFile {
         nearer(&mut self.log, n.log);
         nearer(&mut self.roots, n.roots);
         nearer(&mut self.favorites, n.favorites);
-        nearer(&mut self.default_attach_mode, n.default_attach_mode);
         nearer(&mut self.approval_timeout, n.approval_timeout);
         nearer(&mut self.keep_awake, n.keep_awake);
         nearer(&mut self.pi.command, n.pi.command);

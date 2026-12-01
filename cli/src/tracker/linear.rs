@@ -13,7 +13,7 @@
 //!
 //! The team is configured by name, key, or ID; the filter matches it directly (a UUID by ID, anything else by key or
 //! name), so no team lookup goes first. The credential goes in the header as is (an API key), and a 400 or 401 retries
-//! the same request with `Bearer` (an OAuth token), as the Neovim queue and the pi package try them.
+//! the same request with `Bearer` (an OAuth token), as the pi package tries them.
 
 use serde_json::{Value, json};
 
