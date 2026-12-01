@@ -288,7 +288,7 @@ export async function recordClosedPart(
         remoteBranchDeleted: false as const,
         partComment: comment,
         plan: partsPlanStep(roles, recorded.status),
-        next: "Post partComment when it's post (a workflow publication, sent without approval) and report an unposted one, then follow plan. Set native Status to In Progress and Phase to Execution, then ask the user: another part, or is the Task done? 'More' runs start_next_task_part; 'done' sets Done with prepare_tracker_mutation.",
+        next: "Post partComment when it's post (a workflow publication, sent without approval) and report an unposted one, then follow plan. Set native Status to In Progress and Phase to Execution, then ask the user: another part, or is the Task done? 'More' runs start_next_task_part; 'done' sets Done with prepare_lifecycle_mutation.",
     }
 }
 

@@ -1,5 +1,12 @@
 # Upgrading
 
+## Lifecycle and Priority writes
+
+`prepare_tracker_mutation` is replaced by `prepare_lifecycle_mutation` (target lifecycle) and `prepare_priority_mutation` (target Priority, or `not set`). Each returns `mutation`, the registered provider call to run unchanged, instead of the tracker context. See `workflows/references/integrations/shared.md#context-tools`.
+
+- **Tools:** `prepare_lifecycle_mutation` with `done` returns a parent's `afterDone`, and a Task in parts' `partsCompletion` and `afterDone`, as `prepare_tracker_mutation` `lifecycle` did; a blocked `partsCompletion` comes with no `mutation`. The `hierarchy` change is gone: it returned nothing.
+- **Permissions:** if your settings name workflow tools, replace `prepare_tracker_mutation` with the two new tools.
+
 ## Umbrella branches without an upstream
 
 Accepting an `umbrella` plan now approves pushing the branch it creates: the agent pushes it right away instead of asking. `push_umbrella_branch` and `sync_umbrella_branch` no longer record an upstream, so neither asks to write `.git/config`. See `workflows/references/umbrella.md#creation`.

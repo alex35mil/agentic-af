@@ -46,7 +46,7 @@ During In Progress, Phase shows the current activity. Outside In Progress, clear
 
 ## Reconciling
 
-1. **Lifecycle first.** For a required lifecycle change, update native Status and confirm the outcome. Never cache lifecycle or Phase locally.
+1. **Lifecycle first.** For a required lifecycle change, call `prepare_lifecycle_mutation` and run its `mutation`. Never cache lifecycle or Phase locally.
 2. **Prepare.** Call `prepare_github_phase_mutation` or `prepare_linear_phase_mutation` with `entityDir`, the target `phase`, and fresh `native` facts (below); Linear also takes fresh `lifecycle`. Reuse reads from this operation, except that a GitHub item read must come after any Status change.
    - The target is the activity's Phase while In Progress, and `none` otherwise, which clears it. The tool refuses a target that doesn't match the fresh lifecycle.
 3. **Run the returned `mutation`** unchanged. Only a changed assignment has one; otherwise there's nothing to write.

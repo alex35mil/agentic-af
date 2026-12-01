@@ -29,6 +29,7 @@ import {
 import { registeredCredentialEnvironment } from "./mcp.js"
 import { assertEntityTracker } from "./policy.js"
 import { linearPriorityNumber } from "./records.js"
+import { githubProjectFieldWrite, githubPriorityWrite } from "./tracker-fields.js"
 import { linearClientFor, type LinearClient } from "./tracker/linear.js"
 import { LabelSelectionFailure, selectedLabelNames } from "./label-selection.js"
 import { EvidenceSchema } from "./resource-id-tool.js"
@@ -454,24 +455,12 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, parentPriority: strin
         project_number: tracker.project.number,
     }
     const issueNumber = (marker: string) => Number(marker.slice(1))
-    const item = (marker: string) => ({
-        ...board,
-        item_owner: repository.owner,
-        item_repo: repository.repo,
-        issue_number: issueNumber(marker),
-    })
+    const issue = (marker: string) => ({ repository, issueNumber: issueNumber(marker) })
+    const resolveTool = (server: string, operation: string) => getMcpToolName(server, operation, ctx.tools)
     const setField = (marker: string, name: string, value: string) =>
-        call("projects_write", { method: "update_project_item", ...item(marker), updated_field: { name, value } })
-    const priority = tracker.fields.priority
+        githubProjectFieldWrite(tracker, issue(marker), name, value, resolveTool)
     const setPriority = (marker: string): Mutation =>
-        priority.scope === "project"
-            ? setField(marker, priority.field, parentPriority)
-            : call("issue_write", {
-                  method: "update",
-                  ...repository,
-                  issue_number: issueNumber(marker),
-                  issue_fields: [{ field_name: priority.field, field_option_name: parentPriority }],
-              })
+        githubPriorityWrite(tracker, issue(marker), parentPriority, resolveTool)
     const close = (title: string, marker: string): PlanTaskIssueStep => ({
         title,
         marker,

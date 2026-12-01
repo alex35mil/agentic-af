@@ -867,23 +867,24 @@ describe("workflow integration configuration", () => {
                 { operation: "artifactProjection", entityDir },
                 { operation: "pullRequest", entityDir },
                 { operation: "shippingRead", entityDir },
-                { operation: "trackerMutation", entityDir, change: "lifecycle" },
+                { operation: "lifecycleMutation", entityDir, lifecycle: "inReview" },
+                { operation: "priorityMutation", entityDir, priority: "High" },
                 { operation: "labelMutation", entityDir, current: { provider: "github", names: [] } },
             ]
             const parts = Object.fromEntries(
                 inputs.map((input) => {
                     const context = buildIntegrationContext(ctx, input, mcpTools) as Record<string, unknown> & {
-                        roles: { tracker?: { config?: object }; forge?: object }
+                        roles?: { tracker?: { config?: object }; forge?: object }
                     }
                     const roles = [
-                        ...(context.roles.tracker
+                        ...(context.roles?.tracker
                             ? [
                                   context.roles.tracker.config && "labels" in context.roles.tracker.config
                                       ? "tracker+labels"
                                       : "tracker",
                               ]
                             : []),
-                        ...(context.roles.forge ? ["forge"] : []),
+                        ...(context.roles?.forge ? ["forge"] : []),
                     ]
                     const rest = Object.keys(context).filter(
                         (key) => !["state", "operation", "roles", "target", "projectRoot"].includes(key),
@@ -900,8 +901,9 @@ describe("workflow integration configuration", () => {
                 artifactProjection: ["projection", "tracker"],
                 pullRequest: ["entity", "forge"],
                 shippingRead: ["afterDone", "entity", "forge"],
-                // A Task's lifecycle carries no report: shipping does. Only an Epic's completion does.
-                trackerMutation: ["entity", "tracker"],
+                // Field writes return only the call: a whole Task's Done report comes from shipping.
+                lifecycleMutation: ["mutation"],
+                priorityMutation: ["mutation"],
                 labelMutation: ["entity", "labelMutation", "tracker"],
             })
 
@@ -919,7 +921,8 @@ describe("workflow integration configuration", () => {
                 [step({ operation: "shippingRead", entityDir }, "afterDone")].map(({ tool, item }) => [tool, item]),
                 [["read_blocked_items", { issue: "#42" }]],
             )
-            // An Epic's completion is a lifecycle change, so its report rides there; Priority carries none.
+            // An Epic's completion is a lifecycle change, so its report rides with Done; other targets and Priority
+            // carry none.
             const epicDir = writeEntity(
                 cwd,
                 "epic",
@@ -932,12 +935,29 @@ describe("workflow integration configuration", () => {
                 },
                 "rollout",
             )
-            const lifecycle = { operation: "trackerMutation", entityDir: epicDir, change: "lifecycle" } as const
+            const lifecycle = { operation: "lifecycleMutation", entityDir: epicDir, lifecycle: "done" } as const
             assert.deepEqual(
                 [step(lifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
                 [["read_blocked_items", { issue: "#41" }]],
             )
-            assert.equal(step({ ...lifecycle, change: "priority" }, "afterDone"), undefined)
+            assert.deepEqual(step(lifecycle, "mutation"), {
+                tool: fixtureToolName("github", "projects_write"),
+                arguments: {
+                    method: "update_project_item",
+                    owner: "alex",
+                    owner_type: "user",
+                    project_number: 3,
+                    item_owner: "alex",
+                    item_repo: "example",
+                    issue_number: 41,
+                    updated_field: { name: "Status", value: statuses.done },
+                },
+            })
+            assert.equal(step({ ...lifecycle, lifecycle: "inProgress" }, "afterDone"), undefined)
+            assert.equal(
+                step({ operation: "priorityMutation", entityDir: epicDir, priority: "Low" }, "afterDone"),
+                undefined,
+            )
 
             // A Task in parts: shipping a part leads to record_task_part, never Done; Done is a lifecycle change that
             // needs the Task between parts with a merged part, and closes the GitHub issue.
@@ -958,17 +978,27 @@ describe("workflow integration configuration", () => {
             ) as Record<string, unknown>
             assert.equal("afterDone" in partShipping, false)
             assert.equal((partShipping.afterMerge as { tool: string }).tool, "record_task_part")
-            const taskLifecycle = { operation: "trackerMutation", entityDir, change: "lifecycle" } as const
+            const taskLifecycle = { operation: "lifecycleMutation", entityDir, lifecycle: "done" } as const
+            const done = () => buildIntegrationContext(ctx, taskLifecycle, mcpTools) as Record<string, unknown>
             const completion = () =>
-                (buildIntegrationContext(ctx, taskLifecycle, mcpTools) as Record<string, unknown>).partsCompletion as {
+                done().partsCompletion as {
                     state: string
                     reason?: string
                     closeIssue?: { tool: string; arguments: Record<string, unknown> }
                 }
+            // A blocked completion has no Status write to run.
             assert.match(completion().reason ?? "", /isn't finished/)
+            assert.equal("mutation" in done(), false)
+            // Another target is an ordinary write while a part is in progress.
+            const inReview = step({ ...taskLifecycle, lifecycle: "inReview" }, "mutation") as unknown as {
+                arguments: { updated_field: unknown }
+            }
+            assert.deepEqual(inReview.arguments.updated_field, { name: "Status", value: statuses.inReview })
             writeParts({ shipped: [{ ...merged, outcome: "dropped" }], current: { state: "between" } })
             assert.match(completion().reason ?? "", /no part has merged/)
             writeParts({ shipped: [merged], current: { state: "between" } })
+            assert.equal(completion().state, "ready")
+            assert.equal("mutation" in done(), true)
             assert.deepEqual(completion().closeIssue, {
                 tool: fixtureToolName("github", "issue_write"),
                 arguments: {
@@ -1224,18 +1254,12 @@ describe("workflow integration configuration", () => {
                 buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools).roles.forge?.state,
                 "enabled",
             )
-            for (const operation of ["artifactProjection", "trackerMutation"] as const)
-                assert.throws(
-                    () =>
-                        buildIntegrationContext(
-                            ctx,
-                            operation === "trackerMutation"
-                                ? { operation, entityDir, change: "lifecycle" }
-                                : { operation, entityDir },
-                            mcpTools,
-                        ),
-                    /this Task is local/,
-                )
+            for (const input of [
+                { operation: "artifactProjection", entityDir },
+                { operation: "lifecycleMutation", entityDir, lifecycle: "done" },
+                { operation: "priorityMutation", entityDir, priority: "High" },
+            ] as const)
+                assert.throws(() => buildIntegrationContext(ctx, input, mcpTools), /this Task is local/)
             assert.doesNotMatch(
                 renderEntityProviderBody(ctx, {
                     entityDir,
@@ -1351,9 +1375,8 @@ describe("workflow integration configuration", () => {
             const context = buildIntegrationContext(
                 { cwd } as ExtensionContext,
                 {
-                    operation: "trackerMutation",
+                    operation: "phaseMutation",
                     entityDir,
-                    change: "phase",
                     phase: "execution",
                     lifecycle: "inProgress",
                     native: {
@@ -1525,9 +1548,8 @@ describe("workflow integration configuration", () => {
             const context = buildIntegrationContext(
                 { cwd } as ExtensionContext,
                 {
-                    operation: "trackerMutation",
+                    operation: "phaseMutation",
                     entityDir,
-                    change: "phase",
                     phase: "execution",
                     lifecycle: "inProgress",
                     native: {

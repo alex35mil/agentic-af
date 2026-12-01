@@ -37,7 +37,7 @@ These tools read local configuration, authority, and entity state. They never ca
 | Set up the board for a new entity, or resume one | `initialize_integration`, `resume_integration` |
 | Publish a plan (tracker only) | `prepare_integration_projection` |
 | Submit a PR (forge only) | `prepare_integration_pull_request` |
-| Correct lifecycle, Priority, or Task hierarchy (tracker only) | `prepare_tracker_mutation` |
+| Set lifecycle or Priority (tracker only); run the returned `mutation` | `prepare_lifecycle_mutation`, `prepare_priority_mutation` |
 | Set an item's labels from a selection, or follow a Kind change (tracker only) | `prepare_label_mutation` |
 | Set or clear native Phase | `prepare_github_phase_mutation`, `prepare_linear_phase_mutation`, with the fresh facts in [Phase](../phase.md#fresh-native-facts) |
 | Ship a Task | `prepare_integration_shipping`, then `prepare_integration_merge` only when a merge is needed |
@@ -85,7 +85,7 @@ The tracker object comes first; the local entity is named from it. New work and 
    - New work: create only the tracker object, with the approved title and Request, as the provider reference describes. No search first.
    - Adoption: use the explicitly selected object after its provider preflight.
 3. **Initialize.** For an Epic, call `init_github_epic` or `init_linear_epic` with the object's identity as `object`. For a Task, call `init_task` with the issue's tracker reads, which decide its identity and parent. It names the directory and branch from the object, creates the local entity with a ready branch, and records the object's Resource IDs.
-4. **Set up the board.** Call `initialize_integration`, then apply the provider reference's board steps: Project membership, In Progress, Priority, Planning Phase when configured, Task hierarchy, labels when configured, and the assignee. These are ordinary absolute updates; a failure is reconciled on resume, except assignment.
+4. **Set up the board.** Call `initialize_integration`, then apply the provider reference's board steps: Project membership, In Progress, Priority, Planning Phase when configured, labels when configured, and the assignee. These are ordinary absolute updates; a failure is reconciled on resume, except assignment.
 
 **Assignment:** whoever starts the work owns it. Initialization assigns the authenticated user to the tracker item, new or adopted, replacing existing assignees. Set it once and trust a clear success; never read it back or reconcile it later. Queue intake and Task issue processing assign nobody.
 
@@ -184,7 +184,7 @@ Any work item (Epic, Task, or queued item) can be blocked by others. The relatio
 - **Open blocker:** one that isn't Done or Canceled, read fresh. The blocker tools decide this; never judge it from a title or a cached read.
 - **Recording:** when planning or work finds that an item needs other work first, call `add_blocker` on the blocked item and report it in one line. No separate approval is needed.
 - **Start and resume:** `initialize_integration` and `resume_integration` return a `blockers` step. Run it before planning or continuing: when `read_blockers` returns `blocked`, name each open blocker and ask whether to continue anyway. The answer holds for this run only; never record it.
-- **Unblocking:** `prepare_integration_shipping`, and `prepare_tracker_mutation` for an Epic's lifecycle, return an `afterDone` step. Run it once Done is set, before cleanup, and list the `unblocked` items in the report.
+- **Unblocking:** `prepare_integration_shipping`, and `prepare_lifecycle_mutation` setting a parent's Done, return an `afterDone` step. Run it once Done is set, before cleanup, and list the `unblocked` items in the report.
 - **Removing:** call `remove_blocker` only when the user asks. An Epic's own Task relations follow its accepted graph instead ([Task issue processing](../plan-tasks.md#task-issue-processing)). When other work is canceled, call `read_blocked_items` for it, list what it blocks, and remove those relations only if the user confirms.
 - **Linear:** issues relate only to issues and Projects only to Projects, so a Task and an Epic can't block each other there.
 - **Off:** a local Task, or a tracker that's off, has no relations; skip these steps.
