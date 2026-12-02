@@ -76,7 +76,14 @@ impl Watching {
 /// Every folder whose change can change the global configuration: the global folder, and the folders of the files'
 /// link targets (a dotfiles repository).
 fn watched(paths: &Paths) -> Vec<PathBuf> {
-    let mut dirs = vec![paths.global.clone()];
+    let themes = crate::config::themes_dir(paths);
+    let mut dirs = vec![paths.global.clone(), themes.clone()];
+    // A themes folder linked into dotfiles: its target.
+    if themes.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+        && let Ok(target) = std::fs::canonicalize(&themes)
+    {
+        dirs.push(target);
+    }
     for path in crate::config::global_candidates(paths) {
         if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
             && let Ok(target) = std::fs::canonicalize(&path)
@@ -89,7 +96,7 @@ fn watched(paths: &Paths) -> Vec<PathBuf> {
     dirs
 }
 
-/// `dir`, or its nearest parent that exists.
+/// `dir`, or its nearest parent that exists. Watching the global folder sees the themes folder's creation.
 fn nearest_existing(dir: PathBuf) -> Option<PathBuf> {
     dir.ancestors().find(|d| d.is_dir()).map(PathBuf::from)
 }

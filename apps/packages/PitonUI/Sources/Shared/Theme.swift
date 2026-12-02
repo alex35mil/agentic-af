@@ -1,56 +1,209 @@
 import PitonKit
 import SwiftUI
 
-/// Piton's look: a dark canvas with a faint grid, panels with hairline borders and chamfered corners, one neon-cyan
-/// accent, and three type voices (small uppercase labels, monospaced data, plain content). Every view takes its colors,
-/// fonts, and shapes from here.
-enum Theme {
-    /// #272B30.
-    static let canvas = Color(red: 39 / 255, green: 43 / 255, blue: 48 / 255)
-    static let grid = Color.white.opacity(0.018)
-    /// #2D3238: a step lighter than the canvas, for tool cards, the composer, and buttons.
-    static let panel = Color(red: 45 / 255, green: 50 / 255, blue: 56 / 255)
-    /// #34393F: another step lighter, for the user's messages and dialogs.
-    static let raised = Color(red: 52 / 255, green: 57 / 255, blue: 63 / 255)
-    static let hairline = Color.white.opacity(0.13)
-    static let accent = Color(red: 0.0, green: 0.94, blue: 1.0)
-    static let ok = Color(red: 0.30, green: 0.88, blue: 0.56)
-    static let alert = Color(red: 1.0, green: 0.30, blue: 0.43)
-    /// Needs input, host mode, a connection being retried.
-    static let warning = Color.yellow
-    static let text = Color.white.opacity(0.92)
-    static let secondary = Color.white.opacity(0.58)
-    static let dim = Color.white.opacity(0.36)
-    static let cut: CGFloat = 9
-    /// Extra space between lines of wrapped text: about 1.5× line height at body size, for reading long replies.
-    static let lineSpacing: CGFloat = 5
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
 
-    static func status(_ status: SessionStatus) -> Color {
+/// The theme views draw with: the host's resolved theme (`ResolvedTheme`, the tokens and a palette per appearance),
+/// with the palette for the system's appearance, as typed values. Every view takes its colors, fonts, sizes, and
+/// shapes from here (`@Environment(\.theme)`); nothing else holds a look. Until the host has ever sent one, the
+/// built-in look (`Theme.builtIn`) applies.
+struct Theme: Equatable {
+    let resolved: ResolvedTheme
+    let palette: ResolvedPalette
+
+    init(_ resolved: ResolvedTheme, appearance: PitonKit.Appearance) {
+        self.resolved = resolved
+        palette = resolved.palette(for: appearance)
+    }
+
+    // MARK: Colors
+
+    /// The background behind every screen.
+    var base: Color { color("color.surface.base") }
+    /// A step up from the base: cards, rows, the composer, buttons.
+    var raised: Color { color("color.surface.raised") }
+    /// Another step up: the user's messages, dialogs, the command palette.
+    var overlay: Color { color("color.surface.overlay") }
+    var hairline: Color { color("color.border") }
+    var grid: Color { color("color.grid") }
+    /// Selection, focus, primary actions, a working session.
+    var accent: RoleColors { role("accent") }
+    /// Done: a tool's result, a finished step, added lines.
+    var success: RoleColors { role("success") }
+    /// An informational notice.
+    var info: RoleColors { role("info") }
+    /// Needs input, host mode, a connection being retried.
+    var warning: RoleColors { role("warning") }
+    /// Errors, destructive actions, stopping, removed lines.
+    var danger: RoleColors { role("danger") }
+    var text: Color { color("color.text.primary") }
+    var secondary: Color { color("color.text.secondary") }
+    var dim: Color { color("color.text.tertiary") }
+    /// Behind an overlay over the window.
+    var scrim: Color { color("color.scrim") }
+    /// Behind the Mac's image viewer.
+    var backdrop: Color { color("color.backdrop") }
+    /// How strongly a status dot glows, 0...1: the glow token's alpha.
+    var glow: Double {
+        palette.colors["color.glow"].flatMap(ThemeColor.init(hex:))?.alpha ?? 0
+    }
+
+    private func role(_ name: String) -> RoleColors {
+        RoleColors(
+            fg: color("color.\(name).fg"), fill: color("color.\(name).fill"),
+            onFill: color("color.\(name).on-fill"))
+    }
+
+    func status(_ status: SessionStatus) -> Color {
         switch status {
-        case .needsInput: warning
-        case .working: accent
+        case .needsInput: warning.fg
+        case .working: accent.fg
         case .idle: dim
-        case .stopping: alert
+        case .stopping: danger.fg
         }
     }
 
     /// A session's color in the list: a live one's status, else its state's.
-    static func state(_ state: SessionState) -> Color {
+    func state(_ state: SessionState) -> Color {
         switch state {
         case .live(let live): status(live.status)
-        case .creating: accent
-        case .failed: alert
+        case .creating: accent.fg
+        case .failed: danger.fg
         case .stopped: dim
         }
     }
 
-    static func notice(_ level: NoticeLevel) -> Color {
+    func notice(_ level: NoticeLevel) -> Color {
         switch level {
-        case .info: dim
-        case .warning: warning
-        case .error: alert
+        case .info: info.fg
+        case .warning: warning.fg
+        case .error: danger.fg
         }
     }
+
+    // MARK: Type
+
+    var typography: Typography {
+        Typography(
+            text: families("font.body.family"), code: families("font.mono.family"),
+            sizes: TextSize.allCases.reduce(into: [:]) { sizes, size in sizes[size] = length(size.token) })
+    }
+
+    /// Extra space between wrapped lines in the session list and conversations.
+    var lineSpacing: CGFloat { length("font.line-spacing") }
+    var labelTracking: CGFloat { length("font.label.tracking") }
+
+    // MARK: Spacing and shape
+
+    var space: Spacing {
+        Spacing(
+            xs: length("space.xs"), s: length("space.s"), m: length("space.m"), l: length("space.l"),
+            xl: length("space.xl"), xxl: length("space.xxl"))
+    }
+
+    var cut: Cuts { Cuts(s: length("cut.s"), m: length("cut.m"), l: length("cut.l")) }
+    var borderWidth: CGFloat { length("border.width") }
+    var markerWidth: CGFloat { length("marker.width") }
+    var gridStep: CGFloat { length("grid.step") }
+    var gridLineWidth: CGFloat { length("grid.line-width") }
+
+    // MARK: Controls
+
+    var control: Control {
+        Control(
+            paddingH: length("control.padding.horizontal"), paddingV: length("control.padding.vertical"),
+            tracking: length("control.tracking"), iconSize: length("control.icon.size"),
+            iconGlyph: length("control.icon.glyph"), iconWeight: weight("control.icon.weight"),
+            pressed: number("control.pressed.opacity"), disabled: number("control.disabled.opacity"))
+    }
+
+    // MARK: Lookup
+
+    /// A palette color that adapts: the light palette's value in a light context, the dark palette's in a dark one. The
+    /// window is forced to the chosen palette's appearance, so this is the chosen palette's color; adapting lets UIKit
+    /// and AppKit controls that took the color once (a menu picker's label, a tint) redraw when light and dark switch.
+    /// A token the host didn't send is a mismatch between this app and the daemon: magenta (a color) or zero, so it
+    /// shows instead of failing.
+    private func color(_ key: String) -> Color {
+        let light = Self.rgba(resolved.light, key)
+        let dark = Self.rgba(resolved.dark, key)
+        #if os(macOS)
+            return Color(
+                nsColor: NSColor(name: nil) { appearance in
+                    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+                })
+        #else
+            return Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light })
+        #endif
+    }
+
+    #if os(macOS)
+        private static func rgba(_ palette: ResolvedPalette, _ key: String) -> NSColor {
+            guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
+            return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+        }
+    #else
+        private static func rgba(_ palette: ResolvedPalette, _ key: String) -> UIColor {
+            guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
+            return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+        }
+    #endif
+
+    private func number(_ key: String) -> Double {
+        if case .number(let value)? = resolved.tokens[key] { return value }
+        return 0
+    }
+
+    private func length(_ key: String) -> CGFloat { CGFloat(number(key)) }
+
+    private func families(_ key: String) -> [String] {
+        if case .families(let families)? = resolved.tokens[key] { return families }
+        return []
+    }
+
+    private func weight(_ key: String) -> Font.Weight {
+        guard case .weight(let name)? = resolved.tokens[key] else { return .regular }
+        switch name {
+        case "medium": return .medium
+        case "semibold": return .semibold
+        case "bold": return .bold
+        default: return .regular
+        }
+    }
+}
+
+/// A role's colors: `fg` on regular surfaces, `fill` behind a filled element, `onFill` on that fill.
+struct RoleColors {
+    let fg, fill, onFill: Color
+}
+
+struct Spacing: Equatable {
+    let xs, s, m, l, xl, xxl: CGFloat
+}
+
+/// Chamfer sizes: a control's, an overlay's, a panel's.
+struct Cuts: Equatable {
+    let s, m, l: CGFloat
+}
+
+struct Control: Equatable {
+    let paddingH, paddingV, tracking, iconSize, iconGlyph: CGFloat
+    let iconWeight: Font.Weight
+    /// Opacities.
+    let pressed, disabled: Double
+}
+
+extension Theme {
+    /// The built-in look before the host has ever sent a theme.
+    static var builtIn: ResolvedTheme { ResolvedTheme.builtIn }
+}
+
+extension EnvironmentValues {
+    @Entry var theme = Theme(Theme.builtIn, appearance: .dark)
 }
 
 extension SessionStatus {
@@ -138,18 +291,18 @@ public enum FontChoice: Hashable, Sendable, RawRepresentable {
     }
 }
 
-/// The sizes the UI uses, each tied to a Dynamic Type style so custom fonts scale with the system setting.
-enum TextSize {
+/// The sizes the UI uses, each a theme token tied to a Dynamic Type style so it scales with the system setting.
+enum TextSize: CaseIterable {
     case headline, body, callout, footnote, caption, label
 
-    var points: CGFloat {
+    var token: String {
         switch self {
-        case .headline: 17
-        case .body: 16
-        case .callout: 15
-        case .footnote: 13
-        case .caption: 12
-        case .label: 10
+        case .headline: "font.headline.size"
+        case .body: "font.body.size"
+        case .callout: "font.callout.size"
+        case .footnote: "font.footnote.size"
+        case .caption: "font.caption.size"
+        case .label: "font.label.size"
         }
     }
 
@@ -165,55 +318,101 @@ enum TextSize {
     }
 }
 
-/// The two font voices: `text` for content and titles, `code` for data, labels, and tool output.
+/// The two font voices: `text` for content and titles, `code` for data, labels, and tool output. Each is the theme's
+/// families in order of preference (`system`, `system-mono`: the device's own); the first this device has wins.
 struct Typography: Equatable {
-    var text: FontChoice
-    var code: FontChoice
-
-    static let standard = Typography(text: .system, code: .system)
+    var text: [String]
+    var code: [String]
+    var sizes: [TextSize: CGFloat]
 
     func content(_ size: TextSize = .body) -> Font { font(text, size, design: .default) }
     func data(_ size: TextSize = .footnote) -> Font { font(code, size, design: .monospaced) }
 
-    private func font(_ choice: FontChoice, _ size: TextSize, design: Font.Design) -> Font {
-        switch choice {
-        case .system: .system(size: size.points, design: design)
-        case .family(let name): .custom(name, size: size.points, relativeTo: size.style)
+    private func font(_ families: [String], _ size: TextSize, design: Font.Design) -> Font {
+        let points = sizes[size] ?? 0
+        for family in families {
+            switch family {
+            case "system": return .system(size: points, design: .default)
+            case "system-mono": return .system(size: points, design: .monospaced)
+            default:
+                if FontLibrary.has(family) { return .custom(family, size: points, relativeTo: size.style) }
+            }
         }
+        return .system(size: points, design: design)
     }
 }
 
 extension EnvironmentValues {
-    @Entry var typography: Typography = .standard
+    /// The theme's type; a shortcut for `theme.typography`, set with it.
+    @Entry var typography = Theme(Theme.builtIn, appearance: .dark).typography
 }
 
-/// Applies the theme to a whole scene: dark, accent tint, the user's fonts in the environment. Settings forms keep the
-/// system's type; conversation views opt into the reading type with `readingType()`.
-struct PitonTheme: ViewModifier {
-    @State private var fonts = FontPreferences()
+/// Forces the window to the palette's appearance, so the system's own controls match it. Always forced, never `nil`: a
+/// forced scheme isn't reliably cleared (the Mac keeps the last one), so following the system means choosing the
+/// palette from `SystemAppearance`, never from the window's scheme. The Mac sets the window's scheme; iOS sets its windows' style directly (`SystemAppearance.force`), since SwiftUI's scheme there reaches the
+/// window scene, whose traits must stay the system's.
+private struct ForcedAppearance: ViewModifier {
+    let appearance: PitonKit.Appearance
 
     func body(content: Content) -> some View {
-        let typography = Typography(text: fonts.choice(.textFont), code: fonts.choice(.codeFont))
+        #if os(macOS)
+            content.preferredColorScheme(appearance == .light ? .light : .dark)
+        #else
+            content
+                // The window style is outside SwiftUI: the environment follows it once set.
+                .onChange(of: appearance, initial: true) { _, appearance in
+                    SystemAppearance.shared.force(appearance)
+                }
+        #endif
+    }
+}
+
+/// Applies the theme to a whole scene: the host's resolved theme (or this device's cached one), with the palette for
+/// the system's appearance, this device's own font choices over the theme's, and the system controls drawn to match.
+/// Settings forms keep the system's type; conversation views opt into the reading type with `readingType()`.
+struct PitonTheme: ViewModifier {
+    let resolved: ResolvedTheme?
+    @State private var fonts = FontPreferences()
+    /// The system's appearance, not this window's: the window is forced to the palette's (below).
+    @State private var system = SystemAppearance.shared
+
+    func body(content: Content) -> some View {
+        let theme = Theme(withDeviceFonts(resolved ?? Theme.builtIn), appearance: system.appearance)
         content
-            .environment(\.typography, typography)
-            .tint(Theme.accent)
-            .preferredColorScheme(.dark)
+            .environment(\.theme, theme)
+            .environment(\.typography, theme.typography)
+            .tint(theme.accent.fg)
+            .modifier(ForcedAppearance(appearance: theme.palette.appearance))
+    }
+
+    /// A font this device keeps for itself replaces the theme's family; the host's choices already did on the host.
+    private func withDeviceFonts(_ resolved: ResolvedTheme) -> ResolvedTheme {
+        var tokens = resolved.tokens
+        for (preference, key) in [(ClientPreference.textFont, "font.body.family"), (.codeFont, "font.mono.family")] {
+            if case .thisDevice(let family) = fonts.source(preference) {
+                tokens[key] = .families([family ?? (preference == .codeFont ? "system-mono" : "system")])
+            }
+        }
+        return ResolvedTheme(
+            theme: resolved.theme, name: resolved.name, mode: resolved.mode, tokens: tokens, light: resolved.light,
+            dark: resolved.dark)
     }
 }
 
 struct ReadingType: ViewModifier {
-    @Environment(\.typography) private var typography
+    @Environment(\.theme) private var theme
 
     func body(content: Content) -> some View {
         content
-            .font(typography.content())
-            .lineSpacing(Theme.lineSpacing)
+            .font(theme.typography.content())
+            .lineSpacing(theme.lineSpacing)
     }
 }
 
 extension View {
-    /// Piton's theme for a scene's root view.
-    public func pitonTheme() -> some View { modifier(PitonTheme()) }
+    /// Piton's theme for a scene's root view: `resolved` is the host's theme for this device (`Store.theme`), nil
+    /// before there's a connection (the built-in look).
+    public func pitonTheme(_ resolved: ResolvedTheme?) -> some View { modifier(PitonTheme(resolved: resolved)) }
 
     /// The user's text font and roomier line spacing, for the session list and conversations.
     func readingType() -> some View { modifier(ReadingType()) }
@@ -221,28 +420,60 @@ extension View {
     /// The Mac's window toolbar in the canvas color, so the window reads as one surface. Apply to each column's root
     /// view. Nothing on iOS: its bar is already transparent over the grid, and forcing a bar background there hid the
     /// large navigation title.
-    @ViewBuilder func canvasBars() -> some View {
+    func canvasBars() -> some View { modifier(CanvasBars()) }
+
+    /// A Form or List on the theme's canvas instead of the system's grouped background (black on iOS in dark). Its rows
+    /// keep theirs: `PitonForm` and `PitonList` set both, and are what views use.
+    func themedForm() -> some View { modifier(ThemedForm()) }
+
+    /// A panel: fill (the panel color unless given), hairline border (unless given), chamfered corners, and an
+    /// optional marker on the leading edge.
+    func panel(border: Color? = nil, fill: Color? = nil, marker: Color? = nil) -> some View {
+        modifier(Panel(border: border, fill: fill, marker: marker))
+    }
+}
+
+private struct ThemedForm: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(theme.base.ignoresSafeArea())
+    }
+}
+
+private struct CanvasBars: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
         #if os(macOS)
-            self
-                .toolbarBackground(Theme.canvas, for: .windowToolbar)
+            content
+                .toolbarBackground(theme.base, for: .windowToolbar)
                 .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         #else
-            self
+            content
         #endif
     }
+}
 
-    /// A panel: fill, hairline border, chamfered corners, and an optional marker on the leading edge.
-    func panel(border: Color = Theme.hairline, fill: Color = Theme.panel, marker: Color? = nil, padding: CGFloat = 12)
-        -> some View
-    {
-        self
-            .padding(padding)
+private struct Panel: ViewModifier {
+    let border: Color?
+    let fill: Color?
+    let marker: Color?
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .padding(theme.space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ChamferedRectangle().fill(fill))
-            .overlay(ChamferedRectangle().stroke(border, lineWidth: 1))
+            .background(ChamferedRectangle(cut: theme.cut.l).fill(fill ?? theme.raised))
+            .overlay(
+                ChamferedRectangle(cut: theme.cut.l).stroke(border ?? theme.hairline, lineWidth: theme.borderWidth)
+            )
             .overlay(alignment: .leading) {
                 if let marker {
-                    Rectangle().fill(marker).frame(width: 2, height: 16)
+                    Rectangle().fill(marker).frame(width: theme.markerWidth, height: theme.space.l)
                 }
             }
     }
@@ -252,7 +483,7 @@ extension View {
 
 /// A rectangle with its top-trailing and bottom-leading corners cut at 45°.
 struct ChamferedRectangle: Shape {
-    var cut: CGFloat = Theme.cut
+    var cut: CGFloat
 
     func path(in rect: CGRect) -> Path {
         let c = min(cut, rect.width / 2, rect.height / 2)
@@ -268,31 +499,36 @@ struct ChamferedRectangle: Shape {
     }
 }
 
-/// A small uppercase, letter-spaced label in the code font: `AGENT`, `TOOL CALL`.
+/// A small uppercase, letter-spaced label in the code font: `AGENT`, `TOOL CALL`. Tertiary text unless `color` says.
 struct SectionLabel: View {
     let text: String
-    var color: Color = Theme.dim
-    @Environment(\.typography) private var typography
+    var color: Color?
+    @Environment(\.theme) private var theme
 
-    init(_ text: String, color: Color = Theme.dim) {
+    init(_ text: String, color: Color? = nil) {
         self.text = text
         self.color = color
     }
 
     var body: some View {
         Text(text.uppercased())
-            .font(typography.data(.label))
-            .tracking(1.6)
-            .foregroundStyle(color)
+            .font(theme.typography.data(.label))
+            .tracking(theme.labelTracking)
+            .foregroundStyle(color ?? theme.dim)
             .lineLimit(1)
     }
 }
 
-/// The canvas behind every screen: near-black with a faint grid.
+/// The canvas behind every screen, with a faint grid.
 struct GridBackground: View {
+    @Environment(\.theme) private var theme
+
     var body: some View {
+        let step = theme.gridStep
+        let grid = theme.grid
+        let width = theme.gridLineWidth
         Canvas { context, size in
-            let step: CGFloat = 28
+            guard step > 0 else { return }
             var path = Path()
             for x in stride(from: 0, through: size.width, by: step) {
                 path.move(to: CGPoint(x: x, y: 0))
@@ -302,19 +538,21 @@ struct GridBackground: View {
                 path.move(to: CGPoint(x: 0, y: y))
                 path.addLine(to: CGPoint(x: size.width, y: y))
             }
-            context.stroke(path, with: .color(Theme.grid), lineWidth: 0.5)
+            context.stroke(path, with: .color(grid), lineWidth: width)
         }
-        .background(Theme.canvas)
+        .background(theme.base)
         .ignoresSafeArea()
     }
 }
 
 /// A dashed hairline between turns.
 struct DashedRule: View {
+    @Environment(\.theme) private var theme
+
     var body: some View {
         Line()
-            .stroke(Theme.hairline, style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-            .frame(height: 1)
+            .stroke(theme.hairline, style: StrokeStyle(lineWidth: theme.borderWidth, dash: [3, 4]))
+            .frame(height: theme.borderWidth)
     }
 
     private struct Line: Shape {
@@ -327,40 +565,66 @@ struct DashedRule: View {
     }
 }
 
-/// Outlined, chamfered buttons; `prominent` fills with the accent.
-struct OutlineButtonStyle: ButtonStyle {
-    var prominent = false
-    var color: Color = Theme.accent
-    @Environment(\.typography) private var typography
-    @Environment(\.isEnabled) private var isEnabled
+/// What a button is colored with: a role (its `fg` outlined, its `fill` and `on-fill` when prominent), or the quiet
+/// secondary text color for a button that only dismisses.
+enum ButtonTone {
+    case accent, success, info, warning, danger
+    case quiet
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(typography.data(.caption))
-            .tracking(1.2)
-            .textCase(.uppercase)
-            .foregroundStyle(prominent ? Theme.canvas : color)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(ChamferedRectangle(cut: 6).fill(prominent ? color : Theme.panel))
-            .overlay(ChamferedRectangle(cut: 6).stroke(color.opacity(prominent ? 0 : 0.7), lineWidth: 1))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.35)
+    func colors(_ theme: Theme) -> RoleColors {
+        switch self {
+        case .accent: theme.accent
+        case .success: theme.success
+        case .info: theme.info
+        case .warning: theme.warning
+        case .danger: theme.danger
+        case .quiet: RoleColors(fg: theme.secondary, fill: theme.secondary, onFill: theme.base)
+        }
     }
 }
 
-/// A square icon button: hairline outline, colored glyph.
-struct IconButtonStyle: ButtonStyle {
-    var color: Color = Theme.accent
+/// Outlined, chamfered buttons in the tone's color; `prominent` fills with it.
+struct OutlineButtonStyle: ButtonStyle {
+    var prominent = false
+    var tone: ButtonTone = .accent
+    @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let colors = tone.colors(theme)
+        let control = theme.control
+        configuration.label
+            .font(theme.typography.data(.caption))
+            .tracking(control.tracking)
+            .textCase(.uppercase)
+            .foregroundStyle(prominent ? colors.onFill : colors.fg)
+            .padding(.horizontal, control.paddingH)
+            .padding(.vertical, control.paddingV)
+            .background(ChamferedRectangle(cut: theme.cut.s).fill(prominent ? colors.fill : theme.raised))
+            .overlay(
+                ChamferedRectangle(cut: theme.cut.s).stroke(
+                    colors.fg.opacity(prominent ? 0 : 0.7), lineWidth: theme.borderWidth)
+            )
+            .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
+    }
+}
+
+/// A square icon button: hairline outline, glyph in the tone's color.
+struct IconButtonStyle: ButtonStyle {
+    var tone: ButtonTone = .accent
+    @Environment(\.theme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let color = tone.colors(theme).fg
+        let control = theme.control
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: 15, weight: .semibold))
+            .font(.system(size: control.iconGlyph, weight: control.iconWeight))
             .foregroundStyle(color)
-            .frame(width: 38, height: 38)
-            .background(ChamferedRectangle(cut: 6).fill(Theme.panel))
-            .overlay(ChamferedRectangle(cut: 6).stroke(color.opacity(0.6), lineWidth: 1))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.35)
+            .frame(width: control.iconSize, height: control.iconSize)
+            .background(ChamferedRectangle(cut: theme.cut.s).fill(theme.raised))
+            .overlay(ChamferedRectangle(cut: theme.cut.s).stroke(color.opacity(0.6), lineWidth: theme.borderWidth))
+            .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
     }
 }

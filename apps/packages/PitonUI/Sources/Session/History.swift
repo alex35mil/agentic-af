@@ -3,6 +3,7 @@ import SwiftUI
 
 /// One history item: a user message, an agent message, a tool call, a summary, or a notice.
 struct ItemView: View {
+    @Environment(\.theme) private var theme
     let item: Item
     let store: Store
     let session: SessionKey
@@ -21,10 +22,10 @@ struct ItemView: View {
             SummaryView(summary: summary)
         case .notice(let notice):
             HStack(spacing: 8) {
-                Rectangle().fill(Theme.notice(notice.level)).frame(width: 2, height: 12)
+                Rectangle().fill(theme.notice(notice.level)).frame(width: theme.markerWidth, height: theme.space.m)
                 Text(notice.text)
                     .font(typography.data(.caption))
-                    .foregroundStyle(Theme.notice(notice.level))
+                    .foregroundStyle(theme.notice(notice.level))
             }
         case .other(let other):
             SectionLabel(other.role)
@@ -33,18 +34,19 @@ struct ItemView: View {
 }
 
 struct UserView: View {
+    @Environment(\.theme) private var theme
     let blocks: [ContentBlock]
     let images: ImageLibrary
     @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionLabel("User", color: Theme.accent)
+            SectionLabel("User", color: theme.accent.fg)
             let body = blocks.text()
             if !body.isEmpty {
                 Text(body)
                     .font(typography.content())
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(theme.text)
                     .textSelection(.enabled)
             }
             let refs = blocks.images
@@ -52,11 +54,12 @@ struct UserView: View {
                 ImageStrip(refs: refs, library: images)
             }
         }
-        .panel(border: Theme.accent.opacity(0.45), fill: Theme.raised)
+        .panel(border: theme.accent.fg.opacity(0.45), fill: theme.overlay)
     }
 }
 
 struct SummaryView: View {
+    @Environment(\.theme) private var theme
     let summary: SummaryItem
     @State private var expanded = false
     @Environment(\.typography) private var typography
@@ -70,17 +73,17 @@ struct SummaryView: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9))
                     SectionLabel(title)
                 }
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(theme.dim)
             }
             .buttonStyle(.plain)
             if expanded {
                 Text(summary.text)
                     .font(typography.content(.callout))
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(theme.secondary)
                     .textSelection(.enabled)
             }
         }
-        .panel(fill: Theme.panel.opacity(0.6))
+        .panel(fill: theme.raised.opacity(0.6))
     }
 
     private var title: String {
@@ -94,23 +97,24 @@ struct SummaryView: View {
 /// An assistant message's header and text. Thinking is never shown: while the model thinks, the header carries an
 /// indicator, and it leaves no trace once the message moves on.
 struct AssistantView: View {
+    @Environment(\.theme) private var theme
     let message: AssistantItem
     @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "diamond").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.accent)
+                Image(systemName: "diamond").font(.system(size: 9, weight: .bold)).foregroundStyle(theme.accent.fg)
                 SectionLabel(message.model.map { "Agent · \($0)" } ?? "Agent")
                 switch message.activity {
                 case .thinking:
                     Image(systemName: "ellipsis.bubble")
                         .font(.system(size: 11))
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(theme.dim)
                         .symbolEffect(.variableColor.iterative, options: .repeating)
                         .accessibilityLabel("Thinking")
                 case .responding:
-                    ProgressView().controlSize(.mini).tint(Theme.accent)
+                    ProgressView().controlSize(.mini).tint(theme.accent.fg)
                 case .finished:
                     EmptyView()
                 }
@@ -119,11 +123,11 @@ struct AssistantView: View {
             if !text.isEmpty {
                 Text(markdown(text))
                     .font(typography.content())
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(theme.text)
                     .textSelection(.enabled)
             }
             if let error = message.error {
-                Text(error).font(typography.data(.caption)).foregroundStyle(Theme.alert)
+                Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg)
             }
         }
         .padding(.vertical, 4)
@@ -134,6 +138,7 @@ struct AssistantView: View {
 /// A tool call: its status, name, and most telling argument; expanded, the output's preview, and the full output (with
 /// its images) on request.
 struct ToolView: View {
+    @Environment(\.theme) private var theme
     let tool: ToolItem
     let store: Store
     let session: SessionKey
@@ -153,14 +158,14 @@ struct ToolView: View {
                         HStack(spacing: 8) {
                             SectionLabel(statusLabel, color: statusColor)
                             if case .running = tool.status {
-                                ProgressView().controlSize(.mini).tint(Theme.accent)
+                                ProgressView().controlSize(.mini).tint(theme.accent.fg)
                             }
                         }
-                        Text(tool.name).font(typography.data(.callout)).foregroundStyle(Theme.text)
+                        Text(tool.name).font(typography.data(.callout)).foregroundStyle(theme.text)
                         if let summary = argsSummary {
                             Text(summary)
                                 .font(typography.data(.caption))
-                                .foregroundStyle(Theme.secondary)
+                                .foregroundStyle(theme.secondary)
                                 .lineLimit(expanded ? nil : 1)
                                 .textSelection(.enabled)
                         }
@@ -168,7 +173,7 @@ struct ToolView: View {
                     Spacer(minLength: 0)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10))
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(theme.dim)
                 }
                 .contentShape(Rectangle())
             }
@@ -178,12 +183,12 @@ struct ToolView: View {
                     ScrollView(.horizontal) {
                         Text(output)
                             .font(typography.data(.caption))
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(theme.secondary)
                             .textSelection(.enabled)
                             .padding(10)
                     }
-                    .background(Theme.canvas)
-                    .overlay(Rectangle().stroke(Theme.hairline, lineWidth: 1))
+                    .background(theme.base)
+                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
                 }
                 if let refs = full?.images, !refs.isEmpty {
                     ImageStrip(refs: refs, library: images)
@@ -214,10 +219,10 @@ struct ToolView: View {
 
     private var statusColor: Color {
         switch tool.status {
-        case .pending: Theme.dim
-        case .running: Theme.accent
-        case .done: Theme.ok
-        case .error: Theme.alert
+        case .pending: theme.dim
+        case .running: theme.accent.fg
+        case .done: theme.success.fg
+        case .error: theme.danger.fg
         }
     }
 

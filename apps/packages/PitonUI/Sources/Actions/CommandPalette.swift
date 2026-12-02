@@ -13,6 +13,7 @@ struct PaletteEntry: Identifiable {
 /// The command palette: a search field over what can run on the focus path it was opened from, each entry with its
 /// shortcut. ↑ and ↓ move, Return runs; Esc, ⌘W (the window's modal stack), or a click outside closes.
 struct CommandPalette: View {
+    @Environment(\.theme) private var theme
     let handler: ActionHandler
     let path: [KeymapContext]
     @State private var query = ""
@@ -22,7 +23,7 @@ struct CommandPalette: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(0.35)
+            theme.scrim
                 .ignoresSafeArea()
                 .onTapGesture { close() }
             VStack(spacing: 0) {
@@ -40,10 +41,10 @@ struct CommandPalette: View {
                         return .handled
                     }
                     .onChange(of: query) { selected = 0 }
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Rectangle().fill(theme.hairline).frame(height: 1)
                 if entries.isEmpty {
                     Text("No matching actions")
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(theme.dim)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -55,20 +56,22 @@ struct CommandPalette: View {
                             Text(entry.title).font(typography.content())
                             Spacer()
                             if let shortcut = entry.shortcut {
-                                Text(shortcut).font(typography.data(.caption)).foregroundStyle(Theme.dim)
+                                Text(shortcut).font(typography.data(.caption)).foregroundStyle(theme.dim)
                             }
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(index == selected ? Theme.accent.opacity(0.18) : Color.clear)
+                        .background(index == selected ? theme.accent.fg.opacity(0.18) : Color.clear)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
             .frame(maxWidth: 520)
-            .background(ChamferedRectangle(cut: 8).fill(Theme.raised))
-            .overlay(ChamferedRectangle(cut: 8).stroke(Theme.accent.opacity(0.6), lineWidth: 1))
+            .background(ChamferedRectangle(cut: theme.cut.m).fill(theme.overlay))
+            .overlay(
+                ChamferedRectangle(cut: theme.cut.m).stroke(theme.accent.fg.opacity(0.6), lineWidth: theme.borderWidth)
+            )
             .padding(.top, 80)
             .padding(.horizontal)
         }

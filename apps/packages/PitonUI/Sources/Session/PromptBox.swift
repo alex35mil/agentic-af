@@ -5,6 +5,7 @@ import SwiftUI
 /// goes, shown on every device. Its body grows as it's typed; `controls` is the row under it (where a new session runs,
 /// sandbox or host, and later the model and attachments). `submit` gets the text.
 struct PromptBox<Controls: View>: View {
+    @Environment(\.theme) private var theme
     let draft: PromptDraft
     let placeholder: String
     let canSubmit: Bool
@@ -22,9 +23,9 @@ struct PromptBox<Controls: View>: View {
                 controls()
                 Spacer()
                 if let error = draft.error {
-                    Text(error).font(typography.data(.caption)).foregroundStyle(Theme.alert).lineLimit(1)
+                    Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
                 } else if draft.replaced {
-                    Text("Updated from another device").font(typography.data(.caption)).foregroundStyle(Theme.dim)
+                    Text("Updated from another device").font(typography.data(.caption)).foregroundStyle(theme.dim)
                 }
             }
             .font(typography.data(.caption))

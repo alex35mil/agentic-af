@@ -1883,11 +1883,18 @@ mod tests {
                                     sections: [(DeviceSection::Default, json!("Inter")), (DeviceSection::Ipad, json!("Berkeley Mono"))].into(),
                                     section: Some(DeviceSection::Default),
                                 },
-                                ..setting(Scope::Client, "appearance.text_font", json!("Inter"), None, ValueType::Text, AppliesInfo::Live, true)
+                                ..setting(Scope::Client, crate::apps::TEXT_FONT, json!("Inter"), None, ValueType::Text, AppliesInfo::Live, true)
                             },
                             SettingInfo {
                                 location: SettingLocation::Devices { sections: Default::default(), section: None },
-                                ..setting(Scope::Client, "appearance.code_font", json!(null), None, ValueType::Text, AppliesInfo::Live, true)
+                                ..setting(Scope::Client, crate::apps::CODE_FONT, json!(null), None, ValueType::Text, AppliesInfo::Live, true)
+                            },
+                            SettingInfo {
+                                location: SettingLocation::Devices {
+                                    sections: [(DeviceSection::Mac, json!("midnight"))].into(),
+                                    section: Some(DeviceSection::Mac),
+                                },
+                                ..setting(Scope::Client, "appearance.dark_palette", json!("midnight"), None, ValueType::Text, AppliesInfo::Live, true)
                             },
                             setting(Scope::Project, "workers.skip", json!([".build"]), None, ValueType::TextList, AppliesInfo::Live, true),
                             SettingInfo {
@@ -1905,9 +1912,41 @@ mod tests {
                     .unwrap()
                     .keyboard
                     .shortcuts,
+                    // The built-in theme with Midnight for dark, and a theme whose selection can't be used, listed.
+                    theme: {
+                        let catalog = crate::config::ThemeCatalog::new([(
+                            "neon".to_string(),
+                            "name = \"Neon\"\n[palettes.day]\nname = \"Day\"\nappearance = \"light\"\n".to_string(),
+                        )])
+                        .unwrap();
+                        let appearance: crate::config::AppearanceGroup =
+                            toml::from_str("mode = \"system\"\ndark_palette = \"midnight\"\n").unwrap();
+                        crate::apps::ThemeState {
+                            resolved: crate::config::resolve_theme(
+                                &catalog,
+                                &appearance.selection(crate::config::Device::Mac),
+                                crate::config::Device::Mac,
+                            )
+                            .map_err(|e| e.to_string()),
+                            themes: catalog.summaries(),
+                        }
+                    },
                     settings_error: None,
                 }})
                 .to_string(),
+            ),
+            (
+                // The built-in theme as the daemon resolves it with no choices, for PitonUI's offline look to match.
+                "theme.json",
+                serde_json::to_string(
+                    &crate::config::resolve_theme(
+                        &crate::config::ThemeCatalog::built_in(),
+                        &crate::config::AppearanceGroup::default().selection(crate::config::Device::Mac),
+                        crate::config::Device::Mac,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
             ),
             (
                 // The names `[keyboard]` takes, for PitonKit to check against its own context, action, modifier, and

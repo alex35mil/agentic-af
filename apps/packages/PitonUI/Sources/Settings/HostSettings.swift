@@ -6,6 +6,7 @@ import SwiftUI
 /// control when the apps may change it. Client preferences (fonts) are in Appearance, which also handles their
 /// per-device Local choice.
 public struct HostSettings: View {
+    @Environment(\.theme) private var theme
     let store: Store
 
     public init(store: Store) {
@@ -13,12 +14,12 @@ public struct HostSettings: View {
     }
 
     public var body: some View {
-        Form {
+        PitonForm {
             if let state = store.daemon {
                 if let error = state.settingsError {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(Theme.alert)
+                            .foregroundStyle(theme.danger.fg)
                             .textSelection(.enabled)
                     } footer: {
                         Text("The host keeps its last good values until the file is fixed.")
@@ -35,10 +36,9 @@ public struct HostSettings: View {
                     }
                 }
             } else {
-                Text("Not connected to Piton.").foregroundStyle(.secondary)
+                Text("Not connected to Piton.").foregroundStyle(theme.secondary)
             }
         }
-        .formStyle(.grouped)
         .navigationTitle("Host")
     }
 }
@@ -83,6 +83,7 @@ enum HostSettingGroup: String, CaseIterable, Identifiable {
 
 /// One setting: its control (or value), where it lives, and the Local checkbox for configuration.
 struct HostSettingRow: View {
+    @Environment(\.theme) private var theme
     let store: Store
     let setting: Setting
     @State private var saving = false
@@ -91,9 +92,9 @@ struct HostSettingRow: View {
         VStack(alignment: .leading, spacing: 6) {
             control
             HStack(spacing: 8) {
-                Text(origin).font(.caption).foregroundStyle(.secondary)
+                Text(origin).font(.caption).foregroundStyle(theme.secondary)
                 if case .restart(pending: true) = setting.applies {
-                    Text("Restart the daemon to apply").font(.caption).foregroundStyle(Theme.alert)
+                    Text("Restart the daemon to apply").font(.caption).foregroundStyle(theme.danger.fg)
                 }
                 Spacer()
                 // Local moves a value between the files; a key no file sets has nothing to move yet.
@@ -108,7 +109,7 @@ struct HostSettingRow: View {
             if let warning = setting.warning {
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(.caption)
-                    .foregroundStyle(Theme.alert)
+                    .foregroundStyle(theme.danger.fg)
             }
         }
         .disabled(saving)

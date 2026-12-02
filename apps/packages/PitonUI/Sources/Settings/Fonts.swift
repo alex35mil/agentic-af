@@ -67,6 +67,15 @@ public enum FontLibrary {
         Set(importedFiles().flatMap(families(in:))).sorted()
     }
 
+    /// Whether `family` is installed (or imported) here: a theme's families fall through to the next one when not.
+    static func has(_ family: String) -> Bool {
+        #if canImport(UIKit)
+            !UIFont.fontNames(forFamilyName: family).isEmpty
+        #else
+            NSFontManager.shared.availableMembers(ofFontFamily: family) != nil
+        #endif
+    }
+
     /// Every family the app can use: installed (and imported) ones.
     static func availableFamilies() -> [String] {
         #if canImport(UIKit)

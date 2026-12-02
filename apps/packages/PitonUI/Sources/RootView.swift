@@ -11,6 +11,7 @@ public enum RootMode: Hashable, Sendable {
 /// elsewhere (the Settings window, the phone's Settings tab). On the iPad (`settings` set) a switcher at the bottom of
 /// the sidebar flips it between sessions and settings; each keeps its selection while the other is shown.
 public struct RootView: View {
+    @Environment(\.theme) private var theme
     let store: Store
     let settings: DeviceSettings?
     @State private var mode = RootMode.sessions
@@ -18,7 +19,7 @@ public struct RootView: View {
     @State private var actions: ActionHandler
     @State private var section: SettingsSection?
     /// The image viewer, for every image strip in the app.
-    @State private var viewer = ImageViewerModel()
+    @State private var viewer: ImageViewerModel
 
     /// What the iPad's settings mode needs: the Mac's address, a device setting.
     public struct DeviceSettings {
@@ -37,6 +38,9 @@ public struct RootView: View {
         self.store = store
         self.settings = settings
         _actions = State(initialValue: ActionHandler(store: store))
+        let viewer = ImageViewerModel()
+        viewer.theme = { [weak store] in store?.theme }
+        _viewer = State(initialValue: viewer)
     }
 
     private var selection: SessionKey? { actions.selection }
@@ -191,7 +195,7 @@ public struct RootView: View {
                 #endif
         } else {
             ContentUnavailableView("Select a session", systemImage: "bubble.left.and.text.bubble.right")
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(theme.dim)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(GridBackground())
                 .canvasBars()

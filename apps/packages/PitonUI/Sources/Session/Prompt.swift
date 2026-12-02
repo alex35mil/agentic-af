@@ -9,6 +9,7 @@ import SwiftUI
 
 /// The prompt: a multi-line field that sends, steers, or follows up, and aborts a working session.
 struct Composer: View {
+    @Environment(\.theme) private var theme
     @Binding var draft: String
     let working: Bool
     let send: (SendMode) -> Void
@@ -30,8 +31,8 @@ struct Composer: View {
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(ChamferedRectangle(cut: 6).fill(Theme.panel))
-                .overlay(ChamferedRectangle(cut: 6).stroke(Theme.hairline, lineWidth: 1))
+                .background(ChamferedRectangle(cut: theme.cut.s).fill(theme.raised))
+                .overlay(ChamferedRectangle(cut: theme.cut.s).stroke(theme.hairline, lineWidth: theme.borderWidth))
             if working {
                 Menu {
                     Button("Steer now", systemImage: "arrow.turn.up.right") { send(.steer) }
@@ -45,7 +46,7 @@ struct Composer: View {
                 .buttonStyle(IconButtonStyle())
                 .disabled(draft.isEmpty)
                 Button("Abort", systemImage: "stop.fill", action: abort)
-                    .buttonStyle(IconButtonStyle(color: Theme.alert))
+                    .buttonStyle(IconButtonStyle(tone: .danger))
             } else {
                 Button("Send", systemImage: "arrow.up") { send(.prompt) }
                     .buttonStyle(IconButtonStyle())
@@ -70,6 +71,7 @@ struct Composer: View {
 
 /// A message the daemon hasn't confirmed: sending (or waiting for the connection), or refused.
 struct OutgoingView: View {
+    @Environment(\.theme) private var theme
     let message: Store.Outgoing
     let store: Store
     @Environment(\.typography) private var typography
@@ -80,21 +82,21 @@ struct OutgoingView: View {
             case .sending:
                 SectionLabel(store.link == .connected ? "User · sending" : "User · waiting for connection")
             case .failed:
-                SectionLabel("User · not sent", color: Theme.alert)
+                SectionLabel("User · not sent", color: theme.danger.fg)
             }
-            Text(message.text).font(typography.content()).foregroundStyle(Theme.secondary)
+            Text(message.text).font(typography.content()).foregroundStyle(theme.secondary)
             switch message.state {
             case .sending:
                 EmptyView()
             case .failed(let error):
-                Text(error).font(typography.data(.caption)).foregroundStyle(Theme.alert).lineLimit(2)
+                Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(2)
                 HStack(spacing: 8) {
                     Button("Retry") { store.retry(message.id) }.buttonStyle(OutlineButtonStyle())
                     Button("Discard") { store.discard(message.id) }
-                        .buttonStyle(OutlineButtonStyle(color: Theme.alert))
+                        .buttonStyle(OutlineButtonStyle(tone: .danger))
                 }
             }
         }
-        .panel(border: Theme.hairline.opacity(0.6), fill: Theme.panel.opacity(0.6))
+        .panel(border: theme.hairline.opacity(0.6), fill: theme.raised.opacity(0.6))
     }
 }

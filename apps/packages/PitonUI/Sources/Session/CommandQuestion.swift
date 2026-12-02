@@ -5,6 +5,7 @@ import SwiftUI
 /// it runs (a widened sandbox or the host), and the answers act there: once, this command for the session, deny, or
 /// always for this command or a pattern, in this project or everywhere. Left and right arrows move the switch with a hardware keyboard.
 struct CommandQuestionCard: View {
+    @Environment(\.theme) private var theme
     let question: Question
     let decide: (Decision) -> Void
     @State private var runtime: CommandRuntime
@@ -20,12 +21,15 @@ struct CommandQuestionCard: View {
         _pattern = State(initialValue: question.command)
     }
 
-    private var color: Color {
+    /// Running on the host is the dangerous choice.
+    private var tone: ButtonTone {
         switch runtime {
-        case .sandbox: Theme.accent
-        case .host: Theme.alert
+        case .sandbox: .accent
+        case .host: .danger
         }
     }
+
+    private var color: Color { tone.colors(theme).fg }
 
     /// A bash call runs again; a program from pi's process runs for the first time.
     private var title: String {
@@ -42,16 +46,16 @@ struct CommandQuestionCard: View {
             SectionLabel(title, color: color)
             Text(question.command).font(typography.data(.callout)).textSelection(.enabled)
             if let reason = question.reason {
-                Text("Why: \(reason)").font(typography.content(.callout)).foregroundStyle(Theme.secondary)
+                Text("Why: \(reason)").font(typography.content(.callout)).foregroundStyle(theme.secondary)
             }
             if let note = question.note {
-                Text("It \(note).").font(typography.content(.callout)).foregroundStyle(Theme.secondary)
+                Text("It \(note).").font(typography.content(.callout)).foregroundStyle(theme.secondary)
             }
             if !question.refusals.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("The sandbox refused:").font(typography.content(.footnote)).foregroundStyle(Theme.dim)
+                    Text("The sandbox refused:").font(typography.content(.footnote)).foregroundStyle(theme.dim)
                     ForEach(question.refusals, id: \.self) { refusal in
-                        Text(refusal).font(typography.data(.footnote)).foregroundStyle(Theme.secondary)
+                        Text(refusal).font(typography.data(.footnote)).foregroundStyle(theme.secondary)
                     }
                 }
             }
@@ -63,31 +67,31 @@ struct CommandQuestionCard: View {
             .labelsHidden()
             Text(question.wording.text(runtime))
                 .font(typography.content(.callout))
-                .foregroundStyle(runtime == .host ? Theme.alert : Theme.secondary)
+                .foregroundStyle(runtime == .host ? theme.danger.fg : theme.secondary)
             if runtime == .host && variableCount > 0 {
                 DisclosureGroup(isExpanded: $showVariables) {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(question.writableVars, id: \.self) { group in
                             Text(group.source ?? "A tool that named no file")
-                                .font(typography.data(.footnote)).foregroundStyle(Theme.dim)
+                                .font(typography.data(.footnote)).foregroundStyle(theme.dim)
                             Text(group.names.joined(separator: "  "))
-                                .font(typography.data(.footnote)).foregroundStyle(Theme.secondary)
+                                .font(typography.data(.footnote)).foregroundStyle(theme.secondary)
                                 .textSelection(.enabled)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
                     Text("Variables set by files the agent can write (\(variableCount))")
-                        .font(typography.content(.footnote)).foregroundStyle(Theme.secondary)
+                        .font(typography.content(.footnote)).foregroundStyle(theme.secondary)
                 }
             }
             HStack {
                 Button(runtime == .host ? "Run once on the host" : "Allow once") { decide(.once(runtime)) }
-                    .buttonStyle(OutlineButtonStyle(prominent: true, color: color))
+                    .buttonStyle(OutlineButtonStyle(prominent: true, tone: tone))
                 Button("For this session") { decide(.session(runtime)) }
-                    .buttonStyle(OutlineButtonStyle(color: color))
+                    .buttonStyle(OutlineButtonStyle(tone: tone))
                 Button("Deny") { decide(.deny) }
-                    .buttonStyle(OutlineButtonStyle(color: Theme.secondary))
+                    .buttonStyle(OutlineButtonStyle(tone: .quiet))
             }
             DashedRule()
             SectionLabel(runtime == .host ? "Always run on the host" : "Always allow in the sandbox")
@@ -96,14 +100,14 @@ struct CommandQuestionCard: View {
                     .font(typography.data(.callout))
                     .textFieldStyle(.plain)
                     .padding(8)
-                    .background(Theme.canvas)
-                    .overlay(Rectangle().stroke(Theme.hairline, lineWidth: 1))
+                    .background(theme.base)
+                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
                 if pattern != question.suggestedPattern {
                     Button(question.suggestedPattern) { pattern = question.suggestedPattern }
-                        .buttonStyle(OutlineButtonStyle(color: Theme.secondary))
+                        .buttonStyle(OutlineButtonStyle(tone: .quiet))
                 }
             }
-            Text("`*` matches any text.").font(typography.content(.footnote)).foregroundStyle(Theme.dim)
+            Text("`*` matches any text.").font(typography.content(.footnote)).foregroundStyle(theme.dim)
             HStack {
                 Picker("Where it's saved", selection: $scope) {
                     Text("This project").tag(PersistScope.project)
@@ -112,11 +116,11 @@ struct CommandQuestionCard: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 Button("Save and run") { decide(.always(runtime, scope: scope, pattern: pattern)) }
-                    .buttonStyle(OutlineButtonStyle(color: color))
+                    .buttonStyle(OutlineButtonStyle(tone: tone))
                     .disabled(pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .panel(border: color.opacity(0.7), fill: Theme.raised, marker: color)
+        .panel(border: color.opacity(0.7), fill: theme.overlay, marker: color)
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.leftArrow) {

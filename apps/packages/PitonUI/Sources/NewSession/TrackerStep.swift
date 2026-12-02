@@ -18,6 +18,7 @@ struct TrackerStep: View {
     @State private var selected: String?
     @FocusState private var fieldFocused: Bool
     @Environment(\.typography) private var typography
+    @Environment(\.theme) private var theme
 
     enum Load: Equatable {
         case loading
@@ -55,20 +56,20 @@ struct TrackerStep: View {
                     .onKeyPress(.rightArrow) { switchList(1) }
             }
             .padding()
-            List(selection: $selected) {
+            PitonList(selection: $selected) {
                 Text("No issue: empty prompt").tag(Self.none)
                 switch shown {
                 case .loading:
                     ProgressView()
                 case .failed(let message):
-                    Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(theme.secondary)
                 case .loaded(let items, let problems):
                     ForEach(problems, id: \.self) { problem in
                         Label(problem, systemImage: "exclamationmark.triangle")
-                            .font(typography.data(.caption)).foregroundStyle(.secondary)
+                            .font(typography.data(.caption)).foregroundStyle(theme.secondary)
                     }
                     if items.isEmpty {
-                        Text("No open items").foregroundStyle(.secondary)
+                        Text("No open items").foregroundStyle(theme.secondary)
                     }
                     ForEach(items) { item in row(item).tag(item.id) }
                 }
@@ -115,7 +116,7 @@ struct TrackerStep: View {
                 if let priority = item.priority { Text(priority) }
             }
             .font(typography.data(.caption))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(theme.secondary)
         }
     }
 

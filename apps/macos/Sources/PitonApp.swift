@@ -21,7 +21,7 @@ struct PitonApp: App {
                 }
             }
             .frame(minWidth: 720, minHeight: 480)
-            .pitonTheme()
+            .pitonTheme(connection.store?.theme ?? ThemeCache().theme())
         }
         // The app's actions with their shortcuts; New Session replaces New Window.
         .commands { AppCommands() }

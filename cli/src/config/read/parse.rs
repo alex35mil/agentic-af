@@ -345,6 +345,9 @@ impl GlobalFile for HostFile {
 
 impl GlobalFile for ClientFile {
     const SCOPE: Scope = Scope::Client;
+    fn check(&self) -> Result<(), String> {
+        self.appearance.check()
+    }
     /// There's no local client file.
     fn merge(&mut self, local: Self) {
         *self = local;
@@ -419,7 +422,7 @@ mod tests {
         // The host's and the apps' keys have their own files; pi's TUI keybindings are gone.
         for text in [
             "[host]\nroots = []\n",
-            "[client]\ntext_font = \"x\"\n",
+            "[client]\ntheme = \"x\"\n",
             "[integrations.tailscale]\nport = 1\n",
             "socket = \"/s\"\n",
             "[debugging]\nsession_analysis = true\n",
@@ -609,13 +612,30 @@ mod tests {
         assert!(parse_global::<HostFile>("[pi]\ncommand = []\n", path).is_err());
         assert!(parse_global::<HostFile>("[host]\nroots = []\n", path).is_err());
         let client_path = Path::new("config.client.toml");
-        let client: ClientFile = parse_global("[appearance]\ntext_font = \"Inter\"\n", client_path).unwrap();
+        let client: ClientFile = parse_global("[appearance]\ntheme = \"neon\"\n", client_path).unwrap();
         assert_eq!(
-            client.appearance.text_font,
-            Some(crate::config::PerDevice::Every("Inter".into()))
+            client.appearance.theme,
+            Some(crate::config::PerDevice::Every("neon".into()))
         );
-        // Ungrouped keys are gone: unknown keys.
-        assert!(parse_global::<ClientFile>("text_font = \"Inter\"\n", client_path).is_err());
+        // Ungrouped keys are unknown keys.
+        assert!(parse_global::<ClientFile>("theme = \"neon\"\n", client_path).is_err());
+        // Overrides are checked where they're set: colors only for a palette, the rest for a theme.
+        for (text, expected) in [
+            (
+                "[appearance.tokens]\n\"color.accent.fg\" = \"#000000\"\n",
+                "appearance.tokens",
+            ),
+            (
+                "[appearance.overrides.piton.palettes.graphite]\n\"space.base\" = 3\n",
+                "appearance.overrides.piton.palettes.graphite",
+            ),
+            ("[appearance.tokens]\n\"font.body.size\" = \"big\"\n", "font.body.size"),
+        ] {
+            let err = parse_global::<ClientFile>(text, client_path).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+        let fonts = "[appearance.tokens]\n\"font.mono.family\" = { default = \"Iosevka\", ipad = [\"Berkeley Mono\", \"system-mono\"] }\n";
+        assert!(parse_global::<ClientFile>(fonts, client_path).is_ok());
     }
 
     #[test]

@@ -41,6 +41,7 @@ public struct SessionView: View {
 
 /// A live session: the history, pending dialogs, and the prompt.
 struct ConversationView: View {
+    @Environment(\.theme) private var theme
     let store: Store
     let session: SessionKey
     /// The host's copy of the composer's draft.
@@ -71,7 +72,7 @@ struct ConversationView: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if model?.hasMore == true {
                         Button("Load earlier") { Task { await store.loadEarlier(session) } }
-                            .buttonStyle(OutlineButtonStyle(color: Theme.secondary))
+                            .buttonStyle(OutlineButtonStyle(tone: .quiet))
                             .frame(maxWidth: .infinity)
                     }
                     if let model {
@@ -117,7 +118,7 @@ struct ConversationView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
-            .background(Theme.canvas.opacity(0.94))
+            .background(theme.base.opacity(0.94))
         }
         // Its bindings while focus is in it.
         .keymapContext(.conversation)

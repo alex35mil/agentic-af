@@ -51,7 +51,7 @@ public struct GeneralSettings: View {
     }
 
     public var body: some View {
-        Form {
+        PitonForm {
             Section {
                 KeepAwakeToggle(store: store)
             }
@@ -67,7 +67,6 @@ public struct GeneralSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .navigationTitle("General")
     }
 
@@ -90,6 +89,7 @@ struct SettingsSidebar: View {
         List(sections, selection: $section) { section in
             Label(section.title, systemImage: section.systemImage).tag(section)
         }
+        .themedForm()
         .navigationTitle("Settings")
     }
 }
@@ -152,7 +152,7 @@ struct SettingsSplit<Content: View>: View {
             // Esc closes the window, as in System Settings. It arrives as the responder chain's cancel, so a field
             // or open menu that handles Esc itself (clearing a search, closing a picker) gets it first.
             .onExitCommand { dismiss() }
-            .pitonTheme()
+            .pitonTheme(store.theme)
         }
 
         /// System Settings' window and sidebar widths (macOS 13 and later).
@@ -169,7 +169,7 @@ struct SettingsSplit<Content: View>: View {
         @Binding var hostAddress: String
 
         var body: some View {
-            Form {
+            PitonForm {
                 Section {
                     LabeledContent("This Mac", value: description)
                     Button("Change…") { role = nil }
@@ -177,7 +177,6 @@ struct SettingsSplit<Content: View>: View {
                     Text("A host runs your agents; a client connects to another host over Tailscale.")
                 }
             }
-            .formStyle(.grouped)
             .navigationTitle("Connection")
         }
 
@@ -205,7 +204,7 @@ struct SettingsSplit<Content: View>: View {
         }
 
         public var body: some View {
-            Form {
+            PitonForm {
                 Section {
                     TextField("my-mac.example.ts.net", text: $draftHost)
                         .textInputAutocapitalization(.never)
@@ -270,7 +269,7 @@ struct SettingsSplit<Content: View>: View {
         }
 
         public var body: some View {
-            List {
+            PitonList {
                 ForEach(sections) { section in
                     NavigationLink(value: section) {
                         Label(section.title, systemImage: section.systemImage)

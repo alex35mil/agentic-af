@@ -1075,11 +1075,13 @@ public struct DaemonState: Codable, Sendable, Hashable {
     /// The client file's `[[keyboard.shortcuts]]` blocks as written, every device's (the last good read's when the
     /// file can't be used).
     public let keyboardShortcuts: [KeymapBlockWire]
+    /// The theme this device draws with, and every theme for the pickers.
+    public let theme: ThemeState
     /// Why the host's configuration files can't be used right now (the settings are the last good values).
     public let settingsError: String?
 
     enum CodingKeys: String, CodingKey {
-        case version, awake, sessions, logging, settings
+        case version, awake, sessions, logging, settings, theme
         case hostID = "host_id"
         case keepAwake = "keep_awake"
         case keyboardShortcuts = "keyboard_shortcuts"

@@ -23,6 +23,7 @@ private struct Level: View {
     let choose: (String) -> Void
     @State private var load = Load.loading
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
 
     enum Load {
         case loading
@@ -32,15 +33,15 @@ private struct Level: View {
     }
 
     var body: some View {
-        List {
+        PitonList {
             switch load {
             case .loading:
                 ProgressView()
             case .failed(let message):
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(theme.secondary)
             case .loaded(let entries):
                 if entries.isEmpty {
-                    Text("Nothing here").foregroundStyle(.secondary)
+                    Text("Nothing here").foregroundStyle(theme.secondary)
                 }
                 ForEach(entries) { entry in
                     switch entry {

@@ -17,6 +17,7 @@ extension View {
 }
 
 private struct KeyDispatch: ViewModifier {
+    @Environment(\.theme) private var theme
     let handler: ActionHandler
     @FocusedValue(\.keymapContext) private var context
 
@@ -29,8 +30,8 @@ private struct KeyDispatch: ViewModifier {
                         .font(.callout.monospaced())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Theme.raised, in: Capsule())
-                        .overlay(Capsule().stroke(Theme.accent.opacity(0.6), lineWidth: 1))
+                        .background(theme.overlay, in: Capsule())
+                        .overlay(Capsule().stroke(theme.accent.fg.opacity(0.6), lineWidth: theme.borderWidth))
                         .padding(.bottom, 12)
                         .allowsHitTesting(false)
                 }

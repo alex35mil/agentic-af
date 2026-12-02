@@ -6,6 +6,7 @@ import SwiftUI
 /// says; ⌘↩ and ⌥↩ open an empty prompt in a new worker or the source; ⌘K lists every action (the picker's keymap
 /// context, configurable). `open` gets the chosen prompt.
 struct NewSessionPicker: View {
+    @Environment(\.theme) private var theme
     @State private var flow: NewSessionFlow
     @Environment(ActionHandler.self) private var actions
     @Environment(\.typography) private var typography
@@ -89,12 +90,12 @@ struct NewSessionPicker: View {
     }
 
     @ViewBuilder private var projectStep: some View {
-        List(selection: selection) {
+        PitonList(selection: selection) {
             Section {
                 ForEach(flow.rows) { entry in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name).font(typography.content())
-                        Text(entry.path).font(typography.data(.caption)).foregroundStyle(Theme.dim).lineLimit(1)
+                        Text(entry.path).font(typography.data(.caption)).foregroundStyle(theme.dim).lineLimit(1)
                     }
                     .tag(entry.path)
                     .contextMenu { menu }
@@ -106,7 +107,7 @@ struct NewSessionPicker: View {
                 }
             }
             if let error = flow.error {
-                Text(error).font(.caption).foregroundStyle(Theme.alert)
+                Text(error).font(.caption).foregroundStyle(theme.danger.fg)
             }
         }
         // ↩, ⌘↩, ⌥↩, ⌘K while focus is in the list.
@@ -189,14 +190,15 @@ private struct PendingTrust: Identifiable {
 
 /// The project's existing workers, to start a session in one.
 private struct WorkerChoice: View {
+    @Environment(\.theme) private var theme
     let workers: [ProjectWorker]
     let pick: (ProjectWorker?) -> Void
 
     var body: some View {
         NavigationStack {
-            List {
+            PitonList {
                 if workers.isEmpty {
-                    Text("No workers").foregroundStyle(.secondary)
+                    Text("No workers").foregroundStyle(theme.secondary)
                 }
                 ForEach(workers) { worker in
                     Button {
@@ -204,7 +206,7 @@ private struct WorkerChoice: View {
                     } label: {
                         VStack(alignment: .leading) {
                             Text(worker.label.isEmpty ? worker.name : worker.label)
-                            Text(worker.name).font(.caption).foregroundStyle(.secondary)
+                            Text(worker.name).font(.caption).foregroundStyle(theme.secondary)
                         }
                     }
                 }

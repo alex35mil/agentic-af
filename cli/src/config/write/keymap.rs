@@ -270,7 +270,7 @@ mod tests {
     fn a_new_block_is_appended_and_parses() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        write(&paths, "# fonts\n[appearance]\ntext_font = \"Inter\"\n");
+        write(&paths, "# fonts\n[appearance]\ntheme = \"neon\"\n");
         edit_keymap(
             &paths,
             &list(),
@@ -283,10 +283,7 @@ mod tests {
         )
         .unwrap();
         let text = file(&paths);
-        assert!(
-            text.starts_with("# fonts\n[appearance]\ntext_font = \"Inter\"\n"),
-            "{text}"
-        );
+        assert!(text.starts_with("# fonts\n[appearance]\ntheme = \"neon\"\n"), "{text}");
         assert!(text.contains("context = [\"session_list\"]"), "{text}");
         assert!(text.contains("device = \"mac\""), "{text}");
         assert!(text.contains("\"shift+command+k\" = false"), "{text}");
@@ -371,7 +368,7 @@ context = [\"session_list\"]
     fn removing_from_a_missing_block_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        write(&paths, "[appearance]\ntext_font = \"Inter\"\n");
+        write(&paths, "[appearance]\ntheme = \"neon\"\n");
         edit_keymap(
             &paths,
             &[],
@@ -380,7 +377,7 @@ context = [\"session_list\"]
             &[change("command+k", BindingEdit::Remove)],
         )
         .unwrap();
-        assert_eq!(file(&paths), "[appearance]\ntext_font = \"Inter\"\n");
+        assert_eq!(file(&paths), "[appearance]\ntheme = \"neon\"\n");
     }
 
     #[test]

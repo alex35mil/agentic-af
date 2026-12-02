@@ -13,6 +13,9 @@ const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The fonts: overrides of the font tokens for every theme, keyed as TOML dotted keys.
+const TEXT_FONT = 'appearance.tokens."font.body.family"';
+const CODE_FONT = 'appearance.tokens."font.mono.family"';
 
 /// A live session through the creation route (see `liveSession`); fails the test when it doesn't go live.
 async function live(c, project, options) {
@@ -619,7 +622,13 @@ const tests = {
         await c.req("session.stop", { session: session.key });
         await daemonLine((s) => s.awake === false && s.sessions === 0);
         const state = await c.req("daemon.state");
-        const { version, settings, ...rest } = state.state;
+        const { version, settings, theme, ...rest } = state.state;
+        // No client file and no theme files: the built-in theme, Light and Graphite following the system.
+        assert.equal(theme.resolved.theme, "piton");
+        assert.equal(theme.resolved.light.id, "light");
+        assert.equal(theme.resolved.dark.id, "graphite");
+        assert.equal(theme.resolved.dark.colors["color.surface.base"], "#272B30");
+        assert.deepEqual(theme.themes.map((t) => t.id), ["piton"]);
         assert.match(version, /^\d+\.\d+\.\d+ \([0-9a-f]{10}(-dirty)?\)$/, "version with the git commit");
         assert.deepEqual(settings.find((s) => s.key === "keep_awake"), {
             key: "keep_awake",
@@ -675,8 +684,8 @@ const tests = {
         assert.equal((await c.reqRaw("settings.set", { scope: "host", key: "stop_empty_session_after", value: "61s" })).ok, false, "removed");
         assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "roots", value: [], section: "default" })).ok, false);
         // A client setting is set per device section: no Local, and a section is required.
-        assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "appearance.text_font", value: "x", local: true })).ok, false);
-        assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "appearance.text_font", value: "x" })).ok, false);
+        assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "appearance.theme", value: "x", local: true })).ok, false);
+        assert.equal((await c.reqRaw("settings.set", { scope: "client", key: "appearance.theme", value: "x" })).ok, false);
 
         // A hand edit applies without a restart; a broken one keeps that file's last good values and says why.
         writeFileSync(localFile, `favorites = []\n`);
@@ -689,10 +698,28 @@ const tests = {
         // Changes to two files at once: both kept, each in its own file.
         await Promise.all([
             set("host", "approval_timeout", "61s"),
-            c.req("settings.set", { scope: "client", key: "appearance.text_font", value: "Iosevka", section: "default" }),
+            c.req("settings.set", { scope: "client", key: TEXT_FONT, value: "Iosevka", section: "default" }),
         ]);
         assert.match(readFileSync(hostFile, "utf8"), /approval_timeout = "61s"/);
-        assert.match(readFileSync(clientFile, "utf8"), /\[appearance\]\ntext_font = "Iosevka"/);
+        assert.match(readFileSync(clientFile, "utf8"), /\[appearance\.tokens\]\n"font\.body\.family" = "Iosevka"/);
+
+        // A theme file dropped into themes/ applies live: choosing it changes what the device draws with.
+        mkdirSync(join(ctx.config, "themes"), { recursive: true });
+        writeFileSync(
+            join(ctx.config, "themes", "neon.toml"),
+            `name = "Neon"\n[palettes.night]\nname = "Night"\nappearance = "dark"\ntokens = { "color.accent.fg" = "#FF2BD6" }\n`,
+        );
+        await daemonLine((s) => s.theme.themes.some((t) => t.id === "neon"));
+        const neon = await c.req("settings.set", { scope: "client", key: "appearance.theme", value: "neon", section: "default" });
+        assert.equal(neon.state.theme.resolved.dark.colors["color.accent.fg"], "#FF2BD6");
+        assert.deepEqual(neon.state.theme.resolved.tokens["font.body.family"], ["Iosevka"]);
+        // A broken theme file is reported; the selection keeps resolving against the last good themes.
+        writeFileSync(join(ctx.config, "themes", "bad.toml"), `name = "Bad"\nextends = "nope"\n`);
+        const broken = await daemonLine((s) => s.settings_error !== null);
+        assert.match(broken.state.settings_error, /nope/);
+        assert.equal(broken.state.theme.resolved.theme, "neon");
+        rmSync(join(ctx.config, "themes", "bad.toml"));
+        await daemonLine((s) => s.settings_error === null);
 
         // A file linked into a dotfiles folder after the daemon started: edits there apply too, and app writes keep
         // the link.
@@ -713,11 +740,11 @@ const tests = {
 
     async "client settings: each device sees its own section; a choice made on a device is in effect there"(ctx) {
         const clientFile = join(ctx.config, "config.client.toml");
-        writeFileSync(clientFile, `[appearance]\ncode_font = { default = "D", ipad = "P" }\n`);
+        writeFileSync(clientFile, `[appearance.tokens]\n"font.mono.family" = { default = "D", ipad = "P" }\n`);
         const mac = viewClient(ctx, "mac", "mac");
         const ipad = viewClient(ctx, "ipad", "ipad");
         await Promise.all([mac.req("sessions.subscribe"), ipad.req("sessions.subscribe")]);
-        const font = (state) => state.settings.find((s) => s.scope === "client" && s.key === "appearance.code_font");
+        const font = (state) => state.settings.find((s) => s.scope === "client" && s.key === CODE_FONT);
         const seen = async (c) => font((await c.req("daemon.state")).state);
         // The file was written as the daemon started: wait for it to be read.
         await Promise.all([mac, ipad].map((c) => c.wait((m) => m.type === "daemon" && font(m.state).value !== null)));
@@ -731,15 +758,18 @@ const tests = {
         // The Mac sets every Mac: both connections get their own pushed values.
         const macPush = mac.waitNew((m) => m.type === "daemon" && font(m.state).value === "C");
         const ipadPush = ipad.waitNew((m) => m.type === "daemon" && font(m.state).location.sections.mac === "C");
-        await mac.req("settings.set", { scope: "client", key: "appearance.code_font", value: "C", section: "mac" });
+        await mac.req("settings.set", { scope: "client", key: CODE_FONT, value: "C", section: "mac" });
         await macPush;
         assert.equal(font((await ipadPush).state).value, "P", "the iPad keeps its own");
 
         // From the iPad, every device: its own `ipad` goes, so the choice is in effect there; the Mac keeps `mac`.
-        const moved = await ipad.req("settings.set", { scope: "client", key: "appearance.code_font", value: "E", section: "default" });
+        const moved = await ipad.req("settings.set", { scope: "client", key: CODE_FONT, value: "E", section: "default" });
         assert.equal(font(moved.state).value, "E");
         assert.equal(font(moved.state).location.section, "default");
-        assert.equal(readFileSync(clientFile, "utf8"), `[appearance]\ncode_font = { default = "E", mac = "C" }\n`);
+        assert.equal(readFileSync(clientFile, "utf8"), `[appearance.tokens]\n"font.mono.family" = { default = "E", mac = "C" }\n`);
+        // Each device's resolved theme carries its own font.
+        assert.deepEqual(moved.state.theme.resolved.tokens["font.mono.family"], ["E"]);
+        assert.deepEqual((await mac.req("daemon.state")).state.theme.resolved.tokens["font.mono.family"], ["C"]);
         assert.equal((await seen(mac)).value, "C");
         mac.close();
         ipad.close();

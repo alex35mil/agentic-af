@@ -21,12 +21,12 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
-pub use self::settings::{AppliesInfo, Location as SettingLocation, ValueType};
+pub use self::settings::{AppliesInfo, CODE_FONT, Location as SettingLocation, TEXT_FONT, ValueType};
 pub use self::{
     protocol::{DaemonState, ResumeTarget, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
     settings::{
         Change as SettingChange, Destination as SettingDestination, SetError as SettingError, SettingInfo,
-        Snapshot as SettingsSnapshot, validate as validate_setting, write as write_setting,
+        Snapshot as SettingsSnapshot, ThemeState, validate as validate_setting, write as write_setting,
     },
     tailnet::{SelfNode, TailnetError, self_node as tailnet_self_node},
     websocket::serve_tailnet,

@@ -47,7 +47,7 @@ public struct LoggingSettings: View {
     }
 
     public var body: some View {
-        Form {
+        PitonForm {
             // Descriptions sit in the row under its title, as in System Settings.
             Section {
                 Picker(selection: selection) {
@@ -76,7 +76,6 @@ public struct LoggingSettings: View {
             case .failed(let message): Text(message).foregroundStyle(.red)
             }
         }
-        .formStyle(.grouped)
         .navigationTitle("Logging")
         .task {
             switch scope {

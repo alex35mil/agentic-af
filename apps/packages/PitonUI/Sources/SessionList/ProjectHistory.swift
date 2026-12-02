@@ -5,6 +5,7 @@ import SwiftUI
 /// (older sessions, ones run outside Piton), and the archived ones whose worker was deleted. Resuming one starts pi on
 /// it and opens it; `done` gets its key, or nil. Each can be deleted for good.
 struct ProjectHistoryView: View {
+    @Environment(\.theme) private var theme
     let store: Store
     let project: String
     let name: String
@@ -21,13 +22,13 @@ struct ProjectHistoryView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PitonList {
                 if let failed {
-                    Label(failed, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    Label(failed, systemImage: "exclamationmark.triangle").foregroundStyle(theme.secondary)
                 } else if !loaded {
                     ProgressView()
                 } else if sessions.isEmpty {
-                    Text("No stopped sessions").foregroundStyle(.secondary)
+                    Text("No stopped sessions").foregroundStyle(theme.secondary)
                 }
                 if let error = store.lastError {
                     Text(error).foregroundStyle(.red).font(.caption)
@@ -94,7 +95,7 @@ struct ProjectHistoryView: View {
                 }
             }
             .font(typography.data(.caption))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(theme.secondary)
         }
     }
 

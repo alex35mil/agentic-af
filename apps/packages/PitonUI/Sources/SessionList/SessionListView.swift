@@ -8,6 +8,7 @@ struct SessionListView: View {
     @Bindable var store: Store
     @Binding var selected: Selected?
     @Environment(ActionHandler.self) private var actions
+    @Environment(\.theme) private var theme
     /// Projects whose stopped sessions are shown.
     @State private var unfolded: Set<String> = []
     /// The project whose history is open.
@@ -191,7 +192,7 @@ struct SessionListView: View {
         .swipeActions(edge: .trailing) {
             if session.live != nil {
                 Button("Stop", systemImage: "xmark") { actions.confirmStop(session) }
-                    .tint(.red)
+                    .tint(theme.danger.fg)
             }
         }
     }
@@ -224,23 +225,24 @@ extension View {
 
 /// A project's name and session count, above its sessions, with its menu: new sessions there, and its history.
 struct ProjectHeader<Actions: View>: View {
+    @Environment(\.theme) private var theme
     let project: ProjectGroup
     @ViewBuilder let menu: () -> Actions
     @Environment(\.typography) private var typography
 
     var body: some View {
         HStack(spacing: 8) {
-            Rectangle().fill(Theme.accent).frame(width: 2, height: 12)
-            SectionLabel(project.name, color: Theme.text)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Rectangle().fill(theme.accent.fg).frame(width: theme.markerWidth, height: theme.space.m)
+            SectionLabel(project.name, color: theme.text)
+            Rectangle().fill(theme.hairline).frame(height: 1)
             Text("\(project.sessionCount)")
                 .font(typography.data(.label))
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(theme.dim)
             Menu {
                 menu()
             } label: {
                 Image(systemName: "ellipsis")
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(theme.secondary)
             }
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
@@ -254,6 +256,7 @@ struct ProjectHeader<Actions: View>: View {
 
 /// The fold for a project's stopped sessions.
 struct StoppedToggle: View {
+    @Environment(\.theme) private var theme
     let count: Int
     let unfolded: Bool
     let toggle: () -> Void
@@ -266,7 +269,7 @@ struct StoppedToggle: View {
                 Text(unfolded ? "Hide stopped" : "\(count) stopped")
             }
             .font(typography.data(.caption))
-            .foregroundStyle(Theme.dim)
+            .foregroundStyle(theme.dim)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -274,6 +277,7 @@ struct StoppedToggle: View {
 }
 
 struct SessionRow: View {
+    @Environment(\.theme) private var theme
     let session: SessionEntry
     let selected: Bool
     @Environment(\.typography) private var typography
@@ -281,21 +285,21 @@ struct SessionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                SectionLabel(session.checkout.label, color: Theme.secondary)
+                SectionLabel(session.checkout.label, color: theme.secondary)
                     .layoutPriority(1)
                 Spacer(minLength: 8)
                 StatusDot(state: session.state)
-                SectionLabel(session.state.label, color: Theme.state(session.state))
+                SectionLabel(session.state.label, color: theme.state(session.state))
                     .fixedSize(horizontal: true, vertical: false)
             }
             Text(session.displayTitle)
                 .font(typography.content())
-                .foregroundStyle(session.isStopped ? Theme.secondary : Theme.text)
+                .foregroundStyle(session.isStopped ? theme.secondary : theme.text)
                 .lineLimit(1)
             HStack(spacing: 10) {
                 switch session.mode {
                 case .sandbox: Text("sandbox")
-                case .host: Text("host").foregroundStyle(Theme.warning)
+                case .host: Text("host").foregroundStyle(theme.warning.fg)
                 }
                 if let clients = session.live?.clients, clients > 0 {
                     Label("\(clients)", systemImage: "macbook.and.iphone")
@@ -306,20 +310,21 @@ struct SessionRow: View {
                 }
             }
             .font(typography.data(.caption))
-            .foregroundStyle(Theme.dim)
+            .foregroundStyle(theme.dim)
         }
-        .panel(border: selected ? Theme.accent : Theme.hairline)
+        .panel(border: selected ? theme.accent.fg : theme.hairline)
     }
 }
 
 struct StatusDot: View {
+    @Environment(\.theme) private var theme
     let state: SessionState
 
     var body: some View {
         Circle()
-            .fill(Theme.state(state))
+            .fill(theme.state(state))
             .frame(width: 6, height: 6)
-            .shadow(color: Theme.state(state).opacity(0.8), radius: 3)
+            .shadow(color: theme.state(state).opacity(theme.glow), radius: 3)
             .accessibilityLabel(state.label)
     }
 }
@@ -341,6 +346,7 @@ extension SessionEntry {
 
 /// A session not created yet, in the sidebar: where it'll run and its first line.
 struct DraftRow: View {
+    @Environment(\.theme) private var theme
     let draft: Draft
     let selected: Bool
     @Environment(\.typography) private var typography
@@ -348,16 +354,16 @@ struct DraftRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                SectionLabel(checkoutLabel, color: Theme.secondary)
+                SectionLabel(checkoutLabel, color: theme.secondary)
                 Spacer(minLength: 8)
-                SectionLabel("Draft", color: Theme.secondary)
+                SectionLabel("Draft", color: theme.secondary)
             }
             Text(draft.text.split(separator: "\n").first.map(String.init) ?? "")
                 .font(typography.content())
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(theme.text)
                 .lineLimit(1)
         }
-        .panel(border: selected ? Theme.accent : Theme.hairline)
+        .panel(border: selected ? theme.accent.fg : theme.hairline)
     }
 
     private var checkoutLabel: String {
@@ -382,6 +388,7 @@ extension Checkout {
 }
 
 struct LinkBanner: View {
+    @Environment(\.theme) private var theme
     let link: Store.Link
     let endpoint: Endpoint
     @Environment(\.typography) private var typography
@@ -400,11 +407,11 @@ struct LinkBanner: View {
     private func banner(_ text: String, systemImage: String) -> some View {
         Label(text, systemImage: systemImage)
             .font(typography.data(.caption))
-            .foregroundStyle(Theme.warning)
+            .foregroundStyle(theme.warning.fg)
             .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
-            .background(Theme.canvas)
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.warning.opacity(0.4)).frame(height: 1) }
+            .background(theme.base)
+            .overlay(alignment: .bottom) { Rectangle().fill(theme.warning.fg.opacity(0.4)).frame(height: 1) }
     }
 }

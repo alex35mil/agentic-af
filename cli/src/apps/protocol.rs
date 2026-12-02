@@ -291,7 +291,7 @@ pub enum SendModeWire {
 }
 
 /// Daemon-wide state for the apps.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DaemonState {
     /// `<package version> (<git commit>[-dirty])` of the running daemon.
     pub version: String,
@@ -309,6 +309,8 @@ pub struct DaemonState {
     /// The client file's `[[keyboard.shortcuts]]` blocks as written, every device's (the apps resolve them and check a
     /// write for the devices it covers): the last good read's when the file can't be used.
     pub keyboard_shortcuts: Vec<crate::config::KeymapBlock>,
+    /// The theme this device draws with (or why its selection can't be used), and every theme for the pickers.
+    pub theme: crate::apps::ThemeState,
     /// Why the global files' latest version can't be used (the settings are the last good values).
     pub settings_error: Option<String>,
 }

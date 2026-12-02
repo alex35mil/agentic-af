@@ -12,6 +12,7 @@ import SwiftUI
 /// devices (the daemon finds or appends it), leaving the user's other blocks alone. A new shortcut is checked for every
 /// device the block covers.
 public struct KeyboardSettings: View {
+    @Environment(\.theme) private var theme
     let store: Store
     /// The devices edits apply to: nil, every device; else a device section covering this one.
     @State private var target: BlockDevice?
@@ -47,7 +48,7 @@ public struct KeyboardSettings: View {
 
     public var body: some View {
         let keymap = store.keymap
-        Form {
+        PitonForm {
             Section {
                 Picker("Applies to", selection: $target) {
                     Text("Every device").tag(BlockDevice?.none)
@@ -63,7 +64,7 @@ public struct KeyboardSettings: View {
             if !keymap.unknown.isEmpty {
                 Section {
                     Text("Not used by this version: " + keymap.unknown.joined(separator: ", "))
-                        .foregroundStyle(Theme.warning)
+                        .foregroundStyle(theme.warning.fg)
                 }
             }
             ForEach(KeymapContext.allCases, id: \.self) { context in
@@ -75,7 +76,6 @@ public struct KeyboardSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .navigationTitle("Keyboard")
         // An edit goes to the host: it needs the connection.
         .disabled(store.link != .connected)
@@ -97,7 +97,7 @@ public struct KeyboardSettings: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(action.title)
                     if let note = note(action, keymap) {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
+                        Text(note).font(.caption).foregroundStyle(theme.secondary)
                     }
                 }
                 Spacer()
@@ -116,7 +116,7 @@ public struct KeyboardSettings: View {
                 addField(action, keymap)
             }
             if let problem, problem.action == action {
-                Text(problem.message).font(.caption).foregroundStyle(Theme.alert)
+                Text(problem.message).font(.caption).foregroundStyle(theme.danger.fg)
             }
         }
     }
@@ -392,6 +392,7 @@ extension KeymapContext {
 /// One shortcut as a field, like System Settings' recorder: its keys in a rounded box, highlighted while it records,
 /// with × to clear it. The empty one is a placeholder ("Add shortcut").
 private struct ShortcutField: View {
+    @Environment(\.theme) private var theme
     let text: String
     /// The context, when it's narrower than the action's.
     let detail: String?
@@ -407,22 +408,22 @@ private struct ShortcutField: View {
                 HStack(spacing: 6) {
                     Text(text)
                         .font(.callout.monospaced())
-                        .foregroundStyle(placeholder ? Theme.dim : recording ? Theme.accent : Theme.text)
+                        .foregroundStyle(placeholder ? theme.dim : recording ? theme.accent.fg : theme.text)
                     if let detail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                        Text(detail).font(.caption).foregroundStyle(theme.secondary)
                     }
                     if let warning, !recording {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.warning).help(warning)
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.warning.fg).help(warning)
                     }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .frame(minWidth: 90, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panel))
+                .background(RoundedRectangle(cornerRadius: 6).fill(theme.raised))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(
-                            recording ? Theme.accent : Theme.hairline,
+                            recording ? theme.accent.fg : theme.hairline,
                             style: StrokeStyle(lineWidth: 1, dash: placeholder ? [3] : []))
                 )
                 .contentShape(Rectangle())
@@ -433,7 +434,7 @@ private struct ShortcutField: View {
                 Button("Remove", systemImage: "xmark.circle.fill", action: clear)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
                     .help("Remove this shortcut")
             }
         }

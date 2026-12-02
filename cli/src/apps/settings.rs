@@ -167,8 +167,22 @@ pub static CATALOG: &[Entry] = &[
         Live,
         |c| json!(c.logging.mode),
     ),
-    entry_of(Scope::Client, "appearance.text_font", Text, Live, null),
-    entry_of(Scope::Client, "appearance.code_font", Text, Live, null),
+    // Unset (`null`): the built-in theme, the system's appearance, the theme's palettes and fonts.
+    entry_of(Scope::Client, "appearance.theme", Text, Live, null),
+    entry_of(
+        Scope::Client,
+        "appearance.mode",
+        ValueType::Choice {
+            options: &["system", "light", "dark"],
+        },
+        Live,
+        |_| json!("system"),
+    ),
+    entry_of(Scope::Client, "appearance.light_palette", Text, Live, null),
+    entry_of(Scope::Client, "appearance.dark_palette", Text, Live, null),
+    // The user's fonts: overrides of the font tokens for every theme.
+    entry_of(Scope::Client, TEXT_FONT, Text, Live, null),
+    entry_of(Scope::Client, CODE_FONT, Text, Live, null),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -212,6 +226,11 @@ pub static CATALOG: &[Entry] = &[
     // Unset (`null`): pi's default model.
     project("models.titles", Text, null),
 ];
+
+/// The text font override's key: a token's key is quoted.
+pub const TEXT_FONT: &str = "appearance.tokens.\"font.body.family\"";
+/// The code font override's key.
+pub const CODE_FONT: &str = "appearance.tokens.\"font.mono.family\"";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -282,6 +301,10 @@ pub struct Snapshot {
     warnings: BTreeMap<Id, String>,
     /// The client file's keymap blocks at the last good read.
     pub keyboard_shortcuts: Vec<crate::config::KeymapBlock>,
+    /// The client file's `[appearance]` at the last good read: the theme selection and overrides.
+    appearance: crate::config::AppearanceGroup,
+    /// The themes at the last good read of `themes/`.
+    themes: crate::config::ThemeCatalog,
     /// Why some file's latest version can't be used (its values are the last good ones).
     pub error: Option<String>,
 }
@@ -296,6 +319,8 @@ impl Snapshot {
             started: BTreeMap::new(),
             warnings: integration_warnings(integrations),
             keyboard_shortcuts: Vec::new(),
+            appearance: crate::config::AppearanceGroup::default(),
+            themes: crate::config::ThemeCatalog::built_in(),
             error: None,
         };
         snapshot.reload(paths);
@@ -331,6 +356,11 @@ impl Snapshot {
         let mut errors = Vec::new();
         if let Ok(client) = &client {
             self.keyboard_shortcuts = client.keyboard.shortcuts.clone();
+            self.appearance = client.appearance.clone();
+        }
+        match crate::config::themes(paths) {
+            Ok(themes) => self.themes = themes,
+            Err(e) => errors.push(e.to_string()),
         }
         let scopes: [(Scope, Result<Value, String>); 3] = [
             (
@@ -371,6 +401,17 @@ impl Snapshot {
         }
     }
 
+    /// The theme `device` draws with: the selection and overrides resolved against the themes. When it can't be
+    /// resolved (a theme or palette that doesn't exist, a reference that doesn't fit), why: the app keeps the last
+    /// theme it drew with.
+    pub fn theme(&self, device: Device) -> ThemeState {
+        ThemeState {
+            resolved: crate::config::resolve_theme(&self.themes, &self.appearance.selection(device), device)
+                .map_err(|e| e.to_string()),
+            themes: self.themes.summaries(),
+        }
+    }
+
     /// The list as a client on `device` sees it: client settings resolved for that device.
     pub fn info(&self, device: Device) -> Vec<SettingInfo> {
         CATALOG
@@ -406,6 +447,30 @@ impl Snapshot {
             })
             .collect()
     }
+}
+
+/// What the apps need to draw and to choose a theme.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ThemeState {
+    /// The theme in effect on the connection's device, or why the selection can't be used.
+    #[serde(flatten, serialize_with = "resolved")]
+    pub resolved: Result<crate::config::ResolvedTheme, String>,
+    /// Every theme, for the pickers.
+    pub themes: Vec<crate::config::ThemeSummary>,
+}
+
+/// `{"resolved": ...}` or `{"error": ...}`.
+fn resolved<S: serde::Serializer>(
+    value: &Result<crate::config::ResolvedTheme, String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(1))?;
+    match value {
+        Ok(theme) => map.serialize_entry("resolved", theme)?,
+        Err(error) => map.serialize_entry("error", error)?,
+    }
+    map.end()
 }
 
 /// The warning for each integration enabled but not installed, on its `enabled` key.
@@ -471,7 +536,10 @@ fn project_value(project: Result<Resolved, crate::config::ConfigError>) -> Resul
 }
 
 fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    key.split('.').try_fold(value, |value, part| value.get(part))
+    catalog_key(key)
+        .parts()
+        .iter()
+        .try_fold(value, |value, part| value.get(part))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -558,9 +626,9 @@ pub fn validate(scope: Scope, key: &str, value: &Value, destination: Destination
     })
 }
 
-/// A catalog key as a key path: every part is bare.
+/// A catalog key as a key path: a TOML dotted key (a token's key is quoted).
 fn catalog_key(key: &str) -> crate::config::KeyPath {
-    crate::config::KeyPath::new(key.split('.').map(str::to_string).collect())
+    crate::config::KeyPath::parse(key).expect("catalog keys are TOML keys")
 }
 
 /// A list with an entry that isn't a name, such as `presets = [{ name = "pi-claude-code", login = "keychain" }]`: the
@@ -866,7 +934,7 @@ mod tests {
         }
         assert!(validate(Scope::Host, "approval_timeout", &json!("never"), file(None)).is_ok());
         // A client setting is set per device section: no Local, and a section is required; only it takes one.
-        let font = "appearance.text_font";
+        let font = "appearance.theme";
         assert!(matches!(
             validate(Scope::Client, font, &json!("Inter"), file(Some(true))),
             Err(SetError::NoLocal { .. })
@@ -959,14 +1027,14 @@ mod tests {
         std::fs::write(paths.global.join("config.host.local.toml"), "roots = [\n").unwrap();
         std::fs::write(
             paths.global.join("config.client.toml"),
-            "[appearance]\ntext_font = \"Inter\"\n",
+            "[appearance]\ntheme = \"neon\"\n",
         )
         .unwrap();
         snapshot.reload(&paths);
         assert!(snapshot.error.is_some());
         let list = snapshot.info(Device::Mac);
         assert_eq!(info(&list, Scope::Host, "roots").value, json!(["~/b"]));
-        assert_eq!(info(&list, Scope::Client, font).value, json!("Inter"));
+        assert_eq!(info(&list, Scope::Client, font).value, json!("neon"));
     }
 
     /// One client file, seen from each device: the value in effect, every section, and the one that applies. A section
@@ -980,10 +1048,10 @@ mod tests {
         let path = paths.global.join("config.client.toml");
         std::fs::write(
             &path,
-            "# fonts\n[appearance]\ntext_font = \"Inter\" # body\ncode_font = { default = \"D\", mobile = \"M\", ipad = \"P\" }\n",
+            "# look\n[appearance]\nmode = \"dark\" # always\ntheme = { default = \"D\", mobile = \"M\", ipad = \"P\" }\n",
         )
         .unwrap();
-        let key = "appearance.code_font";
+        let key = "appearance.theme";
         let seen = |device| {
             let snapshot = Snapshot::new(&paths, &no_tools());
             assert_eq!(snapshot.error, None);
@@ -1029,19 +1097,91 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             text,
-            "# fonts\n[appearance]\ntext_font = \"Inter\" # body\ncode_font = { default = \"E\", mac = \"C\" }\n"
+            "# look\n[appearance]\nmode = \"dark\" # always\ntheme = { default = \"E\", mac = \"C\" }\n"
         );
         // Removing `mac` leaves only `default`: a plain value again. Removing that, nothing.
         set(Value::Null, DeviceSection::Mac, Device::Mac);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("code_font = \"E\"\n"), "{text}");
+        assert!(text.contains("theme = \"E\"\n"), "{text}");
         set(Value::Null, DeviceSection::Default, Device::Mac);
         assert_eq!(seen(Device::Mac), (Value::Null, BTreeMap::new(), None));
         // A section set from scratch is a table on the setting's line, not a `[table]`.
         set(json!("I"), DeviceSection::Iphone, Device::Iphone);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("code_font = { iphone = \"I\" }\n"), "{text}");
+        assert!(text.contains("theme = { iphone = \"I\" }\n"), "{text}");
         assert_eq!(seen(Device::Mac).0, Value::Null, "no section applies to the Mac");
+    }
+
+    /// The fonts are overrides of the font tokens for every theme: their keys are quoted, and setting one per device
+    /// writes it under `[appearance.tokens]`. The theme the device draws with follows the file.
+    #[test]
+    fn fonts_are_token_overrides_and_the_theme_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        write(
+            &paths,
+            &validate(
+                Scope::Client,
+                CODE_FONT,
+                &json!("Berkeley Mono"),
+                section(DeviceSection::Ipad, Device::Ipad),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap();
+        assert!(
+            text.contains("\"font.mono.family\" = { ipad = \"Berkeley Mono\" }"),
+            "{text}"
+        );
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(snapshot.error, None);
+        assert_eq!(
+            info(&snapshot.info(Device::Ipad), Scope::Client, CODE_FONT).value,
+            json!("Berkeley Mono")
+        );
+        let family = |device| match snapshot.theme(device).resolved.unwrap().tokens["font.mono.family"].clone() {
+            crate::config::theme_value::ValueWire::Families(families) => families,
+            other @ (crate::config::theme_value::ValueWire::Number(_)
+            | crate::config::theme_value::ValueWire::Weight(_)) => panic!("{other:?}"),
+        };
+        assert_eq!(family(Device::Ipad), ["Berkeley Mono"]);
+        assert_eq!(family(Device::Mac), ["system-mono"]);
+
+        // A theme file, chosen with its palette; one that doesn't exist reports why and lists the themes.
+        std::fs::create_dir_all(crate::config::themes_dir(&paths)).unwrap();
+        std::fs::write(
+            crate::config::themes_dir(&paths).join("neon.toml"),
+            "name = \"Neon\"\n[palettes.night]\nname = \"Night\"\nappearance = \"dark\"\ntokens = { \"color.accent.fg\" = \"#FF2BD6\" }\n",
+        )
+        .unwrap();
+        for (key, value) in [("appearance.theme", json!("neon")), ("appearance.mode", json!("dark"))] {
+            write(
+                &paths,
+                &validate(Scope::Client, key, &value, section(DeviceSection::Default, Device::Mac)).unwrap(),
+            )
+            .unwrap();
+        }
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        let theme = snapshot.theme(Device::Mac);
+        let resolved = theme.resolved.unwrap();
+        assert_eq!((resolved.theme.as_str(), resolved.dark.id.as_str()), ("neon", "night"));
+        assert_eq!(resolved.dark.colors["color.accent.fg"], "#FF2BD6");
+        assert_eq!(theme.themes.len(), 2);
+        write(
+            &paths,
+            &validate(
+                Scope::Client,
+                "appearance.theme",
+                &json!("gone"),
+                section(DeviceSection::Default, Device::Mac),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac);
+        assert!(theme.resolved.unwrap_err().contains("gone"));
     }
 
     /// Presets with options are edited in the file: the apps' list control would drop the options.
