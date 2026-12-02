@@ -106,11 +106,11 @@ public struct RootView: View {
         }
         .modalDismissal(isPresented: actions.deletingWorker != nil) { actions.deletingWorker = nil }
         .overlay {
+            // It joins the modal stack itself (`PitonSelector`), under the id its key handling checks.
             if let path = actions.palette {
                 CommandPalette(handler: actions, path: path)
             }
         }
-        .modalDismissal(isPresented: actions.palette != nil) { actions.palette = nil }
         #if os(iOS)
             // Over the whole app, without a sheet: the conversation shows through as a swipe down fades the backdrop.
             .overlay {
@@ -194,9 +194,7 @@ public struct RootView: View {
                     .toolbar(.hidden, for: .tabBar)
                 #endif
         } else {
-            ContentUnavailableView("Select a session", systemImage: "bubble.left.and.text.bubble.right")
-                .foregroundStyle(theme.dim)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            PitonEmptyState("Select a session", systemImage: "bubble.left.and.text.bubble.right")
                 .background(GridBackground())
                 .canvasBars()
         }

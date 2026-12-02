@@ -47,7 +47,10 @@ pub use self::{
             Grant, GrantEntries, Listed, NetworkTarget, Origin, PathKey, PermissionMode, Preset, Profile, Reconfirm,
             ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions, Workflows,
         },
-        theme::{Catalog as ThemeCatalog, ResolvedTheme, ThemeSummary, resolve as resolve_theme},
+        theme::{
+            CORNER_STYLES, Catalog as ThemeCatalog, ResolvedTheme, ThemeSummary, contrast::check as check_contrast,
+            resolve as resolve_theme,
+        },
     },
     read::{
         global::{

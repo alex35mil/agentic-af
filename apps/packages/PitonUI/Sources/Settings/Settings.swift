@@ -68,6 +68,7 @@ public struct GeneralSettings: View {
             }
         }
         .navigationTitle("General")
+        .settingsProblems(store)
     }
 
     private var connection: String {

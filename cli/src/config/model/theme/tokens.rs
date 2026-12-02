@@ -6,7 +6,7 @@
 //! breaks a link.
 //!
 //! Names: `color.<group>.<name>` for surfaces and text, `color.<role>.<variant>` for the roles (accent, success, info,
-//! warning, danger; `fg`, `fill`, `on-fill`), `font.<voice>.<property>` (`body`, `mono`), `space.*`, `cut.*`,
+//! warning, danger; `fg`, `fill`, `on-fill`), `font.<voice>.<property>` (`body`, `mono`), `space.*`, `shape.corner` and `corner.*`,
 //! `control.<part or state>.<property>`; components add `<component>.<part>.<state>.<property>`.
 //!
 //! Color tokens belong to palettes (a theme's light and dark looks); every other token belongs to the theme itself, so
@@ -53,6 +53,8 @@ pub enum TokenType {
     /// Families in order of preference; `system` and `system-mono` are the device's own fonts.
     FontFamily,
     FontWeight,
+    /// One of the listed names: a style choice, such as `shape.corner`'s `chamfer` or `round`.
+    Keyword(&'static [&'static str]),
 }
 
 impl TokenType {
@@ -63,6 +65,7 @@ impl TokenType {
             TokenType::Number => "number",
             TokenType::FontFamily => "font family",
             TokenType::FontWeight => "font weight",
+            TokenType::Keyword(_) => "keyword",
         }
     }
 
@@ -70,10 +73,17 @@ impl TokenType {
     pub fn in_palette(self) -> bool {
         match self {
             TokenType::Color => true,
-            TokenType::Length | TokenType::Number | TokenType::FontFamily | TokenType::FontWeight => false,
+            TokenType::Length
+            | TokenType::Number
+            | TokenType::FontFamily
+            | TokenType::FontWeight
+            | TokenType::Keyword(_) => false,
         }
     }
 }
+
+/// How surfaces' corners are drawn.
+pub const CORNER_STYLES: &[&str] = &["chamfer", "round"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,7 +131,7 @@ const fn token(key: &'static str, token_type: TokenType, default: &'static str, 
     }
 }
 
-use TokenType::{Color, FontFamily, FontWeight as Weight, Length, Number};
+use TokenType::{Color, FontFamily, FontWeight as Weight, Keyword, Length, Number};
 
 /// Every token. The defaults are Piton's Graphite look; the built-in theme sets nothing else.
 pub static TOKENS: &[Token] = &[
@@ -160,8 +170,8 @@ pub static TOKENS: &[Token] = &[
     token(
         "color.text.tertiary",
         Color,
-        "\"{color.ink} @ 0.36\"",
-        "Labels, hints, idle and stopped states.",
+        "\"{color.ink} @ 0.53\"",
+        "Labels, hints, idle and stopped states: still 4.5:1 on every surface.",
     ),
     token(
         "color.border",
@@ -259,13 +269,13 @@ pub static TOKENS: &[Token] = &[
     token(
         "color.danger.fill",
         Color,
-        "\"{color.danger.fg}\"",
-        "A filled danger element.",
+        "\"#D93556\"",
+        "A filled danger element: deeper than the text red, so white on it reads at 4.5:1.",
     ),
     token(
         "color.danger.on-fill",
         Color,
-        "\"{color.surface.base}\"",
+        "\"#FFFFFF\"",
         "Text and icons on a danger fill.",
     ),
     token(
@@ -376,18 +386,29 @@ pub static TOKENS: &[Token] = &[
         "The largest spacing: onboarding's margins.",
     ),
     // Shape.
-    token("cut.l", Length, "9", "A panel's chamfered corners."),
     token(
-        "cut.m",
-        Length,
-        "8",
-        "An overlay's chamfered corners: the command palette.",
+        "shape.corner",
+        Keyword(CORNER_STYLES),
+        "\"round\"",
+        "How surfaces' corners are drawn: `chamfer` cuts two corners at 45°, `round` rounds all four.",
     ),
     token(
-        "cut.s",
+        "corner.l",
         Length,
-        "6",
-        "A control's chamfered corners: buttons, the composer.",
+        "4",
+        "A panel's corners: the cut of a chamfer, or the radius.",
+    ),
+    token(
+        "corner.m",
+        Length,
+        "4",
+        "An overlay's corners: the command palette, a selector.",
+    ),
+    token(
+        "corner.s",
+        Length,
+        "2",
+        "A control's corners: buttons, fields, the composer.",
     ),
     token("border.width", Length, "1", "Hairline width."),
     token(
@@ -436,6 +457,243 @@ pub static TOKENS: &[Token] = &[
         Number,
         "0.35",
         "A disabled control's opacity.",
+    ),
+    token(
+        "control.small.padding.horizontal",
+        Length,
+        "\"{space.s}\"",
+        "Horizontal padding inside a small button.",
+    ),
+    token(
+        "control.small.padding.vertical",
+        Length,
+        "\"{space.xs}\"",
+        "Vertical padding inside a small button.",
+    ),
+    token(
+        "tint.opacity",
+        Number,
+        "0.14",
+        "How strongly a role tints a badge's or a banner's background, 0...1.",
+    ),
+    // Rows: lists, menus, selectors. Each state is layers: a zero width or a transparent color is off.
+    token(
+        "row.padding.horizontal",
+        Length,
+        "\"{space.m}\"",
+        "Horizontal padding inside a row.",
+    ),
+    token(
+        "row.padding.vertical",
+        Length,
+        "\"{space.s}\"",
+        "Vertical padding inside a row.",
+    ),
+    token(
+        "row.radius",
+        Length,
+        "\"max({corner.m} - {row.inset}, {corner.m} * 0.5)\"",
+        "A row highlight's corners: concentric with its overlay when the gap allows, else half the overlay's.",
+    ),
+    token(
+        "row.inset",
+        Length,
+        "\"{space.s}\"",
+        "Space between a row's highlight and the edges of its list.",
+    ),
+    token(
+        "row.selected.background",
+        Color,
+        "\"{color.ink} @ 0.08\"",
+        "The selected row's background: a neutral wash of the ink.",
+    ),
+    token(
+        "row.selected.border.color",
+        Color,
+        "\"{color.accent.fg} @ 0\"",
+        "The selected row's outline.",
+    ),
+    token(
+        "row.selected.border.width",
+        Length,
+        "0",
+        "The selected row's outline width. 0: none.",
+    ),
+    token(
+        "row.selected.indicator.color",
+        Color,
+        "\"{color.accent.fg}\"",
+        "The bar at the selected row's leading edge.",
+    ),
+    token(
+        "row.selected.indicator.width",
+        Length,
+        "0",
+        "That bar's width. 0: none.",
+    ),
+    token(
+        "row.selected.text.color",
+        Color,
+        "\"{color.text.primary}\"",
+        "The selected row's primary line.",
+    ),
+    token(
+        "row.hover.background",
+        Color,
+        "\"{color.ink} @ 0.04\"",
+        "The background of the row under the pointer.",
+    ),
+    token(
+        "row.hover.border.color",
+        Color,
+        "\"{color.accent.fg} @ 0\"",
+        "The outline of the row under the pointer.",
+    ),
+    token("row.hover.border.width", Length, "0", "That outline's width. 0: none."),
+    // Text fields.
+    token(
+        "field.background",
+        Color,
+        "\"{color.surface.base}\"",
+        "A text field's background.",
+    ),
+    token(
+        "field.border.color",
+        Color,
+        "\"{color.ink} @ 0.22\"",
+        "A text field's outline at rest: 1.75:1 against the base, stronger than a decorative hairline.",
+    ),
+    token(
+        "field.focused.border.color",
+        Color,
+        "\"{color.accent.fg} @ 0.7\"",
+        "A focused text field's outline: its focus ring.",
+    ),
+    token(
+        "field.focused.border.width",
+        Length,
+        "\"{border.width}\"",
+        "The focus ring's width.",
+    ),
+    token(
+        "field.placeholder.color",
+        Color,
+        "\"{color.text.tertiary}\"",
+        "A text field's placeholder.",
+    ),
+    token(
+        "field.padding.horizontal",
+        Length,
+        "\"{space.s} * 1.25\"",
+        "Horizontal padding inside a text field.",
+    ),
+    token(
+        "field.padding.vertical",
+        Length,
+        "\"{space.s}\"",
+        "Vertical padding inside a text field.",
+    ),
+    // Keycaps: a shortcut's keys.
+    token(
+        "keycap.background",
+        Color,
+        "\"{color.surface.raised}\"",
+        "A keycap's background.",
+    ),
+    token(
+        "keycap.border.color",
+        Color,
+        "\"{color.border}\"",
+        "A keycap's outline.",
+    ),
+    token(
+        "keycap.text.color",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A keycap's symbol.",
+    ),
+    token(
+        "keycap.padding.horizontal",
+        Length,
+        "\"{space.xs}\"",
+        "Horizontal padding inside a keycap.",
+    ),
+    // Toggles and segmented controls.
+    token(
+        "toggle.off.background",
+        Color,
+        "\"{color.ink} @ 0.18\"",
+        "A toggle's track while off.",
+    ),
+    token(
+        "toggle.on.background",
+        Color,
+        "\"{color.accent.fill}\"",
+        "A toggle's track while on.",
+    ),
+    token("toggle.knob.color", Color, "\"#FFFFFF\"", "A toggle's knob."),
+    token("toggle.width", Length, "34", "A toggle's width."),
+    token("toggle.height", Length, "20", "A toggle's height."),
+    token(
+        "segmented.background",
+        Color,
+        "\"{color.surface.base}\"",
+        "A segmented control's track.",
+    ),
+    token(
+        "segmented.selected.background",
+        Color,
+        "\"{color.surface.overlay}\"",
+        "The chosen segment.",
+    ),
+    token(
+        "segmented.selected.text.color",
+        Color,
+        "\"{color.text.primary}\"",
+        "The chosen segment's title.",
+    ),
+    // Overlays and toasts.
+    token(
+        "overlay.width",
+        Length,
+        "\"{font.body.size} * 36\"",
+        "An overlay's width: the command palette, a selector.",
+    ),
+    token(
+        "overlay.background",
+        Color,
+        "\"{color.surface.overlay}\"",
+        "The command palette's, a selector's, and a menu's background.",
+    ),
+    token(
+        "selector.rows.min",
+        Number,
+        "3",
+        "A selector's list is at least this many rows tall, so a short list doesn't jump as it narrows.",
+    ),
+    token(
+        "selector.rows.max",
+        Number,
+        "8",
+        "A selector's list grows with its rows up to this many; past it, it scrolls.",
+    ),
+    token(
+        "menu.rows.max",
+        Number,
+        "8",
+        "A menu grows with its entries up to this many; past it, it scrolls.",
+    ),
+    token(
+        "overlay.offset",
+        Length,
+        "\"{space.xxl} * 2.5\"",
+        "How far below the window's top an overlay sits.",
+    ),
+    token(
+        "toast.duration",
+        Number,
+        "2.4",
+        "Seconds a toast stays before it fades.",
     ),
 ];
 

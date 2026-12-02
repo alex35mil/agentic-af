@@ -234,9 +234,10 @@ bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`; absent: the window), an optional `device`, an optional `override`, and `bindings` from a key sequence
-to an action (`new_session`, `stop_session`, `command_palette`, `next_session`, `previous_session`) or `false` to
-turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+`conversation`, `new_session_picker`, `selector`; absent: the window), an optional `device`, an optional `override`,
+and `bindings` from a key sequence to an action (`new_session`, `stop_session`, `command_palette`, `next_session`,
+`previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
+`selector_menu`) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from
@@ -263,7 +264,8 @@ extends = "piton"              # optional; every theme ends at the built-in "pit
 [tokens]                       # fonts, sizes, spacing, shapes
 "font.mono.family" = ["Berkeley Mono", "system-mono"]   # in order of preference; system, system-mono: the device's
 "font.body.size" = { default = 15, iphone = 17 }         # most sizes and spacing follow it
-"cut.l" = 12
+"shape.corner" = "chamfer"    # round (all four, the built-in) or chamfer (two corners cut at 45°)
+"corner.l" = 9                 # a panel's cut; corner.m an overlay's, corner.s a control's
 
 [palettes.night]
 name = "Night"
@@ -277,12 +279,20 @@ dark = "night"
 A token a theme skips comes from the theme it extends, ending at the tokens' defaults: the built-in theme, whose
 palettes are `light` (the light default), `graphite` (the dark default), and `midnight`. A theme with palettes of one appearance only uses them in both;
 without palettes of its own it uses Piton's. Values are literals (`"#RRGGBB"`, `"#RRGGBBAA"`, numbers in points,
-family lists, weights `regular`, `medium`, `semibold`, `bold`), references (`"{font.body.size}"`), or expressions:
+family lists, weights `regular`, `medium`, `semibold`, `bold`, and a keyword token's names, such as
+`shape.corner`'s `chamfer` and `round`), references (`"{font.body.size}"`), or expressions:
 `"{font.body.size} * 0.75"`, `"{color.ink} @ 0.58"` (alpha), `"lighten({color.surface.base}, 6%)"`, `darken`,
-`"mix({color.accent.fg}, {color.surface.base}, 25%)"`. Palettes and the theme don't reference each other. The tokens,
-their types, and defaults are in `cli/src/config/model/theme/tokens.rs`. The daemon watches `themes/` and resolves the
-theme for each device; an unknown token, a value of the wrong type, a color outside a palette, a cycle, or an unknown
-theme or palette is reported in Settings and the apps keep the last good theme.
+`"mix({color.accent.fg}, {color.surface.base}, 25%)"`, and for lengths and numbers `+`, `-`, `max(a, b)`, `min(a, b)`
+(a length never goes below zero): `row.radius` is `"max({corner.m} - {row.inset}, {corner.m} * 0.5)"`, concentric with
+its overlay when the gap allows. Palettes and the theme don't reference each other. The tokens, their types, and
+defaults are in `cli/src/config/model/theme/tokens.rs`. The daemon watches `themes/` and resolves the theme for each
+device; an unknown token, a value of the wrong type, a color outside a palette, a cycle, or an unknown theme or palette
+is reported in Settings and the apps keep the last good theme.
+
+The daemon also checks the resolved palettes' contrast (`theme/contrast.rs`): text 4.5:1 on every surface (WCAG), the
+accent 3:1, status colors 3:1 (their color is shared by text, icons, and borders), text on a fill 4.5:1, a field's
+resting outline 1.75:1 and its focus ring 3:1. The built-in palettes keep every pair (a test); a theme of yours that
+doesn't gets a warning in Settings > Appearance, naming each pair, and is used anyway.
 
 A pi gets `PITON_AGENT_SOCKET`, `PITON_AGENT_TOKEN`, and `PITON_BIN` after the workspace's mise environment. What
 else a session needs to know (its runtime, kept grants, protected files, global tier, workspace) `piton` and the pi

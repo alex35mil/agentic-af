@@ -1928,25 +1928,13 @@ mod tests {
                                 crate::config::Device::Mac,
                             )
                             .map_err(|e| e.to_string()),
+                            contrast: vec!["Night: labels and hints reads at 3.1:1 (needs 4.5:1)".to_string()],
                             themes: catalog.summaries(),
                         }
                     },
                     settings_error: None,
                 }})
                 .to_string(),
-            ),
-            (
-                // The built-in theme as the daemon resolves it with no choices, for PitonUI's offline look to match.
-                "theme.json",
-                serde_json::to_string(
-                    &crate::config::resolve_theme(
-                        &crate::config::ThemeCatalog::built_in(),
-                        &crate::config::AppearanceGroup::default().selection(crate::config::Device::Mac),
-                        crate::config::Device::Mac,
-                    )
-                    .unwrap(),
-                )
-                .unwrap(),
             ),
             (
                 // The names `[keyboard]` takes, for PitonKit to check against its own context, action, modifier, and
@@ -1990,6 +1978,26 @@ mod tests {
             } else if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
                 stale.push(name);
             }
+        }
+        // The built-in theme, bundled with PitonKit: what the apps draw with before a host has ever sent a theme. Written
+        // the same way, so the apps' offline look is the daemon's by construction.
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../apps/packages/PitonKit/Sources/Resources/built-in-theme.json");
+        let theme = serde_json::to_string_pretty(
+            &crate::config::resolve_theme(
+                &crate::config::ThemeCatalog::built_in(),
+                &crate::config::AppearanceGroup::default().selection(crate::config::Device::Mac),
+                crate::config::Device::Mac,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+            + "\n";
+        if write {
+            std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+            std::fs::write(&bundled, &theme).unwrap();
+        } else if std::fs::read_to_string(&bundled).ok().as_deref() != Some(theme.as_str()) {
+            stale.push("built-in-theme.json");
         }
         assert!(
             stale.is_empty(),

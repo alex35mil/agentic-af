@@ -105,7 +105,17 @@ struct Theme: Equatable {
             xl: length("space.xl"), xxl: length("space.xxl"))
     }
 
-    var cut: Cuts { Cuts(s: length("cut.s"), m: length("cut.m"), l: length("cut.l")) }
+    /// How corners are drawn: chamfered or rounded.
+    var cornerStyle: CornerStyle { CornerStyle(token: name("shape.corner")) }
+
+    /// A corner size: the cut of a chamfer, or the radius of a rounded corner.
+    func corner(_ size: CornerSize) -> CGFloat {
+        switch size {
+        case .s: length("corner.s")
+        case .m: length("corner.m")
+        case .l: length("corner.l")
+        }
+    }
     var borderWidth: CGFloat { length("border.width") }
     var markerWidth: CGFloat { length("marker.width") }
     var gridStep: CGFloat { length("grid.step") }
@@ -127,8 +137,8 @@ struct Theme: Equatable {
     /// window is forced to the chosen palette's appearance, so this is the chosen palette's color; adapting lets UIKit
     /// and AppKit controls that took the color once (a menu picker's label, a tint) redraw when light and dark switch.
     /// A token the host didn't send is a mismatch between this app and the daemon: magenta (a color) or zero, so it
-    /// shows instead of failing.
-    private func color(_ key: String) -> Color {
+    /// shows instead of failing. Components read their own tokens by key (`row.selected.background`).
+    func color(_ key: String) -> Color {
         let light = Self.rgba(resolved.light, key)
         let dark = Self.rgba(resolved.dark, key)
         #if os(macOS)
@@ -153,21 +163,25 @@ struct Theme: Equatable {
         }
     #endif
 
-    private func number(_ key: String) -> Double {
+    func number(_ key: String) -> Double {
         if case .number(let value)? = resolved.tokens[key] { return value }
         return 0
     }
 
-    private func length(_ key: String) -> CGFloat { CGFloat(number(key)) }
+    func length(_ key: String) -> CGFloat { CGFloat(number(key)) }
 
     private func families(_ key: String) -> [String] {
         if case .families(let families)? = resolved.tokens[key] { return families }
         return []
     }
 
+    private func name(_ key: String) -> String? {
+        if case .name(let name)? = resolved.tokens[key] { return name }
+        return nil
+    }
+
     private func weight(_ key: String) -> Font.Weight {
-        guard case .weight(let name)? = resolved.tokens[key] else { return .regular }
-        switch name {
+        switch name(key) {
         case "medium": return .medium
         case "semibold": return .semibold
         case "bold": return .bold
@@ -183,11 +197,6 @@ struct RoleColors {
 
 struct Spacing: Equatable {
     let xs, s, m, l, xl, xxl: CGFloat
-}
-
-/// Chamfer sizes: a control's, an overlay's, a panel's.
-struct Cuts: Equatable {
-    let s, m, l: CGFloat
 }
 
 struct Control: Equatable {
@@ -425,12 +434,6 @@ extension View {
     /// A Form or List on the theme's canvas instead of the system's grouped background (black on iOS in dark). Its rows
     /// keep theirs: `PitonForm` and `PitonList` set both, and are what views use.
     func themedForm() -> some View { modifier(ThemedForm()) }
-
-    /// A panel: fill (the panel color unless given), hairline border (unless given), chamfered corners, and an
-    /// optional marker on the leading edge.
-    func panel(border: Color? = nil, fill: Color? = nil, marker: Color? = nil) -> some View {
-        modifier(Panel(border: border, fill: fill, marker: marker))
-    }
 }
 
 private struct ThemedForm: ViewModifier {
@@ -457,47 +460,7 @@ private struct CanvasBars: ViewModifier {
     }
 }
 
-private struct Panel: ViewModifier {
-    let border: Color?
-    let fill: Color?
-    let marker: Color?
-    @Environment(\.theme) private var theme
-
-    func body(content: Content) -> some View {
-        content
-            .padding(theme.space.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ChamferedRectangle(cut: theme.cut.l).fill(fill ?? theme.raised))
-            .overlay(
-                ChamferedRectangle(cut: theme.cut.l).stroke(border ?? theme.hairline, lineWidth: theme.borderWidth)
-            )
-            .overlay(alignment: .leading) {
-                if let marker {
-                    Rectangle().fill(marker).frame(width: theme.markerWidth, height: theme.space.l)
-                }
-            }
-    }
-}
-
-// MARK: Shapes and pieces
-
-/// A rectangle with its top-trailing and bottom-leading corners cut at 45°.
-struct ChamferedRectangle: Shape {
-    var cut: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let c = min(cut, rect.width / 2, rect.height / 2)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - c, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + c))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + c, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - c))
-        path.closeSubpath()
-        return path
-    }
-}
+// MARK: Pieces
 
 /// A small uppercase, letter-spaced label in the code font: `AGENT`, `TOOL CALL`. Tertiary text unless `color` says.
 struct SectionLabel: View {
@@ -562,69 +525,5 @@ struct DashedRule: View {
             path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
             return path
         }
-    }
-}
-
-/// What a button is colored with: a role (its `fg` outlined, its `fill` and `on-fill` when prominent), or the quiet
-/// secondary text color for a button that only dismisses.
-enum ButtonTone {
-    case accent, success, info, warning, danger
-    case quiet
-
-    func colors(_ theme: Theme) -> RoleColors {
-        switch self {
-        case .accent: theme.accent
-        case .success: theme.success
-        case .info: theme.info
-        case .warning: theme.warning
-        case .danger: theme.danger
-        case .quiet: RoleColors(fg: theme.secondary, fill: theme.secondary, onFill: theme.base)
-        }
-    }
-}
-
-/// Outlined, chamfered buttons in the tone's color; `prominent` fills with it.
-struct OutlineButtonStyle: ButtonStyle {
-    var prominent = false
-    var tone: ButtonTone = .accent
-    @Environment(\.theme) private var theme
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let colors = tone.colors(theme)
-        let control = theme.control
-        configuration.label
-            .font(theme.typography.data(.caption))
-            .tracking(control.tracking)
-            .textCase(.uppercase)
-            .foregroundStyle(prominent ? colors.onFill : colors.fg)
-            .padding(.horizontal, control.paddingH)
-            .padding(.vertical, control.paddingV)
-            .background(ChamferedRectangle(cut: theme.cut.s).fill(prominent ? colors.fill : theme.raised))
-            .overlay(
-                ChamferedRectangle(cut: theme.cut.s).stroke(
-                    colors.fg.opacity(prominent ? 0 : 0.7), lineWidth: theme.borderWidth)
-            )
-            .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
-    }
-}
-
-/// A square icon button: hairline outline, glyph in the tone's color.
-struct IconButtonStyle: ButtonStyle {
-    var tone: ButtonTone = .accent
-    @Environment(\.theme) private var theme
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let color = tone.colors(theme).fg
-        let control = theme.control
-        configuration.label
-            .labelStyle(.iconOnly)
-            .font(.system(size: control.iconGlyph, weight: control.iconWeight))
-            .foregroundStyle(color)
-            .frame(width: control.iconSize, height: control.iconSize)
-            .background(ChamferedRectangle(cut: theme.cut.s).fill(theme.raised))
-            .overlay(ChamferedRectangle(cut: theme.cut.s).stroke(color.opacity(0.6), lineWidth: theme.borderWidth))
-            .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
     }
 }

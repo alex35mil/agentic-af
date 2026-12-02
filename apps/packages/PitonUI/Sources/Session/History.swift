@@ -54,7 +54,7 @@ struct UserView: View {
                 ImageStrip(refs: refs, library: images)
             }
         }
-        .panel(border: theme.accent.fg.opacity(0.45), fill: theme.overlay)
+        .pitonCard(border: theme.accent.fg.opacity(0.45), fill: theme.overlay)
     }
 }
 
@@ -83,7 +83,7 @@ struct SummaryView: View {
                     .textSelection(.enabled)
             }
         }
-        .panel(fill: theme.raised.opacity(0.6))
+        .pitonCard(fill: theme.raised.opacity(0.6))
     }
 
     private var title: String {
@@ -201,11 +201,11 @@ struct ToolView: View {
                             }
                         }
                     }
-                    .buttonStyle(OutlineButtonStyle())
+                    .buttonStyle(PitonButton(.outline))
                 }
             }
         }
-        .panel(border: statusColor.opacity(0.4), marker: statusColor)
+        .pitonCard(border: statusColor.opacity(0.4), marker: statusColor)
     }
 
     private var statusLabel: String {

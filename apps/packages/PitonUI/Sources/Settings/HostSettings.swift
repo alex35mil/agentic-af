@@ -40,6 +40,7 @@ public struct HostSettings: View {
             }
         }
         .navigationTitle("Host")
+        .settingsProblems(store)
     }
 }
 

@@ -22,14 +22,14 @@ struct CommandQuestionCard: View {
     }
 
     /// Running on the host is the dangerous choice.
-    private var tone: ButtonTone {
+    private var role: Role {
         switch runtime {
         case .sandbox: .accent
         case .host: .danger
         }
     }
 
-    private var color: Color { tone.colors(theme).fg }
+    private var color: Color { role.colors(theme).fg }
 
     /// A bash call runs again; a program from pi's process runs for the first time.
     private var title: String {
@@ -59,12 +59,10 @@ struct CommandQuestionCard: View {
                     }
                 }
             }
-            Picker("Where it runs", selection: $runtime) {
-                Text("In the sandbox").tag(CommandRuntime.sandbox)
-                Text("On the host").tag(CommandRuntime.host)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PitonSegmented(
+                selection: $runtime, options: [(.sandbox, "In the sandbox"), (.host, "On the host")]
+            )
+            .accessibilityLabel("Where it runs")
             Text(question.wording.text(runtime))
                 .font(typography.content(.callout))
                 .foregroundStyle(runtime == .host ? theme.danger.fg : theme.secondary)
@@ -87,40 +85,31 @@ struct CommandQuestionCard: View {
             }
             HStack {
                 Button(runtime == .host ? "Run once on the host" : "Allow once") { decide(.once(runtime)) }
-                    .buttonStyle(OutlineButtonStyle(prominent: true, tone: tone))
+                    .buttonStyle(PitonButton(.filled, role: role))
                 Button("For this session") { decide(.session(runtime)) }
-                    .buttonStyle(OutlineButtonStyle(tone: tone))
+                    .buttonStyle(PitonButton(.outline, role: role))
                 Button("Deny") { decide(.deny) }
-                    .buttonStyle(OutlineButtonStyle(tone: .quiet))
+                    .buttonStyle(PitonButton(.outline, role: .quiet))
             }
             DashedRule()
             SectionLabel(runtime == .host ? "Always run on the host" : "Always allow in the sandbox")
             HStack {
-                TextField("Pattern", text: $pattern)
-                    .font(typography.data(.callout))
-                    .textFieldStyle(.plain)
-                    .padding(8)
-                    .background(theme.base)
-                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+                PitonTextField("Pattern", text: $pattern, mono: true)
                 if pattern != question.suggestedPattern {
                     Button(question.suggestedPattern) { pattern = question.suggestedPattern }
-                        .buttonStyle(OutlineButtonStyle(tone: .quiet))
+                        .buttonStyle(PitonButton(.outline, role: .quiet))
                 }
             }
             Text("`*` matches any text.").font(typography.content(.footnote)).foregroundStyle(theme.dim)
             HStack {
-                Picker("Where it's saved", selection: $scope) {
-                    Text("This project").tag(PersistScope.project)
-                    Text("Everywhere").tag(PersistScope.global)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                PitonSegmented(selection: $scope, options: [(.project, "This project"), (.global, "Everywhere")])
+                    .accessibilityLabel("Where it's saved")
                 Button("Save and run") { decide(.always(runtime, scope: scope, pattern: pattern)) }
-                    .buttonStyle(OutlineButtonStyle(tone: tone))
+                    .buttonStyle(PitonButton(.outline, role: role))
                     .disabled(pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .panel(border: color.opacity(0.7), fill: theme.overlay, marker: color)
+        .pitonCard(border: color.opacity(0.7), fill: theme.overlay, marker: color)
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.leftArrow) {

@@ -202,9 +202,14 @@ private let decoder = JSONDecoder()
 }
 
 /// The look before the host has ever sent a theme is the daemon's built-in theme, token for token.
-@Test func builtInThemeMatchesTheDaemon() throws {
-    let daemon = try decoder.decode(ResolvedTheme.self, from: fixture("theme.json"))
-    #expect(ResolvedTheme.builtIn == daemon)
+/// The bundled built-in theme (written by the daemon's tests) loads: both palettes and the tokens every view reads.
+@Test func builtInThemeLoads() throws {
+    let theme = ResolvedTheme.builtIn
+    #expect(theme.theme == "piton")
+    #expect(theme.dark.id == "graphite" && theme.light.id == "light")
+    #expect(theme.tokens["shape.corner"] == .name("round"))
+    #expect(theme.tokens["row.radius"] == .number(2))
+    #expect(theme.dark.colors["row.selected.background"] == "#FFFFFF14")
 }
 
 @Test func decodesDaemonState() throws {
@@ -241,8 +246,10 @@ private let decoder = JSONDecoder()
     #expect(theme.dark.colors["color.surface.base"] == "#0B0C0E")
     #expect(theme.tokens["font.body.size"] == .number(16))
     #expect(theme.tokens["font.mono.family"] == .families(["system-mono"]))
-    #expect(theme.tokens["control.icon.weight"] == .weight("semibold"))
+    #expect(theme.tokens["control.icon.weight"] == .name("semibold"))
+    #expect(theme.tokens["shape.corner"] == .name("round"))
     #expect(state.theme.error == nil)
+    #expect(state.theme.contrast == ["Night: labels and hints reads at 3.1:1 (needs 4.5:1)"])
     #expect(state.theme.themes.map(\.id) == ["neon", "piton"])
     #expect(ThemeColor(hex: "#FFFFFF21")?.alpha == 33.0 / 255)
     #expect(state.setting(.project, "workers.skip")?.value == .array([.string(".build")]))

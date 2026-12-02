@@ -334,6 +334,15 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
                 (KeySequence(KeyChord(.k, [.command])), .action(.newSessionActions)),
             ]),
+        // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest.
+        KeymapBlock(
+            context: [.selector],
+            bindings: [
+                (KeySequence(KeyChord(.return, [.command])), .action(.selectorSecondary)),
+                (KeySequence(KeyChord(.return, [.option])), .action(.selectorTertiary)),
+                (KeySequence(KeyChord(.k, [.command])), .action(.selectorActions)),
+                (KeySequence(KeyChord(.k, [.shift, .command])), .action(.selectorMenu)),
+            ]),
     ]
 
     // MARK: Resolution

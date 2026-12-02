@@ -26,12 +26,79 @@ struct ThemeChoice: View {
             if let error = store.daemon?.theme.error {
                 Text(error).font(.caption).foregroundStyle(theme.danger.fg)
             }
+            if let contrast = store.daemon?.theme.contrast, !contrast.isEmpty {
+                PitonBanner(
+                    "Some colors may be hard to read: " + contrast.joined(separator: "; "), role: .warning,
+                    systemImage: "eye.trianglebadge.exclamationmark")
+            }
         } header: {
             Text("Theme")
         } footer: {
             Text("Themes are files in the host's ~/.config/piton/themes/. Light and dark change only the colors.")
         }
         .disabled(store.daemon == nil)
+        Section {
+            Picker("Corners", selection: cornerStyle) {
+                Text("Theme's Default").tag(String?.none)
+                Text("Chamfered").tag(String?.some("chamfer"))
+                Text("Rounded").tag(String?.some("round"))
+            }
+            cornerSize("appearance.tokens.\"corner.s\"", title: "Controls", detail: "Buttons, fields, the composer.")
+            cornerSize("appearance.tokens.\"corner.m\"", title: "Overlays", detail: "The command palette.")
+            cornerSize("appearance.tokens.\"corner.l\"", title: "Panels", detail: "Cards, messages, tool calls.")
+        } header: {
+            Text("Shape")
+        } footer: {
+            Text("Over any theme. A size is the cut of a chamfer or the radius of a rounded corner, in points.")
+        }
+        .disabled(store.daemon == nil)
+    }
+
+    /// A corner size: the theme's until set; the stepper starts from the size in effect.
+    @ViewBuilder
+    private func cornerSize(_ key: String, title: String, detail: String) -> some View {
+        let set = integer(key)
+        LabeledContent {
+            HStack(spacing: theme.space.s) {
+                if set != nil {
+                    Button("Reset", systemImage: "arrow.counterclockwise") { write(key, .null) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Use the theme's size")
+                }
+                Stepper(
+                    "\(set ?? inEffect(key)) pt", value: size(key), in: 0...24
+                )
+                .monospacedDigit()
+            }
+        } label: {
+            Text(title)
+            Text(detail)
+        }
+    }
+
+    private var cornerStyle: Binding<String?> {
+        let key = "appearance.tokens.\"shape.corner\""
+        return Binding(
+            get: { string(key) },
+            set: { write(key, $0.map(JSON.string) ?? .null) })
+    }
+
+    private func size(_ key: String) -> Binding<Int> {
+        Binding(
+            get: { integer(key) ?? inEffect(key) },
+            set: { write(key, .integer(Int64($0))) })
+    }
+
+    /// The size the theme gives now, for a stepper to start from.
+    private func inEffect(_ key: String) -> Int {
+        let size: CornerSize =
+            switch key {
+            case "appearance.tokens.\"corner.s\"": .s
+            case "appearance.tokens.\"corner.m\"": .m
+            default: .l
+            }
+        return Int(theme.corner(size).rounded())
     }
 
     private var themes: [ThemeSummary] { store.daemon?.theme.themes ?? [] }
@@ -96,6 +163,14 @@ struct ThemeChoice: View {
     private func string(_ key: String) -> String? {
         if case .string(let value)? = store.daemon?.setting(.client, key)?.value { return value }
         return nil
+    }
+
+    private func integer(_ key: String) -> Int? {
+        switch store.daemon?.setting(.client, key)?.value {
+        case .integer(let value)?: Int(value)
+        case .number(let value)?: Int(value.rounded())
+        case .string?, .bool?, .array?, .object?, .null?, nil: nil
+        }
     }
 
     /// The section in effect on this device, or every device when none is.

@@ -1,0 +1,113 @@
+import SwiftUI
+
+/// What a row shows on its trailing side.
+enum RowAccessory: Hashable {
+    case text(String)
+    case badge(String, Role)
+    case symbol(String)
+}
+
+/// A list row: a leading symbol, a primary line with an optional secondary line under it, and trailing accessories.
+/// Selected and hovered states are the theme's state layers (`row.selected.*`, `row.hover.*`), drawn as a highlight
+/// inset from the list's edges (`row.inset`) in the theme's control shape; `highlight` marks the characters a search
+/// matched in the primary line.
+struct PitonRow<Trailing: View>: View {
+    let title: String
+    var subtitle: String?
+    var systemImage: String?
+    var accessories: [RowAccessory]
+    var selected: Bool
+    var highlight: [String.Index]
+    @ViewBuilder var trailing: () -> Trailing
+    @State private var hovering = false
+    @Environment(\.theme) private var theme
+
+    init(
+        _ title: String, subtitle: String? = nil, systemImage: String? = nil, accessories: [RowAccessory] = [],
+        selected: Bool = false, highlight: [String.Index] = [], @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.accessories = accessories
+        self.selected = selected
+        self.highlight = highlight
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        let layers = layers
+        HStack(spacing: theme.space.m) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .foregroundStyle(selected ? theme.accent.fg : theme.secondary)
+                    .frame(width: theme.length("font.body.size") * 1.25)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(highlighted)
+                    .font(theme.typography.content())
+                    .foregroundStyle(layers.text ?? theme.text)
+                    .lineLimit(1)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(theme.typography.data(.caption))
+                        .foregroundStyle(theme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: theme.space.s)
+            ForEach(accessories, id: \.self) { accessory($0) }
+            trailing()
+        }
+        .padding(.horizontal, theme.length("row.padding.horizontal"))
+        .padding(.vertical, theme.length("row.padding.vertical"))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .stateLayers(layers, radius: theme.length("row.radius"))
+        .padding(.horizontal, theme.length("row.inset"))
+        .contentShape(Rectangle())
+        #if os(macOS)
+            .onHover { hovering = $0 }
+        #endif
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var layers: StateLayers {
+        if selected { return .read("row.selected", from: theme, indicator: true, text: true) }
+        if hovering { return .read("row.hover", from: theme) }
+        return StateLayers()
+    }
+
+    private var highlighted: AttributedString {
+        var text = AttributedString(title)
+        for index in highlight {
+            guard let start = AttributedString.Index(index, within: text) else { continue }
+            let range = start..<text.index(afterCharacter: start)
+            text[range].foregroundColor = theme.accent.fg
+        }
+        return text
+    }
+
+    @ViewBuilder private func accessory(_ accessory: RowAccessory) -> some View {
+        switch accessory {
+        case .text(let text):
+            Text(text).font(theme.typography.data(.caption)).foregroundStyle(theme.dim).lineLimit(1)
+        case .badge(let text, let role):
+            PitonBadge(text, role: role)
+        case .symbol(let name):
+            Image(systemName: name).foregroundStyle(theme.dim)
+        }
+    }
+}
+
+extension PitonRow where Trailing == EmptyView {
+    init(
+        _ title: String, subtitle: String? = nil, systemImage: String? = nil, accessories: [RowAccessory] = [],
+        selected: Bool = false, highlight: [String.Index] = []
+    ) {
+        self.init(
+            title, subtitle: subtitle, systemImage: systemImage, accessories: accessories, selected: selected,
+            highlight: highlight
+        ) { EmptyView() }
+    }
+}

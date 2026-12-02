@@ -331,12 +331,18 @@ public final class Store {
             let state = try await require().setSetting(scope, key, to: value, target: target)
             daemon = state
             ClientPreferences().cache(state)
+            settingsProblem = nil
             return true
         } catch {
             lastError = String(describing: error)
+            settingsProblem = SettingsProblem(key: key, message: String(describing: error))
             return false
         }
     }
+
+    /// The last change to a setting the host refused, and why, for Settings to show until the next change succeeds or
+    /// the user dismisses it.
+    public var settingsProblem: SettingsProblem?
 
     /// Changes bindings in the client file's keymap block for `context` and `device` (see `Request.keyboardEdit`).
     public func editKeyboard(

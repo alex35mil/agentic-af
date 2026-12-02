@@ -28,9 +28,9 @@ struct SessionListView: View {
         ScrollViewReader { proxy in
             List(selection: nativeSelection) {
                 if store.sessions.isEmpty && store.drafts.isEmpty {
-                    ContentUnavailableView(
-                        emptyTitle, systemImage: "terminal",
-                        description: Text(emptyDescription))
+                    PitonEmptyState(emptyTitle, systemImage: "terminal", hint: emptyDescription)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
                 ForEach(store.projects) { project in
                     // An ordinary, nonselectable header row: native Section chrome adds another divider and its own
@@ -312,7 +312,7 @@ struct SessionRow: View {
             .font(typography.data(.caption))
             .foregroundStyle(theme.dim)
         }
-        .panel(border: selected ? theme.accent.fg : theme.hairline)
+        .pitonCard(border: selected ? theme.accent.fg : theme.hairline)
     }
 }
 
@@ -321,11 +321,7 @@ struct StatusDot: View {
     let state: SessionState
 
     var body: some View {
-        Circle()
-            .fill(theme.state(state))
-            .frame(width: 6, height: 6)
-            .shadow(color: theme.state(state).opacity(theme.glow), radius: 3)
-            .accessibilityLabel(state.label)
+        PitonStatusDot(color: theme.state(state), label: state.label)
     }
 }
 
@@ -363,7 +359,7 @@ struct DraftRow: View {
                 .foregroundStyle(theme.text)
                 .lineLimit(1)
         }
-        .panel(border: selected ? theme.accent.fg : theme.hairline)
+        .pitonCard(border: selected ? theme.accent.fg : theme.hairline)
     }
 
     private var checkoutLabel: String {
@@ -405,13 +401,10 @@ struct LinkBanner: View {
     }
 
     private func banner(_ text: String, systemImage: String) -> some View {
-        Label(text, systemImage: systemImage)
-            .font(typography.data(.caption))
-            .foregroundStyle(theme.warning.fg)
+        PitonBanner(text, role: .warning, systemImage: systemImage)
             .lineLimit(2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(8)
+            .padding(.horizontal, theme.space.m)
+            .padding(.vertical, theme.space.xs)
             .background(theme.base)
-            .overlay(alignment: .bottom) { Rectangle().fill(theme.warning.fg.opacity(0.4)).frame(height: 1) }
     }
 }
