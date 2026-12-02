@@ -111,6 +111,14 @@ impl From<session::TransitionError> for RouteError {
     }
 }
 
+/// What follows a session's pi ending.
+enum AfterEnd {
+    /// It stops (or its run fails at its launch).
+    Stop,
+    /// It resumes on its file at once: a restart.
+    Resume,
+}
+
 /// Where a request's checks apply: the apps' requests are held to the roots; the CLI's aren't.
 #[derive(Debug, Clone, Copy)]
 pub enum Caller {
@@ -860,20 +868,38 @@ impl Daemon {
     }
 
     /// A session's pi ended: a live session stops; a run in progress fails at its launch. Ended by the daemon's shutdown,
-    /// the record stays as it was, so the next start resumes a live session (`Placement::at_start`).
-    pub(super) fn pi_ended(&self, key: SessionKey, reason: crate::daemon::EndReason) {
-        match reason {
-            crate::daemon::EndReason::DaemonShutdown => return,
-            crate::daemon::EndReason::PiExited => {}
-        }
+    /// the record stays as it was, so the next start resumes a live session (`Placement::at_start`). Ended for a
+    /// restart, a live session goes straight to resuming on its file (a reconnecting client finds it starting), and its
+    /// steps run now.
+    pub(super) fn pi_ended(self: &Arc<Self>, key: SessionKey, reason: crate::daemon::EndReason) {
+        use crate::daemon::EndReason;
         let Some(record) = self.records.get(key) else { return };
-        match record.placement.lifecycle() {
-            Some(Lifecycle::Live { .. } | Lifecycle::Creating { .. }) => {
-                if let Err(e) = self.transition(key, Event::PiEnded) {
-                    crate::log!("session {key}: can't record its stop: {e}");
-                }
+        let after = match (reason, record.placement.lifecycle()) {
+            (EndReason::DaemonShutdown, _) => return,
+            (_, Some(Lifecycle::Failed { .. } | Lifecycle::Stopped { .. }) | None) => return,
+            (EndReason::Restart, Some(Lifecycle::Live { .. })) => AfterEnd::Resume,
+            // A run in progress fails at its launch, whatever ended it.
+            (EndReason::PiExited | EndReason::Restart, Some(Lifecycle::Creating { .. }))
+            | (EndReason::PiExited, Some(Lifecycle::Live { .. })) => AfterEnd::Stop,
+        };
+        let event = match after {
+            AfterEnd::Stop => Event::PiEnded,
+            AfterEnd::Resume => Event::PiRestarting,
+        };
+        if let Err(e) = self.transition(key, event) {
+            crate::log!("session {key}: can't record its stop: {e}");
+            return;
+        }
+        match after {
+            AfterEnd::Stop => {}
+            AfterEnd::Resume => {
+                crate::log!("session {key}: resuming after its restart");
+                let daemon = self.clone();
+                tokio::spawn(async move {
+                    let held = daemon.records.lock_of(key).lock_owned().await;
+                    daemon.spawn_steps(key, None, held);
+                });
             }
-            Some(Lifecycle::Failed { .. } | Lifecycle::Stopped { .. }) | None => {}
         }
     }
 

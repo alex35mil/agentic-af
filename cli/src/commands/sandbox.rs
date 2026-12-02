@@ -321,6 +321,9 @@ fn explain(source: &Source) -> String {
                                through a write the user approves (the edit or write tool), its folders never"
                 .into()
         }
+        Source::FnoxDaemon => "fnox's daemon socket (a folder it may be in, or its name anywhere): it hands cached \
+                               secrets to anyone running as you; closed while fnox's proxy runs, never lifted"
+            .into(),
         Source::AgentDir => "pi's runtime state in its agent directory".into(),
         Source::Preset { preset, from } => format!("the {preset} preset, {from}"),
         Source::Config { key, from } => format!("{key}, {from}"),

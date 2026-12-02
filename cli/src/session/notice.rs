@@ -98,6 +98,10 @@ pub fn notice(blocked: &Blocked, why: &NoLift, context: &Context) -> String {
         NoLift::Decided(DeniedBy::FnoxConfig) => format!(
             "The sandbox blocked {process}: {summary} (a file fnox loads; changed only through a write you approve)."
         ),
+        NoLift::Decided(DeniedBy::FnoxDaemon) => format!(
+            "The sandbox blocked {process}: {summary} (fnox's daemon socket, which hands cached secrets to anyone \
+             running as you: closed while fnox's proxy runs, never lifted)."
+        ),
         NoLift::Decided(DeniedBy::Floor) => format!("The sandbox blocked {process}: {summary} (never lifted)."),
         NoLift::Unsupported => format!("The sandbox blocked {process}: {summary} (no [sandbox] entry lifts it)."),
         NoLift::PerProcess { folder } => format!(
@@ -158,7 +162,7 @@ pub fn quiet(blocked: &Blocked, why: &NoLift, context: &Context) -> Option<Quiet
         NoLift::PerProcess { folder } => deny(folder),
         NoLift::Unsupported => deny(target),
         // Already the user's own, or never liftable: nothing to add.
-        NoLift::Decided(DeniedBy::UserDeny | DeniedBy::FnoxConfig | DeniedBy::Floor) => None,
+        NoLift::Decided(DeniedBy::UserDeny | DeniedBy::FnoxConfig | DeniedBy::FnoxDaemon | DeniedBy::Floor) => None,
     }
 }
 

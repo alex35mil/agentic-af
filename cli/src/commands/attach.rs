@@ -108,6 +108,10 @@ pub async fn run(socket: &Path) -> ExitCode {
                                     eprintln!("piton attach: daemon shutting down");
                                     ExitCode::from(EXIT_CONNECTION_LOST)
                                 }
+                                EndReason::Restart => {
+                                    eprintln!("piton attach: session restarting for new credentials");
+                                    ExitCode::from(EXIT_CONNECTION_LOST)
+                                }
                             };
                         }
                         Err(e) => eprintln!("piton attach: bad control frame: {e}"),

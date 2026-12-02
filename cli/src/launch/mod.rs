@@ -325,10 +325,10 @@ pub async fn prepare_sandbox(
         Some(program) => fnox::prepare(program, base, workspace).await?,
         None => None,
     };
-    let fnox_files: &[PathBuf] = proxy.as_ref().map_or(&[], |p| p.files.as_slice());
+    let fnox = FnoxClosed::of(proxy.as_ref());
     let own = own_sockets.as_deref();
     let sandbox_policy = |resolved: &LaunchConfig, env: &env::SandboxEnv| {
-        sandbox_policy(config, resolved, base, env, workspace, fnox_files, own)
+        sandbox_policy(config, resolved, base, env, workspace, &fnox, own)
     };
     let bootstrap = sandbox_policy(resolved, &env::SandboxEnv::daemon(base))?;
     let launch_env = match tools.is_empty() {
@@ -350,9 +350,9 @@ pub async fn prepare_sandbox(
     let resolution = sandbox_policy(resolved, &launch_env)?;
     let resolver = {
         let (config, base, launch_env) = (config.clone(), base.clone(), launch_env.clone());
-        let (workspace, fnox_files, own) = (workspace.to_path_buf(), fnox_files.to_vec(), own_sockets.clone());
+        let (workspace, fnox, own) = (workspace.to_path_buf(), fnox.clone(), own_sockets.clone());
         sandbox::grant::Resolver::new(resolved.clone(), move |c: &LaunchConfig| {
-            self::sandbox_policy(&config, c, &base, &launch_env, &workspace, &fnox_files, own.as_deref())
+            self::sandbox_policy(&config, c, &base, &launch_env, &workspace, &fnox, own.as_deref())
                 .map(|r| r.policy)
                 .map_err(|e| e.to_string())
         })
@@ -553,6 +553,26 @@ pub fn helper() -> Result<PathBuf, LaunchError> {
         .map_err(LaunchError::Helper)
 }
 
+/// What a launch behind fnox's proxy closes for fnox: the files it loads, and where its daemon listens. Empty without
+/// the proxy.
+#[derive(Debug, Clone, Default)]
+struct FnoxClosed {
+    files: Vec<PathBuf>,
+    daemon: Option<fnox::DaemonSocket>,
+}
+
+impl FnoxClosed {
+    fn of(proxy: Option<&fnox::Proxy>) -> Self {
+        match proxy {
+            Some(proxy) => FnoxClosed {
+                files: proxy.files.clone(),
+                daemon: Some(proxy.daemon_socket()),
+            },
+            None => FnoxClosed::default(),
+        }
+    }
+}
+
 /// The sandbox policy of a launch in `workspace`, with pi's environment `env`, and the grants it doesn't follow
 /// through a symlink.
 fn sandbox_policy(
@@ -561,7 +581,7 @@ fn sandbox_policy(
     base: &Env,
     env: &env::SandboxEnv,
     workspace: &Path,
-    fnox_files: &[PathBuf],
+    fnox: &FnoxClosed,
     claude_sockets: Option<&Path>,
 ) -> Result<sandbox::Resolution, LaunchError> {
     let state = config.state_dir();
@@ -579,7 +599,8 @@ fn sandbox_policy(
             agent_socket: &agent_socket,
             logs: &logs,
             write_roots: sandbox::WRITE_ROOTS,
-            fnox_files,
+            fnox_files: &fnox.files,
+            fnox_daemon: fnox.daemon.as_ref(),
             claude_sockets,
         },
     )?)

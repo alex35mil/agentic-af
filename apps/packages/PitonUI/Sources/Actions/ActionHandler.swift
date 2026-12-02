@@ -21,6 +21,8 @@ public final class ActionHandler {
     var deleting: SessionEntry?
     /// The worker the delete confirmation is for: its path.
     var deletingWorker: WorkerToDelete?
+    /// The Refresh Credentials sheet is open.
+    var refreshingCredentials = false
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
     var palette: [KeymapContext]?
     /// The innermost context keyboard focus is in (`app` when it's in none).
@@ -86,6 +88,7 @@ public final class ActionHandler {
         case .newSession: return store.link == .connected
         case .renameSession: return store.link == .connected && selectedSession != nil
         case .stopSession: return activeSession != nil
+        case .refreshCredentials: return store.link == .connected
         case .commandPalette: return palette == nil
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
         // The picker's own: it runs them (`PickerActions`) while it's open.
@@ -107,6 +110,7 @@ public final class ActionHandler {
             pickerActions?.perform(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
+        case .refreshCredentials: refreshingCredentials = true
         case .commandPalette: palette = path
         case .nextSession: moveSelection(by: 1)
         case .previousSession: moveSelection(by: -1)

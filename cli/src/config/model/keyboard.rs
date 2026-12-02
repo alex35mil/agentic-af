@@ -152,6 +152,7 @@ pub const ACTIONS: &[&str] = &[
     "new_session_actions",
     "rename_session",
     "stop_session",
+    "refresh_credentials",
     "command_palette",
     "next_session",
     "previous_session",

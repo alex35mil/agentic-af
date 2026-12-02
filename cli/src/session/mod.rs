@@ -284,7 +284,13 @@ pub enum StopReason {
     /// A client stopped it: `piton stop`, the apps, a worker's deletion.
     Requested,
     DaemonShutdown,
+    /// The daemon restarts it on its file (a credential refresh): attached clients reconnect, and prompts sent while
+    /// it stops are refused with [`RESTARTING`].
+    Restart,
 }
+
+/// The refusal of a prompt sent to a session the daemon is restarting.
+pub const RESTARTING: &str = "this session is restarting for new credentials; send again in a moment";
 
 #[derive(Debug, Clone, Copy)]
 pub struct StopOutcome {
@@ -332,6 +338,8 @@ pub struct SessionHandle {
     pub tag: Option<String>,
     /// The session's view, decided at launch: what `facts` answers.
     pub facts: Arc<crate::agent::facts::Facts>,
+    /// The credential proxy pi started behind, when it did: its rules name the secrets pi's requests get.
+    pub proxy: Option<Arc<launch::fnox::Proxy>>,
 }
 
 impl SessionHandle {
@@ -549,6 +557,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         shared: shared.clone(),
         tag: spec.policy.as_ref().map(|p| p.tag.clone()).filter(|t| !t.is_empty()),
         facts: Arc::new(spec.facts.clone()),
+        proxy: spec.proxy.clone().map(Arc::new),
     };
 
     let stdin = child.stdin.take().expect("piped stdin");
@@ -666,6 +675,13 @@ enum StopPhase {
     Killed,
 }
 
+/// A stop in progress: why, where it is, and when it moves on.
+struct Stopping {
+    reason: StopReason,
+    phase: StopPhase,
+    deadline: Instant,
+}
+
 struct SessionTask {
     config: Arc<DaemonConfig>,
     /// pi's file and name as last reported to the daemon.
@@ -692,7 +708,7 @@ struct SessionTask {
     startup: Startup,
     stderr_tail: Vec<String>,
     writer: Option<ClientId>,
-    stopping: Option<(StopPhase, Instant)>,
+    stopping: Option<Stopping>,
     stop_waiters: Vec<oneshot::Sender<StopOutcome>>,
     pgid: Option<Pid>,
     view: View,
@@ -819,9 +835,8 @@ impl SessionTask {
     ) {
         let mut stdout_open = true;
         let mut stderr_open = true;
-        let mut end_reason = EndReason::PiExited;
         loop {
-            let stop_deadline = self.stopping.as_ref().map(|(_, at)| *at);
+            let stop_deadline = self.stopping.as_ref().map(|s| s.deadline);
             let question_deadline = self.questions.deadline();
             // A question waiting behind a dialog of pi's with a timeout shows when that dialog expires.
             let pi_dialog_expiry = match self.questions.is_waiting() {
@@ -846,15 +861,10 @@ impl SessionTask {
                     Ok(None) | Err(_) => stderr_open = false,
                 },
                 cmd = rx.recv() => match cmd {
-                    Some(SessionCmd::Stop { reason, done }) => {
-                        if let StopReason::DaemonShutdown = reason {
-                            end_reason = EndReason::DaemonShutdown;
-                        }
-                        self.begin_stop(done);
-                    }
+                    Some(SessionCmd::Stop { reason, done }) => self.begin_stop(reason, done),
                     Some(cmd) => self.on_cmd(cmd),
                     // Every handle is gone: nothing can reach this session any more.
-                    None => self.begin_stop(None),
+                    None => self.begin_stop(StopReason::Requested, None),
                 },
                 _ = child.wait(), if !stdout_open => break,
                 _ = sleep_until(stop_deadline.unwrap_or_else(Instant::now)), if stop_deadline.is_some() => {
@@ -878,10 +888,22 @@ impl SessionTask {
         let keep = self.stderr_tail.len().saturating_sub(STDERR_TAIL);
         self.stderr_tail.drain(..keep);
 
-        let forced = matches!(self.stopping, Some((StopPhase::Terminating | StopPhase::Killed, _)));
+        let forced = matches!(
+            self.stopping,
+            Some(Stopping {
+                phase: StopPhase::Terminating | StopPhase::Killed,
+                ..
+            })
+        );
+        // The first stop's reason decides: a client requested it, the daemon is shutting down, or it restarts.
+        let end_reason = match self.stopping.as_ref().map(|s| s.reason) {
+            None | Some(StopReason::Requested) => EndReason::PiExited,
+            Some(StopReason::DaemonShutdown) => EndReason::DaemonShutdown,
+            Some(StopReason::Restart) => EndReason::Restart,
+        };
         let stderr_lines = match end_reason {
             EndReason::PiExited => self.stderr_tail.clone(),
-            EndReason::DaemonShutdown => Vec::new(),
+            EndReason::DaemonShutdown | EndReason::Restart => Vec::new(),
         };
         let end = Frame::Control(Arc::new(AttachControl::End {
             reason: end_reason,
@@ -1274,6 +1296,10 @@ impl SessionTask {
     fn view_command(&mut self, watcher: ClientId, command: ViewCommand, reply: ViewReply) {
         let (rpc, pending) = match command {
             ViewCommand::Send { message, text, mode } => {
+                if self.restarting() {
+                    let _ = reply.send(Err(RESTARTING.into()));
+                    return;
+                }
                 match self.sent.get_mut(&message) {
                     Some(Sent::Waiting(replies)) => {
                         replies.push(reply);
@@ -1396,6 +1422,22 @@ impl SessionTask {
                 self.ask_next();
                 self.sync_shared();
                 self.publish_view_state();
+                return;
+            }
+            "prompt" | "steer" | "follow_up" | "bash" if self.restarting() => {
+                // pi.nvim shows the error response; the prompt never reaches a pi that's stopping.
+                if let Some(tx) = self.clients.get(&client) {
+                    let mut response = json!({
+                        "type": "response",
+                        "command": kind,
+                        "success": false,
+                        "error": RESTARTING,
+                    });
+                    if let Some(id) = command.get("id") {
+                        response["id"] = id.clone();
+                    }
+                    let _ = tx.send(Frame::Record(response.to_string().into()));
+                }
                 return;
             }
             "prompt" | "steer" | "follow_up" | "abort" | "bash" => self.writer = Some(client),
@@ -2730,40 +2772,52 @@ impl SessionTask {
         }
     }
 
-    fn begin_stop(&mut self, done: Option<oneshot::Sender<StopOutcome>>) {
+    /// Starts stopping pi for `reason`; a later stop only waits for the first.
+    fn begin_stop(&mut self, reason: StopReason, done: Option<oneshot::Sender<StopOutcome>>) {
         self.stop_waiters.extend(done);
         if self.stopping.is_some() {
             return;
         }
         self.pi_tx = None; // closes pi's stdin once the writer drains
-        self.stopping = Some((
-            StopPhase::Closing,
-            Instant::now() + self.config.stop.terminate_after.get(),
-        ));
+        self.stopping = Some(Stopping {
+            reason,
+            phase: StopPhase::Closing,
+            deadline: Instant::now() + self.config.stop.terminate_after.get(),
+        });
         self.sync_shared();
     }
 
+    /// Whether the daemon is restarting this session: prompts are refused until the new pi runs.
+    fn restarting(&self) -> bool {
+        match self.stopping.as_ref().map(|s| s.reason) {
+            Some(StopReason::Restart) => true,
+            Some(StopReason::Requested | StopReason::DaemonShutdown) | None => false,
+        }
+    }
+
     fn advance_stop(&mut self) {
-        let Some((phase, _)) = &self.stopping else {
+        let Some(stopping) = &mut self.stopping else {
             return;
         };
         let key = lock(&self.shared).key;
-        match phase {
+        let (signal, next, after) = match stopping.phase {
             StopPhase::Closing => {
                 crate::log!("session {key}: pi didn't exit after stdin closed; sending SIGTERM");
-                self.signal(Signal::SIGTERM);
-                self.stopping = Some((
+                (
+                    Signal::SIGTERM,
                     StopPhase::Terminating,
-                    Instant::now() + self.config.stop.kill_after.get(),
-                ));
+                    self.config.stop.kill_after.get(),
+                )
             }
             StopPhase::Terminating => {
                 crate::log!("session {key}: pi didn't exit after SIGTERM; sending SIGKILL");
-                self.signal(Signal::SIGKILL);
-                self.stopping = Some((StopPhase::Killed, Instant::now() + Duration::from_secs(3600)));
+                (Signal::SIGKILL, StopPhase::Killed, Duration::from_secs(3600))
             }
-            StopPhase::Killed => {}
-        }
+            StopPhase::Killed => return,
+        };
+        stopping.phase = next;
+        stopping.deadline = Instant::now() + after;
+        self.signal(signal);
     }
 
     fn signal(&self, signal: Signal) {

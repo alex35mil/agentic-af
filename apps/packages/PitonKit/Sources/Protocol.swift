@@ -1079,6 +1079,8 @@ public struct DaemonState: Codable, Sendable, Hashable {
     public let theme: ThemeState
     /// Why the host's configuration files can't be used right now (the settings are the last good values).
     public let settingsError: String?
+    /// The credential refresh: none, waiting for its sessions, restarting them, or how the last one ended.
+    public let credentialRefresh: CredentialRefresh
 
     enum CodingKeys: String, CodingKey {
         case version, awake, sessions, logging, settings, theme
@@ -1086,6 +1088,7 @@ public struct DaemonState: Codable, Sendable, Hashable {
         case keepAwake = "keep_awake"
         case keyboardShortcuts = "keyboard_shortcuts"
         case settingsError = "settings_error"
+        case credentialRefresh = "credential_refresh"
     }
 
     public func setting(_ scope: SettingScope, _ key: String) -> Setting? {
@@ -1764,6 +1767,13 @@ public enum Request: Sendable, Hashable {
     case sessionAbort(SessionKey)
     case sessionAnswer(SessionKey, requestID: String, answer: DialogAnswer)
     case sessionDecide(SessionKey, question: String, decision: Decision)
+    /// The secrets the live sessions' fnox proxies use.
+    case credentialsList
+    /// Clears `secrets` from fnox's daemon and restarts the sessions that use them; `wait` once the user agreed to wait
+    /// for busy ones.
+    case credentialsRefresh(CredentialSecrets, wait: Bool)
+    /// Cancels the refresh that waits.
+    case credentialsCancel
 
     /// The request as a JSON object with `id`.
     public func json(id: String) -> JSON {
@@ -1922,6 +1932,14 @@ public enum Request: Sendable, Hashable {
             session(key)
             fields["question"] = .string(question)
             fields["answer"] = decision.json
+        case .credentialsList:
+            fields["type"] = .string("credentials.list")
+        case .credentialsRefresh(let secrets, let wait):
+            fields["type"] = .string("credentials.refresh")
+            fields["secrets"] = secrets.json
+            fields["wait"] = .bool(wait)
+        case .credentialsCancel:
+            fields["type"] = .string("credentials.cancel")
         }
         return .object(fields)
     }

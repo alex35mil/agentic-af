@@ -72,6 +72,9 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case renameSession = "rename_session"
     /// Stops the active session: the one selected and shown.
     case stopSession = "stop_session"
+    /// Picks up rotated credentials: the host clears the chosen secrets from its credential proxy's cache and restarts
+    /// the sessions that use them, once they're idle.
+    case refreshCredentials = "refresh_credentials"
     case commandPalette = "command_palette"
     case nextSession = "next_session"
     case previousSession = "previous_session"
@@ -96,6 +99,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionActions: "Project Actions"
         case .renameSession: "Rename Session"
         case .stopSession: "Stop Session"
+        case .refreshCredentials: "Refresh Credentials…"
         case .commandPalette: "Command Palette"
         case .nextSession: "Next Session"
         case .previousSession: "Previous Session"
@@ -109,7 +113,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// The context it runs in. It can be bound there or in any context inside it, never outside.
     public var context: KeymapContext {
         switch self {
-        case .newSession, .renameSession, .stopSession, .commandPalette: .app
+        case .newSession, .renameSession, .stopSession, .refreshCredentials, .commandPalette: .app
         case .nextSession, .previousSession: .sessionList
         case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
             .newSessionActions:
@@ -121,8 +125,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// Where it applies; elsewhere it isn't offered, bound, or shown.
     public var devices: Set<ClientDevice> {
         switch self {
-        case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession,
-            .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
+        case .newSession, .renameSession, .stopSession, .refreshCredentials, .commandPalette, .nextSession,
+            .previousSession, .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
             .newSessionActions, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             Set(ClientDevice.allCases)
         }

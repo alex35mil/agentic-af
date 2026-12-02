@@ -516,6 +516,26 @@ fn handle(
             question,
             answer,
         } => view_command(find(session), watcher, ViewCommand::Decide { question, answer }),
+        ViewRequest::CredentialsList => Ok(json!(daemon.credentials())).into(),
+        ViewRequest::CredentialsRefresh { secrets, wait } => {
+            crate::log!("view client {watcher}: refresh credentials {secrets:?} (wait: {wait})");
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    daemon
+                        .refresh_credentials(secrets, wait)
+                        .await
+                        .map(|reply| json!(reply))
+                        .map_err(|e| e.to_string())
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::CredentialsCancel => daemon
+            .cancel_credential_refresh()
+            .map(|()| json!({}))
+            .map_err(|e| e.to_string())
+            .into(),
     }
 }
 

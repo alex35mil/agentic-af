@@ -261,6 +261,36 @@ private let decoder = JSONDecoder()
     #expect(
         state.logging
             == HostLogging(policy: .debug(expiration: .until(unixMS: 1234)), default: .info))
+    #expect(
+        state.credentialRefresh
+            == .waiting(
+                secrets: .named(["GITHUB_TOKEN"]),
+                sessions: [CredentialSession(session: 2, title: "Fix login", status: .working)]))
+}
+
+/// The credential refresh's wire shapes, as the daemon's tests write them.
+@Test func decodesCredentialRefresh() throws {
+    let json = try decoder.decode(JSON.self, from: fixture("credentials.json"))
+    let listing = try #require(json["list"]).decode(CredentialListing.self)
+    guard case .ready(let secrets, let sessions) = listing else {
+        Issue.record("not ready: \(listing)")
+        return
+    }
+    #expect(secrets == [CredentialInUse(secret: "GITHUB_TOKEN", sessions: [1, 2])])
+    #expect(sessions.map(\.status) == [.idle, .needsInput])
+    #expect(try #require(json["off"]).decode(CredentialListing.self) == .fnoxOff)
+    #expect(
+        try #require(json["busy"]).decode(CredentialReply.self)
+            == .busy([CredentialSession(session: 2, title: nil, status: .working)]))
+    #expect(
+        try #require(json["done"]).decode(CredentialReply.self)
+            == .done(CredentialOutcome(restarted: [1], failed: [.init(session: 2, message: "launch: pi exited")])))
+    #expect(
+        try #require(json["ended"]).decode(CredentialRefresh.self)
+            == .ended(CredentialOutcome(restarted: [1, 2], failed: [])))
+    #expect(try #require(json["restarting"]).decode(CredentialRefresh.self) == .restarting)
+    #expect(try #require(json["canceled"]).decode(CredentialRefresh.self) == .canceled)
+    #expect(try #require(json["none"]).decode(CredentialRefresh.self) == .none)
 }
 
 @Test func groupsSessionsByProjectWithClonesAfterTheSource() throws {
@@ -435,6 +465,13 @@ private let decoder = JSONDecoder()
     #expect(
         Request.draftSave(key: "d2", target: .session(7), text: "x", at: 1).json(id: "s")["target"]
             == .object(["kind": .string("session"), "session": .integer(7)]))
+    let refresh = Request.credentialsRefresh(.named(["GH"]), wait: true).json(id: "c")
+    #expect(refresh["type"]?.string == "credentials.refresh")
+    #expect(refresh["secrets"] == .object(["kind": .string("named"), "names": .array([.string("GH")])]))
+    #expect(refresh["wait"] == .bool(true))
+    #expect(Request.credentialsRefresh(.all, wait: false).json(id: "c")["secrets"] == .object(["kind": .string("all")]))
+    #expect(Request.credentialsList.json(id: "c")["type"]?.string == "credentials.list")
+    #expect(Request.credentialsCancel.json(id: "c")["type"]?.string == "credentials.cancel")
     let create = Request.sessionCreate(draft: "d1").json(id: "c")
     #expect(create["type"]?.string == "session.create")
     #expect(create["draft"]?.string == "d1")

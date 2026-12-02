@@ -63,6 +63,9 @@ pub enum EndReason {
     PiExited,
     /// The daemon is shutting down. `piton attach` exits 1, so clients reconnect later.
     DaemonShutdown,
+    /// The daemon is restarting the session on its file (new credentials). `piton attach` exits 1, so clients reconnect
+    /// and join the resumed session.
+    Restart,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

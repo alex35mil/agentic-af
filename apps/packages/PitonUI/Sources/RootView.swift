@@ -105,6 +105,11 @@ public struct RootView: View {
             .modalKeys()
         }
         .modalDismissal(isPresented: actions.deletingWorker != nil) { actions.deletingWorker = nil }
+        .sheet(isPresented: $actions.refreshingCredentials) {
+            CredentialRefreshSheet(store: store) { actions.refreshingCredentials = false }
+                .modalKeys()
+        }
+        .modalDismissal(isPresented: actions.refreshingCredentials) { actions.refreshingCredentials = false }
         .overlay {
             // It joins the modal stack itself (`PitonSelector`), under the id its key handling checks.
             if let path = actions.palette {

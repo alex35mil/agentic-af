@@ -61,6 +61,8 @@ pub struct Facts<'a> {
     pub write_roots: &'a [&'a str],
     /// The files fnox loads for this launch (`fnox config-files`), when its credential proxy applies: closed to writes.
     pub fnox_files: &'a [PathBuf],
+    /// Where fnox's daemon listens, when the credential proxy applies: closed entirely.
+    pub fnox_daemon: Option<&'a crate::launch::fnox::DaemonSocket>,
     /// The session's own folder for the `pi-claude-code` preset's sockets, when the launch gives it one (a session's
     /// launch; not `piton sandbox show`). Used only when the user sets neither `XDG_RUNTIME_DIR` nor
     /// `CLAUDE_CODE_TMPDIR`.
@@ -590,6 +592,7 @@ fn build(
             | Source::NonoGroup { .. }
             | Source::Piton { .. }
             | Source::FnoxConfig
+            | Source::FnoxDaemon
             | Source::AgentDir,
             _,
         ) => BASE,
@@ -743,6 +746,32 @@ fn build(
     // too. What's in those folders stays as the other rules decide.
     for entry in crate::agent::fixed_entries(facts.fnox_files) {
         rules.push(Effect::Deny, &[Access::Write], literal(&entry), Source::FnoxConfig);
+    }
+
+    // 4b'. fnox's daemon socket: the daemon answers anyone running as the user (and resolves misses itself), and a
+    // host fnox sends resolved values to whatever listens there. Each folder it may be in is closed entirely (after the
+    // entry layer, so no socket entry reopens it), with the folders on the way fixed in place so none is swapped; and
+    // its name is closed anywhere, for a daemon started with other variables. A socket can't be hard-linked or renamed
+    // out of a closed folder (`file-write*` on its name), nor reached through a symlink (Seatbelt checks the target).
+    if let Some(daemon) = facts.fnox_daemon {
+        let every = [Access::Read, Access::Write, Access::Connect, Access::Bind];
+        let upper: Vec<PathBuf> = daemon
+            .folders
+            .iter()
+            .filter_map(|f| f.parent().map(Path::to_path_buf))
+            .collect();
+        for entry in crate::agent::fixed_entries(&upper) {
+            rules.push(Effect::Deny, &[Access::Write], literal(&entry), Source::FnoxDaemon);
+        }
+        for folder in &daemon.folders {
+            rules.push(Effect::Deny, &every, subpath(folder), Source::FnoxDaemon);
+        }
+        rules.push(
+            Effect::Deny,
+            &[Access::Write, Access::Connect, Access::Bind],
+            Target::FnoxDaemonSocket,
+            Source::FnoxDaemon,
+        );
     }
 
     // 4c. Each socket a `[sandbox.network.unix_socket_connections]` entry names, and each folder entry on its way, kept
@@ -1388,6 +1417,7 @@ fn explain_source(source: &Source) -> String {
         | Source::NonoGroup { .. }
         | Source::Piton { .. }
         | Source::FnoxConfig
+        | Source::FnoxDaemon
         | Source::AgentDir => format!("{source:?}"),
     }
 }
@@ -1551,7 +1581,7 @@ fn grants_write(rule: &Rule) -> bool {
 fn rule_path(target: &Target) -> Option<&Path> {
     match target {
         Target::Subpath { path } | Target::Literal { path } | Target::Prefix { path } => Some(path),
-        Target::Protected { .. } | Target::GitControl { .. } => None,
+        Target::Protected { .. } | Target::GitControl { .. } | Target::FnoxDaemonSocket => None,
     }
 }
 
@@ -1597,7 +1627,7 @@ fn real_form(rule: &Rule, replaceable: &[Target]) -> RealForm {
             }
             (None, _) | (_, None) => (rule.target.clone(), None),
         },
-        Target::Protected { .. } | Target::GitControl { .. } => {
+        Target::Protected { .. } | Target::GitControl { .. } | Target::FnoxDaemonSocket => {
             return RealForm {
                 target: None,
                 unfollowed: None,
@@ -1898,6 +1928,20 @@ mod tests {
         fnox_files: &[PathBuf],
         claude_sockets: Option<&Path>,
     ) -> Result<Resolution, SandboxError> {
+        resolve_behind_fnox(f, config, workspace, base, launch, fnox_files, None, claude_sockets)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_behind_fnox(
+        f: &Fixture,
+        config: &LaunchConfig,
+        workspace: &Path,
+        base: &Env,
+        launch: &SandboxEnv,
+        fnox_files: &[PathBuf],
+        fnox_daemon: Option<&crate::launch::fnox::DaemonSocket>,
+        claude_sockets: Option<&Path>,
+    ) -> Result<Resolution, SandboxError> {
         let control = f.state.join("piton.sock");
         let agent = f.state.join("agent.sock");
         let logs = f.state.join("logs");
@@ -1914,6 +1958,7 @@ mod tests {
                 logs: &logs,
                 write_roots: &[],
                 fnox_files,
+                fnox_daemon,
                 claude_sockets,
             },
         )
@@ -2375,6 +2420,7 @@ mod tests {
             | Source::NonoGroup { .. }
             | Source::Piton { .. }
             | Source::FnoxConfig
+            | Source::FnoxDaemon
             | Source::AgentDir => false,
         }
     }
@@ -3122,6 +3168,73 @@ mod tests {
         );
         assert_eq!(p.decide(&real, Access::Write).source, Source::FnoxConfig);
         assert!(allowed(p, &real, Access::Read));
+    }
+
+    /// Behind fnox's proxy, fnox's daemon socket is closed: each folder it may be in (read, write, connect, create
+    /// sockets), the folders on their way, and the socket's name anywhere. A socket entry for the whole temp folder, an
+    /// approved command (`grant::all`), and a live lift don't reopen it; without the proxy nothing of it is added.
+    #[test]
+    fn fnox_daemon_socket_is_floor_behind_the_proxy() {
+        use super::super::grant::{self, Credentials, FloorItem, Liftability, LiveLift, LiveRefusal};
+        use crate::launch::fnox::DaemonSocket;
+        let f = fixture("[sandbox.network.unix_socket_connections]\n\"~/tmp\" = \"allow\"\n", "");
+        let temp = f.home.join("tmp");
+        let daemon = DaemonSocket::new(&Env::new(), 501, Some(&temp));
+        let folder = temp.join("fnox-501");
+        let socket = folder.join("fnox/3bab770c82a47b34-fnoxd.sock");
+        let elsewhere = temp.join("run/fnox/0a1b-fnoxd.sock");
+        let config = launch_config(&f);
+        let launch = SandboxEnv::daemon(&Env::new());
+        let behind = resolve_behind_fnox(&f, &config, &f.repo, &Env::new(), &launch, &[], Some(&daemon), None)
+            .unwrap()
+            .policy;
+        let without = policy(&f);
+        // Without the proxy, the user's entry opens both.
+        assert!(allowed(&without, &socket, Access::Connect));
+        assert!(allowed(&without, &elsewhere, Access::Connect));
+        for access in [Access::Read, Access::Write, Access::Connect, Access::Bind] {
+            assert!(!allowed(&behind, &socket, access), "{access:?} in the folder");
+        }
+        assert!(!allowed(&behind, &folder, Access::Write), "the folder itself");
+        assert!(
+            !allowed(&behind, &temp, Access::Write),
+            "a folder on its way is fixed in place"
+        );
+        for access in [Access::Write, Access::Connect, Access::Bind] {
+            assert!(!allowed(&behind, &elsewhere, access), "{access:?} by name");
+        }
+        assert!(
+            allowed(&behind, &temp.join("run/other.sock"), Access::Connect),
+            "other sockets stay open"
+        );
+        assert!(
+            allowed(&behind, &f.repo.join("x"), Access::Write),
+            "the workspace stays writable"
+        );
+        assert_eq!(behind.decide(&socket, Access::Connect).source, Source::FnoxDaemon);
+        assert_eq!(behind.decide(&elsewhere, Access::Connect).source, Source::FnoxDaemon);
+        // Floor: an approved command and a live lift keep it closed.
+        let all = grant::all(&behind, Credentials::Floor);
+        assert!(!all.decide(&socket, Access::Connect).allowed);
+        assert!(!all.decide(&elsewhere, Access::Connect).allowed);
+        let rule = behind.rules.iter().rfind(|r| r.target.covers(&elsewhere)).unwrap();
+        assert_eq!(
+            grant::liftability(rule, Credentials::Floor),
+            Liftability::Floor(FloorItem::FnoxDaemon)
+        );
+        assert!(matches!(
+            grant::check_live(&behind, &LiveLift::Write { path: temp.join("run") }, Credentials::Floor),
+            Err(LiveRefusal::Floor(_))
+        ));
+        // Seatbelt gets the folder and the name rule.
+        let seatbelt = behind.seatbelt().unwrap().join("\n");
+        assert!(
+            seatbelt.contains(&format!(
+                "(deny network-outbound (regex #\"{}\")",
+                DaemonSocket::NAME_REGEX
+            )),
+            "{seatbelt}"
+        );
     }
 
     /// A launch behind fnox: the built-in policy passes its checks; a sandbox that can read the keychain doesn't

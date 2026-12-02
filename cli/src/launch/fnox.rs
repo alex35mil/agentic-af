@@ -9,10 +9,15 @@
 //!   on that path fixed in place (`launch/sandbox/resolve.rs`): an agent that changed one could redirect secrets.
 //! - A sandboxed launch is refused when the sandbox could read the keychain (where the credentials of fnox's secret
 //!   sources live): an agent could run `fnox get` itself.
+//! - A sandboxed launch closes fnox's daemon socket ([`DaemonSocket`]): the folders it may be in under the base
+//!   environment, and its file name anywhere. The daemon answers anyone running as the user, and resolves misses itself.
 //! - A secret fnox can't resolve doesn't stop the launch (fnox starts pi anyway and refuses the requests that need it):
 //!   [`StartupLog`] reads fnox's warnings into the session's notice.
 //!
-//! fnox's messages read here aren't a documented interface; the tests pin the forms fnox 1.48 prints.
+//! fnox's messages read here aren't a documented interface; the tests pin the forms fnox 1.48 prints. fnox 1.50's daemon
+//! (checked on the host): the socket is `<dir>/<16 hex>-fnoxd.sock`; with no daemon running, `daemon status --json`
+//! prints `{"running": false}` and exits 0, and `daemon clear` exits 1 ("Failed to connect to fnox daemon") and starts
+//! nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -56,7 +61,167 @@ pub enum RuleSource {
     Lease { name: String },
 }
 
+/// Where fnox's daemon listens, as a sandbox closes it: every folder fnox may put its socket in under the environment it
+/// runs with, and the socket's file name, wherever it is (a daemon started from a terminal with other variables).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonSocket {
+    pub folders: Vec<PathBuf>,
+}
+
+impl DaemonSocket {
+    /// The socket's file name, as a Seatbelt regex over a whole path: `<hex>-fnoxd.sock` in any case (APFS compares
+    /// names without case).
+    pub const NAME_REGEX: &'static str = r"/[0-9a-fA-F]+-[fF][nN][oO][xX][dD]\.[sS][oO][cC][kK]$";
+
+    /// The folders fnox's daemon guide names, with `env` (the base environment fnox runs with), `uid`, and macOS's
+    /// per-user temp folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, which fnox uses instead of `TMPDIR`):
+    /// `FNOX_DAEMON_SOCKET_DIR` when absolute, `$XDG_RUNTIME_DIR/fnox`, `<user temp>/fnox-<uid>`, and `/tmp/fnox-<uid>`
+    /// (which also holds the hashed fallback for a long path). Each is listed whether it exists or not: a folder the
+    /// sandbox created first would take the socket fnox later puts there.
+    pub fn new(env: &Env, uid: u32, user_temp: Option<&Path>) -> Self {
+        let absolute = |var: &str| {
+            env.get(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.parent().is_some())
+        };
+        let own = format!("fnox-{uid}");
+        let folders = absolute("FNOX_DAEMON_SOCKET_DIR")
+            .into_iter()
+            .chain(absolute("XDG_RUNTIME_DIR").map(|d| d.join("fnox")))
+            .chain(user_temp.map(|t| t.join(&own)))
+            .chain([Path::new("/tmp").join(&own), Path::new("/private/tmp").join(&own)])
+            .fold(Vec::new(), |mut out: Vec<PathBuf>, folder| {
+                if !out.contains(&folder) {
+                    out.push(folder);
+                }
+                out
+            });
+        DaemonSocket { folders }
+    }
+
+    /// This user's: the current uid and macOS's per-user temp folder.
+    pub fn for_user(env: &Env) -> Self {
+        DaemonSocket::new(env, nix::unistd::getuid().as_raw(), user_temp().as_deref())
+    }
+}
+
+/// fnox as a proxy runs it (its program and the base environment), for the daemon's own commands. Two proxies with the
+/// same runner reach the same fnox daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Runner {
+    pub program: Program,
+    pub env: Env,
+}
+
+/// Which secrets to clear from fnox's daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Clear {
+    /// The whole cache.
+    All,
+    /// Only these.
+    Secrets(Vec<String>),
+}
+
+/// What clearing fnox's daemon came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleared {
+    /// The daemon wasn't running: nothing was cached.
+    NotRunning,
+    /// The daemon cleared them.
+    Cleared,
+}
+
+impl Runner {
+    async fn run(&self, args: &[&str]) -> Result<std::process::Output, FnoxError> {
+        Command::new(&self.program.program)
+            .args(&self.program.args)
+            .args(args)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(FnoxError::Spawn)
+    }
+
+    /// Clears `which` from fnox's daemon: first `fnox daemon status --json`, so a daemon that isn't running is left alone
+    /// (`daemon clear` fails then, and starts nothing); then `fnox daemon clear [KEYS]`.
+    pub async fn clear(&self, which: &Clear) -> Result<Cleared, FnoxError> {
+        let status = self.run(&["daemon", "status", "--json"]).await?;
+        let failed = |out: &std::process::Output| FnoxError::Daemon {
+            message: first_error(&strip_ansi(&String::from_utf8_lossy(&out.stderr))),
+        };
+        if !status.status.success() {
+            return Err(failed(&status));
+        }
+        let running = serde_json::from_slice::<serde_json::Value>(&status.stdout)
+            .ok()
+            .and_then(|v| v.get("running").and_then(serde_json::Value::as_bool));
+        match running {
+            Some(false) => return Ok(Cleared::NotRunning),
+            Some(true) => {}
+            None => {
+                return Err(FnoxError::Daemon {
+                    message: "`fnox daemon status --json` printed no `running`".into(),
+                });
+            }
+        }
+        let mut args = vec!["daemon", "clear"];
+        match which {
+            Clear::All => {}
+            Clear::Secrets(names) => args.extend(names.iter().map(String::as_str)),
+        }
+        let out = self.run(&args).await?;
+        match out.status.success() {
+            true => Ok(Cleared::Cleared),
+            false => Err(failed(&out)),
+        }
+    }
+}
+
+/// macOS's per-user temp folder (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), through `getconf`, which prints it.
+fn user_temp() -> Option<PathBuf> {
+    let out = std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    match out.status.success() && Path::new(&dir).is_absolute() {
+        true => Some(PathBuf::from(dir)),
+        false => None,
+    }
+}
+
 impl Proxy {
+    /// Where fnox's daemon listens for this proxy's environment.
+    pub fn daemon_socket(&self) -> DaemonSocket {
+        DaemonSocket::for_user(&self.env)
+    }
+
+    /// The secrets the proxy read when it started, each once: what a restart reads again. Leases are minted per request,
+    /// so they're never stale.
+    pub fn secrets(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for rule in &self.rules {
+            match &rule.source {
+                RuleSource::Secret { name } if !out.contains(&name.as_str()) => out.push(name),
+                RuleSource::Secret { .. } | RuleSource::Lease { .. } => {}
+            }
+        }
+        out
+    }
+
+    /// The fnox that runs this proxy's commands, as one value: its program and environment. Proxies with the same one
+    /// share fnox's daemon.
+    pub fn runner(&self) -> Runner {
+        Runner {
+            program: self.program.clone(),
+            env: self.env.clone(),
+        }
+    }
+
     /// The variables fnox sets to a placeholder in pi's environment, each once.
     pub fn variables(&self) -> impl Iterator<Item = &str> {
         let mut seen: Vec<&str> = Vec::new();
@@ -149,6 +314,7 @@ impl Proxy {
                 | Source::NonoGroup { .. }
                 | Source::Piton { .. }
                 | Source::FnoxConfig
+                | Source::FnoxDaemon
                 | Source::AgentDir => KeychainOpener::Read { from: None },
             };
             return Err(FnoxError::Keychain { opened_by });
@@ -198,6 +364,8 @@ pub enum FnoxError {
     Keychain { opened_by: KeychainOpener },
     #[error("fnox couldn't resolve {secret}: {message}")]
     Get { secret: String, message: String },
+    #[error("fnox's daemon: {message}")]
+    Daemon { message: String },
 }
 
 /// Whether `workspace`'s launches go behind the proxy: `None` when no `[proxy]` applies there. `env` is the daemon's
@@ -443,6 +611,34 @@ mod tests {
             "{notice}"
         );
         assert_eq!(StartupLog::default().notice(), None);
+    }
+
+    /// fnox's daemon guide: `FNOX_DAEMON_SOCKET_DIR` when absolute, `$XDG_RUNTIME_DIR/fnox`, the per-user temp folder's
+    /// `fnox-<uid>`, and `/tmp/fnox-<uid>` at both its names; a relative pin is ignored, as fnox ignores it.
+    #[test]
+    fn daemon_socket_folders() {
+        let env: Env = [
+            ("FNOX_DAEMON_SOCKET_DIR".to_string(), "/pinned/fnox".to_string()),
+            ("XDG_RUNTIME_DIR".to_string(), "/run/user/501".to_string()),
+            ("TMPDIR".to_string(), "/ignored".to_string()),
+        ]
+        .into();
+        let socket = DaemonSocket::new(&env, 501, Some(Path::new("/var/folders/x/T")));
+        assert_eq!(
+            socket.folders,
+            [
+                PathBuf::from("/pinned/fnox"),
+                "/run/user/501/fnox".into(),
+                "/var/folders/x/T/fnox-501".into(),
+                "/tmp/fnox-501".into(),
+                "/private/tmp/fnox-501".into(),
+            ]
+        );
+        let relative: Env = [("FNOX_DAEMON_SOCKET_DIR".to_string(), "run/fnox".to_string())].into();
+        assert_eq!(
+            DaemonSocket::new(&relative, 7, None).folders,
+            [PathBuf::from("/tmp/fnox-7"), "/private/tmp/fnox-7".into()]
+        );
     }
 
     #[test]

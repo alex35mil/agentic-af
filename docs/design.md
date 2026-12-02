@@ -184,6 +184,17 @@ the real secrets into the requests its rules allow. Before that:
   config links into the workspace. The launch is refused only by a policy that can read
   `~/Library/Keychains` or reopens the keychain services: fnox runs inside the sandbox too, and could read its
   provider credentials from the keychain without a prompt. Project fnox files are protected files ("Agent access").
+- fnox's daemon socket is closed too (`launch::fnox::DaemonSocket`, `Source::FnoxDaemon`, floor): fnox's optional
+  daemon caches resolved secrets and answers anyone running as the user, and with `--non-interactive` resolves misses
+  itself, outside the sandbox; a host fnox sends resolved values to whatever listens there. fnox 1.50 doesn't print
+  its socket's path, so the policy derives the folders fnox's daemon guide names from the base environment
+  (`FNOX_DAEMON_SOCKET_DIR` when absolute, `$XDG_RUNTIME_DIR/fnox`, the per-user temp folder's `fnox-<uid>`, and
+  `/tmp/fnox-<uid>`, which also holds the hashed fallback) and denies each entirely (read, write, connect, bind),
+  existing or not, with the folders on the way fixed in place. A daemon started from a terminal with other variables
+  listens elsewhere, so connecting to, creating, or writing a file named like its socket (`<hex>-fnoxd.sock`, any
+  case) is denied anywhere, as one regex rule (`Target::FnoxDaemonSocket`). Checked against Seatbelt on the host: the
+  regex applies to Unix-socket connects and binds, and a socket can't be hard-linked or renamed out of a closed folder
+  or reached through a symlink. A `$TMPDIR` socket entry, an approved command (`all`), and a live lift don't reopen it.
 - The daemon's Git on a checkout (`CheckoutGit`: a new worker's checkout, the source's fast-forward after a deletion)
   is resolved through the same `prepare_sandbox` as a launch in that checkout, so fnox's files are closed to it too,
   it's refused where launches are, and hooks never run in a sandbox that can read the keychain.
@@ -195,6 +206,34 @@ shows the unresolved secrets where the user looks: a warning `notice` in the ses
 history through rebuilds (it isn't in pi's session file); and for attached clients a `notify` warning plus a
 `setStatus` entry, both in pi's `extension_ui_request` format, so pi.nvim shows them unchanged and replay carries the
 status to later clients.
+
+**Refreshing credentials** (`daemon/credentials.rs`): the proxy reads each secret once when the session starts, and
+fnox's daemon, when the user turns it on, serves a value until it's cleared (8 h idle by default), so a rotated secret
+needs its cache cleared and every session behind the proxy restarted. The apps' Refresh Credentials action
+(`refresh_credentials`, in the command palette; no default key) does both; clients send only the intent.
+
+- `credentials.list` names the secrets the live sessions' proxy rules use (`RuleSource::Secret`; a lease is minted
+  per request, so it's never stale), each with its sessions. The user checks some, or all.
+- `credentials.refresh {secrets, wait}` takes the live sessions behind the proxy whose rules use a chosen secret. When
+  any is busy (working, waiting for an answer, stopping) and `wait` is false, it answers `busy` and changes nothing;
+  the app asks the user, then sends it again with `wait`. Otherwise fnox's daemon is cleared first, once per distinct
+  fnox (program and base environment): `fnox daemon status --json`, then `fnox daemon clear [KEYS]` only while it
+  runs (fnox 1.50's `clear` fails when none runs, and starts nothing). A failed clear refuses the refresh before
+  anything restarts. Sessions started from then on read the new values and aren't part of it.
+- The refresh is one daemon state machine (`Refresh`: none, waiting, restarting, ended, canceled), changed only by
+  its transition function. It restarts the sessions together once every one of them is idle at the same moment
+  (checked on every session-list change); a session that ends drops out. One refresh runs at a time; a waiting one is
+  canceled with `credentials.cancel` (what was cleared stays cleared). `daemon.state` carries it as
+  `credential_refresh`, so every client shows the wait and can cancel it, and the last outcome stays until the next
+  refresh.
+- A restart stops pi with `StopReason::Restart`; its end moves the live session straight to resuming on its file
+  (`Event::PiRestarting`, so a client reconnecting meanwhile finds it starting, never stopped) and runs the launch,
+  so the conversation and MCP servers pi starts come back behind a new proxy. A session not live again within 2
+  minutes, or whose launch fails, is listed as failed. While it stops, a prompt sent through the daemon (`session.send`,
+  or `prompt`, `steer`, `follow_up`, `bash` from an attached client) is refused with "restarting for new
+  credentials" instead of reaching a pi that's stopping. Attached clients end with `EndReason::Restart`, which
+  `piton attach` maps to exit 1, so pi.nvim reconnects and joins the resumed session. A turn pi or an extension
+  starts on its own between the all-idle check and the stop is lost: it doesn't pass through the daemon.
 
 Sessions started from nvim and from the phone get identical environments, and each worker clone gets its own mise
 environment (today a `:tcd` worker inherits the Neovide launch folder's environment).
@@ -683,10 +722,10 @@ can't open `:PiResume` there: resume from the apps first.
 | --- | --- |
 | 0 | its stdin closed (detach); within a second or two |
 | 3 | nothing to join: this session's pi ended (terminated or crashed; pi's last stderr lines are written to stderr first), or the checkout has no running session |
-| other non-zero | connection lost: the daemon stopped or restarted, the socket dropped, or the daemon isn't running (fails fast) |
+| other non-zero | connection lost: the daemon stopped or restarted, the session is restarting for new credentials ("Credential proxy"), the socket dropped, or the daemon isn't running (fails fast) |
 
-pi.nvim reconnects on anything but 3 when it didn't ask to detach or terminate. A daemon shutdown or restart must
-therefore never use 3, so pi.nvim reconnects and joins the session the restart resumes.
+pi.nvim reconnects on anything but 3 when it didn't ask to detach or terminate. A daemon shutdown or restart, or a
+session's restart, must therefore never use 3, so pi.nvim reconnects and joins the session the restart resumes.
 
 `piton stop --session <id>` stops that pi as described in "pi version" (stdin close, grace period, then signals; a
 forced stop is reported on stderr). It exits 0 only once pi has stopped; every connection on that pi exits 3. Daemon
@@ -771,7 +810,7 @@ arrive out of request order.
 | --- | --- |
 | `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `workspace` is absent until a new worker is created. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
-| `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
+| `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
 | `daemon.logging {policy}` | `{state}`; until it expires or the daemon restarts |
 | `workspaces.browse {path?}` | `{entries}`; see "Workspace roots" |
@@ -798,6 +837,9 @@ arrive out of request order.
 | `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies") |
 | `session.abort {session}` | `{}` |
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
+| `credentials.list` | `{state: "fnox_off"}`, or `{state: "ready", secrets: [{secret, sessions}], sessions: [{session, title?, status}]}`: the secrets the live sessions' fnox proxies use. See "Credential proxy" |
+| `credentials.refresh {secrets, wait?}` | `secrets` is `{kind: "all"}` or `{kind: "named", names}`. `{state: "busy", sessions}` (some are busy and `wait` is false: nothing changed), `{state: "waiting", sessions}` (the daemon state shows it), or `{state: "done", restarted, failed}`. Refused when no session runs behind the proxy, none uses those secrets, another refresh waits or restarts, or clearing fnox's daemon fails |
+| `credentials.cancel` | `{}`; the waiting refresh is canceled. Refused when none waits |
 | `session.decide {session, question, answer}` | `{}`; a typed answer to a pending Piton question. The block question takes `{"once": "sandbox" \| "host"}`, `"deny"`, or `{"always": {runtime, scope: "project" \| "global", pattern}}`. Refused when already answered, expired, or invalid |
 
 A session's `project` is its source checkout, and its `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (not createdyet), or `{kind: "worker", name}` for a worker `<repo>.workers/<name>`. The daemon decides it the way it does for the
@@ -1061,7 +1103,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   specific device (`ipad` over `mobile` over none), then the later block (the file's after the defaults).
   One resolution (`Keymap.resolve`) decides every key.
 - **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
-  one selected and shown, after a confirmation), Command Palette ⌘P, in the window; Next and Previous Session ↓ and ↑
+  one selected and shown, after a confirmation), Command Palette ⌘P, in the window (Refresh Credentials has none: it
+  clears secrets and restarts sessions); Next and Previous Session ↓ and ↑
   in the session list. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
@@ -1470,8 +1513,9 @@ denies:
    (`FloorItem::PiCredentials`), so `all` and every narrowed grant keep it. Their locks stay writable: holding one
    reveals nothing. pi's own sandbox keeps the files open, so the read tool and MCP servers (pi's process) still
    reach them; a `[tools.permissions]` deny such as `read(*auth.json)` covers the read tool.
-5. **The files fnox loads** (below), then each socket an entry allows and every folder entry on its way, fixed in
-   place (a literal write deny, as for fnox's files). The macOS SSH agent's socket is under
+5. **The files fnox loads** (below) and, behind the proxy, fnox's daemon socket (its folders closed entirely, the
+   folders on their way fixed in place, and its name anywhere; see "Credential proxy"), then each socket an entry
+   allows and every folder entry on its way, fixed in place (a literal write deny, as for fnox's files). The macOS SSH agent's socket is under
    `/private/tmp`, a write root, so without it a session could move the real socket aside and link Neovim's in its
    place. What's inside a listed folder (`$TMPDIR`) stays writable, so such an entry reaches any socket moved there.
 6. **Configuration:** every level of both chains, and what their entries and pi's agent directories' entries link to
@@ -1802,6 +1846,7 @@ and by block reports; the daemon checks it again before granting anything.
 | A socket an entry allows, and the folders on its way | Moved aside, another socket could take its place | None |
 | The user's own `"deny"`, `"read"`, and `false` switches | The user's explicit choice | None; the user edits the entry |
 | Credentials while fnox is on | The sandbox could run `fnox get` | A host run the user approves |
+| fnox's daemon socket, while fnox's proxy runs: its folders and its name anywhere | The daemon hands cached secrets to anyone running as the user | A host run the user approves |
 | pi's credentials (`auth.json`, `mcp-auth.json`), for a command | Only pi's own process needs them | A host run the user approves |
 
 Everything else is liftable once the user approves it: Git's control files, credentials while fnox is off, sockets,
@@ -1891,7 +1936,8 @@ call; the sandbox decides what a running process may touch; when the sandbox blo
 **The floor** is what no approval lifts: protected files, every configuration level and pi's agent directory (and
 the folders on the way to them), pi's credentials for a command, the daemon's state and control socket, the user's
 own `"deny"` and `"read"` entries and `false` switches, the files
-fnox loads, and, while fnox is on, the credential denies (the sandbox could run `fnox get`). The configuration in it
+fnox loads, and, while fnox is on, the credential denies (the sandbox could run `fnox get`) and fnox's daemon socket
+(the daemon hands cached secrets to anyone running as the user). The configuration in it
 changes only through a write the user approves ("Protected files"); the rest never. Only a command the user chose to
 run on the host passes it, since a host run has no sandbox at all. `all` is the launch's policy with everything else open: writes
 below every entry of `/` (nono refuses a write grant on `/` itself), every socket connect and bind allowed first, and

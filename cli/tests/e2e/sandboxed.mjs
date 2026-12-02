@@ -41,7 +41,7 @@ function sweepAway() {
 /// state folder, and the global configuration (`[tools.permissions] default_mode = "allow"` so the permissions extension
 /// doesn't ask before each call). `settings` adds to the agent directory's `settings.json`;
 /// `files` writes workspace files (relative path to contents), such as `.piton/config.local.toml`.
-export function setup(prefix, { settings = {}, files = {} } = {}) {
+export function setup(prefix, { settings = {}, files = {}, integrations = {}, env: extraEnv = {} } = {}) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), `piton-${prefix}-`)));
     const ws = join(dir, "ws");
     const agent = join(dir, "agent");
@@ -59,13 +59,17 @@ export function setup(prefix, { settings = {}, files = {} } = {}) {
             log: join(dir, "piton.log"),
             pi: { args: ["-e", ext, "--model", "faux/faux-1"] },
             env: { login_shell: false },
-            integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
+            integrations: { mise: { enabled: false }, tailscale: { enabled: false }, ...integrations },
             stop: { terminate_after: "3s", kill_after: "1s" },
         },
         project: { tools: { permissions: { default_mode: "allow" } } },
     });
     // The faux `lift` tool imports Piton's pi package's lift library from this checkout.
-    const env = testEnv({ PI_CODING_AGENT_DIR: agent, PITON_FAUX_LIFT_LIB: join(pkg, "extensions/__lib/lift.ts") });
+    const env = testEnv({
+        PI_CODING_AGENT_DIR: agent,
+        PITON_FAUX_LIFT_LIB: join(pkg, "extensions/__lib/lift.ts"),
+        ...extraEnv,
+    });
     return { dir, ws, agent, config, env };
 }
 

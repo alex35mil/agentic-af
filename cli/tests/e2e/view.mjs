@@ -641,6 +641,7 @@ const tests = {
         });
         assert.deepEqual(rest, {
             settings_error: null,
+            credential_refresh: { state: "none" },
             host_id: "e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0",
             keep_awake: true,
             awake: false,
