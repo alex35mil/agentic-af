@@ -124,11 +124,10 @@ public struct KeyboardSettings: View {
     /// One shortcut as a field: click to record its replacement, × to remove it.
     @ViewBuilder private func field(_ field: Field, shortcut: Shortcut, keymap: Keymap) -> some View {
         let active = recording?.field == field
-        ShortcutField(
-            text: active ? recordingText : KeyEquivalents.display(shortcut.binding.sequence),
+        PitonShortcutField(
+            content: active ? .recording(recording?.chords ?? []) : .keys(shortcut.binding.sequence),
             detail: shortcut.binding.context != field.action.context ? shortcut.binding.context.title : nil,
             warning: shortcut.issue,
-            recording: active,
             record: {
                 startRecording(
                     Recording(action: field.action, context: field.context, replacing: shortcut.binding))
@@ -142,11 +141,10 @@ public struct KeyboardSettings: View {
         let deeper = action.context.descendantsAndSelf.filter { $0 != action.context }
         let active = recording.map { $0.action == action && $0.replacing == nil } ?? false
         HStack(spacing: 4) {
-            ShortcutField(
-                text: active ? recordingText : "Add shortcut", detail: active ? recording?.context.title : nil,
-                warning: nil, recording: active, placeholder: !active,
-                record: { startRecording(Recording(action: action, context: action.context, replacing: nil)) },
-                clear: nil)
+            PitonShortcutField(
+                content: active ? .recording(recording?.chords ?? []) : .add,
+                detail: active ? recording?.context.title : nil,
+                record: { startRecording(Recording(action: action, context: action.context, replacing: nil)) })
             if !deeper.isEmpty && !active {
                 Menu {
                     ForEach(deeper, id: \.self) { context in
@@ -163,11 +161,6 @@ public struct KeyboardSettings: View {
                 .help("Add a shortcut that works only in part of the window")
             }
         }
-    }
-
-    private var recordingText: String {
-        guard let recording, !recording.chords.isEmpty else { return "Type shortcut…" }
-        return recording.chords.map(KeyEquivalents.display).joined(separator: " ") + " …"
     }
 
     /// One shortcut of an action as a row shows it.
@@ -239,12 +232,12 @@ public struct KeyboardSettings: View {
     private func startRecording(_ new: Recording) {
         problem = nil
         recording = new
-        ShortcutRecorder.shared.isRecording = true
+        ShortcutRecording.shared.isRecording = true
     }
 
     private func stopRecording() {
         recording = nil
-        ShortcutRecorder.shared.isRecording = false
+        ShortcutRecording.shared.isRecording = false
     }
 
     /// A key while a field records. Plain Esc cancels; plain ⌫ on an existing shortcut removes it; anything else is the
@@ -387,58 +380,6 @@ public struct KeyboardSettings: View {
 extension KeymapContext {
     /// This context and every one inside it.
     var descendantsAndSelf: [KeymapContext] { Self.allCases.filter { $0.isWithin(self) } }
-}
-
-/// One shortcut as a field, like System Settings' recorder: its keys in a rounded box, highlighted while it records,
-/// with × to clear it. The empty one is a placeholder ("Add shortcut").
-private struct ShortcutField: View {
-    @Environment(\.theme) private var theme
-    let text: String
-    /// The context, when it's narrower than the action's.
-    let detail: String?
-    let warning: String?
-    let recording: Bool
-    var placeholder = false
-    let record: () -> Void
-    let clear: (() -> Void)?
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Button(action: record) {
-                HStack(spacing: 6) {
-                    Text(text)
-                        .font(.callout.monospaced())
-                        .foregroundStyle(placeholder ? theme.dim : recording ? theme.accent.fg : theme.text)
-                    if let detail {
-                        Text(detail).font(.caption).foregroundStyle(theme.secondary)
-                    }
-                    if let warning, !recording {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.warning.fg).help(warning)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(minWidth: 90, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 6).fill(theme.raised))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(
-                            recording ? theme.accent.fg : theme.hairline,
-                            style: StrokeStyle(lineWidth: 1, dash: placeholder ? [3] : []))
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(recording ? "Type the new keys; Esc cancels, ⌫ removes" : "Click, then type the new keys")
-            if let clear, !recording {
-                Button("Remove", systemImage: "xmark.circle.fill", action: clear)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(theme.secondary)
-                    .help("Remove this shortcut")
-            }
-        }
-    }
 }
 
 /// A row's fields, left to right, wrapping to the next line when they don't fit.

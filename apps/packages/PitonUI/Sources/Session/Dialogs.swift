@@ -41,12 +41,12 @@ struct FileReviewCard: View {
             .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
             HStack {
                 Button("Accept") { answer(.value(FileReview.accept)) }
-                    .buttonStyle(OutlineButtonStyle(prominent: true))
+                    .buttonStyle(PitonButton(.filled))
                 Button("Reject") { answer(.value(FileReview.reject)) }
-                    .buttonStyle(OutlineButtonStyle(tone: .quiet))
+                    .buttonStyle(PitonButton(.outline, role: .quiet))
             }
         }
-        .panel(border: theme.accent.fg.opacity(0.7), fill: theme.overlay, marker: theme.accent.fg)
+        .pitonCard(border: theme.accent.fg.opacity(0.7), fill: theme.overlay, marker: theme.accent.fg)
     }
 
     private func row(_ line: FileReview.Line) -> some View {
@@ -82,27 +82,24 @@ struct QuestionCard: View {
             case .select:
                 ForEach(dialog.options ?? [], id: \.self) { option in
                     Button(option) { answer(.value(option)) }
-                        .buttonStyle(OutlineButtonStyle())
+                        .buttonStyle(PitonButton(.outline))
                 }
             case .confirm:
                 HStack {
-                    Button("Yes") { answer(.confirmed(true)) }.buttonStyle(OutlineButtonStyle(prominent: true))
-                    Button("No") { answer(.confirmed(false)) }.buttonStyle(OutlineButtonStyle())
+                    Button("Yes") { answer(.confirmed(true)) }.buttonStyle(PitonButton(.filled))
+                    Button("No") { answer(.confirmed(false)) }.buttonStyle(PitonButton(.outline))
                 }
             case .input, .editor:
-                TextField(dialog.placeholder ?? "Answer", text: $text, axis: .vertical)
-                    .lineLimit(dialog.method == .editor ? 4...12 : 1...3)
-                    .font(typography.content())
-                    .textFieldStyle(.plain)
-                    .padding(10)
-                    .background(theme.base)
-                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
-                    .onAppear { text = dialog.prefill ?? "" }
-                Button("Send") { answer(.value(text)) }.buttonStyle(OutlineButtonStyle(prominent: true))
+                PitonTextField(
+                    dialog.placeholder ?? "Answer", text: $text, axis: .vertical,
+                    lines: dialog.method == .editor ? 4...12 : 1...3
+                )
+                .onAppear { text = dialog.prefill ?? "" }
+                Button("Send") { answer(.value(text)) }.buttonStyle(PitonButton(.filled))
             }
             Button("Dismiss") { answer(.cancelled) }
-                .buttonStyle(OutlineButtonStyle(tone: .quiet))
+                .buttonStyle(PitonButton(.outline, role: .quiet))
         }
-        .panel(border: theme.accent.fg.opacity(0.7), fill: theme.overlay, marker: theme.accent.fg)
+        .pitonCard(border: theme.accent.fg.opacity(0.7), fill: theme.overlay, marker: theme.accent.fg)
     }
 }

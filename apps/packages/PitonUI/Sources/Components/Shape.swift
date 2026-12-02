@@ -1,0 +1,85 @@
+import SwiftUI
+
+/// How a theme draws corners (`shape.corner`): all four rounded (the built-in style), or two cut at 45°.
+enum CornerStyle: Equatable {
+    case chamfer
+    case round
+
+    /// The token's value; an unknown name (a daemon newer than this app) is the built-in style.
+    init(token: String?) {
+        switch token {
+        case "chamfer": self = .chamfer
+        case "round", nil: self = .round
+        default: self = .round
+        }
+    }
+}
+
+/// A corner size from the theme: a control's (`s`), an overlay's (`m`), a panel's (`l`).
+enum CornerSize {
+    case s, m, l
+}
+
+/// The shape every surface, control, and overlay draws: the theme's corner style at one of its sizes. Views never
+/// pick a shape themselves; they ask for a size.
+struct PitonShape: Shape {
+    let style: CornerStyle
+    let size: CGFloat
+
+    init(_ size: CornerSize, in theme: Theme) {
+        style = theme.cornerStyle
+        self.size = theme.corner(size)
+    }
+
+    /// The theme's style at a size a component's own token gives (`row.radius`).
+    init(radius: CGFloat, in theme: Theme) {
+        style = theme.cornerStyle
+        size = radius
+    }
+
+    func path(in rect: CGRect) -> Path {
+        switch style {
+        case .chamfer: Self.chamfer(in: rect, cut: size)
+        case .round: RoundedRectangle(cornerRadius: size, style: .continuous).path(in: rect)
+        }
+    }
+
+    /// The top-trailing and bottom-leading corners cut at 45°.
+    private static func chamfer(in rect: CGRect, cut: CGFloat) -> Path {
+        let c = min(cut, rect.width / 2, rect.height / 2)
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - c, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + c))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + c, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - c))
+        path.closeSubpath()
+        return path
+    }
+}
+
+extension View {
+    /// Fills and outlines this view's background in the theme's shape: the common surface treatment.
+    func pitonShape(
+        _ size: CornerSize, fill: Color, border: Color? = nil, borderWidth: CGFloat? = nil
+    ) -> some View {
+        modifier(ShapeBackground(size: size, fill: fill, border: border, borderWidth: borderWidth))
+    }
+}
+
+private struct ShapeBackground: ViewModifier {
+    let size: CornerSize
+    let fill: Color
+    let border: Color?
+    let borderWidth: CGFloat?
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        let shape = PitonShape(size, in: theme)
+        content
+            .background(shape.fill(fill))
+            .overlay(shape.stroke(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth))
+            .contentShape(shape)
+    }
+}

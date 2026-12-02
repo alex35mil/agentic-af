@@ -92,6 +92,9 @@ public final class ActionHandler {
         case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
             .newSessionActions:
             return pickerActions?.canRun(action) ?? false
+        // The open selector's: it runs them while it's the topmost modal.
+        case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
+            return activeSelector != nil
         }
     }
 
@@ -107,6 +110,10 @@ public final class ActionHandler {
         case .commandPalette: palette = path
         case .nextSession: moveSelection(by: 1)
         case .previousSession: moveSelection(by: -1)
+        case .selectorSecondary: activeSelector?.model.run(.secondary)
+        case .selectorTertiary: activeSelector?.model.run(.tertiary)
+        case .selectorActions: activeSelector?.model.open(.actions)
+        case .selectorMenu: activeSelector?.model.open(.selector)
         }
     }
 
@@ -150,13 +157,59 @@ public final class ActionHandler {
     /// The open picker's actions, while it's shown: the keymap's picker context runs them.
     var pickerActions: PickerActions?
 
+    /// The open selectors, in the order they opened, each with its modal id: the topmost one, while no other modal is
+    /// over it, takes the selector's keys.
+    private var selectors: [(id: UUID, model: SelectorModel, close: () -> Void)] = []
+
+    /// The selector the keys go to: the last opened, when it's the topmost modal.
+    var activeSelector: (model: SelectorModel, close: () -> Void)? {
+        guard let top = selectors.last, modals.topID == top.id else { return nil }
+        return (top.model, top.close)
+    }
+
+    /// A selector opening (its modal id is the one it joined the modal stack with).
+    func register(selector model: SelectorModel, id: UUID, close: @escaping () -> Void) {
+        selectors.removeAll { $0.id == id }
+        selectors.append((id, model, close))
+    }
+
+    func unregister(selector id: UUID) {
+        selectors.removeAll { $0.id == id }
+    }
+
+    /// A key while a selector is on top, before the modal stack and the keymap: Esc closes its menu, else steps back,
+    /// else closes it; ⌘W closes it; its context's bindings (⌘↩, ⌥↩, ⌘K, ⇧⌘K) run its actions. ↩ and the
+    /// arrows are its view's own (the search field's). True when the key was the selector's.
+    func pressInSelector(_ chord: KeyChord) -> Bool {
+        guard let selector = activeSelector, !ShortcutRecording.shared.isRecording else { return false }
+        if chord == KeyChord(.escape) {
+            switch selector.model.back() {
+            case .closedMenu, .steppedBack: break
+            case .close: selector.close()
+            }
+            return true
+        }
+        if chord == KeyChord(.w, [.command]) {
+            selector.close()
+            return true
+        }
+        let path = KeymapContext.selector.path
+        switch keymap.resolve(KeySequence(chord), on: path) {
+        case .action(let action) where action.context == .selector:
+            perform(action, on: path)
+            return true
+        case .action, .prefix, .off, .unbound:
+            return false
+        }
+    }
+
     /// Whether the window's keys go to the keymap: not while Settings records a shortcut or a modal is open.
-    var dispatching: Bool { !ShortcutRecorder.shared.isRecording && modals.isEmpty }
+    var dispatching: Bool { !ShortcutRecording.shared.isRecording && modals.isEmpty }
 
     /// The open picker's keys, while it's the topmost modal: its keymap context's bindings (↩, ⌘↩, ⌥↩, ⌥⌘↩, ⌘K)
     /// run its actions; Esc goes back a step before it closes the picker. True when the key was the picker's.
     func pressInPicker(_ chord: KeyChord) -> Bool {
-        guard let picker = pickerActions, !ShortcutRecorder.shared.isRecording, picker.isTopmost else { return false }
+        guard let picker = pickerActions, !ShortcutRecording.shared.isRecording, picker.isTopmost else { return false }
         if chord == KeyChord(.escape), picker.back() { return true }
         let path = KeymapContext.newSessionPicker.path
         switch keymap.resolve(KeySequence(chord), on: path) {
@@ -252,7 +305,13 @@ extension View {
     /// those keys run `close`. Put it where the modal is presented (a sheet, an alert, an overlay); a sheet's own
     /// content adds `.modalKeys()` too, for iOS.
     func modalDismissal(isPresented: Bool, close: @escaping () -> Void) -> some View {
-        modifier(ModalDismissal(isPresented: isPresented, close: close))
+        modifier(ModalDismissal(isPresented: isPresented, given: nil, close: close))
+    }
+
+    /// The same, under the modal id the caller holds: a selector registers that id with the handler, which hands it
+    /// keys only while it's the topmost modal.
+    func modalDismissal(isPresented: Bool, id: UUID, close: @escaping () -> Void) -> some View {
+        modifier(ModalDismissal(isPresented: isPresented, given: id, close: close))
     }
 
     /// iOS: Esc and ⌘W as hidden shortcuts in a modal's own content (a sheet is outside the window's view tree), closing
@@ -264,9 +323,12 @@ extension View {
 
 private struct ModalDismissal: ViewModifier {
     let isPresented: Bool
+    let given: UUID?
     let close: () -> Void
     @Environment(ActionHandler.self) private var handler: ActionHandler?
-    @State private var id = UUID()
+    @State private var own = UUID()
+
+    private var id: UUID { given ?? own }
 
     func body(content: Content) -> some View {
         content
@@ -318,8 +380,8 @@ struct WorkerToDelete: Identifiable, Hashable {
 /// the recorder instead of running its action.
 @MainActor
 @Observable
-public final class ShortcutRecorder {
-    public static let shared = ShortcutRecorder()
+public final class ShortcutRecording {
+    public static let shared = ShortcutRecording()
     public internal(set) var isRecording = false
 }
 

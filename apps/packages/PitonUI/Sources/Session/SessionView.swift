@@ -72,7 +72,7 @@ struct ConversationView: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if model?.hasMore == true {
                         Button("Load earlier") { Task { await store.loadEarlier(session) } }
-                            .buttonStyle(OutlineButtonStyle(tone: .quiet))
+                            .buttonStyle(PitonButton(.outline, role: .quiet))
                             .frame(maxWidth: .infinity)
                     }
                     if let model {

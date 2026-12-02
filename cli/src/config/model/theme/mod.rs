@@ -22,6 +22,7 @@
 //! defaults. Switching between light and dark changes only the palette. The user's choices and overrides are in
 //! `config.client.toml` ([`super::client::AppearanceGroup`]); [`resolve`] combines them into what an app draws with.
 
+pub mod contrast;
 mod expression;
 mod tokens;
 
@@ -33,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use self::expression::{Expression, evaluate};
 pub use self::{
     expression::Value,
-    tokens::{FontWeight, TOKENS, TokenType, token_named},
+    tokens::{CORNER_STYLES, FontWeight, TOKENS, TokenType, token_named},
 };
 use super::client::{Device, PerDevice};
 
@@ -117,7 +118,9 @@ appearance = "light"
 "color.ink" = "#14171A"
 "color.surface.base" = "#E8EBEE"
 "color.text.secondary" = "{color.ink} @ 0.66"
-"color.text.tertiary" = "{color.ink} @ 0.48"
+"color.text.tertiary" = "{color.ink} @ 0.61"
+"field.border.color" = "{color.ink} @ 0.27"
+"field.focused.border.color" = "{color.accent.fg}"
 "color.accent.on-fill" = "#FFFFFF"
 "color.success.on-fill" = "#FFFFFF"
 "color.info.on-fill" = "#FFFFFF"
@@ -412,6 +415,8 @@ pub enum ValueWire {
     Number(f64),
     Families(Vec<String>),
     Weight(FontWeight),
+    /// A keyword token's name: a string on the wire, as a weight is; the token's key says which.
+    Keyword(&'static str),
 }
 
 /// Resolves the selected theme for `device`. Per token, the first value set: the user's override for the theme (for
@@ -514,7 +519,11 @@ pub fn resolve(catalog: &Catalog, selection: &Selection<'_>, device: Device) -> 
             .into_iter()
             .filter_map(|(key, value)| match value {
                 Value::Color(rgba) => Some((key, rgba.hex())),
-                Value::Length(_) | Value::Number(_) | Value::FontFamily(_) | Value::FontWeight(_) => None,
+                Value::Length(_)
+                | Value::Number(_)
+                | Value::FontFamily(_)
+                | Value::FontWeight(_)
+                | Value::Keyword(_) => None,
             })
             .collect();
         Ok(ResolvedPalette {
@@ -540,6 +549,7 @@ fn wire(value: &Value) -> Option<ValueWire> {
         Value::Length(n) | Value::Number(n) => Some(ValueWire::Number(*n)),
         Value::FontFamily(families) => Some(ValueWire::Families(families.clone())),
         Value::FontWeight(weight) => Some(ValueWire::Weight(*weight)),
+        Value::Keyword(name) => Some(ValueWire::Keyword(name)),
         Value::Color(_) => None,
     }
 }
@@ -641,8 +651,58 @@ mod tests {
     fn number(theme: &ResolvedTheme, key: &str) -> f64 {
         match &theme.tokens[key] {
             ValueWire::Number(n) => *n,
-            ValueWire::Families(_) | ValueWire::Weight(_) => panic!("{key} isn't a number"),
+            ValueWire::Families(_) | ValueWire::Weight(_) | ValueWire::Keyword(_) => panic!("{key} isn't a number"),
         }
+    }
+
+    /// The corner style is a keyword: a theme or the user picks one of its names; anything else is refused, naming them.
+    #[test]
+    fn the_corner_style_is_a_keyword() {
+        let theme = resolved(&Catalog::built_in(), &Selection::default());
+        assert_eq!(theme.tokens["shape.corner"], ValueWire::Keyword("round"));
+        assert_eq!(number(&theme, "corner.s"), 2.0);
+        assert_eq!(number(&theme, "corner.m"), 4.0);
+        assert_eq!(number(&theme, "corner.l"), 4.0);
+        let tech = catalog(&[(
+            "tech",
+            "name = \"Tech\"\n[tokens]\n\"shape.corner\" = \"chamfer\"\n\"corner.l\" = 9\n",
+        )])
+        .unwrap();
+        let theme = resolved(
+            &tech,
+            &Selection {
+                theme: Some("tech"),
+                ..Selection::default()
+            },
+        );
+        assert_eq!(theme.tokens["shape.corner"], ValueWire::Keyword("chamfer"));
+        assert_eq!(number(&theme, "corner.l"), 9.0);
+        let err = catalog(&[("bad", "name = \"Bad\"\n[tokens]\n\"shape.corner\" = \"rund\"\n")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("chamfer, round"), "{err}");
+        // A user override, and a reference to a token of another type.
+        let every: TokenValues = toml::from_str("\"shape.corner\" = \"chamfer\"\n").unwrap();
+        let theme = resolved(
+            &Catalog::built_in(),
+            &Selection {
+                tokens: Some(&every),
+                ..Selection::default()
+            },
+        );
+        assert_eq!(theme.tokens["shape.corner"], ValueWire::Keyword("chamfer"));
+        let wrong: TokenValues = toml::from_str("\"shape.corner\" = \"{corner.l}\"\n").unwrap();
+        assert!(
+            resolve(
+                &Catalog::built_in(),
+                &Selection {
+                    tokens: Some(&wrong),
+                    ..Selection::default()
+                },
+                Device::Mac
+            )
+            .is_err()
+        );
     }
 
     /// The built-in theme is today's look: Graphite's surfaces derive to the colors the apps had.

@@ -62,7 +62,8 @@ final class NewSessionFlow: PickerActions {
         case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
             .newSessionActions:
             return true
-        case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession:
+        case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession,
+            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             return false
         }
     }
@@ -74,7 +75,9 @@ final class NewSessionFlow: PickerActions {
         case .newSessionSource: Task { await steps.go(.prompt(.source)) }
         case .newSessionExistingWorker: Task { await steps.go(.existingWorker) }
         case .newSessionActions: showingActions = true
-        case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession: break
+        case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession,
+            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
+            break
         }
     }
 

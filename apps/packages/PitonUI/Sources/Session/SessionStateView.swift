@@ -43,7 +43,7 @@ struct SessionStateView: View {
                     Text("Stopped. Resuming starts pi again on this conversation.")
                         .font(typography.content()).foregroundStyle(theme.secondary)
                     Button("Resume") { Task { _ = await store.resume(session.key) } }
-                        .buttonStyle(OutlineButtonStyle(prominent: true))
+                        .buttonStyle(PitonButton(.filled))
                 case .live:
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -99,7 +99,7 @@ struct SessionStateView: View {
         Text(message)
             .font(typography.content())
             .foregroundStyle(theme.danger.fg)
-            .panel(border: theme.danger.fg.opacity(0.6))
+            .pitonCard(border: theme.danger.fg.opacity(0.6))
         switch error {
         case .worker(let files?):
             Text("Retrying writes these protected files in the new worker: \(files.files.joined(separator: ", "))")
@@ -109,15 +109,15 @@ struct SessionStateView: View {
         }
         HStack {
             Button(retryTitle(error)) { retry(error) }
-                .buttonStyle(OutlineButtonStyle(prominent: true))
+                .buttonStyle(PitonButton(.filled))
             Spacer()
             switch run {
             case .first:
                 Button("Discard", role: .destructive) { Task { _ = await store.discardSession(session.key) } }
-                    .buttonStyle(OutlineButtonStyle(tone: .danger))
+                    .buttonStyle(PitonButton(.outline, role: .danger))
             case .resume:
                 Button("Cancel") { Task { _ = await store.discardSession(session.key) } }
-                    .buttonStyle(OutlineButtonStyle(tone: .quiet))
+                    .buttonStyle(PitonButton(.outline, role: .quiet))
             }
         }
     }
@@ -178,7 +178,7 @@ struct StepsView: View {
                 }
             }
         }
-        .panel()
+        .pitonCard()
     }
 
     private enum Phase { case done, running, failed, waiting }

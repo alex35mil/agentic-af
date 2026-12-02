@@ -183,6 +183,19 @@ pub static CATALOG: &[Entry] = &[
     // The user's fonts: overrides of the font tokens for every theme.
     entry_of(Scope::Client, TEXT_FONT, Text, Live, null),
     entry_of(Scope::Client, CODE_FONT, Text, Live, null),
+    // The corner style and sizes: overrides of the shape tokens for every theme. Unset: the theme's.
+    entry_of(
+        Scope::Client,
+        CORNER_STYLE,
+        ValueType::Choice {
+            options: crate::config::CORNER_STYLES,
+        },
+        Live,
+        null,
+    ),
+    entry_of(Scope::Client, CORNER_S, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_M, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_L, Integer, Live, null),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -231,6 +244,12 @@ pub static CATALOG: &[Entry] = &[
 pub const TEXT_FONT: &str = "appearance.tokens.\"font.body.family\"";
 /// The code font override's key.
 pub const CODE_FONT: &str = "appearance.tokens.\"font.mono.family\"";
+/// The corner style override's key.
+pub const CORNER_STYLE: &str = "appearance.tokens.\"shape.corner\"";
+/// The corner size overrides' keys: a control's, an overlay's, a panel's.
+pub const CORNER_S: &str = "appearance.tokens.\"corner.s\"";
+pub const CORNER_M: &str = "appearance.tokens.\"corner.m\"";
+pub const CORNER_L: &str = "appearance.tokens.\"corner.l\"";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -405,9 +424,15 @@ impl Snapshot {
     /// resolved (a theme or palette that doesn't exist, a reference that doesn't fit), why: the app keeps the last
     /// theme it drew with.
     pub fn theme(&self, device: Device) -> ThemeState {
+        let resolved = crate::config::resolve_theme(&self.themes, &self.appearance.selection(device), device)
+            .map_err(|e| e.to_string());
+        let contrast = match &resolved {
+            Ok(theme) => contrast_warnings(theme),
+            Err(_) => Vec::new(),
+        };
         ThemeState {
-            resolved: crate::config::resolve_theme(&self.themes, &self.appearance.selection(device), device)
-                .map_err(|e| e.to_string()),
+            resolved,
+            contrast,
             themes: self.themes.summaries(),
         }
     }
@@ -455,8 +480,29 @@ pub struct ThemeState {
     /// The theme in effect on the connection's device, or why the selection can't be used.
     #[serde(flatten, serialize_with = "resolved")]
     pub resolved: Result<crate::config::ResolvedTheme, String>,
+    /// Pairs the resolved palettes don't keep readable (`contrast::PAIRS`): a warning, never a refusal.
+    pub contrast: Vec<String>,
     /// Every theme, for the pickers.
     pub themes: Vec<crate::config::ThemeSummary>,
+}
+
+/// One line per pair a palette of `theme` falls short on, naming the palette (each once when light and dark share one).
+fn contrast_warnings(theme: &crate::config::ResolvedTheme) -> Vec<String> {
+    let palettes = match theme.light.id == theme.dark.id {
+        true => vec![&theme.dark],
+        false => vec![&theme.light, &theme.dark],
+    };
+    palettes
+        .into_iter()
+        .flat_map(|palette| {
+            crate::config::check_contrast(palette).into_iter().map(move |s| {
+                format!(
+                    "{}: {} reads at {:.1}:1 (needs {}:1)",
+                    palette.name, s.label, s.ratio, s.minimum
+                )
+            })
+        })
+        .collect()
 }
 
 /// `{"resolved": ...}` or `{"error": ...}`.
@@ -1144,7 +1190,8 @@ mod tests {
         let family = |device| match snapshot.theme(device).resolved.unwrap().tokens["font.mono.family"].clone() {
             crate::config::theme_value::ValueWire::Families(families) => families,
             other @ (crate::config::theme_value::ValueWire::Number(_)
-            | crate::config::theme_value::ValueWire::Weight(_)) => panic!("{other:?}"),
+            | crate::config::theme_value::ValueWire::Weight(_)
+            | crate::config::theme_value::ValueWire::Keyword(_)) => panic!("{other:?}"),
         };
         assert_eq!(family(Device::Ipad), ["Berkeley Mono"]);
         assert_eq!(family(Device::Mac), ["system-mono"]);
@@ -1182,6 +1229,37 @@ mod tests {
         .unwrap();
         let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac);
         assert!(theme.resolved.unwrap_err().contains("gone"));
+    }
+
+    /// The corner style and sizes are written under `[appearance.tokens]` and change the theme the device draws with;
+    /// a style the token doesn't take is refused before anything is written.
+    #[test]
+    fn the_corner_style_is_set_from_the_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let every = section(DeviceSection::Default, Device::Mac);
+        write(
+            &paths,
+            &validate(Scope::Client, CORNER_STYLE, &json!("round"), every).unwrap(),
+        )
+        .unwrap();
+        write(&paths, &validate(Scope::Client, CORNER_L, &json!(12), every).unwrap()).unwrap();
+        let text = std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap();
+        assert!(text.contains("\"shape.corner\" = \"round\""), "{text}");
+        let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac).resolved.unwrap();
+        assert_eq!(
+            theme.tokens["shape.corner"],
+            crate::config::theme_value::ValueWire::Keyword("round")
+        );
+        assert_eq!(
+            theme.tokens["corner.l"],
+            crate::config::theme_value::ValueWire::Number(12.0)
+        );
+        assert!(matches!(
+            validate(Scope::Client, CORNER_STYLE, &json!("rund"), every),
+            Err(SetError::WrongType { .. })
+        ));
     }
 
     /// Presets with options are edited in the file: the apps' list control would drop the options.

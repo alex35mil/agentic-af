@@ -8,11 +8,13 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     case conversation
     /// The new-session flow's project picker.
     case newSessionPicker = "new_session_picker"
+    /// Any selector: a search over a list with its actions (the command palette).
+    case selector
 
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
-        case .sessionList, .conversation, .newSessionPicker: .app
+        case .sessionList, .conversation, .newSessionPicker, .selector: .app
         }
     }
 
@@ -33,6 +35,8 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .conversation: true
         // A list without a field: plain keys (↩) are its own.
         case .newSessionPicker: false
+        // Its search field has focus.
+        case .selector: true
         }
     }
 
@@ -45,6 +49,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .sessionList: "Session list"
         case .conversation: "Conversation"
         case .newSessionPicker: "New session: project"
+        case .selector: "Selectors"
         }
     }
 }
@@ -70,6 +75,14 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case commandPalette = "command_palette"
     case nextSession = "next_session"
     case previousSession = "previous_session"
+    /// A selector's selected row: its second action (the first is ↩).
+    case selectorSecondary = "selector_secondary"
+    /// A selector's selected row: its third action.
+    case selectorTertiary = "selector_tertiary"
+    /// A selector's selected row: every action, in a menu.
+    case selectorActions = "selector_actions"
+    /// A selector's own menu: what it offers besides the rows (filters, other places), when it has one.
+    case selectorMenu = "selector_menu"
 
     public var id: Self { self }
 
@@ -86,6 +99,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .commandPalette: "Command Palette"
         case .nextSession: "Next Session"
         case .previousSession: "Previous Session"
+        case .selectorSecondary: "Second Action"
+        case .selectorTertiary: "Third Action"
+        case .selectorActions: "Show Actions"
+        case .selectorMenu: "Show Menu"
         }
     }
 
@@ -97,6 +114,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
             .newSessionActions:
             .newSessionPicker
+        case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu: .selector
         }
     }
 
@@ -105,7 +123,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         switch self {
         case .newSession, .renameSession, .stopSession, .commandPalette, .nextSession, .previousSession,
             .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
-            .newSessionActions:
+            .newSessionActions, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             Set(ClientDevice.allCases)
         }
     }

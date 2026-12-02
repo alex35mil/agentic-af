@@ -16,7 +16,9 @@ let package = Package(
         // Protocol types, daemon connection, session store. No UI frameworks.
         .target(
             name: "PitonKit",
-            path: "packages/PitonKit/Sources"
+            path: "packages/PitonKit/Sources",
+            // The built-in theme as the daemon resolves it, written by the daemon's tests (`fixtures`).
+            resources: [.copy("Resources/built-in-theme.json")]
         ),
         .testTarget(
             name: "PitonKitTests",

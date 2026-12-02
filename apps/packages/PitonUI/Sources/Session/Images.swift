@@ -288,7 +288,7 @@ struct ImageViewerBar: View {
             }
             Spacer()
             Button("Close", systemImage: "xmark", action: close)
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(PitonButton(.icon))
         }
         .padding()
     }
@@ -303,7 +303,7 @@ struct ImagePlaceholder: View {
     var body: some View {
         if failed {
             Button("Retry", systemImage: "arrow.clockwise", action: retry)
-                .buttonStyle(OutlineButtonStyle())
+                .buttonStyle(PitonButton(.outline))
         } else {
             ProgressView()
         }
@@ -344,11 +344,11 @@ struct ImagePlaceholder: View {
                     // At the screen's edges, level with the image's center; dimmed at the first and last image.
                     let y = area.minY + top + size.height / 2
                     Button("Previous", systemImage: "chevron.left") { gallery.step(-1) }
-                        .buttonStyle(IconButtonStyle())
+                        .buttonStyle(PitonButton(.icon))
                         .disabled(gallery.index == 0)
                         .position(x: area.minX + 44, y: y)
                     Button("Next", systemImage: "chevron.right") { gallery.step(1) }
-                        .buttonStyle(IconButtonStyle())
+                        .buttonStyle(PitonButton(.icon))
                         .disabled(gallery.index == gallery.refs.count - 1)
                         .position(x: area.maxX - 44, y: y)
                 }

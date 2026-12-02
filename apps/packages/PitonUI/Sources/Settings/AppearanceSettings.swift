@@ -44,7 +44,7 @@ public struct AppearanceSettings: View {
                         .font(typography.data())
                         .foregroundStyle(theme.secondary)
                 }
-                .panel()
+                .pitonCard()
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
             }
@@ -70,6 +70,7 @@ public struct AppearanceSettings: View {
             }
         }
         .navigationTitle("Appearance")
+        .settingsProblems(store)
         .onAppear { imported = FontLibrary.importedFamilies() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.font], allowsMultipleSelection: true) { result in
             switch result {

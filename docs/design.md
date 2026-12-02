@@ -987,7 +987,7 @@ a model's `inputLimits.images.resize`), so a Retina full-screen screenshot opens
 
 Look: design tokens and themes (#497). Views take every color, font, size, spacing, and shape from the theme in their
 environment (`PitonUI/Sources/Shared/Theme.swift`), never constants. A token is a named, typed value (color, length,
-number, font family, font weight) with a default; most defaults derive from other tokens (`{font.body.size} * 0.25`,
+number, font family, font weight, keyword) with a default; most defaults derive from other tokens (`{font.body.size} * 0.25`,
 `{color.ink} @ 0.58`, `lighten({color.surface.base}, 2.75%)`, `mix(...)`), so sizes follow the body size and colors
 follow a few base colors. The token catalog is the daemon's (`cli/src/config/model/theme/tokens.rs`).
 
@@ -995,7 +995,8 @@ Names follow one scheme, shared with the author's other apps: `color.surface.bas
 from the background), `color.text.primary/secondary/tertiary`, `color.border`, and a role per meaning,
 `color.<role>.fg/fill/on-fill` for accent, success, info, warning, and danger (on regular surfaces; behind a filled
 element; on that fill; `fill` follows `fg`). Type is `font.body.*` and `font.mono.*` plus a size per Dynamic Type
-style, spacing `space.*`, chamfers `cut.*`, and controls `control.<part or state>.<property>`
+style, spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) and its sizes `corner.*`, and
+controls `control.<part or state>.<property>`
 (`control.disabled.opacity`). Components add `<component>.<part>.<state>.<property>`.
 
 - **A theme is the whole look:** a file in `~/.config/piton/themes/<id>.toml` that sets any tokens (fonts, sizes,
@@ -1007,18 +1008,27 @@ style, spacing `space.*`, chamfers `cut.*`, and controls `control.<part or state
   (the original near-black #0B0C0E / #111316 / #171A1D), both dark, and Light: near-black ink #14171A on a cool gray
   canvas #E8EBEE with lighter panels, the accent and status colors deepened to about 5:1 against the canvas (cyan
   #006E86), white text on an accent fill, and no glow on status dots. With no choice the apps follow the system:
-  Light, or Graphite.
+  Light, or Graphite. Its corners are rounded: 2 pt on controls, 4 pt on overlays and panels (`chamfer` brings back
+  the cut-corner look).
 - **Choosing** (`config.client.toml` `[appearance]`, each per device): `theme`, `mode` (`system`, `light`, `dark`),
   and `light_palette` / `dark_palette` (unset: the theme's default). A theme with palettes of one appearance only uses
   them for both, so a dark-only theme stays dark.
 - **Overrides** in the same file: `[appearance.tokens]` for every theme (no colors), `[appearance.overrides.<theme>]`
   `tokens` and `palettes.<palette>` for one theme. The text and code fonts are the every-theme overrides of the two
-  font family tokens.
+  font family tokens, and Settings > Appearance's Shape section (corners chamfered or rounded, and each size: controls,
+  overlays, panels) the every-theme overrides of `shape.corner` and `corner.*`; unset, the theme's apply.
 - **Resolution** is the daemon's: per token, the user's override for the theme (or palette), the every-theme override,
   the theme's chain, the default; references, functions, types, and cycles checked. Each client gets its device's
   resolved theme (both palettes) in `daemon.state` and caches it for offline start; the app picks the palette for the
   system's appearance. A selection that can't be resolved is reported and the app keeps the last good theme. The
-  apps' look before any host is the same built-in theme, checked against the daemon's in PitonKit's tests.
+  apps' look before any host is the built-in theme as the daemon resolves it, bundled with PitonKit
+  (`Resources/built-in-theme.json`, written by the daemon's tests).
+- **Contrast:** every built-in palette keeps WCAG's ratios (a test over `theme/contrast.rs`'s pairs: text 4.5:1 on
+  every surface; the accent 3:1; status colors 3:1, accepted below 4.5 since one color serves text, icons, and borders;
+  text on fills 4.5:1; a field's resting outline 1.75:1 and focus ring 3:1). A user's theme that falls short is used,
+  with a warning in Settings > Appearance.
+- **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
+  list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`).
 
 Three type voices: small uppercase letter-spaced labels and data in the code font, content in the text font. The text
 font as default and the roomier reading line spacing apply to the session list and conversations, not to Settings.
@@ -1072,9 +1082,15 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
 - **Reserved chords:** the system's (⌘Tab, ⌘Space, screenshots, ⌃ + arrows on the Mac) and the standard app-menu and
   text-editing ones (⌘Q, ⌘H, ⌘W, ⌘M, ⌘,, the Find menu, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A). Shortcuts the user defined in
   System Settings aren't read.
-- **Command palette** (⌘P; a toolbar button on iOS): fuzzy search over what can run on the focus path it was opened
-  from, each entry with every shortcut it has there. Its list takes entries, so ones generated from data can join
-  later.
+- **Command palette** (⌘P; a toolbar button on iOS): a selector over what can run on the focus path it was opened
+  from, each action a row with every shortcut it has there as keycaps; ↩ runs it.
+- **Selectors** (`PitonSelector`, its state `SelectorModel` in PitonKit): a search field over sectioned two-line rows,
+  and a footer with the selector's own menu on the left (when it has one) and the selected row's primary action and
+  its actions menu on the right. A row's actions fill the slots in order: ↩ runs the first (the field's submit), the
+  `selector` context's `selector_secondary` (⌘↩) and `selector_tertiary` (⌥↩) the next two; `selector_actions` (⌘K)
+  lists them all, `selector_menu` (⇧⌘K) opens the selector's menu. Esc closes an open menu, else goes back a step
+  (a step keeps its own query and selection), else closes; ⌘W closes. The topmost selector registers with the
+  window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal.
 - **Modals close with Esc and ⌘W,** every one: the palette, sheets (new session, the trust question), the stop
   confirmation, the image viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
   the keys close the topmost, before the keymap sees them; ⌘W closes the window only when none is open. A new modal

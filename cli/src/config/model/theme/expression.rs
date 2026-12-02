@@ -152,6 +152,8 @@ pub enum Value {
     /// Families in order of preference; `system` and `system-mono` are the device's fonts.
     FontFamily(Vec<String>),
     FontWeight(FontWeight),
+    /// One of a keyword token's names.
+    Keyword(&'static str),
 }
 
 /// What a value says a token is.
@@ -167,6 +169,12 @@ pub enum Expression {
     Darken(Box<Expression>, f64),
     /// Percent of the first color, 0...100.
     Mix(Box<Expression>, Box<Expression>, f64),
+    /// Lengths and numbers: `a + b`, `a - b`.
+    Add(Box<Expression>, Box<Expression>),
+    Subtract(Box<Expression>, Box<Expression>),
+    /// Lengths and numbers: the larger or smaller of two.
+    Max(Box<Expression>, Box<Expression>),
+    Min(Box<Expression>, Box<Expression>),
 }
 
 /// Why a value can't be a token's.
@@ -191,7 +199,10 @@ impl Expression {
     /// reference. Font family: `["Inter", "system"]`, or one name. Font weight: `"semibold"`, or a reference.
     pub fn parse(value: &toml::Value, token_type: TokenType) -> Result<Self, InvalidValue> {
         if let toml::Value::String(text) = value
-            && (matches!(token_type, TokenType::Color) || text.starts_with('{'))
+            && (matches!(token_type, TokenType::Color)
+                || text.starts_with('{')
+                || (matches!(token_type, TokenType::Length | TokenType::Number)
+                    && (text.starts_with("max(") || text.starts_with("min("))))
         {
             return Parser::new(text, token_type).parse();
         }
@@ -211,9 +222,11 @@ impl Expression {
                 match token_type {
                     TokenType::Length if number < 0.0 => Err(invalid("a length can't be negative")),
                     TokenType::Length => Ok(Self::Literal(Value::Length(number))),
-                    TokenType::Number | TokenType::Color | TokenType::FontFamily | TokenType::FontWeight => {
-                        Ok(Self::Literal(Value::Number(number)))
-                    }
+                    TokenType::Number
+                    | TokenType::Color
+                    | TokenType::FontFamily
+                    | TokenType::FontWeight
+                    | TokenType::Keyword(_) => Ok(Self::Literal(Value::Number(number))),
                 }
             }
             TokenType::FontFamily => {
@@ -240,6 +253,11 @@ impl Expression {
                 .and_then(FontWeight::parse)
                 .map(|weight| Self::Literal(Value::FontWeight(weight)))
                 .ok_or_else(|| invalid(format!("expected one of {}", FontWeight::NAMES.join(", ")))),
+            TokenType::Keyword(names) => value
+                .as_str()
+                .and_then(|text| names.iter().find(|name| **name == text))
+                .map(|name| Self::Literal(Value::Keyword(name)))
+                .ok_or_else(|| invalid(format!("expected one of {}", names.join(", ")))),
         }
     }
 }
@@ -261,11 +279,38 @@ impl<'a> Parser<'a> {
     }
 
     fn parse(mut self) -> Result<Expression, InvalidValue> {
-        let expression = self.term(self.token_type)?;
+        let expression = self.sum(self.token_type)?;
         self.skip_spaces();
         match self.rest() {
             "" => Ok(expression),
             rest => Err(invalid(format!("unexpected {rest:?}"))),
+        }
+    }
+
+    /// Terms joined by `+` and `-`, left to right: lengths and numbers only.
+    fn sum(&mut self, token_type: TokenType) -> Result<Expression, InvalidValue> {
+        let mut expression = self.term(token_type)?;
+        loop {
+            self.skip_spaces();
+            let operator = match self.peek() {
+                Some(operator @ ('+' | '-')) => operator,
+                _ => return Ok(expression),
+            };
+            match token_type {
+                TokenType::Length | TokenType::Number => {}
+                TokenType::Color | TokenType::FontFamily | TokenType::FontWeight | TokenType::Keyword(_) => {
+                    return Err(invalid(format!(
+                        "'{operator}' doesn't apply to {} tokens",
+                        token_type.name()
+                    )));
+                }
+            }
+            self.index += 1;
+            let right = self.term(token_type)?;
+            expression = match operator {
+                '+' => Expression::Add(Box::new(expression), Box::new(right)),
+                _ => Expression::Subtract(Box::new(expression), Box::new(right)),
+            };
         }
     }
 
@@ -317,15 +362,25 @@ impl<'a> Parser<'a> {
                     TokenType::Color => Rgba::parse(hex)
                         .map(|rgba| Expression::Literal(Value::Color(rgba)))
                         .ok_or_else(|| invalid("expected \"#RRGGBB\" or \"#RRGGBBAA\"")),
-                    TokenType::Length | TokenType::Number | TokenType::FontFamily | TokenType::FontWeight => {
-                        Err(invalid("a color literal only applies to color tokens"))
-                    }
+                    TokenType::Length
+                    | TokenType::Number
+                    | TokenType::FontFamily
+                    | TokenType::FontWeight
+                    | TokenType::Keyword(_) => Err(invalid("a color literal only applies to color tokens")),
                 }
             }
             Some(c) if c.is_ascii_alphabetic() => {
                 let name = self.read(|c| c.is_ascii_alphabetic()).to_string();
                 self.function(&name, token_type)
             }
+            // A number on its own, inside a sum or a function (`{a} - 8`, `max(..., 2)`).
+            Some(c) if c.is_ascii_digit() => match token_type {
+                TokenType::Length => Ok(Expression::Literal(Value::Length(self.number()?))),
+                TokenType::Number => Ok(Expression::Literal(Value::Number(self.number()?))),
+                TokenType::Color | TokenType::FontFamily | TokenType::FontWeight | TokenType::Keyword(_) => Err(
+                    invalid(format!("a bare number doesn't apply to {} tokens", token_type.name())),
+                ),
+            },
             _ => Err(invalid(
                 "expected a reference like \"{color.accent.fg}\", a color like \"#RRGGBB\", or a function",
             )),
@@ -333,10 +388,36 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&mut self, name: &str, token_type: TokenType) -> Result<Expression, InvalidValue> {
-        match token_type {
-            TokenType::Color => {}
-            TokenType::Length | TokenType::Number | TokenType::FontFamily | TokenType::FontWeight => {
-                return Err(invalid(format!("{name}() only applies to color tokens")));
+        match (name, token_type) {
+            ("max" | "min", TokenType::Length | TokenType::Number) => {
+                self.expect('(')?;
+                let first = self.sum(token_type)?;
+                self.expect(',')?;
+                let second = self.sum(token_type)?;
+                self.expect(')')?;
+                return Ok(match name {
+                    "max" => Expression::Max(Box::new(first), Box::new(second)),
+                    _ => Expression::Min(Box::new(first), Box::new(second)),
+                });
+            }
+            ("max" | "min", _) => {
+                return Err(invalid(format!(
+                    "{name}() applies to lengths and numbers, not {} tokens",
+                    token_type.name()
+                )));
+            }
+            (_, TokenType::Color) => {}
+            (
+                _,
+                TokenType::Length
+                | TokenType::Number
+                | TokenType::FontFamily
+                | TokenType::FontWeight
+                | TokenType::Keyword(_),
+            ) => {
+                return Err(invalid(format!(
+                    "{name}() only applies to color tokens (lengths and numbers have max, min)"
+                )));
             }
         }
         self.expect('(')?;
@@ -427,7 +508,7 @@ pub(super) fn evaluate(
         Expression::Multiply(inner, factor) => match evaluate(inner, token_type, reference)? {
             Value::Length(length) => Ok(Value::Length(length * factor)),
             Value::Number(number) => Ok(Value::Number(number * factor)),
-            Value::Color(_) | Value::FontFamily(_) | Value::FontWeight(_) => {
+            Value::Color(_) | Value::FontFamily(_) | Value::FontWeight(_) | Value::Keyword(_) => {
                 Err(format!("'*' doesn't apply to {} tokens", token_type.name()))
             }
         },
@@ -443,6 +524,39 @@ pub(super) fn evaluate(
             let second = color(second, reference)?;
             Ok(Value::Color(first.mixed(second, *percent)))
         }
+        Expression::Add(a, b) => combine(a, b, token_type, reference, |x, y| x + y),
+        Expression::Subtract(a, b) => combine(a, b, token_type, reference, |x, y| x - y),
+        Expression::Max(a, b) => combine(a, b, token_type, reference, f64::max),
+        Expression::Min(a, b) => combine(a, b, token_type, reference, f64::min),
+    }
+}
+
+/// Two lengths or numbers into one. A length that comes out negative is clamped to zero, since a size can't be.
+fn combine(
+    a: &Expression,
+    b: &Expression,
+    token_type: TokenType,
+    reference: &mut dyn FnMut(&TokenKey, TokenType) -> Result<Value, String>,
+    operation: fn(f64, f64) -> f64,
+) -> Result<Value, String> {
+    let a = scalar(evaluate(a, token_type, reference)?, token_type)?;
+    let b = scalar(evaluate(b, token_type, reference)?, token_type)?;
+    let result = operation(a, b);
+    match token_type {
+        TokenType::Length => Ok(Value::Length(result.max(0.0))),
+        TokenType::Number => Ok(Value::Number(result)),
+        TokenType::Color | TokenType::FontFamily | TokenType::FontWeight | TokenType::Keyword(_) => {
+            Err(format!("arithmetic doesn't apply to {} tokens", token_type.name()))
+        }
+    }
+}
+
+fn scalar(value: Value, token_type: TokenType) -> Result<f64, String> {
+    match value {
+        Value::Length(n) | Value::Number(n) => Ok(n),
+        Value::Color(_) | Value::FontFamily(_) | Value::FontWeight(_) | Value::Keyword(_) => {
+            Err(format!("arithmetic doesn't apply to {} tokens", token_type.name()))
+        }
     }
 }
 
@@ -452,7 +566,7 @@ fn color(
 ) -> Result<Rgba, String> {
     match evaluate(expression, TokenType::Color, reference)? {
         Value::Color(rgba) => Ok(rgba),
-        Value::Length(_) | Value::Number(_) | Value::FontFamily(_) | Value::FontWeight(_) => {
+        Value::Length(_) | Value::Number(_) | Value::FontFamily(_) | Value::FontWeight(_) | Value::Keyword(_) => {
             Err("a color function needs colors".to_string())
         }
     }
@@ -504,6 +618,49 @@ mod tests {
         ] {
             assert!(parse(text, token_type).is_err(), "{text}");
         }
+    }
+
+    /// Sums and `max`/`min` for lengths and numbers: references, bare numbers, nesting; a length never goes below zero.
+    #[test]
+    fn arithmetic_for_lengths_and_numbers() {
+        let value = |text: &str, values: &[(&str, f64)]| {
+            let expression = parse(text, TokenType::Length).unwrap();
+            let lookup: std::collections::HashMap<String, f64> =
+                values.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            let mut reference = |key: &TokenKey, _: TokenType| {
+                lookup
+                    .get(key.as_str())
+                    .map(|n| Value::Length(*n))
+                    .ok_or_else(|| format!("no {key}"))
+            };
+            match evaluate(&expression, TokenType::Length, &mut reference).unwrap() {
+                Value::Length(n) => n,
+                other @ (Value::Color(_)
+                | Value::Number(_)
+                | Value::FontFamily(_)
+                | Value::FontWeight(_)
+                | Value::Keyword(_)) => panic!("{other:?}"),
+            }
+        };
+        let corners = [("corner.m", 4.0), ("row.inset", 8.0)];
+        assert_eq!(value("{corner.m} - {row.inset}", &corners), 0.0, "clamped at zero");
+        assert_eq!(value("{corner.m} + 2", &corners), 6.0);
+        assert_eq!(
+            value("max({corner.m} - {row.inset}, {corner.m} * 0.5)", &corners),
+            2.0,
+            "the fallback when the gap is wider than the corner"
+        );
+        let concentric = [("corner.m", 16.0), ("row.inset", 8.0)];
+        assert_eq!(
+            value("max({corner.m} - {row.inset}, {corner.m} * 0.5)", &concentric),
+            8.0,
+            "concentric when the corner is wider than the gap"
+        );
+        assert_eq!(value("min(12, {corner.m})", &corners), 4.0);
+        // Refused: arithmetic on colors, max on a color, a missing argument.
+        assert!(parse("{color.accent.fg} + #000000", TokenType::Color).is_err());
+        assert!(parse("max({color.accent.fg}, #000000)", TokenType::Color).is_err());
+        assert!(parse("max({corner.m})", TokenType::Length).is_err());
     }
 
     #[test]

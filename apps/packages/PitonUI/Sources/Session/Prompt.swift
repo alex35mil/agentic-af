@@ -31,8 +31,7 @@ struct Composer: View {
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(ChamferedRectangle(cut: theme.cut.s).fill(theme.raised))
-                .overlay(ChamferedRectangle(cut: theme.cut.s).stroke(theme.hairline, lineWidth: theme.borderWidth))
+                .pitonShape(.s, fill: theme.raised)
             if working {
                 Menu {
                     Button("Steer now", systemImage: "arrow.turn.up.right") { send(.steer) }
@@ -43,13 +42,13 @@ struct Composer: View {
                     send(.steer)
                 }
                 .menuIndicator(.hidden)
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(PitonButton(.icon))
                 .disabled(draft.isEmpty)
                 Button("Abort", systemImage: "stop.fill", action: abort)
-                    .buttonStyle(IconButtonStyle(tone: .danger))
+                    .buttonStyle(PitonButton(.icon, role: .danger))
             } else {
                 Button("Send", systemImage: "arrow.up") { send(.prompt) }
-                    .buttonStyle(IconButtonStyle())
+                    .buttonStyle(PitonButton(.icon))
                     .disabled(draft.isEmpty)
             }
         }
@@ -91,12 +90,12 @@ struct OutgoingView: View {
             case .failed(let error):
                 Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(2)
                 HStack(spacing: 8) {
-                    Button("Retry") { store.retry(message.id) }.buttonStyle(OutlineButtonStyle())
+                    Button("Retry") { store.retry(message.id) }.buttonStyle(PitonButton(.outline))
                     Button("Discard") { store.discard(message.id) }
-                        .buttonStyle(OutlineButtonStyle(tone: .danger))
+                        .buttonStyle(PitonButton(.outline, role: .danger))
                 }
             }
         }
-        .panel(border: theme.hairline.opacity(0.6), fill: theme.raised.opacity(0.6))
+        .pitonCard(border: theme.hairline.opacity(0.6), fill: theme.raised.opacity(0.6))
     }
 }

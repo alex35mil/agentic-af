@@ -1202,6 +1202,12 @@ public enum SettingLocation: Codable, Sendable, Hashable {
     }
 }
 
+/// A settings change the host refused: the key and the host's reason.
+public struct SettingsProblem: Sendable, Hashable {
+    public let key: String
+    public let message: String
+}
+
 /// Where a settings change goes: a file of a host or project setting's pair, or a client setting's device section.
 public enum SettingTarget: Sendable, Hashable {
     /// `local`: move it to the `.local` file (`true`) or the shared one (`false`); nil keeps it where it is.
