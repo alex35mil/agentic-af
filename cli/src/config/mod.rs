@@ -28,13 +28,14 @@ pub use self::model::{
     keyboard::{ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier},
     level::LevelKind,
     tables::{SandboxTable, TrustTable},
+    theme as theme_value,
 };
 #[cfg(test)]
 pub use self::read::resolve::McpServer;
 pub use self::{
     check::portability::warnings as portability_warnings,
     model::{
-        client::{Device, DeviceSection, PerDevice},
+        client::{AppearanceGroup, Device, DeviceSection, PerDevice},
         daemon::{Build, DaemonConfig, IntegrationChoice, IntegrationConfig, TailnetConfig, default_socket},
         duration::{ConfigDuration, Timeout},
         grants::{GrantEntry, GrantFilter, Grants},
@@ -46,11 +47,12 @@ pub use self::{
             Grant, GrantEntries, Listed, NetworkTarget, Origin, PathKey, PermissionMode, Preset, Profile, Reconfirm,
             ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions, Workflows,
         },
+        theme::{Catalog as ThemeCatalog, ResolvedTheme, ThemeSummary, resolve as resolve_theme},
     },
     read::{
         global::{
             GlobalConfig, GlobalResolved, client, daemon, daemon_lenient, global, global_candidates, host, own_files,
-            resolve_global,
+            resolve_global, themes, themes_dir,
         },
         parse::validate_table,
         resolve::{

@@ -5,6 +5,7 @@ import SwiftUI
 /// and sandbox or host. Its text is a draft once there's any (listed in the sidebar, shown on every device). Submitting
 /// saves it and creates the session from it; `created` gets the session's key.
 struct NewSessionView: View {
+    @Environment(\.theme) private var theme
     let store: Store
     @State private var prompt: NewPrompt
     @State private var draft: PromptDraft
@@ -34,13 +35,13 @@ struct NewSessionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 SectionLabel(
-                    "\(URL(fileURLWithPath: project).lastPathComponent) \u{00b7} new session", color: Theme.secondary)
+                    "\(URL(fileURLWithPath: project).lastPathComponent) \u{00b7} new session", color: theme.secondary)
                 if let item = prompt.session.item {
                     Text([item.reference, item.title].compactMap { $0 }.joined(separator: " "))
-                        .font(typography.data(.caption)).foregroundStyle(Theme.dim)
+                        .font(typography.data(.caption)).foregroundStyle(theme.dim)
                 }
                 if let error {
-                    Text(error).font(typography.data(.caption)).foregroundStyle(Theme.alert)
+                    Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -58,7 +59,7 @@ struct NewSessionView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
-            .background(Theme.canvas.opacity(0.94))
+            .background(theme.base.opacity(0.94))
         }
         .navigationTitle("New session")
         .task { workers = (try? await store.projectWorkers(project)) ?? [] }
@@ -133,7 +134,7 @@ struct NewSessionView: View {
                 systemImage: prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield")
         }
         .buttonStyle(.plain)
-        .foregroundStyle(prompt.session.mode == .sandbox ? Theme.secondary : Theme.warning)
+        .foregroundStyle(prompt.session.mode == .sandbox ? theme.secondary : theme.warning.fg)
     }
 
     private func label(_ checkout: CheckoutChoice) -> String {

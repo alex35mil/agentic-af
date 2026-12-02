@@ -344,6 +344,7 @@ impl Daemon {
             logging: crate::logging::current_policy(),
             settings: app_settings.info(device),
             keyboard_shortcuts: app_settings.keyboard_shortcuts.clone(),
+            theme: app_settings.theme(device),
             settings_error: app_settings.error.clone(),
         }
     }

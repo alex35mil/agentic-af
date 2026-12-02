@@ -13,7 +13,7 @@ struct TrustQuestion: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PitonList {
                 Section {
                     Text(
                         "Trusting it applies its committed grants and lets pi load its project files. Its restrictions apply either way."

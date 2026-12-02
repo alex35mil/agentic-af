@@ -13,9 +13,10 @@ private func state(textFont: JSON) throws -> DaemonState {
         "logging": .object(["policy": .object(["mode": .string("info")]), "default": .string("info")]),
         "settings_error": .null,
         "keyboard_shortcuts": .array([]),
+        "theme": .object(["error": .string("no theme"), "themes": .array([])]),
         "settings": .array([
             .object([
-                "key": .string("appearance.text_font"),
+                "key": .string(ClientPreference.textFont.key),
                 "scope": .string("client"),
                 "value": textFont,
                 "location": .object([

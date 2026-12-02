@@ -983,18 +983,49 @@ where they are and the image carries on off the bottom. Images are shown as pi s
 larger than 2000 × 2000 px or 4.5 MB (base64) before the model sees it and keeps only that copy (`images.autoResize`,
 a model's `inputLimits.images.resize`), so a Retina full-screen screenshot opens at about 40% of the Mac's screen.
 
-Look: one built-in theme (`PitonUI/Sources/Shared/Theme.swift`), no theme switch. A dark gray canvas (#272B30) with a faint grid, panels a step lighter (#2D3238; #34393F for the user's messages and
-dialogs) with
-hairline borders and chamfered corners, neon cyan as the only accent (green for done, red for errors and stopping,
-yellow for needs-input and host mode), and three type voices: small uppercase letter-spaced labels and data in the code
-font, content in the text font. Views take colors, fonts, and shapes only from the theme. The text font as default and
-the roomier reading line spacing apply to the session list and conversations, not to Settings. Liquid Glass stays on
-system chrome (bars, alerts, menus): iOS 27 has no opt-out.
+Look: design tokens and themes (#497). Views take every color, font, size, spacing, and shape from the theme in their
+environment (`PitonUI/Sources/Shared/Theme.swift`), never constants. A token is a named, typed value (color, length,
+number, font family, font weight) with a default; most defaults derive from other tokens (`{font.body.size} * 0.25`,
+`{color.ink} @ 0.58`, `lighten({color.surface.base}, 2.75%)`, `mix(...)`), so sizes follow the body size and colors
+follow a few base colors. The token catalog is the daemon's (`cli/src/config/model/theme/tokens.rs`).
 
-Fonts are client preferences (Settings > Appearance): a text font and a code font, each the system font or any family
-available to the app, scaled with Dynamic Type. Each is set through the host (`config.client.toml`, for every device
-or per device section, the value for this device cached for offline start) or kept on this device only; a font a
-device lacks shows as the system font there. Settings > Host shows every host setting with where it comes from. The Mac lists its installed fonts. On the phone, fonts the user owns
+Names follow one scheme, shared with the author's other apps: `color.surface.base/raised/overlay` (three steps up
+from the background), `color.text.primary/secondary/tertiary`, `color.border`, and a role per meaning,
+`color.<role>.fg/fill/on-fill` for accent, success, info, warning, and danger (on regular surfaces; behind a filled
+element; on that fill; `fill` follows `fg`). Type is `font.body.*` and `font.mono.*` plus a size per Dynamic Type
+style, spacing `space.*`, chamfers `cut.*`, and controls `control.<part or state>.<property>`
+(`control.disabled.opacity`). Components add `<component>.<part>.<state>.<property>`.
+
+- **A theme is the whole look:** a file in `~/.config/piton/themes/<id>.toml` that sets any tokens (fonts, sizes,
+  shapes) and holds palettes, its light and dark colors. Only palettes set colors, so switching between light and dark
+  changes only colors. A theme extends another (`extends`, else the built-in `piton`) and sets only what it changes; a
+  token it skips comes from the chain, ending at the tokens' defaults. A value can be per device section.
+- **The built-in `piton` theme** is Graphite (a dark gray canvas #272B30, panels #2D3238 and #34393F, neon cyan as
+  the only accent, green for done, red for errors and stopping, yellow for needs-input and host mode) and Midnight
+  (the original near-black #0B0C0E / #111316 / #171A1D), both dark, and Light: near-black ink #14171A on a cool gray
+  canvas #E8EBEE with lighter panels, the accent and status colors deepened to about 5:1 against the canvas (cyan
+  #006E86), white text on an accent fill, and no glow on status dots. With no choice the apps follow the system:
+  Light, or Graphite.
+- **Choosing** (`config.client.toml` `[appearance]`, each per device): `theme`, `mode` (`system`, `light`, `dark`),
+  and `light_palette` / `dark_palette` (unset: the theme's default). A theme with palettes of one appearance only uses
+  them for both, so a dark-only theme stays dark.
+- **Overrides** in the same file: `[appearance.tokens]` for every theme (no colors), `[appearance.overrides.<theme>]`
+  `tokens` and `palettes.<palette>` for one theme. The text and code fonts are the every-theme overrides of the two
+  font family tokens.
+- **Resolution** is the daemon's: per token, the user's override for the theme (or palette), the every-theme override,
+  the theme's chain, the default; references, functions, types, and cycles checked. Each client gets its device's
+  resolved theme (both palettes) in `daemon.state` and caches it for offline start; the app picks the palette for the
+  system's appearance. A selection that can't be resolved is reported and the app keeps the last good theme. The
+  apps' look before any host is the same built-in theme, checked against the daemon's in PitonKit's tests.
+
+Three type voices: small uppercase letter-spaced labels and data in the code font, content in the text font. The text
+font as default and the roomier reading line spacing apply to the session list and conversations, not to Settings.
+Liquid Glass stays on system chrome (bars, alerts, menus): iOS 27 has no opt-out.
+
+Fonts (Settings > Appearance): a text font and a code font, each the system font or any family available to the app,
+scaled with Dynamic Type; they apply over any theme. Each is set through the host (`config.client.toml`, for every
+device or per device section, the value for this device cached for offline start) or kept on this device only; a theme
+names families in order of preference, and a family a device lacks falls through to the next, then the system font. Settings > Host shows every host setting with where it comes from. The Mac lists its installed fonts. On the phone, fonts the user owns
 (a paid one like Berkeley Mono can't be bundled) are imported from .otf/.ttf files: copied into the app's Application
 Support and registered for the process at launch. Fonts installed system-wide through configuration-profile apps need
 the "Use Installed Fonts" entitlement, which the app doesn't have.
@@ -1118,8 +1149,9 @@ Three families of files, each read by its own consumer:
   log level, and switches for a development install in [development.md](development.md), which the pi package reads
   through `piton config resolve --global` on whichever machine pi runs). Durations are strings: a whole number and
   one unit (`"500ms"`, `"10s"`, `"10m"`, `"1h"`); `approval_timeout` also takes `"never"`.
-- **`config.client.toml`, global only:** the apps' preferences, grouped (`[appearance]` `text_font`, `code_font`;
-  `[[keyboard.shortcuts]]`, the keymap's blocks; themes later). Each is one value for every device or a table of device sections (`default`, `mac`,
+- **`config.client.toml`, global only:** the apps' preferences, grouped (`[appearance]`: the theme, light or dark,
+  palettes, and token overrides, fonts included; `[[keyboard.shortcuts]]`, the keymap's blocks). Theme files are in
+  `themes/` beside it. Each is one value for every device or a table of device sections (`default`, `mac`,
   `mobile` for iPhone and iPad, `iphone`, `ipad`); the most specific section that applies to a device wins, and the
   host serves each client the values for the device its hello names. Sections are named by device, never by OS. It
   has no local file: a device keeps a value of its own in its app.

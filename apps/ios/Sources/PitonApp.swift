@@ -21,14 +21,15 @@ struct PitonApp: App {
                     RemoteRoot(url: url, host: $macHost, port: $macPort)
                         .id(url)
                 } else {
-                    // First run: nothing to connect to until the Mac's address is set.
+                    // First run: nothing to connect to until the Mac's address is set. No store yet: this device's
+                    // cached theme. `RemoteRoot` applies its store's, the only theme above the session UI.
                     NavigationStack {
                         ConnectionSettings(host: $macHost, port: $macPort)
                             .navigationTitle("Piton")
                     }
+                    .pitonTheme(ThemeCache().theme())
                 }
             }
-            .pitonTheme()
         }
         // The app's actions with their shortcuts: the menu bar and the ⌘-hold overlay with a keyboard.
         .commands { AppCommands() }
@@ -57,6 +58,7 @@ struct RemoteRoot: View {
 
     var body: some View {
         layout
+            .pitonTheme(store.theme)
             .onAppear { store.start() }
             .onDisappear { store.stop() }
             .onChange(of: scenePhase, initial: true) { _, phase in

@@ -222,14 +222,107 @@ pub struct ClientFile {
     pub keyboard: super::keyboard::KeyboardGroup,
 }
 
-/// `[appearance]`: fonts.
+/// `[appearance]`: the theme (see [`super::theme`]), light or dark, the palettes, and the user's token overrides:
+///
+/// ```toml
+/// [appearance]
+/// theme = "piton"                 # unset: piton
+/// mode = "system"                 # system, light, dark
+/// dark_palette = "midnight"       # unset: the theme's default
+///
+/// [appearance.tokens]             # every theme; no colors
+/// "font.mono.family" = "Berkeley Mono"
+///
+/// [appearance.overrides.piton.tokens]                # one theme
+/// "font.body.size" = 15
+/// [appearance.overrides.piton.palettes.midnight]     # one theme's palette: colors
+/// "color.accent.fg" = "#7AE7FF"
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_font: Option<PerDevice<String>>,
+    pub theme: Option<PerDevice<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_font: Option<PerDevice<String>>,
+    pub mode: Option<PerDevice<super::theme::Mode>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_palette: Option<PerDevice<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_palette: Option<PerDevice<String>>,
+    /// Every theme's overrides: any token but colors.
+    #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    pub tokens: super::theme::TokenValues,
+    /// One theme's overrides, by theme id.
+    #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    pub overrides: indexmap::IndexMap<String, ThemeOverrides>,
+}
+
+/// The user's overrides for one theme: its tokens, and its palettes' colors.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeOverrides {
+    #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    pub tokens: super::theme::TokenValues,
+    #[serde(default, skip_serializing_if = "indexmap::IndexMap::is_empty")]
+    pub palettes: indexmap::IndexMap<String, super::theme::TokenValues>,
+}
+
+impl AppearanceGroup {
+    /// The overrides name tokens that exist, in a place that takes them, with values of their types.
+    pub fn check(&self) -> Result<(), String> {
+        use super::theme::{Place, check_values};
+        check_values("appearance.tokens", &self.tokens, Place::Theme).map_err(|e| e.to_string())?;
+        for (theme, overrides) in &self.overrides {
+            check_values(
+                &format!("appearance.overrides.{theme}.tokens"),
+                &overrides.tokens,
+                Place::Theme,
+            )
+            .map_err(|e| e.to_string())?;
+            for (palette, colors) in &overrides.palettes {
+                check_values(
+                    &format!("appearance.overrides.{theme}.palettes.{palette}"),
+                    colors,
+                    Place::Palette,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What `device` selects.
+    pub fn selection(&self, device: Device) -> super::theme::Selection<'_> {
+        use super::theme::Appearance;
+        fn on(value: &Option<PerDevice<String>>, device: Device) -> Option<&str> {
+            value
+                .as_ref()
+                .and_then(|value| value.resolve(device))
+                .map(|(value, _)| value.as_str())
+        }
+        let theme = on(&self.theme, device);
+        let overrides = self.overrides.get(theme.unwrap_or(super::theme::BUILT_IN));
+        let palettes = [
+            (Appearance::Light, on(&self.light_palette, device)),
+            (Appearance::Dark, on(&self.dark_palette, device)),
+        ]
+        .into_iter()
+        .filter_map(|(appearance, id)| id.map(|id| (appearance, id)))
+        .collect();
+        super::theme::Selection {
+            theme,
+            mode: self
+                .mode
+                .as_ref()
+                .and_then(|mode| mode.resolve(device))
+                .map(|(mode, _)| *mode)
+                .unwrap_or_default(),
+            palettes,
+            tokens: Some(&self.tokens),
+            theme_tokens: overrides.map(|o| &o.tokens),
+            palette_tokens: overrides.map(|o| &o.palettes),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -241,10 +334,10 @@ mod tests {
     }
 
     fn font(text: &str) -> PerDevice<String> {
-        parse(&format!("[appearance]\ncode_font = {text}\n"))
+        parse(&format!("[appearance]\ntheme = {text}\n"))
             .unwrap()
             .appearance
-            .code_font
+            .theme
             .unwrap()
     }
 
@@ -264,16 +357,16 @@ mod tests {
         // Refused: an unknown section, an empty table, a wrong type in a section or as the plain value, an ungrouped
         // key, an unknown group.
         for bad in [
-            "[appearance]\ncode_font = { ipda = \"x\" }\n",
-            "[appearance]\ncode_font = {}\n",
-            "[appearance]\ncode_font = { mac = 1 }\n",
-            "[appearance]\ncode_font = 1\n",
-            "code_font = \"x\"\n",
-            "[looks]\ncode_font = \"x\"\n",
+            "[appearance]\ntheme = { ipda = \"x\" }\n",
+            "[appearance]\ntheme = {}\n",
+            "[appearance]\ntheme = { mac = 1 }\n",
+            "[appearance]\ntheme = 1\n",
+            "theme = \"x\"\n",
+            "[looks]\ntheme = \"x\"\n",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
-        let err = parse("[appearance]\ncode_font = { ipda = \"x\" }\n").unwrap_err();
+        let err = parse("[appearance]\ntheme = { ipda = \"x\" }\n").unwrap_err();
         assert!(err.to_string().contains("ipda"), "{err}");
     }
 
@@ -352,11 +445,18 @@ mod tests {
     /// Written back, a plain value is the value and sections are a table: what the file holds.
     #[test]
     fn serializes_as_written() {
-        let file = parse("[appearance]\ntext_font = \"Inter\"\ncode_font = { mac = \"A\", ipad = \"B\" }\n").unwrap();
+        let file = parse(
+            "[appearance]\nmode = \"dark\"\ntheme = { mac = \"A\", ipad = \"B\" }\n\n[appearance.tokens]\n\"font.mono.family\" = \"Iosevka\"\n",
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&file).unwrap(),
             serde_json::json!({
-                "appearance": {"text_font": "Inter", "code_font": {"mac": "A", "ipad": "B"}},
+                "appearance": {
+                    "theme": {"mac": "A", "ipad": "B"},
+                    "mode": "dark",
+                    "tokens": {"font.mono.family": "Iosevka"},
+                },
                 "keyboard": {},
             })
         );

@@ -18,6 +18,7 @@ use crate::config::{
         host::{DebuggingTable, HostFile},
         level::LevelKind,
         paths::{Paths, Scope},
+        theme::Catalog,
     },
 };
 
@@ -40,6 +41,47 @@ pub fn host(paths: &Paths) -> Result<HostFile, ConfigError> {
 /// The client file.
 pub fn client(paths: &Paths) -> Result<ClientFile, ConfigError> {
     read_scope(paths)
+}
+
+/// The global tier's theme folder.
+pub fn themes_dir(paths: &Paths) -> PathBuf {
+    paths.global.join(THEMES_DIR)
+}
+
+/// The folder in the global tier with the theme files.
+pub const THEMES_DIR: &str = "themes";
+
+/// The built-in theme and every `themes/*.toml`, each named by its file. A missing folder is no themes; a file that
+/// can't be read or used fails the catalog, naming it.
+pub fn themes(paths: &Paths) -> Result<Catalog, ConfigError> {
+    let dir = themes_dir(paths);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Catalog::built_in()),
+        Err(source) => return Err(ConfigError::Read { path: dir, source }),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|source| ConfigError::Read {
+                path: dir.clone(),
+                source,
+            })?
+            .path();
+        let (Some(id), Some("toml")) = (
+            path.file_stem().and_then(|s| s.to_str()),
+            path.extension().and_then(|s| s.to_str()),
+        ) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&path).map_err(|source| ConfigError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        files.push((id.to_string(), text));
+    }
+    files.sort();
+    Catalog::new(files).map_err(|e| ConfigError::invalid(dir, e.to_string()))
 }
 
 /// Every global file the apps' settings list shows, each with its own result.
@@ -201,7 +243,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let global = dir.path().join("piton");
         std::fs::create_dir_all(&global).unwrap();
-        std::fs::write(global.join("config.client.toml"), "text_font = 1\n").unwrap();
+        std::fs::write(global.join("config.client.toml"), "theme = 1\n").unwrap();
         std::fs::write(global.join("config.toml"), "[workers]\nskip = [\"../x\"]\n").unwrap();
         std::fs::write(global.join("config.host.toml"), "[stop]\nterminate_after = \"5s\"\n").unwrap();
         assert_eq!(
@@ -215,6 +257,24 @@ mod tests {
         assert!(daemon(Some(&global)).is_err());
     }
 
+    /// The theme folder: missing is no themes; each `*.toml` is a theme named by its file; other files are skipped; a
+    /// bad one fails the catalog, naming it.
+    #[test]
+    fn themes_are_read_from_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(Some(&dir.path().join("piton")));
+        assert_eq!(themes(&paths).unwrap().summaries().len(), 1);
+        let folder = themes_dir(&paths);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("neon.toml"), "name = \"Neon\"\n").unwrap();
+        std::fs::write(folder.join("notes.md"), "# not a theme\n").unwrap();
+        let ids: Vec<String> = themes(&paths).unwrap().summaries().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["neon", "piton"]);
+        std::fs::write(folder.join("bad.toml"), "name = \"Bad\"\nextends = \"nope\"\n").unwrap();
+        let err = themes(&paths).unwrap_err().to_string();
+        assert!(err.contains("nope"), "{err}");
+    }
+
     /// `piton config check` lists the host and client files and checks them for portability like the chain's.
     #[test]
     fn own_files_are_listed_and_checked() {
@@ -226,7 +286,7 @@ mod tests {
         let host_file = global.join("config.host.toml");
         let other = root.join("users/other/Projects");
         std::fs::write(&host_file, format!("roots = [\"{}\"]\n", other.display())).unwrap();
-        std::fs::write(global.join("config.client.toml"), "text_font = \"Inter\"\n").unwrap();
+        std::fs::write(global.join("config.client.toml"), "theme = \"neon\"\n").unwrap();
         let paths = Paths {
             home: home.clone(),
             global: global.clone(),

@@ -7,6 +7,7 @@
     /// its fix. A client asks for its host's address, like the phone. The choice is kept in `UserDefaults`
     /// (`MacRole.defaultsKey`) and can be changed later in Settings.
     public struct Onboarding: View {
+        @Environment(\.theme) private var theme
         @Binding var role: MacRole?
         @Binding var hostAddress: String
         @State private var picked: MacRole = .host
@@ -25,7 +26,7 @@
                 }
                 .pickerStyle(.radioGroup)
                 Text(explanation)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 switch picked {
                 case .host: HostSetup { role = .host }
@@ -103,6 +104,7 @@
     }
 
     struct StepRow: View {
+        @Environment(\.theme) private var theme
         let step: SetupStepReport
         let working: Bool
         let fix: () async -> Void
@@ -113,7 +115,7 @@
                 VStack(alignment: .leading, spacing: 4) {
                     Text(step.step.title).font(.headline)
                     ForEach(lines, id: \.self) { line in
-                        Text(line).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(line).font(.callout).foregroundStyle(theme.secondary).textSelection(.enabled)
                     }
                 }
                 Spacer()
@@ -182,6 +184,7 @@
 
     /// A client Mac: its host's address.
     struct ClientSetup: View {
+        @Environment(\.theme) private var theme
         @Binding var address: String
         let done: () -> Void
         @State private var draft = ""
@@ -194,7 +197,7 @@
                     "The host Mac's MagicDNS name or 100.x address. It accepts only devices on your Tailscale account."
                 )
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.secondary)
                 HStack {
                     Spacer()
                     Button("Connect") {

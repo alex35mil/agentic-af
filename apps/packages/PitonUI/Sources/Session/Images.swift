@@ -98,6 +98,8 @@ extension Image {
 /// window over everything, so stepping between images swaps the image in place instead of resizing a window.
 @MainActor @Observable final class ImageViewerModel {
     private(set) var gallery: ImageGallery?
+    /// The host's theme, for the Mac's overlay: its own window doesn't inherit the app's environment.
+    @ObservationIgnored var theme: () -> ResolvedTheme? = { nil }
     #if os(macOS)
         @ObservationIgnored private var overlay: ImageOverlayWindow?
         @ObservationIgnored private var keyMonitor: Any?
@@ -142,7 +144,7 @@ extension Image {
                 rootView: ImageOverlay(gallery: gallery, area: area, scale: screen.backingScaleFactor) { [weak self] in
                     self?.close()
                 }
-                .pitonTheme())
+                .pitonTheme(theme()))
             window.setFrame(frame, display: false)
             window.alphaValue = 0
             window.makeKeyAndOrderFront(nil)
@@ -198,6 +200,7 @@ extension Image {
 
 /// A message's images, under a count.
 struct ImageStrip: View {
+    @Environment(\.theme) private var theme
     let refs: [ImageRef]
     let library: ImageLibrary
     @Environment(ImageViewerModel.self) private var viewer: ImageViewerModel?
@@ -207,7 +210,7 @@ struct ImageStrip: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(refs.count == 1 ? "1 image" : "\(refs.count) images", systemImage: "photo.on.rectangle.angled")
                 .font(typography.data(.caption))
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(theme.dim)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Array(refs.enumerated()), id: \.element.id) { index, ref in
@@ -235,13 +238,14 @@ struct ImageStrip: View {
 }
 
 struct ImageThumbnail: View {
+    @Environment(\.theme) private var theme
     let load: ImageLoad?
 
     var body: some View {
         content
             .frame(width: 160, height: 120)
-            .background(Theme.canvas)
-            .overlay(Rectangle().stroke(Theme.hairline, lineWidth: 1))
+            .background(theme.base)
+            .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
             // Only the thumbnail's frame takes taps. A filled image overflows the frame, and clipping hides the
             // overflow without shrinking its hit area: a wide screenshot's took the taps for the whole strip.
             .contentShape(Rectangle())
@@ -261,13 +265,14 @@ struct ImageThumbnail: View {
         case .failed?:
             Label("Image unavailable", systemImage: "photo")
                 .font(.caption)
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(theme.dim)
         }
     }
 }
 
 /// The viewer's controls: the position among the message's images, and the close button.
 struct ImageViewerBar: View {
+    @Environment(\.theme) private var theme
     let counter: String?
     let close: () -> Void
 
@@ -276,10 +281,10 @@ struct ImageViewerBar: View {
             if let counter {
                 Text(counter)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(theme.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Theme.canvas.opacity(0.7), in: Capsule())
+                    .background(theme.base.opacity(0.7), in: Capsule())
             }
             Spacer()
             Button("Close", systemImage: "xmark", action: close)
@@ -291,6 +296,7 @@ struct ImageViewerBar: View {
 
 /// An image that isn't shown yet: loading, or failed with a retry.
 struct ImagePlaceholder: View {
+    @Environment(\.theme) private var theme
     let failed: Bool
     let retry: () -> Void
 
@@ -320,6 +326,7 @@ struct ImagePlaceholder: View {
         let area: CGRect
         let scale: CGFloat
         let close: () -> Void
+        @Environment(\.theme) private var theme
 
         var body: some View {
             let size = imageSize
@@ -327,7 +334,7 @@ struct ImagePlaceholder: View {
                 max(0, area.height - size.height)
                 * ImageFit.verticalAnchor(height: size.height, available: area.height)
             ZStack(alignment: .topLeading) {
-                Color.black.opacity(0.8)
+                theme.backdrop
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
                 image
@@ -396,6 +403,7 @@ struct ImagePlaceholder: View {
     /// down works as in Photos: the image follows the finger and shrinks a little while the backdrop and the controls
     /// fade in place; released far or fast enough, they vanish where they are and the image carries on off the bottom.
     struct ImageViewer: View {
+        @Environment(\.theme) private var theme
         @Bindable var gallery: ImageGallery
         let close: () -> Void
         @State private var controls = true
@@ -404,7 +412,7 @@ struct ImagePlaceholder: View {
 
         var body: some View {
             ZStack(alignment: .top) {
-                Theme.canvas.opacity(1 - dismissal).ignoresSafeArea()
+                theme.base.opacity(1 - dismissal).ignoresSafeArea()
                 TabView(selection: $gallery.index) {
                     ForEach(gallery.refs.indices, id: \.self) { i in
                         page(gallery.refs[i]).tag(i)

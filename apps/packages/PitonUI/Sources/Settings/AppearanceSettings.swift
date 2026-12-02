@@ -2,10 +2,13 @@ import PitonKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Appearance settings section: the text and code fonts. Each applies where its scope says: a section of the host's
-/// config.client.toml (every device, every Mac, iPhone and iPad, every iPhone, every iPad), or this device only, kept
-/// in the app. A change on the host needs the connection; one for this device only doesn't.
+/// The Appearance settings section: the theme (light, dark, or the system's; the theme; its palette for each), and the
+/// text and code fonts, which apply over any theme. The theme's choices are the host's (config.client.toml), set where
+/// they're in effect on this device. A font applies where its scope says: a section of the host's file (every device,
+/// every Mac, iPhone and iPad, every iPhone, every iPad), or this device only, kept in the app. A change on the host
+/// needs the connection; one for this device only doesn't.
 public struct AppearanceSettings: View {
+    @Environment(\.theme) private var theme
     /// The host connection, for shared values; nil while there's none (the phone before setup).
     let store: Store?
     @State private var fonts = FontPreferences()
@@ -19,7 +22,10 @@ public struct AppearanceSettings: View {
     }
 
     public var body: some View {
-        Form {
+        PitonForm {
+            if let store {
+                ThemeChoice(store: store)
+            }
             Section {
                 fontRow(.textFont, title: "Text", detail: "Messages and titles.", design: .default)
                 fontRow(.codeFont, title: "Code", detail: "Labels, tool calls, and output.", design: .monospaced)
@@ -27,16 +33,16 @@ public struct AppearanceSettings: View {
                 Text("Fonts")
             } footer: {
                 Text(
-                    "A font applies to the devices its scope names, through the host; Only this device keeps it in this app. A font this device doesn't have shows as the system font."
+                    "A font applies over any theme, to the devices its scope names, through the host; Only this device keeps it in this app. A font this device doesn't have shows as the system font."
                 )
             }
             Section("Preview") {
                 VStack(alignment: .leading, spacing: 8) {
-                    SectionLabel("Tool call", color: Theme.accent)
+                    SectionLabel("Tool call", color: theme.accent.fg)
                     Text("Let me check the issue.").font(typography.content())
                     Text("gh issue view 1052 --repo nolabs-ai/nono")
                         .font(typography.data())
-                        .foregroundStyle(Theme.secondary)
+                        .foregroundStyle(theme.secondary)
                 }
                 .panel()
                 .listRowBackground(Color.clear)
@@ -59,11 +65,10 @@ public struct AppearanceSettings: View {
                     }
                 }
                 if let problem {
-                    Text(problem).foregroundStyle(Theme.alert)
+                    Text(problem).foregroundStyle(theme.danger.fg)
                 }
             }
         }
-        .formStyle(.grouped)
         .navigationTitle("Appearance")
         .onAppear { imported = FontLibrary.importedFamilies() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.font], allowsMultipleSelection: true) { result in
@@ -116,7 +121,7 @@ public struct AppearanceSettings: View {
             }
         }
         if let others = otherSections(preference) {
-            Text(others).font(.caption).foregroundStyle(.secondary)
+            Text(others).font(.caption).foregroundStyle(theme.secondary)
         }
     }
 
@@ -230,6 +235,7 @@ enum FontScope: Hashable {
 
 /// Every available family, each shown in its own face; a search field narrows the list.
 struct FontList: View {
+    @Environment(\.theme) private var theme
     let title: String
     @Binding var selection: FontChoice
     let design: Font.Design
@@ -238,7 +244,7 @@ struct FontList: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
+        PitonList {
             row(.system, label: "System")
             ForEach(filtered, id: \.self) { family in
                 row(.family(family), label: family)
@@ -262,7 +268,7 @@ struct FontList: View {
                 Text(label).font(font(choice))
                 Spacer()
                 if choice == selection {
-                    Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                    Image(systemName: "checkmark").foregroundStyle(theme.accent.fg)
                 }
             }
             .contentShape(Rectangle())

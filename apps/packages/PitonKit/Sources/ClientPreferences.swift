@@ -6,11 +6,11 @@ public enum ClientPreference: String, CaseIterable, Sendable {
     case textFont = "client.text_font"
     case codeFont = "client.code_font"
 
-    /// The key in `config.client.toml`.
+    /// The key in `config.client.toml`: the fonts are overrides of the font tokens, for every theme.
     public var key: String {
         switch self {
-        case .textFont: "appearance.text_font"
-        case .codeFont: "appearance.code_font"
+        case .textFont: "appearance.tokens.\"font.body.family\""
+        case .codeFont: "appearance.tokens.\"font.mono.family\""
         }
     }
 
@@ -52,14 +52,22 @@ public struct ClientPreferences {
     }
 
     /// Keeps the host's values for this device from a pushed daemon state, for the next offline start: the fonts here,
-    /// the keymap in `KeymapCache`.
+    /// the keymap in `KeymapCache`, the theme in `ThemeCache`.
     public func cache(_ state: DaemonState) {
         KeymapCache(defaults: defaults).cache(state)
+        ThemeCache(defaults: defaults).cache(state)
         for preference in ClientPreference.allCases {
             guard let setting = state.setting(.client, preference.key) else { continue }
             switch setting.value {
             case .string(let value): defaults.set(value, forKey: preference.cacheKey)
-            case .null, .bool, .integer, .number, .array, .object: defaults.removeObject(forKey: preference.cacheKey)
+            // Families in order of preference, as a theme writes them: the picker shows the first.
+            case .array(let families):
+                if case .string(let first)? = families.first {
+                    defaults.set(first, forKey: preference.cacheKey)
+                } else {
+                    defaults.removeObject(forKey: preference.cacheKey)
+                }
+            case .null, .bool, .integer, .number, .object: defaults.removeObject(forKey: preference.cacheKey)
             }
         }
     }

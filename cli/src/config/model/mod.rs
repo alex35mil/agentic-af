@@ -11,3 +11,4 @@ pub mod keyboard;
 pub mod level;
 pub mod paths;
 pub mod tables;
+pub mod theme;

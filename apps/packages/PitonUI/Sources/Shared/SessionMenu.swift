@@ -70,6 +70,7 @@ extension View {
 /// nothing else is affected; otherwise each affected thing is named and the confirm button warns. Deleting with a
 /// stale check is refused by the host, and the sheet checks again.
 struct DeleteWorkerSheet: View {
+    @Environment(\.theme) private var theme
     let store: Store
     let worker: WorkerToDelete
     /// The session asking: it isn't "another" session in the summary.
@@ -83,19 +84,18 @@ struct DeleteWorkerSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            PitonForm {
                 if let check {
                     content(check)
                 } else if let failed {
-                    Label(failed, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.alert)
+                    Label(failed, systemImage: "exclamationmark.triangle").foregroundStyle(theme.danger.fg)
                 } else {
                     ProgressView()
                 }
                 if let failed, check != nil {
-                    Text(failed).foregroundStyle(Theme.alert).font(.caption)
+                    Text(failed).foregroundStyle(theme.danger.fg).font(.caption)
                 }
             }
-            .formStyle(.grouped)
             .navigationTitle("Delete worker")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -122,7 +122,7 @@ struct DeleteWorkerSheet: View {
     @ViewBuilder private func content(_ check: WorkerDeleteCheck) -> some View {
         Section {
             Text(check.worker.label ?? check.worker.name).font(typography.content())
-            Text(check.worker.path).font(typography.data(.caption)).foregroundStyle(Theme.dim)
+            Text(check.worker.path).font(typography.data(.caption)).foregroundStyle(theme.dim)
         }
         let others = check.sessions.filter { $0.key != current }
         let stopping = others.filter { $0.fate == .stops }
@@ -131,7 +131,7 @@ struct DeleteWorkerSheet: View {
                 ForEach(stopping) { Text($0.title ?? "Session \($0.key)") }
             } header: {
                 Label("These sessions are running and will stop", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Theme.warning)
+                    .foregroundStyle(theme.warning.fg)
             }
         }
         let kept = others.filter { $0.fate != .stops }
@@ -142,7 +142,7 @@ struct DeleteWorkerSheet: View {
                         Text(session.title ?? "Session \(session.key)")
                         Spacer()
                         if session.fate == .removed {
-                            Text("no conversation").font(typography.data(.caption)).foregroundStyle(Theme.dim)
+                            Text("no conversation").font(typography.data(.caption)).foregroundStyle(theme.dim)
                         }
                     }
                 }
@@ -155,7 +155,7 @@ struct DeleteWorkerSheet: View {
                 }
             } header: {
                 Label("Work that will be lost", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Theme.alert)
+                    .foregroundStyle(theme.danger.fg)
             }
         }
         if !check.sessions.isEmpty {

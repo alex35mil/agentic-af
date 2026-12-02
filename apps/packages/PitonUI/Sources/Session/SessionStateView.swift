@@ -6,6 +6,7 @@ import SwiftUI
 /// bottom, a draft like any prompt box's, edited before the retry sends it. A live session shows its conversation
 /// instead (`ConversationView`).
 struct SessionStateView: View {
+    @Environment(\.theme) private var theme
     let store: Store
     let session: SessionEntry
     /// The failed first run's prompt box, while it fails.
@@ -40,14 +41,14 @@ struct SessionStateView: View {
                     failure(run: run, error: error, message: message)
                 case .stopped:
                     Text("Stopped. Resuming starts pi again on this conversation.")
-                        .font(typography.content()).foregroundStyle(Theme.secondary)
+                        .font(typography.content()).foregroundStyle(theme.secondary)
                     Button("Resume") { Task { _ = await store.resume(session.key) } }
                         .buttonStyle(OutlineButtonStyle(prominent: true))
                 case .live:
                     ProgressView().frame(maxWidth: .infinity)
                 }
                 if let error = store.lastError {
-                    Text(error).font(typography.data(.caption)).foregroundStyle(Theme.alert)
+                    Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,7 +63,7 @@ struct SessionStateView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 8)
-                .background(Theme.canvas.opacity(0.94))
+                .background(theme.base.opacity(0.94))
             }
         }
         .onChange(of: session.draft?.text) { _, text in draft?.follow(text) }
@@ -85,10 +86,10 @@ struct SessionStateView: View {
         VStack(alignment: .leading, spacing: 6) {
             SectionLabel(
                 "\(URL(fileURLWithPath: session.project).lastPathComponent) \u{00b7} \(session.checkout.label) \u{00b7} "
-                    + (session.mode == .host ? "host" : "sandbox"), color: Theme.secondary)
+                    + (session.mode == .host ? "host" : "sandbox"), color: theme.secondary)
             if let item = session.item {
                 Text([item.reference, item.title].compactMap { $0 }.joined(separator: " "))
-                    .font(typography.data(.caption)).foregroundStyle(Theme.dim)
+                    .font(typography.data(.caption)).foregroundStyle(theme.dim)
             }
         }
     }
@@ -97,12 +98,12 @@ struct SessionStateView: View {
     private func failure(run: SessionRun, error: StepError, message: String) -> some View {
         Text(message)
             .font(typography.content())
-            .foregroundStyle(Theme.alert)
-            .panel(border: Theme.alert.opacity(0.6))
+            .foregroundStyle(theme.danger.fg)
+            .panel(border: theme.danger.fg.opacity(0.6))
         switch error {
         case .worker(let files?):
             Text("Retrying writes these protected files in the new worker: \(files.files.joined(separator: ", "))")
-                .font(typography.data(.caption)).foregroundStyle(Theme.secondary)
+                .font(typography.data(.caption)).foregroundStyle(theme.secondary)
         case .title, .worker(nil), .trustNeeded, .launch, .prompt, .timedOut, .interrupted, .fileInUse:
             EmptyView()
         }
@@ -113,10 +114,10 @@ struct SessionStateView: View {
             switch run {
             case .first:
                 Button("Discard", role: .destructive) { Task { _ = await store.discardSession(session.key) } }
-                    .buttonStyle(OutlineButtonStyle(color: Theme.alert))
+                    .buttonStyle(OutlineButtonStyle(tone: .danger))
             case .resume:
                 Button("Cancel") { Task { _ = await store.discardSession(session.key) } }
-                    .buttonStyle(OutlineButtonStyle(color: Theme.secondary))
+                    .buttonStyle(OutlineButtonStyle(tone: .quiet))
             }
         }
     }
@@ -159,6 +160,7 @@ struct SessionStateView: View {
 
 /// The creation steps, each done, running, failed, or still to come.
 struct StepsView: View {
+    @Environment(\.theme) private var theme
     let steps: [SessionStep]
     let running: SessionStep?
     let failed: SessionStep?
@@ -193,18 +195,18 @@ struct StepsView: View {
 
     @ViewBuilder private func icon(_ step: SessionStep) -> some View {
         switch phase(step) {
-        case .done: Image(systemName: "checkmark").foregroundStyle(Theme.ok)
+        case .done: Image(systemName: "checkmark").foregroundStyle(theme.success.fg)
         case .running: ProgressView().controlSize(.small)
-        case .failed: Image(systemName: "xmark").foregroundStyle(Theme.alert)
-        case .waiting: Image(systemName: "circle").foregroundStyle(Theme.dim)
+        case .failed: Image(systemName: "xmark").foregroundStyle(theme.danger.fg)
+        case .waiting: Image(systemName: "circle").foregroundStyle(theme.dim)
         }
     }
 
     private func color(_ step: SessionStep) -> Color {
         switch phase(step) {
-        case .done, .running: Theme.text
-        case .failed: Theme.alert
-        case .waiting: Theme.dim
+        case .done, .running: theme.text
+        case .failed: theme.danger.fg
+        case .waiting: theme.dim
         }
     }
 }

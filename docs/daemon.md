@@ -203,8 +203,18 @@ Durations are a whole number and one unit: `ms`, `s`, `m`, or `h` (`"500ms"`, `"
 
 ```toml
 [appearance]
-text_font = "Inter"       # one value: every device
-code_font = { default = "Iosevka", mobile = "Fira Code", ipad = "Berkeley Mono" }
+theme = "neon"            # a file in themes/; unset: the built-in "piton"
+mode = "system"           # system, light, dark
+dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's default; light_palette likewise
+
+[appearance.tokens]       # your overrides for every theme: anything but colors
+"font.body.family" = "Inter"
+"font.mono.family" = { default = "Iosevka", mobile = "Fira Code", ipad = "Berkeley Mono" }
+
+[appearance.overrides.neon.tokens]            # one theme's
+"font.body.size" = 15
+[appearance.overrides.neon.palettes.night]    # one theme's palette: colors
+"color.accent.fg" = "#7AE7FF"
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session" }
@@ -236,9 +246,43 @@ another action without `override` are shown in Settings > Keyboard, which also e
 A client setting is one value for every device, or a table of device sections: `default` (every device), `mac`,
 `mobile` (iPhone and iPad), `iphone`, `ipad`. The most specific section that applies wins: a Mac reads `mac`, then
 `default`; an iPhone `iphone`, then `mobile`, then `default`; an iPad likewise with `ipad`. With no section for a
-device, the app's default applies. Unset, the fonts are the system font. Settings > Appearance sets a font's scope
+device, the app's default applies. Unset, the fonts are the theme's. A font override may also be a list of families
+in order of preference, as in a theme; Settings > Appearance shows its first and writes one family when you pick. Settings > Appearance sets a font's scope
 (Every device, Every Mac, iPhone and iPad, Every iPhone or iPad, or only this device, kept in the app); choosing a
 section there also removes the narrower sections that would hide it on that device.
+
+### Themes
+
+A theme is the apps' whole look as design tokens: `~/.config/piton/themes/<id>.toml`, named by its file. It sets any
+tokens and holds palettes, its light and dark colors; only palettes set colors, so light and dark change only colors:
+
+```toml
+name = "Neon"
+extends = "piton"              # optional; every theme ends at the built-in "piton"
+
+[tokens]                       # fonts, sizes, spacing, shapes
+"font.mono.family" = ["Berkeley Mono", "system-mono"]   # in order of preference; system, system-mono: the device's
+"font.body.size" = { default = 15, iphone = 17 }         # most sizes and spacing follow it
+"cut.l" = 12
+
+[palettes.night]
+name = "Night"
+appearance = "dark"
+tokens = { "color.surface.base" = "#05060A", "color.accent.fg" = "#FF2BD6" }
+
+[defaults]                     # the palette each appearance uses unless you pick one
+dark = "night"
+```
+
+A token a theme skips comes from the theme it extends, ending at the tokens' defaults: the built-in theme, whose
+palettes are `light` (the light default), `graphite` (the dark default), and `midnight`. A theme with palettes of one appearance only uses them in both;
+without palettes of its own it uses Piton's. Values are literals (`"#RRGGBB"`, `"#RRGGBBAA"`, numbers in points,
+family lists, weights `regular`, `medium`, `semibold`, `bold`), references (`"{font.body.size}"`), or expressions:
+`"{font.body.size} * 0.75"`, `"{color.ink} @ 0.58"` (alpha), `"lighten({color.surface.base}, 6%)"`, `darken`,
+`"mix({color.accent.fg}, {color.surface.base}, 25%)"`. Palettes and the theme don't reference each other. The tokens,
+their types, and defaults are in `cli/src/config/model/theme/tokens.rs`. The daemon watches `themes/` and resolves the
+theme for each device; an unknown token, a value of the wrong type, a color outside a palette, a cycle, or an unknown
+theme or palette is reported in Settings and the apps keep the last good theme.
 
 A pi gets `PITON_AGENT_SOCKET`, `PITON_AGENT_TOKEN`, and `PITON_BIN` after the workspace's mise environment. What
 else a session needs to know (its runtime, kept grants, protected files, global tier, workspace) `piton` and the pi

@@ -49,8 +49,16 @@ public final class Store {
     public private(set) var drafts: [Draft] = []
     /// Daemon-wide state (keep-awake); nil until the daemon sends it. Setting it updates the key bindings.
     public private(set) var daemon: DaemonState? {
-        didSet { if let daemon { keymapBlocks = daemon.keyboardShortcuts } }
+        didSet {
+            guard let daemon else { return }
+            keymapBlocks = daemon.keyboardShortcuts
+            // A selection the host can't resolve keeps the last good theme.
+            if let resolved = daemon.theme.resolved { theme = resolved }
+        }
     }
+    /// The theme the host resolved for this device: this device's cache until the daemon sends its state; nil before
+    /// the first one ever (the app's built-in look).
+    public private(set) var theme: ResolvedTheme? = ThemeCache().theme()
     /// The host's `[[keyboard.shortcuts]]` blocks: this device's cache until the daemon sends its state.
     public private(set) var keymapBlocks = KeymapCache().blocks()
     /// The defaults and the host's blocks, for this device.

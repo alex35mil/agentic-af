@@ -201,6 +201,12 @@ private let decoder = JSONDecoder()
     #expect(!report.isComplete)
 }
 
+/// The look before the host has ever sent a theme is the daemon's built-in theme, token for token.
+@Test func builtInThemeMatchesTheDaemon() throws {
+    let daemon = try decoder.decode(ResolvedTheme.self, from: fixture("theme.json"))
+    #expect(ResolvedTheme.builtIn == daemon)
+}
+
 @Test func decodesDaemonState() throws {
     guard case .daemon(let state) = try decoder.decode(Incoming.self, from: fixture("daemon.json")) else {
         Issue.record("not a daemon line")
@@ -224,10 +230,21 @@ private let decoder = JSONDecoder()
     #expect(state.setting(.host, "socket")?.editable == false)
     // Client settings are per device section: every section the file sets, and the one in effect here.
     #expect(
-        state.setting(.client, "appearance.text_font")?.location
+        state.setting(.client, ClientPreference.textFont.key)?.location
             == .devices(sections: [.default: .string("Inter"), .ipad: .string("Berkeley Mono")], section: .default))
-    #expect(state.setting(.client, "appearance.code_font")?.location == .devices(sections: [:], section: nil))
-    #expect(state.setting(.client, "appearance.code_font")?.value == .null)
+    #expect(state.setting(.client, ClientPreference.codeFont.key)?.location == .devices(sections: [:], section: nil))
+    #expect(state.setting(.client, ClientPreference.codeFont.key)?.value == .null)
+    // The theme the host resolved for this device: Midnight for dark, and every theme for the pickers.
+    let theme = try #require(state.theme.resolved)
+    #expect(theme.theme == "piton" && theme.mode == .system)
+    #expect(theme.dark.id == "midnight" && theme.dark.appearance == .dark)
+    #expect(theme.dark.colors["color.surface.base"] == "#0B0C0E")
+    #expect(theme.tokens["font.body.size"] == .number(16))
+    #expect(theme.tokens["font.mono.family"] == .families(["system-mono"]))
+    #expect(theme.tokens["control.icon.weight"] == .weight("semibold"))
+    #expect(state.theme.error == nil)
+    #expect(state.theme.themes.map(\.id) == ["neon", "piton"])
+    #expect(ThemeColor(hex: "#FFFFFF21")?.alpha == 33.0 / 255)
     #expect(state.setting(.project, "workers.skip")?.value == .array([.string(".build")]))
     // An integration enabled but not installed carries its warning; other settings have none.
     #expect(state.setting(.host, "integrations.tailscale.enabled")?.warning?.contains("tailscale") == true)
