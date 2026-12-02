@@ -8,6 +8,7 @@
 
 mod awake;
 mod control;
+mod credentials;
 mod drafts;
 mod projects;
 mod protocol;
@@ -34,7 +35,20 @@ use tokio::{
     sync::Notify,
 };
 
+#[cfg(test)]
 pub use self::{
+    credentials::{
+        Affected as CredentialSession, Failed as CredentialFailed, InUse as CredentialInUse,
+        Listing as CredentialListing, Outcome as CredentialOutcome, Reply as CredentialReply,
+    },
+    projects::{
+        History, HistoryEntry, NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectOpen, ProjectState,
+        ProjectWorker, Projects, TrackerState, WorkflowsState,
+    },
+    workers::{DeleteCheck, DeleteCheckSession, DeleteCheckWorker, SessionFate},
+};
+pub use self::{
+    credentials::{Secrets as CredentialSecrets, Shown as CredentialRefresh},
     drafts::TargetRequest as DraftTargetRequest,
     projects::HISTORY_PAGE,
     protocol::{
@@ -44,14 +58,6 @@ pub use self::{
     refusals::Refusal,
     route::{Caller, CreateRequest as SessionCreate, Created, RetryAnswers, RouteError, WorkerSessions},
     workers::{DeleteConsent, DeleteSeen, Deleted},
-};
-#[cfg(test)]
-pub use self::{
-    projects::{
-        History, HistoryEntry, NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectOpen, ProjectState,
-        ProjectWorker, Projects, TrackerState, WorkflowsState,
-    },
-    workers::{DeleteCheck, DeleteCheckSession, DeleteCheckWorker, SessionFate},
 };
 use crate::{
     config::DaemonConfig,
@@ -91,6 +97,8 @@ pub struct Daemon {
     worker_locks: workers::SourceLocks,
     /// Which model each pi model pattern names, and its provider's extension (`pi::providers`).
     providers: crate::pi::providers::Cache,
+    /// The credential refresh (`credentials`): waiting for its sessions, restarting them, or how the last one ended.
+    refresh: Mutex<credentials::Refresh>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -209,10 +217,12 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         agent_tokens: Arc::new(crate::agent::Tokens::default()),
         worker_locks: workers::SourceLocks::default(),
         providers: crate::pi::providers::Cache::default(),
+        refresh: Mutex::new(credentials::Refresh::default()),
     });
     daemon.load_sessions()?;
     daemon.resume_restored();
     tokio::spawn(crate::daemon::awake::run(daemon.clone()));
+    tokio::spawn(credential_refresh_watch(daemon.clone()));
     tokio::spawn(logging_expiry(daemon.clone()));
     crate::daemon::watch::spawn(daemon.clone());
     tokio::spawn(crate::agent::serve(daemon.clone(), agent_listener));
@@ -261,6 +271,17 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     let _ = std::fs::remove_file(&socket);
     let _ = std::fs::remove_file(&agent_socket);
     Ok(())
+}
+
+/// Moves a waiting credential refresh on whenever the sessions change (a status, a session ending).
+async fn credential_refresh_watch(daemon: Arc<Daemon>) {
+    let mut changed = daemon.list_changed.subscribe();
+    loop {
+        match changed.recv().await {
+            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => daemon.credential_refresh_tick(),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+    }
 }
 
 /// Pushes the daemon state when a timed debug policy expires, so the apps show the return to the default.
@@ -346,6 +367,7 @@ impl Daemon {
             keyboard_shortcuts: app_settings.keyboard_shortcuts.clone(),
             theme: app_settings.theme(device),
             settings_error: app_settings.error.clone(),
+            credential_refresh: self.credential_refresh(),
         }
     }
 

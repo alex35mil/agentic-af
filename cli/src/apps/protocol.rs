@@ -208,6 +208,21 @@ pub enum ViewRequest {
         question: String,
         answer: serde_json::Value,
     },
+    /// The secrets the live sessions' fnox proxies use, each with its sessions: `fnox_off`, or `ready`.
+    #[serde(rename = "credentials.list")]
+    CredentialsList,
+    /// Clears `secrets` from fnox's daemon and restarts the sessions that use them: `done` with the outcome when all
+    /// are idle; `busy` with the busy ones when `wait` is false (nothing changed: ask, then send with `wait`);
+    /// `waiting` when it waits for them (the daemon state shows it).
+    #[serde(rename = "credentials.refresh")]
+    CredentialsRefresh {
+        secrets: crate::daemon::CredentialSecrets,
+        #[serde(default)]
+        wait: bool,
+    },
+    /// Cancels the refresh that waits. What was cleared stays cleared.
+    #[serde(rename = "credentials.cancel")]
+    CredentialsCancel,
 }
 
 /// What `session.resume` resumes and `session.delete` deletes: a session by key, or a project's pi session file that
@@ -313,4 +328,6 @@ pub struct DaemonState {
     pub theme: crate::apps::ThemeState,
     /// Why the global files' latest version can't be used (the settings are the last good values).
     pub settings_error: Option<String>,
+    /// The credential refresh: none, waiting for its sessions to be idle, restarting them, or how the last one ended.
+    pub credential_refresh: crate::daemon::CredentialRefresh,
 }

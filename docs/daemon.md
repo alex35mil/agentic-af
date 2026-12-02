@@ -235,7 +235,7 @@ bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
 `conversation`, `new_session_picker`, `selector`; absent: the window), an optional `device`, an optional `override`,
-and `bindings` from a key sequence to an action (`new_session`, `stop_session`, `command_palette`, `next_session`,
+and `bindings` from a key sequence to an action (`new_session`, `stop_session`, `refresh_credentials`, `command_palette`, `next_session`,
 `previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
 `selector_menu`) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
@@ -481,8 +481,19 @@ placeholder = "sk-ant-oat01-placeholder"   # claude checks the token's shape
   stays out of your shell, so `gh` in a terminal keeps its own login. This needs `gh` 2.104 or later (Limits, below).
 - **Move secrets out of `mise.local.toml`** and other files pi's environment comes from: a secret still set there
   reaches pi as a real value.
-- **Restart sessions after changing a secret.** fnox reads secrets when it starts a session; a running session keeps
-  the old value.
+- **Refresh credentials after changing a secret.** fnox reads secrets when it starts a session, so a running session
+  keeps the old value, and fnox's daemon (when you turn it on) keeps serving it until it's cleared. Run Refresh
+  Credentials from the command palette (⌘P; no default key, `refresh_credentials` binds one): it lists the secrets the running sessions use, clears the ones you
+  check (or all) from fnox's daemon, and restarts the sessions that use them. A restart keeps the conversation, and
+  pi.nvim reconnects to it. When some of those sessions are in a turn or waiting for an answer, it asks first, then
+  waits until all of them are idle and restarts them together; nothing restarts before, and you can cancel while it
+  waits. Its progress shows on every device.
+- **fnox's daemon is closed to the sandbox.** With `[daemon] enabled = true` (or `FNOX_DAEMON=on`), fnox keeps read
+  secrets in a per-user daemon that answers any process running as you. A sandboxed session behind fnox can't reach
+  it: the folders it listens in (`FNOX_DAEMON_SOCKET_DIR`, `$XDG_RUNTIME_DIR/fnox`, the per-user temp folder's
+  `fnox-<uid>`, `/tmp/fnox-<uid>`, as Piton's environment sets them) and any file named like its socket
+  (`<hex>-fnoxd.sock`) are closed, and no `[sandbox]` entry, approved command, or `grant = "all"` opens them. A
+  `$TMPDIR` socket entry still reaches everything else there.
 - **Project fnox files are protected.** `fnox.toml`, `.fnox.toml`, `.config/fnox.toml`, their `.local` and profile
   forms (`fnox.<profile>.toml`), at any depth in the checkout: an agent proposes changes and you approve each, as for
   `.pi/`. Every other file fnox loads for a launch (`fnox config-files`: the global config, imports) is read-only in
@@ -526,7 +537,13 @@ Limits:
 - Git over HTTPS doesn't work behind fnox: Git signs in with `Authorization: Basic base64(user:token)`, and fnox 1.48
   can't find a placeholder inside base64 (a proposal to add it, jdx/fnox#1151, was closed without merging). GitHub
   refuses the token as `Bearer`. With fnox on, use SSH remotes.
-- fnox's daemon cache isn't used, since any process of yours can query it.
+- fnox's daemon socket is closed by the folders Piton's environment gives fnox and by its file name. A daemon whose
+  socket fnox names differently (a future version) or puts in a folder only another environment picks isn't covered
+  by the folder rule; the name rule covers fnox 1.50's `<hex>-fnoxd.sock` anywhere.
+- Refresh Credentials restarts only sessions. A process that resolved a secret itself, outside a session (`fnox exec`
+  in a terminal, an MCP server running on its own), keeps its value. MCP servers pi starts restart with the session.
+- A turn pi or an extension starts on its own in the instant between Refresh Credentials seeing every session idle
+  and stopping it is lost; prompts you send meanwhile are refused ("send again in a moment"), not lost.
 
 ### Sandbox
 

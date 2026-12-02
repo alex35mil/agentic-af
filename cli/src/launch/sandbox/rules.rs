@@ -48,6 +48,9 @@ pub enum Target {
     Protected { source: PathBuf, checkout: PathBuf },
     /// Git's hooks and configuration in a launch's checkouts (`agent/git.rs`): write rules only.
     GitControl { control: GitControl },
+    /// Every path whose last component is fnox's daemon socket name (`launch::fnox::DaemonSocket::NAME_REGEX`),
+    /// anywhere.
+    FnoxDaemonSocket,
 }
 
 impl Target {
@@ -68,8 +71,18 @@ impl Target {
             .protected_root(path)
             .is_some(),
             Target::GitControl { control } => control.covers(path),
+            Target::FnoxDaemonSocket => is_fnox_daemon_socket(path),
         }
     }
+}
+
+/// Whether `path` names fnox's daemon socket: a last component `<hex>-fnoxd.sock`, in any case.
+fn is_fnox_daemon_socket(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+        return false;
+    };
+    name.strip_suffix("-fnoxd.sock")
+        .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// A path in one case, for comparing as the file system does (the protected files and Git's control files compare
@@ -659,7 +672,8 @@ impl Policy {
                                 | Source::Preset { .. }
                                 | Source::NonoGroup { .. }
                                 | Source::Piton { .. }
-                                | Source::FnoxConfig => true,
+                                | Source::FnoxConfig
+                                | Source::FnoxDaemon => true,
                             },
                         },
                     });
@@ -754,8 +768,8 @@ impl Policy {
                             path.display()
                         ));
                     }
-                    (Target::Protected { .. } | Target::GitControl { .. }, _) => {
-                        unreachable!("protected and Git control rules are emitted whole")
+                    (Target::Protected { .. } | Target::GitControl { .. } | Target::FnoxDaemonSocket, _) => {
+                        unreachable!("protected, Git control, and fnox daemon socket rules are emitted whole")
                     }
                 })
             };
@@ -773,6 +787,23 @@ impl Policy {
                 Target::GitControl { control } => {
                     // Write denies only, like the protected files.
                     control.seatbelt_rules().into_iter().for_each(&mut push);
+                    continue;
+                }
+                Target::FnoxDaemonSocket => {
+                    let filter = format!("(regex #\"{}\")", crate::launch::fnox::DaemonSocket::NAME_REGEX);
+                    for access in &rule.access {
+                        let operation = match access {
+                            Access::Read => "file-read-data",
+                            Access::Write => "file-write*",
+                            Access::Connect => "network-outbound",
+                            Access::Bind => "network-bind",
+                        };
+                        let effect = match rule.effect {
+                            Effect::Allow => "allow",
+                            Effect::Deny => "deny",
+                        };
+                        push(format!("({effect} {operation} {filter})"));
+                    }
                     continue;
                 }
             };
@@ -923,6 +954,25 @@ fn escape(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fnox's daemon socket name, in Rust and as the Seatbelt regex: `<hex>-fnoxd.sock`, in any case, nothing else.
+    #[test]
+    fn fnox_daemon_socket_name() {
+        let regex = regex_lite::Regex::new(crate::launch::fnox::DaemonSocket::NAME_REGEX).unwrap();
+        for (path, matches) in [
+            ("/var/folders/x/T/fnox-501/fnox/3bab770c82a47b34-fnoxd.sock", true),
+            ("/x/ABC-FNOXD.SOCK", true),
+            ("/x/fnoxd.sock", false),
+            ("/x/-fnoxd.sock", false),
+            ("/x/zz-fnoxd.sock", false),
+            ("/x/ab-fnoxd.sock.bak", false),
+            ("/x/ab-fnoxd.socket", false),
+            ("/x/ab-fnoxd.sock/inner", false),
+        ] {
+            assert_eq!(is_fnox_daemon_socket(Path::new(path)), matches, "{path}");
+            assert_eq!(regex.is_match(path), matches, "{path} (regex)");
+        }
+    }
 
     fn rule(effect: Effect, access: &[Access], path: &str, what: &str) -> Rule {
         Rule {

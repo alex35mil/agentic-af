@@ -334,6 +334,18 @@ public actor Connection {
         try await send(.sessionStop(session))
     }
 
+    public func credentials() async throws -> CredentialListing {
+        try decode(try await send(.credentialsList), as: CredentialListing.self)
+    }
+
+    public func refreshCredentials(_ secrets: CredentialSecrets, wait: Bool) async throws -> CredentialReply {
+        try decode(try await send(.credentialsRefresh(secrets, wait: wait)), as: CredentialReply.self)
+    }
+
+    public func cancelCredentialRefresh() async throws {
+        try await send(.credentialsCancel)
+    }
+
     // MARK: Incoming
 
     private func readLoop() async {

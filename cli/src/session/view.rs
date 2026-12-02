@@ -1933,7 +1933,63 @@ mod tests {
                         }
                     },
                     settings_error: None,
+                    credential_refresh: crate::daemon::CredentialRefresh::Waiting {
+                        secrets: crate::daemon::CredentialSecrets::Named {
+                            names: vec!["GITHUB_TOKEN".into()],
+                        },
+                        sessions: vec![crate::daemon::CredentialSession {
+                            session: 2,
+                            title: Some("Fix login".into()),
+                            status: SessionStatus::Working,
+                        }],
+                    },
                 }})
+                .to_string(),
+            ),
+            (
+                "credentials.json",
+                json!({
+                    "list": crate::daemon::CredentialListing::Ready {
+                        secrets: vec![crate::daemon::CredentialInUse {
+                            secret: "GITHUB_TOKEN".into(),
+                            sessions: vec![1, 2],
+                        }],
+                        sessions: vec![
+                            crate::daemon::CredentialSession {
+                                session: 1,
+                                title: Some("Add search".into()),
+                                status: SessionStatus::Idle,
+                            },
+                            crate::daemon::CredentialSession {
+                                session: 2,
+                                title: None,
+                                status: SessionStatus::NeedsInput,
+                            },
+                        ],
+                    },
+                    "off": crate::daemon::CredentialListing::FnoxOff,
+                    "busy": crate::daemon::CredentialReply::Busy {
+                        sessions: vec![crate::daemon::CredentialSession {
+                            session: 2,
+                            title: None,
+                            status: SessionStatus::Working,
+                        }],
+                    },
+                    "done": crate::daemon::CredentialReply::Done(crate::daemon::CredentialOutcome {
+                        restarted: vec![1],
+                        failed: vec![crate::daemon::CredentialFailed {
+                            session: 2,
+                            message: "launch: pi exited".into(),
+                        }],
+                    }),
+                    "ended": crate::daemon::CredentialRefresh::Ended(crate::daemon::CredentialOutcome {
+                        restarted: vec![1, 2],
+                        failed: vec![],
+                    }),
+                    "restarting": crate::daemon::CredentialRefresh::Restarting,
+                    "canceled": crate::daemon::CredentialRefresh::Canceled,
+                    "none": crate::daemon::CredentialRefresh::None,
+                })
                 .to_string(),
             ),
             (

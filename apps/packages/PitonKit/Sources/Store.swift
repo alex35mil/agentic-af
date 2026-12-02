@@ -375,6 +375,21 @@ public final class Store {
         await attempt { try await self.require().stop(session) }
     }
 
+    /// The secrets the live sessions' fnox proxies use. Throws when the request failed.
+    public func credentials() async throws -> CredentialListing {
+        try await require().credentials()
+    }
+
+    /// Clears `secrets` from fnox's daemon and restarts the sessions that use them. Throws when the daemon refused.
+    public func refreshCredentials(_ secrets: CredentialSecrets, wait: Bool) async throws -> CredentialReply {
+        try await require().refreshCredentials(secrets, wait: wait)
+    }
+
+    /// Cancels the refresh that waits. False when it failed (`lastError` says why).
+    public func cancelCredentialRefresh() async -> Bool {
+        await attempt { try await self.require().cancelCredentialRefresh() }
+    }
+
     /// A project chosen for a new session: the repository's trust question, or what the flow does next; nil when the
     /// request failed (`lastError` says why).
     public func openProject(_ project: String) async -> ProjectOpen? {

@@ -70,7 +70,8 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 }
 
 /// Every default runs in its context, isn't reserved or a plain key where text is typed, and clashes with nothing, on
-/// every device; every action is bound by default.
+/// every device; every action is bound by default but Refresh Credentials, which clears secrets and restarts sessions
+/// and has no key unless the user binds one.
 @Test func theDefaultsAreValid() {
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
@@ -84,7 +85,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
             if case .action(let action) = binding.1 { return action }
             return nil
         })
-    #expect(bound == Set(AppAction.allCases))
+    #expect(bound == Set(AppAction.allCases).subtracting([.refreshCredentials]))
 }
 
 @Test func precedenceIsDepthThenDeviceThenOrder() throws {
@@ -290,7 +291,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func availabilityFollowsThePath() {
     #expect(
         AppAction.available(on: window, device: .mac) == [
-            .newSession, .renameSession, .stopSession, .commandPalette,
+            .newSession, .renameSession, .stopSession, .refreshCredentials, .commandPalette,
         ])
     #expect(AppAction.available(on: list, device: .mac).contains(.nextSession))
     #expect(!AppAction.available(on: conversation, device: .mac).contains(.nextSession))

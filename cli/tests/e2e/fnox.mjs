@@ -48,6 +48,7 @@ function setup({ fnox = { enabled: true, command: [fakeFnox] }, files = {}, proj
         PITON_FAUX_TPS: "200",
         FNOX_PROFILE: "agent",
         MISE_TRUSTED_CONFIG_PATHS: dir,
+        FAKE_FNOX_DIR: dir,
     });
     delete env.PITON_WORKSPACE_MARKER;
     return { dir, ws, socket, env };
@@ -261,6 +262,96 @@ const tests = {
         await late.wait((r) => r.method === "setStatus" && r.statusKey === "piton-fnox");
         await late.wait((r) => r.method === "notify" && /GITHUB_TOKEN/.test(r.message ?? ""));
         await Promise.all([a.close(), late.close()]);
+        c.close();
+    },
+
+    async "credentials: the list names each secret with its sessions; an idle refresh restarts at once"(ctx) {
+        writeFileSync(join(ctx.dir, "fake-fnox-daemon"), "");
+        const c = viewClient(ctx, "mac");
+        await c.req("sessions.subscribe");
+        const key = await live(c, ctx, "hello");
+        await c.wait(() => c.items(key).some((i) => i.type === "assistant" && !i.streaming), 20000);
+        const listing = await c.req("credentials.list");
+        assert.equal(listing.state, "ready");
+        assert.deepEqual(listing.secrets, [{ secret: "GITHUB_TOKEN", sessions: [key] }]);
+        // pi.nvim is attached: a restart ends its connection as a daemon shutdown would, so it reconnects (exit 1).
+        const a = attach(ctx);
+        await a.call({ type: "get_state" }, 30000);
+        const reply = await c.req("credentials.refresh", { secrets: { kind: "named", names: ["GITHUB_TOKEN"] } });
+        assert.equal(reply.state, "done", JSON.stringify(reply));
+        assert.deepEqual(reply.restarted, [key]);
+        assert.deepEqual(reply.failed, []);
+        assert.equal(await a.exited, 1, a.stderr);
+        assert.match(a.stderr, /restarting for new credentials/);
+        // pi.nvim reconnects at once: it joins the session resuming there, never "nothing to join" (exit 3).
+        const back = attach(ctx);
+        const joined = await back.call({ type: "get_state" }, 30000);
+        assert.ok(joined.data?.sessionFile, JSON.stringify(joined));
+        await back.close();
+        assert.equal(readFileSync(join(ctx.dir, "fake-fnox-cleared"), "utf8"), "clear GITHUB_TOKEN\n");
+        // The same session is live again on its file, behind a new proxy.
+        const starts = () => readFileSync(join(ctx.ws, "fake-fnox-starts"), "utf8").split("\n").filter(Boolean).length;
+        for (let i = 0; i < 200 && starts() < 2; i++) await sleep(50);
+        assert.equal(starts(), 2, "fnox's proxy started again");
+        const isLive = (m) => m.type === "sessions" && m.sessions.some((s) => s.key === key && s.state === "live");
+        await c.wait((m) => isLive(m) && c.lines.indexOf(m) > c.lines.findLastIndex((l) => l.type === "reply"), 30000);
+        const again = attach(ctx);
+        const st = await again.call({ type: "get_messages" }, 30000);
+        assert.ok(JSON.stringify(st.data).includes("hello"), "the conversation is kept");
+        await again.close();
+        c.close();
+    },
+
+    async "credentials: a busy session asks first, then the refresh waits until it's idle; no daemon to clear"(ctx) {
+        const c = viewClient(ctx, "mac");
+        await c.req("sessions.subscribe");
+        const key = await live(c, ctx, "slow 400");
+        await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === key && s.status === "working"), 20000);
+        const busy = await c.req("credentials.refresh", { secrets: { kind: "all" } });
+        assert.equal(busy.state, "busy");
+        assert.deepEqual(busy.sessions.map((s) => s.session), [key]);
+        assert.equal((await c.req("daemon.state")).state.credential_refresh.state, "none", "nothing changed");
+        const waiting = await c.req("credentials.refresh", { secrets: { kind: "all" }, wait: true });
+        assert.equal(waiting.state, "waiting");
+        await c.wait((m) => m.type === "daemon" && m.state.credential_refresh.state === "waiting");
+        // A second refresh while one waits is refused; a prompt still reaches pi while it waits.
+        const second = await c.reqRaw("credentials.refresh", { secrets: { kind: "all" }, wait: true });
+        assert.equal(second.ok, false);
+        assert.match(second.error, /another credential refresh/);
+        // The turn ends: the refresh restarts it and ends with the outcome.
+        const ended = await c.wait((m) => m.type === "daemon" && m.state.credential_refresh.state === "ended", 60000);
+        assert.deepEqual(ended.state.credential_refresh.restarted, [key]);
+        assert.ok(c.items(key).some((i) => i.type === "assistant" && /word399/.test(JSON.stringify(i))), "the turn finished");
+        assert.throws(() => readFileSync(join(ctx.dir, "fake-fnox-cleared")), "no daemon ran: nothing cleared");
+        c.close();
+    },
+
+    async "credentials: a restart whose launch fails is reported as failed"(ctx) {
+        const c = viewClient(ctx, "mac");
+        await c.req("sessions.subscribe");
+        const key = await live(c, ctx, "hello");
+        await c.wait(() => c.items(key).some((i) => i.type === "assistant" && !i.streaming), 20000);
+        // fnox's config breaks after the session started: its relaunch is refused.
+        writeFileSync(join(ctx.ws, "fake-fnox-broken"), "");
+        const reply = await c.req("credentials.refresh", { secrets: { kind: "all" } });
+        assert.equal(reply.state, "done", JSON.stringify(reply));
+        assert.deepEqual(reply.restarted, []);
+        assert.deepEqual(reply.failed.map((f) => f.session), [key]);
+        assert.match(reply.failed[0].message, /fnox's configuration .* is invalid/s);
+        c.close();
+    },
+
+    async "credentials: a waiting refresh is canceled; nothing restarts"(ctx) {
+        const c = viewClient(ctx, "mac");
+        await c.req("sessions.subscribe");
+        const key = await live(c, ctx, "slow 400");
+        await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === key && s.status === "working"), 20000);
+        await c.req("credentials.refresh", { secrets: { kind: "all" }, wait: true });
+        await c.req("credentials.cancel");
+        await c.wait((m) => m.type === "daemon" && m.state.credential_refresh.state === "canceled");
+        await c.wait((m) => m.type === "sessions" && m.sessions.some((s) => s.key === key && s.status === "idle"), 60000);
+        await sleep(500);
+        assert.equal(readFileSync(join(ctx.ws, "fake-fnox-starts"), "utf8").split("\n").filter(Boolean).length, 1, "not restarted");
         c.close();
     },
 };

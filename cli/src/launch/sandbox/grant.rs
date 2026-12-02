@@ -368,6 +368,8 @@ pub enum FloorItem {
     Configuration,
     /// A file fnox loads, or a folder on its path: one edit could send secrets anywhere.
     FnoxFiles,
+    /// fnox's daemon socket while fnox's proxy runs: the daemon hands cached secrets to anyone running as the user.
+    FnoxDaemon,
     /// A socket an entry allows, or a folder on its way: kept in place so no other socket is moved there.
     AllowedSocket,
     /// The user's own `"deny"`, `"read"`, or `false`.
@@ -395,6 +397,7 @@ pub fn liftability(rule: &Rule, credentials: Credentials) -> Liftability {
     match &rule.target {
         Target::Protected { .. } => Floor(FloorItem::Configuration),
         Target::GitControl { .. } => Liftable(LiftableDeny::GitControl),
+        Target::FnoxDaemonSocket => Floor(FloorItem::FnoxDaemon),
         Target::Subpath { .. } | Target::Literal { .. } | Target::Prefix { .. } => match &rule.source {
             Source::NonoGroup { .. } => match credentials {
                 Credentials::Liftable => Liftable(LiftableDeny::Credential),
@@ -415,6 +418,7 @@ pub fn liftability(rule: &Rule, credentials: Credentials) -> Liftability {
                 }
             },
             Source::FnoxConfig => Floor(FloorItem::FnoxFiles),
+            Source::FnoxDaemon => Floor(FloorItem::FnoxDaemon),
             Source::Config { .. } => Floor(FloorItem::UserSwitch),
             Source::Workspace | Source::BuiltIn { .. } | Source::AgentDir | Source::Preset { .. } => {
                 Floor(FloorItem::Unclassified)
@@ -605,6 +609,8 @@ pub enum DeniedBy {
     UserDeny,
     /// A file fnox loads, or a folder on its path.
     FnoxConfig,
+    /// fnox's daemon socket while fnox's proxy runs.
+    FnoxDaemon,
     /// The rest of the floor: protected files, configuration levels, pi's agent directory, the daemon's state.
     Floor,
 }
@@ -627,6 +633,7 @@ fn denied_by(policy: &Policy, path: &Path, access: Access) -> Option<DeniedBy> {
             }
             Liftability::Floor(FloorItem::UserSwitch) => DeniedBy::UserDeny,
             Liftability::Floor(FloorItem::FnoxFiles) => DeniedBy::FnoxConfig,
+            Liftability::Floor(FloorItem::FnoxDaemon) => DeniedBy::FnoxDaemon,
             Liftability::Floor(
                 FloorItem::ControlSocket
                 | FloorItem::StateFolder
@@ -775,6 +782,7 @@ pub fn lift_for(
                 | DeniedBy::GitControl
                 | DeniedBy::UserDeny
                 | DeniedBy::FnoxConfig
+                | DeniedBy::FnoxDaemon
                 | DeniedBy::Floor,
             ) => return Err(NoLift::Decided(denied)),
         }
@@ -948,6 +956,8 @@ pub fn check_live(policy: &Policy, lift: &LiveLift, credentials: Credentials) ->
                 // Their regexes reach any depth of a checkout: a folder above or at one covers them.
                 Target::Protected { source, checkout } => source.starts_with(path) || checkout.starts_with(path),
                 Target::GitControl { control } => control.checkouts.iter().any(|c| c.starts_with(path)),
+                // Its regex reaches any folder: a folder token could cover a socket of that name inside it.
+                Target::FnoxDaemonSocket => true,
             };
             for rule in &policy.rules {
                 if rule.effect != Effect::Deny || !rule.access.iter().any(|a| accesses.contains(a)) {
@@ -1144,6 +1154,7 @@ fn describe_source(source: &Source) -> String {
         Source::Piton { area } => area.describe().to_string(),
         Source::NonoGroup { group } => format!("the credential group {group}"),
         Source::FnoxConfig => "fnox's configuration".into(),
+        Source::FnoxDaemon => "fnox's daemon socket".into(),
         Source::Workspace | Source::BuiltIn { .. } | Source::AgentDir | Source::Preset { .. } => "the sandbox".into(),
     }
 }
@@ -1241,6 +1252,7 @@ pub fn command_block(launch: &Policy, all: &Policy, operation: &str, target: &st
                 | DeniedBy::GitControl
                 | DeniedBy::UserDeny
                 | DeniedBy::FnoxConfig
+                | DeniedBy::FnoxDaemon
                 | DeniedBy::Floor,
             ),
         ) => lifted(all.decide(path, access).allowed),

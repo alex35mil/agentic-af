@@ -187,6 +187,9 @@ pub enum Event {
     },
     /// pi ended: requested, exited, or crashed. A daemon shutdown isn't one: the state stays for the next start.
     PiEnded,
+    /// pi ended for a restart (new credentials): a live session resumes on its file at once, so a client reconnecting
+    /// meanwhile finds it starting, never stopped.
+    PiRestarting,
     Discard,
     /// The worker is gone (deleted through Piton, or found missing).
     CheckoutDeleted,
@@ -219,6 +222,7 @@ fn refusal(state: &'static str, event: &Event) -> TransitionError {
             Event::Resume => "be resumed",
             Event::FileChanged { .. } => "change its file",
             Event::PiEnded => "end its pi",
+            Event::PiRestarting => "restart its pi",
             Event::Discard => "be discarded",
             Event::CheckoutDeleted => "lose its checkout",
         },
@@ -327,6 +331,10 @@ impl Lifecycle {
                 step: *step,
             })),
             (Lifecycle::Live { file }, Event::PiEnded) => Ok(Moved::To(Lifecycle::Stopped { file: file.clone() })),
+            (Lifecycle::Live { file }, Event::PiRestarting) => Ok(Moved::To(Lifecycle::Creating {
+                run: Run::Resume { file: file.clone() },
+                step: Step::Launch,
+            })),
             // pi ended before the run finished (it crashed at once, or was stopped): the run fails at its launch, keeping
             // the prompt, so a retry starts pi again.
             (Lifecycle::Creating { run, .. }, Event::PiEnded) => Ok(Moved::To(Lifecycle::Failed {
@@ -346,6 +354,7 @@ impl Lifecycle {
                 | Event::Resume
                 | Event::FileChanged { .. }
                 | Event::PiEnded
+                | Event::PiRestarting
                 | Event::Discard
                 | Event::CheckoutDeleted),
             ) => Err(refuse(&event)),
@@ -427,6 +436,7 @@ impl PendingWorkerStatus {
                 | Event::Resume
                 | Event::FileChanged { .. }
                 | Event::PiEnded
+                | Event::PiRestarting
                 | Event::Discard
                 | Event::CheckoutDeleted),
             ) => Err(refusal(status.name(), &event)),
@@ -904,6 +914,25 @@ mod tests {
         let stopped = source(Lifecycle::Stopped { file: file() });
         assert!(stopped.next(Event::PiEnded).is_err());
         assert!(source(Lifecycle::Live { file: file() }).next(Event::Resume).is_err());
+    }
+
+    /// pi restarted for new credentials: a live session resumes on its file at once; nothing else takes it.
+    #[test]
+    fn a_pi_restart_resumes_a_live_session() {
+        let resuming = source(Lifecycle::Creating {
+            run: Run::Resume { file: file() },
+            step: Step::Launch,
+        });
+        assert_eq!(
+            source(Lifecycle::Live { file: file() }).next(Event::PiRestarting),
+            Ok(Next::State(resuming.clone()))
+        );
+        assert!(
+            source(Lifecycle::Stopped { file: file() })
+                .next(Event::PiRestarting)
+                .is_err()
+        );
+        assert!(resuming.next(Event::PiRestarting).is_err());
     }
 
     #[test]

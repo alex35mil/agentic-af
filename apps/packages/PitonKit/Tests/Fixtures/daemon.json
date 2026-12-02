@@ -479,6 +479,22 @@
         }
       ]
     },
-    "settings_error": null
+    "settings_error": null,
+    "credential_refresh": {
+      "state": "waiting",
+      "secrets": {
+        "kind": "named",
+        "names": [
+          "GITHUB_TOKEN"
+        ]
+      },
+      "sessions": [
+        {
+          "session": 2,
+          "title": "Fix login",
+          "status": "working"
+        }
+      ]
+    }
   }
 }
