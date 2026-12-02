@@ -194,11 +194,11 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 
 @Test func aWriteIsCheckedForTheDevicesItCovers() throws {
     let keymap = Keymap(file: [wire(device: "mac", [("command+k", .action("command_palette"))])], device: .mac)
-    // ⌘K in the window is checked against the contexts inside it: the new-session picker's ⌘K (its action menu) is
-    // there on every device.
+    // ⌘K in the window is checked against the contexts inside it: every selector's ⌘K (a row's actions) is there on
+    // every device.
     #expect(
         keymap.check(try seq("command+k"), for: .newSession, in: .app, device: .ipad)
-            == .conflict(.newSessionActions, .newSessionPicker, .ipad))
+            == .conflict(.selectorActions, .selector, .ipad))
     #expect(
         keymap.check(try seq("command+k"), for: .newSession, in: .app, device: .mac)
             == .conflict(.commandPalette, .app, .mac))
@@ -291,7 +291,8 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func availabilityFollowsThePath() {
     #expect(
         AppAction.available(on: window, device: .mac) == [
-            .newSession, .renameSession, .stopSession, .refreshCredentials, .commandPalette,
+            .newSession, .newEmptySession, .newSessionFromTracker, .renameSession, .stopSession, .refreshCredentials,
+            .commandPalette,
         ])
     #expect(AppAction.available(on: list, device: .mac).contains(.nextSession))
     #expect(!AppAction.available(on: conversation, device: .mac).contains(.nextSession))
@@ -341,19 +342,15 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(json["changes"]?[1]?["binding"] == .bool(false))
 }
 
-/// The picker's keys (`ActionHandler.pressInPicker` resolves them on its path while it's the topmost modal): each runs
-/// its action on every device, and Esc isn't one of them (it goes back a step, then closes).
-@Test func thePickerKeysResolveOnItsPath() throws {
-    let path = KeymapContext.newSessionPicker.path
+/// The new-session project row's action beyond the slots, an existing worker, is bound in every selector (it runs only
+/// where the selected row has it); Esc isn't a binding (the selector's own: menu, step, close).
+@Test func theExistingWorkerKeyResolvesInSelectors() throws {
+    let path = KeymapContext.selector.path
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
-        for (key, action) in [
-            ("return", AppAction.newSessionContinue), ("command+return", .newSessionNewWorker),
-            ("option+return", .newSessionSource), ("option+command+return", .newSessionExistingWorker),
-            ("command+k", .newSessionActions),
-        ] {
-            #expect(keymap.resolve(try seq(key), on: path) == .action(action), "\(key) on \(device)")
-        }
+        #expect(
+            keymap.resolve(try seq("option+command+return"), on: path) == .action(.newSessionExistingWorker),
+            "on \(device)")
         #expect(keymap.resolve(try seq("escape"), on: path) == .unbound)
     }
 }

@@ -187,12 +187,22 @@ fn handle(
         }
         // The connection pushes the list after the reply (see `serve`).
         ViewRequest::SessionsSubscribe => Ok(json!({})).into(),
-        ViewRequest::WorkspacesBrowse { path } => {
-            let roots = crate::apps::workspaces::roots(&daemon.config().roots);
-            crate::apps::workspaces::browse(&roots, path.as_deref())
-                .map(|entries| json!({"entries": entries}))
-                .map_err(|e| e.to_string())
-                .into()
+        ViewRequest::WorkspacesTree => {
+            let daemon = daemon.clone();
+            // Walks the roots' folders: off the connection's loop.
+            Handled::Later(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let roots = crate::apps::workspaces::roots(&daemon.config().roots);
+                        crate::apps::workspaces::tree(&roots)
+                            .map_err(|e| e.to_string())
+                            .and_then(|tree| serde_json::to_value(tree).map_err(|e| e.to_string()))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+                .boxed(),
+            )
         }
         ViewRequest::TrackerIssues { workspace, list } => {
             let daemon = daemon.clone();
@@ -255,6 +265,24 @@ fn handle(
             .map(|projects| json!(projects))
             .map_err(|e| e.to_string())
             .into(),
+        ViewRequest::ProjectFavorite { project, favorite } => {
+            let daemon = daemon.clone();
+            // Writes the host file: off the connection's loop. Replies with the projects as they are now.
+            Handled::Later(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        daemon
+                            .set_favorite(&project, favorite)
+                            .and_then(|()| daemon.projects())
+                            .map(|projects| json!(projects))
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+                .boxed(),
+            )
+        }
         ViewRequest::ProjectWorkers { project } => {
             let daemon = daemon.clone();
             Handled::Later(

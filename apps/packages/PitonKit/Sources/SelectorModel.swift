@@ -12,17 +12,21 @@ public struct SelectorAction: Identifiable {
     public var keymapAction: AppAction?
     /// A destructive action is drawn as one.
     public var destructive: Bool
+    /// The menu group it's listed under (Copy); nil: the first, untitled one, whose actions fill the slots (↩, ⌘↩, ⌥↩).
+    /// A grouped action runs from ⌘K only.
+    public var group: String?
     public let run: @MainActor () -> Void
 
     public init(
         _ title: String, id: String? = nil, systemImage: String? = nil, keymapAction: AppAction? = nil,
-        destructive: Bool = false, run: @escaping @MainActor () -> Void
+        destructive: Bool = false, group: String? = nil, run: @escaping @MainActor () -> Void
     ) {
         self.id = id ?? title
         self.title = title
         self.systemImage = systemImage
         self.keymapAction = keymapAction
         self.destructive = destructive
+        self.group = group
         self.run = run
     }
 }
@@ -37,11 +41,17 @@ public struct SelectorItem: Identifiable {
     public var accessories: [SelectorAccessory]
     public var keywords: [String]
     public var actions: [SelectorAction]
+    /// Where the row sits in a tree, for a page that shows one; nil for a flat list.
+    public var tree: SelectorTreePlace?
+    /// When it's listed: always, only without a query, or only in a search's results.
+    public var visibility: SelectorVisibility
 
     public init(
         id: String, title: String, subtitle: String? = nil, systemImage: String? = nil,
-        accessories: [SelectorAccessory] = [], keywords: [String] = [], actions: [SelectorAction]
+        accessories: [SelectorAccessory] = [], keywords: [String] = [], actions: [SelectorAction],
+        tree: SelectorTreePlace? = nil, visibility: SelectorVisibility = .always
     ) {
+        self.visibility = visibility
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -49,6 +59,43 @@ public struct SelectorItem: Identifiable {
         self.accessories = accessories
         self.keywords = keywords
         self.actions = actions
+        self.tree = tree
+    }
+}
+
+/// How tall a selector's list may grow.
+public enum SelectorHeight: Equatable, Sendable {
+    /// Up to the theme's row count (`selector.rows.max`): a short list over the window.
+    case rows
+    /// Up to the theme's share of the window (`selector.tall.height`): a long list worth the room, like a folder tree.
+    case window
+}
+
+/// When a row is listed.
+public enum SelectorVisibility: Equatable, Sendable {
+    case always
+    /// Without a query only: a tree's folders, a tree's copy of a row listed elsewhere on the page.
+    case browsing
+    /// In a search's results only: a row under a closed tree branch.
+    case searching
+}
+
+/// A tree row's place: how deep it is, the row it's under, and whether it's a branch (open or closed) or a leaf. On a
+/// branch → opens it and ← closes it; on a leaf ← selects its parent.
+public struct SelectorTreePlace: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case branch(open: Bool)
+        case leaf
+    }
+
+    public let depth: Int
+    public let parent: String?
+    public let kind: Kind
+
+    public init(depth: Int, parent: String?, kind: Kind) {
+        self.depth = depth
+        self.parent = parent
+        self.kind = kind
     }
 }
 
@@ -107,11 +154,22 @@ public struct SelectorPage {
     public var menu: [SelectorAction]?
     /// Shown when nothing matches or there's nothing to list.
     public var empty: String
+    /// Runs when the page is left by going back (Esc, or a pop to the root): an owner's state that the page stood
+    /// for goes back too.
+    public var left: (@MainActor () -> Void)?
+    /// A tree page's branch opened (true) or closed (false) by id: its owner redraws the page.
+    public var toggle: (@MainActor (String, Bool) -> Void)?
+    /// How tall its list may grow.
+    public var height: SelectorHeight
 
     public init(
         title: String, placeholder: String = "Search…", sections: [SelectorSection], search: SelectorSearch = .local,
-        status: SelectorStatus = .ready, menu: [SelectorAction]? = nil, empty: String = "No matches"
+        status: SelectorStatus = .ready, menu: [SelectorAction]? = nil, empty: String = "No matches",
+        left: (@MainActor () -> Void)? = nil, toggle: (@MainActor (String, Bool) -> Void)? = nil,
+        height: SelectorHeight = .rows
     ) {
+        self.toggle = toggle
+        self.height = height
         self.title = title
         self.placeholder = placeholder
         self.sections = sections
@@ -119,6 +177,7 @@ public struct SelectorPage {
         self.status = status
         self.menu = menu
         self.empty = empty
+        self.left = left
     }
 }
 
@@ -175,14 +234,32 @@ public final class SelectorModel {
         case .remote:
             return page.sections.filter { !$0.items.isEmpty }
         case .local where trimmed.isEmpty:
-            return page.sections.filter { !$0.items.isEmpty }
+            return page.sections
+                .map { section in
+                    SelectorSection(
+                        section.title,
+                        items: section.items.filter { item in
+                            switch item.visibility {
+                            case .always, .browsing: true
+                            case .searching: false
+                            }
+                        })
+                }
+                .filter { !$0.items.isEmpty }
         case .local:
             // One ranked list: sections stop meaning much once the user narrows by name.
-            let all = page.sections.flatMap(\.items)
+            // A title match ranks above any keyword match (a project's name above its folder path).
+            let all = page.sections.flatMap(\.items).filter { item in
+                switch item.visibility {
+                case .always, .searching: true
+                case .browsing: false
+                }
+            }
             let ranked = all.enumerated()
                 .compactMap { offset, item -> (SelectorItem, Int, Int)? in
-                    let scores = ([item.title] + item.keywords).compactMap { FuzzyMatch.score(trimmed, in: $0) }
-                    return scores.max().map { (item, $0, offset) }
+                    if let title = FuzzyMatch.score(trimmed, in: item.title) { return (item, 1_000 + title, offset) }
+                    let keywords = item.keywords.compactMap { FuzzyMatch.score(trimmed, in: $0) }
+                    return keywords.max().map { (item, $0, offset) }
                 }
                 .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
                 .map(\.0)
@@ -198,7 +275,9 @@ public final class SelectorModel {
 
     /// The selected row's action for a slot, when it has one.
     public func action(_ slot: SelectorSlot) -> SelectorAction? {
-        guard let actions = selected?.actions, actions.indices.contains(slot.rawValue) else { return nil }
+        // Only the untitled group fills the slots: a grouped action (Copy) is in ⌘K only.
+        guard let actions = selected?.actions.filter({ $0.group == nil }), actions.indices.contains(slot.rawValue)
+        else { return nil }
         return actions[slot.rawValue]
     }
 
@@ -209,6 +288,31 @@ public final class SelectorModel {
     public func update(_ page: SelectorPage) {
         pages[pages.count - 1] = page
         selectFirstIfNeeded()
+    }
+
+    /// Replaces the page at `depth` (0 is the root), when it's still open: what loaded for a page arrives after the
+    /// user may have stepped elsewhere. False when that page is gone.
+    @discardableResult
+    public func update(_ page: SelectorPage, depth: Int) -> Bool {
+        guard pages.indices.contains(depth) else { return false }
+        pages[depth] = page
+        if depth == pages.count - 1 { selectFirstIfNeeded() }
+        return true
+    }
+
+    /// The selected row's action that runs `keymapAction` (one beyond the slots, with its own binding), when it has
+    /// one.
+    public func action(for keymapAction: AppAction) -> SelectorAction? {
+        selected?.actions.first { $0.keymapAction == keymapAction }
+    }
+
+    /// Runs the selected row's action for `keymapAction`; false when it has none.
+    @discardableResult
+    public func run(_ keymapAction: AppAction) -> Bool {
+        guard let action = action(for: keymapAction) else { return false }
+        menu = nil
+        action.run()
+        return true
     }
 
     /// Opens a step over the current page: its own query and selection; back returns to this one's.
@@ -228,11 +332,46 @@ public final class SelectorModel {
             return .closedMenu
         }
         guard pages.count > 1, let restore = saved.popLast() else { return .close }
-        pages.removeLast()
+        let leaving = pages.removeLast()
         setQuietly(restore.query)
         selectedID = restore.selected
         selectFirstIfNeeded()
+        leaving.left?()
         return .steppedBack
+    }
+
+    /// Back to the first page, leaving every step (each one's `left` runs, the top one first); selects `id` there when
+    /// it's listed.
+    public func popToRoot(selecting id: String? = nil) {
+        menu = nil
+        while pages.count > 1 {
+            _ = back()
+        }
+        if let id { select(id) }
+    }
+
+    /// → (`open`) and ← on a tree row, while the query is empty (with one, they move the field's caret): on a branch
+    /// they open and close it (already so, nothing happens); on a leaf ← selects its parent. False when the key isn't
+    /// the tree's.
+    @discardableResult
+    public func toggle(open: Bool) -> Bool {
+        guard query.isEmpty, menu == nil, let item = selected, let place = item.tree, let toggle = page.toggle else {
+            return false
+        }
+        switch (open, place.kind) {
+        case (true, .branch(open: false)):
+            toggle(item.id, true)
+        case (false, .branch(open: true)):
+            toggle(item.id, false)
+        case (true, .branch(open: true)), (false, .branch(open: false)):
+            break
+        case (false, .leaf):
+            guard let parent = place.parent else { return false }
+            select(parent)
+        case (true, .leaf):
+            return false
+        }
+        return true
     }
 
     /// ↑ (-1) and ↓ (+1), stopping at the ends.

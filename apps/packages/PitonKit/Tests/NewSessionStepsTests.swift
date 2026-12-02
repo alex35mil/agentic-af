@@ -64,6 +64,19 @@ private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen
     #expect(log.prompts.last?.0.checkout == .newWorker)
 }
 
+/// New Empty Session: the host's prompt checkout when Continue would open a prompt, a new worker when it would list the
+/// tracker; never the tracker step.
+@Test @MainActor func anEmptyPromptOpensWhereContinueWouldPrompt() async throws {
+    let log = Opened()
+    let source = steps({ try opened($0, next: "prompt", checkout: "source") }, log)
+    await source.go(.emptyPrompt)
+    #expect(log.prompts.last?.0.checkout == .source && log.prompts.last?.1 == "")
+    let tracked = steps({ try opened($0, next: "tracker") }, log)
+    await tracked.go(.emptyPrompt)
+    #expect(tracked.step == .project)
+    #expect(log.prompts.last?.0.checkout == .newWorker && log.prompts.count == 2)
+}
+
 @Test @MainActor func trustIsAskedBeforeAnythingElse() async throws {
     let log = Opened()
     var trusted = false

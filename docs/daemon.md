@@ -156,7 +156,8 @@ socket = "~/.local/state/piton/piton.sock"  # debug builds only, for tests: rele
 log = "~/.local/state/piton/logs/daemon/current.log" # five files, 2 MiB each
 roots = []                # where the apps may browse and start sessions; none until you list some,
                           # e.g. ["~/Projects"]; piton attach and the CLI aren't limited
-favorites = []            # projects the apps' new-session sheet offers first, e.g. ["~/Projects/app"]
+favorites = []            # projects the apps' new-session selector offers first, e.g. ["~/Projects/app"];
+                          # the selector's ⌘K adds and removes them here
 approval_timeout = "10m"  # an approval (a blocked command, a held connection, a protected write, delete, or
                           # rename, a lift, a worker operation) waits this long for your answer, counted from when it's shown; then the
                           # action doesn't happen. "never" waits until it's answered, dismissed, or the run ends
@@ -234,10 +235,11 @@ bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`, `new_session_picker`, `selector`; absent: the window), an optional `device`, an optional `override`,
-and `bindings` from a key sequence to an action (`new_session`, `stop_session`, `refresh_credentials`, `command_palette`, `next_session`,
+`conversation`, `selector`; absent: the window), an optional `device`, an optional `override`,
+and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
+`rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `next_session`,
 `previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
-`selector_menu`) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+`selector_menu`, and the new-session project row's `new_session_existing_worker`) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from

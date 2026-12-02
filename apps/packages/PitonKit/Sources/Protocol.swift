@@ -1400,10 +1400,10 @@ extension Incoming: Decodable {
 
 // MARK: Workspaces
 
-/// A folder under the daemon's roots.
-public enum WorkspaceEntry: Sendable, Hashable, Identifiable, Decodable {
-    /// A folder to browse further.
-    case group(name: String, path: String)
+/// A node of the daemon's roots' tree: a folder holding projects somewhere below it, or a project.
+public enum WorkspaceNode: Sendable, Hashable, Identifiable, Decodable {
+    /// A folder with the projects below it (never empty).
+    case group(name: String, path: String, children: [WorkspaceNode])
     /// A project to start sessions in (workers aren't listed).
     case workspace(name: String, path: String)
 
@@ -1411,17 +1411,17 @@ public enum WorkspaceEntry: Sendable, Hashable, Identifiable, Decodable {
 
     public var path: String {
         switch self {
-        case .group(_, let path), .workspace(_, let path): path
+        case .group(_, let path, _), .workspace(_, let path): path
         }
     }
 
     public var name: String {
         switch self {
-        case .group(let name, _), .workspace(let name, _): name
+        case .group(let name, _, _), .workspace(let name, _): name
         }
     }
 
-    private enum Keys: String, CodingKey { case kind, name, path }
+    private enum Keys: String, CodingKey { case kind, name, path, children }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -1429,10 +1429,23 @@ public enum WorkspaceEntry: Sendable, Hashable, Identifiable, Decodable {
         let name = try c.decode(String.self, forKey: .name)
         let path = try c.decode(String.self, forKey: .path)
         switch kind {
-        case "group": self = .group(name: name, path: path)
+        case "group":
+            self = .group(name: name, path: path, children: try c.decode([WorkspaceNode].self, forKey: .children))
         case "workspace": self = .workspace(name: name, path: path)
-        default: throw UnknownVariant(kind: "workspace entry", value: kind)
+        default: throw UnknownVariant(kind: "workspace node", value: kind)
         }
+    }
+}
+
+/// Every project under the daemon's roots, in their folders. `truncated`: the walk stopped early (a root as wide as the
+/// home folder); what it found by then is listed.
+public struct WorkspaceTree: Sendable, Hashable, Decodable {
+    public let roots: [WorkspaceNode]
+    public let truncated: Bool
+
+    public init(roots: [WorkspaceNode], truncated: Bool) {
+        self.roots = roots
+        self.truncated = truncated
     }
 }
 
@@ -1714,14 +1727,16 @@ public enum Request: Sendable, Hashable {
     case keyboardEdit(context: [KeymapContext], device: BlockDevice?, newBlock: Bool, changes: [KeymapChange])
     /// Switches host logging until the policy expires or the daemon restarts.
     case daemonLogging(LoggingPolicy)
-    /// Folders under the daemon's roots, one level (the roots when `path` is nil).
-    case workspacesBrowse(path: String?)
+    /// Every project under the daemon's roots, in their folders.
+    case workspacesTree
     /// One list of the workspace's tracker's open items that no worker is for yet, for a creation route tab.
     case trackerIssues(workspace: String, list: TrackerList)
     /// The open items of the workspace's tracker that `query` finds: the item a reference names, or a text search.
     case trackerSearch(workspace: String, query: String)
     /// Favorites and recent projects.
     case projectsList
+    /// Adds a project to the host's favorites, or removes it: replies with the projects as they are now.
+    case projectFavorite(project: String, favorite: Bool)
     /// A project's workers.
     case projectWorkers(project: String)
     /// A page of a project's stopped sessions.
@@ -1814,9 +1829,8 @@ public enum Request: Sendable, Hashable {
             fields["policy"] = try! JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(policy))
         case .sessionsSubscribe:
             fields["type"] = .string("sessions.subscribe")
-        case .workspacesBrowse(let path):
-            fields["type"] = .string("workspaces.browse")
-            if let path { fields["path"] = .string(path) }
+        case .workspacesTree:
+            fields["type"] = .string("workspaces.tree")
         case .trackerIssues(let workspace, let list):
             fields["type"] = .string("tracker.issues")
             fields["workspace"] = .string(workspace)
@@ -1827,6 +1841,10 @@ public enum Request: Sendable, Hashable {
             fields["query"] = .string(query)
         case .projectsList:
             fields["type"] = .string("projects.list")
+        case .projectFavorite(let project, let favorite):
+            fields["type"] = .string("project.favorite")
+            fields["project"] = .string(project)
+            fields["favorite"] = .bool(favorite)
         case .projectWorkers(let project):
             fields["type"] = .string("project.workers")
             fields["project"] = .string(project)

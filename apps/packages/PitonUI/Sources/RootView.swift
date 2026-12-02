@@ -82,16 +82,18 @@ public struct RootView: View {
         .readingType()
         // Every modal joins the window's modal stack, so Esc and ⌘W close the topmost one. Inside `.environment` below:
         // they read the handler from it.
-        .sheet(item: $actions.picking) { start in
-            NewSessionPicker(store: store, start: start) { session, text in
-                actions.picking = nil
-                actions.selected = .newSession(NewPrompt(session: session, text: text))
-            } close: {
-                actions.picking = nil
+        // The new-session flow, a selector over the window like the palette: it joins the modal stack itself.
+        .overlay {
+            if let start = actions.picking {
+                NewSessionPicker(store: store, start: start) { session, text in
+                    actions.picking = nil
+                    actions.selected = .newSession(NewPrompt(session: session, text: text))
+                } close: {
+                    actions.picking = nil
+                }
+                .id(start.id)
             }
-            .modalKeys()
         }
-        .modalDismissal(isPresented: actions.picking != nil) { actions.picking = nil }
         .stopSessionConfirmation(store: store, session: $actions.stopping)
         .modalDismissal(isPresented: actions.stopping != nil) { actions.stopping = nil }
         .renameSessionPrompt(store: store, session: $actions.renaming)

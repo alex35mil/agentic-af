@@ -784,20 +784,16 @@ const tests = {
         assert.match(reply, /invalid hello.*device/);
     },
 
-    async "workspaces: browse the roots; start only inside them"(ctx) {
+    async "workspaces: the roots' tree; start only inside them"(ctx) {
         const c = viewClient(ctx, "phone");
-        const top = await c.req("workspaces.browse");
-        assert.deepEqual(top.entries.map((e) => e.path), [ctx.root]);
-        const level = await c.req("workspaces.browse", { path: ctx.root });
+        const tree = await c.req("workspaces.tree");
+        assert.equal(tree.truncated, false);
+        assert.deepEqual(tree.roots.map((n) => [n.kind, n.path]), [["group", ctx.root]]);
         assert.deepEqual(
-            level.entries.map((e) => [e.kind, e.name]),
+            tree.roots[0].children.map((n) => [n.kind, n.name]),
             [["group", "group"], ["workspace", "ws"]],
         );
-        const inner = await c.req("workspaces.browse", { path: join(ctx.root, "group") });
-        assert.equal(inner.entries[0].kind, "workspace");
-        const outside = await c.reqRaw("workspaces.browse", { path: ctx.dir });
-        assert.equal(outside.ok, false);
-        assert.match(outside.error, /isn't under a configured root/);
+        assert.deepEqual(tree.roots[0].children[0].children.map((n) => [n.kind, n.name]), [["workspace", "inner"]]);
         const save = (project) =>
             c.reqRaw("draft.save", { draft: `d-${Math.random().toString(36).slice(2)}`, target: newSession(project), text: "hi", at: Date.now() });
         const escape = await save(join(ctx.root, ".."));
@@ -808,10 +804,20 @@ const tests = {
         assert.equal(ok.data.draft.text, "hi");
         // Workers and the folders that hold them aren't offered.
         mkdirSync(join(ctx.root, "group", "inner.workers", "w", ".git"), { recursive: true });
-        const listed = (await c.req("workspaces.browse", { path: join(ctx.root, "group") })).entries.map((e) => e.name);
+        const listed = (await c.req("workspaces.tree")).roots[0].children[0].children.map((n) => n.name);
         assert.deepEqual(listed, ["inner"]);
         // Projects only under the roots too.
         assert.equal((await c.reqRaw("project.sessions", { project: ctx.dir })).ok, false);
+        // Favorites: written to the host file, listed first, removed again; twice is once; outside the roots refused.
+        const inner = join(ctx.root, "group", "inner");
+        const added = await c.req("project.favorite", { project: inner, favorite: true });
+        assert.deepEqual(added.favorites.map((p) => p.path), [inner]);
+        await c.req("project.favorite", { project: inner, favorite: true });
+        const hostFile = () => readFileSync(join(ctx.config, "config.host.toml"), "utf8");
+        assert.equal(hostFile().split(inner).length - 1, 1, "listed once in the host file");
+        const removed = await c.req("project.favorite", { project: inner, favorite: false });
+        assert.deepEqual(removed.favorites, []);
+        assert.equal((await c.reqRaw("project.favorite", { project: ctx.dir, favorite: true })).ok, false);
         c.close();
     },
 
@@ -1229,9 +1235,9 @@ const tests = {
         setup: { roots: false },
         async run(ctx) {
             const c = viewClient(ctx, "phone");
-            const browse = await c.reqRaw("workspaces.browse");
-            assert.equal(browse.ok, false);
-            assert.match(browse.error, /no workspace roots configured/);
+            const tree = await c.reqRaw("workspaces.tree");
+            assert.equal(tree.ok, false);
+            assert.match(tree.error, /no workspace roots configured/);
             const start = await c.reqRaw("session.create", { target: newSession(ctx.ws), text: "hi" });
             assert.equal(start.ok, false);
             assert.match(start.error, /no workspace roots configured/);

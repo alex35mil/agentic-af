@@ -139,3 +139,131 @@ private func projects(_ ran: Ran) -> SelectorPage {
         #expect(issues.isEmpty, "\(issues) on \(device)")
     }
 }
+
+/// Leaving a step runs its `left`; going back to the root leaves every step, top first, and selects the given row.
+@MainActor @Test func leavingStepsRunsTheirLeftAndPopsToTheRoot() {
+    let ran = Ran()
+    let model = SelectorModel(projects(ran))
+    var left: [String] = []
+    model.push(SelectorPage(title: "Folders", sections: [], left: { left.append("folders") }))
+    model.push(SelectorPage(title: "Sub", sections: [], left: { left.append("sub") }))
+    #expect(model.back() == .steppedBack)
+    #expect(left == ["sub"])
+    model.push(SelectorPage(title: "Sub", sections: [], left: { left.append("sub") }))
+    model.popToRoot(selecting: "kiddo")
+    #expect(left == ["sub", "sub", "folders"])
+    #expect(model.pages.count == 1 && model.selectedID == "kiddo")
+}
+
+/// What loads for a page arrives by depth: it lands while that page is open, and is dropped once it's gone.
+@MainActor @Test func updatesByDepth() {
+    let ran = Ran()
+    let model = SelectorModel(projects(ran))
+    model.push(SelectorPage(title: "Folders", sections: [], status: .loading))
+    #expect(
+        model.update(
+            SelectorPage(title: "Folders", sections: [SelectorSection(nil, items: [item("f", "F", ran: ran)])]),
+            depth: 1))
+    #expect(model.selectedID == "f")
+    _ = model.back()
+    #expect(!model.update(SelectorPage(title: "Folders", sections: []), depth: 1))
+}
+
+/// A row's action with its own keymap action runs on that action, only where the selected row has it.
+@MainActor @Test func aRowsOwnKeymapAction() {
+    var ran: [String] = []
+    let row = SelectorItem(
+        id: "p", title: "P",
+        actions: [
+            SelectorAction("Continue") { ran.append("continue") },
+            SelectorAction("Existing Worker", keymapAction: .newSessionExistingWorker) { ran.append("worker") },
+        ])
+    let model = SelectorModel(SelectorPage(title: "Projects", sections: [SelectorSection(nil, items: [row])]))
+    #expect(model.run(.newSessionExistingWorker))
+    #expect(ran == ["worker"])
+    #expect(!model.run(.commandPalette))
+}
+
+/// A name match ranks above a path match; rows only for browsing (a tree's folders, a tree's copy of a project listed
+/// above) leave a search, and rows only for searching (a project under a closed folder) join it.
+@MainActor @Test func visibilityAndNameFirst() {
+    let ran = Ran()
+    let page = SelectorPage(
+        title: "Projects",
+        sections: [
+            SelectorSection("Recent", items: [item("tooling", "Tooling", ran: ran)]),
+            SelectorSection(
+                "On Disk",
+                items: [
+                    SelectorItem(id: "f", title: "drafts", actions: [], visibility: .browsing),
+                    SelectorItem(
+                        id: "p", title: "Piton", keywords: ["Projects/tooling/Piton"], actions: [],
+                        visibility: .searching),
+                    SelectorItem(id: "t2", title: "Tooling", actions: [], visibility: .browsing),
+                ]),
+        ])
+    let model = SelectorModel(page)
+    #expect(model.items.map(\.id) == ["tooling", "f", "t2"])
+    model.query = "too"
+    #expect(model.items.map(\.id) == ["tooling", "p"], "the name match first, then the path match")
+    model.query = "dra"
+    #expect(model.items.isEmpty, "folders aren't search results")
+}
+
+/// On a branch → opens and ← closes it (taking the key even when it's already so); on a leaf ← selects the parent.
+/// Not while a query is typed (the arrows move the caret then).
+@MainActor @Test func treeKeys() {
+    var toggled: [(String, Bool)] = []
+    func page(open: Bool) -> SelectorPage {
+        var items = [
+            SelectorItem(
+                id: "apps", title: "apps", actions: [], tree: .init(depth: 0, parent: nil, kind: .branch(open: open)))
+        ]
+        if open {
+            items.append(
+                SelectorItem(
+                    id: "kiddo", title: "Kiddo", actions: [], tree: .init(depth: 1, parent: "apps", kind: .leaf)))
+        }
+        return SelectorPage(
+            title: "Projects", sections: [SelectorSection(nil, items: items)],
+            toggle: { id, open in toggled.append((id, open)) })
+    }
+    let model = SelectorModel(page(open: false))
+    #expect(model.toggle(open: false) && toggled.isEmpty, "← on a closed branch: nothing, the key still taken")
+    #expect(model.toggle(open: true))
+    #expect(toggled.last! == ("apps", true))
+    model.update(page(open: true))
+    #expect(model.toggle(open: true) && model.selectedID == "apps" && toggled.count == 1, "→ on an open one: nothing")
+    model.move(1)
+    #expect(model.toggle(open: false) && model.selectedID == "apps", "← on a leaf selects its parent")
+    #expect(model.toggle(open: false))
+    #expect(toggled.last! == ("apps", false))
+    model.query = "k"
+    #expect(!model.toggle(open: true), "with a query the arrows are the field's")
+}
+
+/// The best match's characters, for highlighting: the same match the score ranked by (word starts preferred).
+@Test func matchedCharactersAreTheBestMatch() {
+    let path = "Projects/personal/tooling/Piton"
+    let found = FuzzyMatch.matched("tool", in: path) ?? []
+    #expect(String(found.map { path[$0] }) == "tool")
+    #expect(
+        path.distance(from: path.startIndex, to: found[0]) == 18, "the word start, not an earlier scattered t-o-o-l")
+    #expect(FuzzyMatch.matched("zz", in: path) == nil)
+    #expect(FuzzyMatch.matched("", in: path) == [])
+}
+
+/// Grouped actions (Copy) are in ⌘K only: they never fill ↩, ⌘↩, or ⌥↩, even on a row with one plain action.
+@MainActor @Test func groupedActionsDontFillSlots() {
+    var ran: [String] = []
+    let row = SelectorItem(
+        id: "f", title: "sandbox",
+        actions: [
+            SelectorAction("Open") { ran.append("open") },
+            SelectorAction("Copy Absolute Path", group: "Copy") { ran.append("copy") },
+        ])
+    let model = SelectorModel(SelectorPage(title: "Projects", sections: [SelectorSection(nil, items: [row])]))
+    #expect(model.action(.primary)?.title == "Open")
+    #expect(model.action(.secondary) == nil)
+    #expect(!model.run(.secondary) && ran.isEmpty)
+}

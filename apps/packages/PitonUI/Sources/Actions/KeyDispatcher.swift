@@ -85,13 +85,6 @@ private struct KeyDispatch: ViewModifier {
                         if !(composing && chord == KeyChord(.escape)), handler.pressInSelector(chord) {
                             return true
                         }
-                        // The new-session picker, while it's the topmost modal: its own keys (and Esc going back a
-                        // step) before Esc closes it.
-                        if event.window !== window, !composing || chord != KeyChord(.escape),
-                            handler.pressInPicker(chord)
-                        {
-                            return true
-                        }
                         // Esc and ⌘W close the topmost modal first, wherever focus is in it.
                         if ModalStack.closes(chord), !(composing && chord == KeyChord(.escape)),
                             handler.modals.closeTop()

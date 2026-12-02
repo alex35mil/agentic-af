@@ -85,29 +85,28 @@ public final class ActionHandler {
     func canRun(_ action: AppAction, on path: [KeymapContext]) -> Bool {
         guard action.devices.contains(store.device), path.contains(action.context) else { return false }
         switch action {
-        case .newSession: return store.link == .connected
+        case .newSession, .newEmptySession, .newSessionFromTracker: return store.link == .connected
         case .renameSession: return store.link == .connected && selectedSession != nil
         case .stopSession: return activeSession != nil
         case .refreshCredentials: return store.link == .connected
         case .commandPalette: return palette == nil
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
-        // The picker's own: it runs them (`PickerActions`) while it's open.
-        case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
-            .newSessionActions:
-            return pickerActions?.canRun(action) ?? false
         // The open selector's: it runs them while it's the topmost modal.
         case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             return activeSelector != nil
+        // A selector row's own action (the new-session project's existing worker), when the selected row has it.
+        case .newSessionExistingWorker:
+            return activeSelector?.model.action(for: action) != nil
         }
     }
 
     func perform(_ action: AppAction, on path: [KeymapContext]) {
         guard canRun(action, on: path) else { return }
         switch action {
-        case .newSession: picking = PickerStart(project: shownProject)
-        case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
-            .newSessionActions:
-            pickerActions?.perform(action)
+        case .newSession: picking = PickerStart(entry: .steps, project: shownProject)
+        case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
+        case .newSessionFromTracker: picking = PickerStart(entry: .tracker, project: shownProject)
+        case .newSessionExistingWorker: activeSelector?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
         case .refreshCredentials: refreshingCredentials = true
@@ -149,7 +148,7 @@ public final class ActionHandler {
 
     /// Opens the new-session flow on `project`.
     func create(in project: String?) {
-        picking = PickerStart(project: project)
+        picking = PickerStart(entry: .steps, project: project)
     }
 
     /// Opens a new session's prompt directly: in an existing worker ("New session in this worker").
@@ -157,9 +156,6 @@ public final class ActionHandler {
         picking = nil
         selected = .newSession(NewPrompt(session: session))
     }
-
-    /// The open picker's actions, while it's shown: the keymap's picker context runs them.
-    var pickerActions: PickerActions?
 
     /// The open selectors, in the order they opened, each with its modal id: the topmost one, while no other modal is
     /// over it, takes the selector's keys.
@@ -182,7 +178,7 @@ public final class ActionHandler {
     }
 
     /// A key while a selector is on top, before the modal stack and the keymap: Esc closes its menu, else steps back,
-    /// else closes it; ⌘W closes it; its context's bindings (⌘↩, ⌥↩, ⌘K, ⇧⌘K) run its actions. ↩ and the
+    /// else closes it; ⌘W closes its menu, else closes it; its context's bindings (⌘↩, ⌥↩, ⌘K, ⇧⌘K) run its actions. ↩ and the
     /// arrows are its view's own (the search field's). True when the key was the selector's.
     func pressInSelector(_ chord: KeyChord) -> Bool {
         guard let selector = activeSelector, !ShortcutRecording.shared.isRecording else { return false }
@@ -194,12 +190,21 @@ public final class ActionHandler {
             return true
         }
         if chord == KeyChord(.w, [.command]) {
-            selector.close()
+            switch selector.model.menu {
+            case .some: selector.model.closeMenu()
+            case nil: selector.close()
+            }
             return true
+        }
+        // A tree row's → and ←, while the query is empty: here, before the search field's editor takes them for the
+        // caret. With a query they're the caret's.
+        if chord == KeyChord(.right) || chord == KeyChord(.left) {
+            return selector.model.toggle(open: chord == KeyChord(.right))
         }
         let path = KeymapContext.selector.path
         switch keymap.resolve(KeySequence(chord), on: path) {
-        case .action(let action) where action.context == .selector:
+        // A selector's key runs only where it can (⌥⌘↩ on a project row); elsewhere it passes on.
+        case .action(let action) where action.context == .selector && canRun(action, on: path):
             perform(action, on: path)
             return true
         case .action, .prefix, .off, .unbound:
@@ -209,22 +214,6 @@ public final class ActionHandler {
 
     /// Whether the window's keys go to the keymap: not while Settings records a shortcut or a modal is open.
     var dispatching: Bool { !ShortcutRecording.shared.isRecording && modals.isEmpty }
-
-    /// The open picker's keys, while it's the topmost modal: its keymap context's bindings (↩, ⌘↩, ⌥↩, ⌥⌘↩, ⌘K)
-    /// run its actions; Esc goes back a step before it closes the picker. True when the key was the picker's.
-    func pressInPicker(_ chord: KeyChord) -> Bool {
-        guard let picker = pickerActions, !ShortcutRecording.shared.isRecording, picker.isTopmost else { return false }
-        if chord == KeyChord(.escape), picker.back() { return true }
-        let path = KeymapContext.newSessionPicker.path
-        switch keymap.resolve(KeySequence(chord), on: path) {
-        // Only while the picker can run it: on the tracker step, ↩ and the arrows are its list's.
-        case .action(let action) where action.context == .newSessionPicker && canRun(action, on: path):
-            perform(action, on: path)
-            return true
-        case .action, .prefix, .off, .unbound:
-            return false
-        }
-    }
 
     /// A pressed chord: what the matcher decides for the focus path. An action runs only when it can; one that can't
     /// still takes the key, so it never falls through to a menu item the keymap gave another meaning.
@@ -287,21 +276,22 @@ struct NewPrompt: Hashable, Identifiable {
     }
 }
 
-/// The new-session picker opening: the project it starts on, if any.
+/// The new-session flow opening: how it was entered, and the project on screen, if any.
 struct PickerStart: Identifiable, Hashable {
+    let entry: NewSessionEntry
     var project: String?
     let id = UUID()
 }
 
-/// What the open picker can do now: its window registers it so the keymap's picker context reaches it.
-@MainActor
-protocol PickerActions: AnyObject {
-    func canRun(_ action: AppAction) -> Bool
-    func perform(_ action: AppAction)
-    /// Goes back a step (the tracker step to the projects); false when there's no step to go back to.
-    func back() -> Bool
-    /// Whether the picker is the topmost modal (none of its own sheets is open over it).
-    var isTopmost: Bool { get }
+/// How the new-session flow was entered (its keymap action): what it does with the project on screen, and what ↩ does on
+/// a project row when it starts on the projects.
+enum NewSessionEntry: Hashable {
+    /// The projects (the one on screen selected), ↩ continuing where the host says.
+    case steps
+    /// An empty prompt for the project on screen, without the selector; with none, the projects, ↩ opening one.
+    case emptySession
+    /// The tracker step for the project on screen; with none, the projects, ↩ going to their tracker.
+    case tracker
 }
 
 extension View {

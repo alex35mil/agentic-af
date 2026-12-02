@@ -1,3 +1,4 @@
+import PitonKit
 import SwiftUI
 
 /// What a row shows on its trailing side.
@@ -9,8 +10,8 @@ enum RowAccessory: Hashable {
 
 /// A list row: a leading symbol, a primary line with an optional secondary line under it, and trailing accessories.
 /// Selected and hovered states are the theme's state layers (`row.selected.*`, `row.hover.*`), drawn as a highlight
-/// inset from the list's edges (`row.inset`) in the theme's control shape; `highlight` marks the characters a search
-/// matched in the primary line.
+/// inset from the list's edges (`row.inset`) in the theme's control shape; `highlight` and `subtitleHighlight` mark the
+/// characters a search matched in each line.
 struct PitonRow<Trailing: View>: View {
     let title: String
     var subtitle: String?
@@ -18,13 +19,18 @@ struct PitonRow<Trailing: View>: View {
     var accessories: [RowAccessory]
     var selected: Bool
     var highlight: [String.Index]
+    var subtitleHighlight: [String.Index]
     @ViewBuilder var trailing: () -> Trailing
+    /// Where it sits in a tree (`tree(_:toggle:)`); nil for a flat list.
+    private var tree: SelectorTreePlace?
+    private var toggle: (() -> Void)?
     @State private var hovering = false
     @Environment(\.theme) private var theme
 
     init(
         _ title: String, subtitle: String? = nil, systemImage: String? = nil, accessories: [RowAccessory] = [],
-        selected: Bool = false, highlight: [String.Index] = [], @ViewBuilder trailing: @escaping () -> Trailing
+        selected: Bool = false, highlight: [String.Index] = [], subtitleHighlight: [String.Index] = [],
+        @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -32,24 +38,46 @@ struct PitonRow<Trailing: View>: View {
         self.accessories = accessories
         self.selected = selected
         self.highlight = highlight
+        self.subtitleHighlight = subtitleHighlight
         self.trailing = trailing
     }
 
     var body: some View {
         let layers = layers
         HStack(spacing: theme.space.m) {
+            if let tree {
+                // Indented by depth; a branch's chevron (a click toggles it), a leaf's room for one.
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: CGFloat(tree.depth) * theme.length("font.body.size"))
+                    Group {
+                        switch tree.kind {
+                        case .branch(let open):
+                            Image(systemName: "chevron.right")
+                                .rotationEffect(.degrees(open ? 90 : 0))
+                                .foregroundStyle(theme.dim)
+                                .contentShape(Rectangle())
+                                .onTapGesture { toggle?() }
+                        case .leaf:
+                            Color.clear
+                        }
+                    }
+                    .font(.system(size: theme.length("font.caption.size"), weight: .semibold))
+                    .frame(width: theme.length("font.body.size"))
+                }
+                .padding(.trailing, -theme.space.s)
+            }
             if let systemImage {
                 Image(systemName: systemImage)
                     .foregroundStyle(selected ? theme.accent.fg : theme.secondary)
                     .frame(width: theme.length("font.body.size") * 1.25)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(highlighted)
+                Text(marked(title, highlight))
                     .font(theme.typography.content())
                     .foregroundStyle(layers.text ?? theme.text)
                     .lineLimit(1)
                 if let subtitle {
-                    Text(subtitle)
+                    Text(marked(subtitle, subtitleHighlight))
                         .font(theme.typography.data(.caption))
                         .foregroundStyle(theme.secondary)
                         .lineLimit(1)
@@ -78,9 +106,10 @@ struct PitonRow<Trailing: View>: View {
         return StateLayers()
     }
 
-    private var highlighted: AttributedString {
-        var text = AttributedString(title)
-        for index in highlight {
+    /// `string` with the characters at `indices` in the accent.
+    private func marked(_ string: String, _ indices: [String.Index]) -> AttributedString {
+        var text = AttributedString(string)
+        for index in indices {
             guard let start = AttributedString.Index(index, within: text) else { continue }
             let range = start..<text.index(afterCharacter: start)
             text[range].foregroundColor = theme.accent.fg
@@ -97,6 +126,16 @@ struct PitonRow<Trailing: View>: View {
         case .symbol(let name):
             Image(systemName: name).foregroundStyle(theme.dim)
         }
+    }
+}
+
+extension PitonRow {
+    /// The row in a tree: indented to `place.depth`, with a disclosure chevron for a branch (a click runs `toggle`).
+    func tree(_ place: SelectorTreePlace?, toggle: (() -> Void)? = nil) -> PitonRow {
+        var row = self
+        row.tree = place
+        row.toggle = toggle
+        return row
     }
 }
 

@@ -258,6 +258,54 @@ impl Daemon {
         Ok(Projects { favorites, recent })
     }
 
+    /// Adds `project` to the host file's `favorites` (last) or removes it, then rereads the files. The path is checked
+    /// against the roots like every project the apps name, and written from the home folder (`~/…`) when it's under
+    /// it. An entry is the project when it expands to it, so a hand-written spelling (`$HOME/…`, a symlink) is
+    /// removed too. Adding a favorite twice, or removing one that isn't, changes nothing.
+    pub fn set_favorite(&self, project: &Path, favorite: bool) -> Result<(), RouteError> {
+        let config = self.config();
+        let roots = crate::apps::workspace_roots(&config.roots);
+        let project = crate::apps::check_workspace(&roots, project)
+            .map_err(|e| RouteError::Project { message: e.to_string() })?;
+        let home = &config.paths.home;
+        let canonical = |entry: &str| {
+            let path = crate::config::expand_home(entry, home);
+            std::fs::canonicalize(&path).unwrap_or(path)
+        };
+        let target = canonical(&project.to_string_lossy());
+        let project_error = |e: &dyn std::fmt::Display| RouteError::Project { message: e.to_string() };
+        // Read, write, and reread under the settings lock: another write from the apps can't land in between.
+        let mut snapshot = lock(&self.app_settings);
+        let current = crate::config::host(&config.paths)
+            .map_err(|e| project_error(&e))?
+            .favorites
+            .unwrap_or_default();
+        let listed = current.iter().any(|entry| canonical(entry) == target);
+        let next: Vec<String> = match (favorite, listed) {
+            (true, true) | (false, false) => return Ok(()),
+            (true, false) => current.into_iter().chain([home_relative(&project, home)]).collect(),
+            (false, true) => current.into_iter().filter(|entry| canonical(entry) != target).collect(),
+        };
+        let change = crate::config::KeyChange {
+            key: crate::config::KeyPath::parse("favorites").map_err(|e| project_error(&e))?,
+            value: Some(serde_json::json!(next)),
+        };
+        crate::config::set_global(
+            &config.paths,
+            crate::config::Scope::Host,
+            &change,
+            crate::config::Placement::Current,
+        )
+        .map_err(|e| project_error(&e))?;
+        crate::log!(
+            "config: {} {} favorites from the apps",
+            project.display(),
+            if favorite { "added to" } else { "removed from" }
+        );
+        self.reload_locked(&mut snapshot);
+        Ok(())
+    }
+
     /// `project`'s workers.
     pub async fn project_workers(&self, project: &Path) -> Result<Vec<ProjectWorker>, RouteError> {
         let roots = crate::apps::workspace_roots(&self.config().roots);
@@ -415,9 +463,28 @@ pub(super) fn checkouts_of(source: &Path) -> Vec<(session::ListedCheckout, PathB
     checkouts
 }
 
+/// `path` from the home folder (`~/…`) when it's under it, as a person writes it in the config; else as it is.
+fn home_relative(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        Ok(_) | Err(_) => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorites_are_written_from_home() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            home_relative(Path::new("/Users/me/Projects/app"), home),
+            "~/Projects/app"
+        );
+        assert_eq!(home_relative(Path::new("/opt/app"), home), "/opt/app");
+        assert_eq!(home_relative(Path::new("/Users/me"), home), "/Users/me");
+    }
 
     #[test]
     fn continue_goes_where_the_project_points() {

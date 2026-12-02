@@ -315,6 +315,8 @@ public struct Keymap: Sendable, Hashable {
     public static let defaults: [KeymapBlock] = [
         KeymapBlock(bindings: [
             (KeySequence(KeyChord(.n, [.command])), .action(.newSession)),
+            (KeySequence(KeyChord(.n, [.shift, .command])), .action(.newEmptySession)),
+            (KeySequence(KeyChord(.n, [.option, .command])), .action(.newSessionFromTracker)),
             (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),
@@ -325,16 +327,8 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.down)), .action(.nextSession)),
                 (KeySequence(KeyChord(.up)), .action(.previousSession)),
             ]),
-        KeymapBlock(
-            context: [.newSessionPicker],
-            bindings: [
-                (KeySequence(KeyChord(.return)), .action(.newSessionContinue)),
-                (KeySequence(KeyChord(.return, [.command])), .action(.newSessionNewWorker)),
-                (KeySequence(KeyChord(.return, [.option])), .action(.newSessionSource)),
-                (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
-                (KeySequence(KeyChord(.k, [.command])), .action(.newSessionActions)),
-            ]),
-        // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest.
+        // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
+        // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
         KeymapBlock(
             context: [.selector],
             bindings: [
@@ -342,6 +336,7 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.return, [.option])), .action(.selectorTertiary)),
                 (KeySequence(KeyChord(.k, [.command])), .action(.selectorActions)),
                 (KeySequence(KeyChord(.k, [.shift, .command])), .action(.selectorMenu)),
+                (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
             ]),
     ]
 

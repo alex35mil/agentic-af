@@ -19,6 +19,9 @@ public final class NewSessionSteps {
     public enum Goal: Equatable, Sendable {
         /// The host's next step for the project.
         case next
+        /// An empty prompt where the host's next step would run it: its checkout when that's a prompt, else a new
+        /// worker (a project with a tracker, where Continue would list it).
+        case emptyPrompt
         case tracker
         case prompt(CheckoutChoice)
         case existingWorker
@@ -110,7 +113,8 @@ public final class NewSessionSteps {
         let resolved: Goal =
             switch (goal, opened.next) {
             case (.next, .tracker): .tracker
-            case (.next, .prompt(let checkout)): .prompt(checkout)
+            case (.next, .prompt(let checkout)), (.emptyPrompt, .prompt(let checkout)): .prompt(checkout)
+            case (.emptyPrompt, .tracker): .prompt(.newWorker)
             case (.tracker, _), (.prompt, _), (.existingWorker, _): goal
             }
         switch resolved {
@@ -120,7 +124,7 @@ public final class NewSessionSteps {
             open(NewSession(project: opened.path, checkout: checkout), "")
         case .existingWorker:
             step = .workers(project: opened.path, try await host.workers(opened.path))
-        case .next:
+        case .next, .emptyPrompt:
             break
         }
     }

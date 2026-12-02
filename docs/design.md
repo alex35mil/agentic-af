@@ -497,18 +497,19 @@ versions that shaped Piton:
 ### Workspace roots
 
 Piton's config lists workspace roots (`roots`; `cli/src/apps/workspaces.rs`). There are none by default: until the owner
-lists some, `workspaces.browse` and every project request from a `view` client (`session.create`, `project.sessions`,
+lists some, `workspaces.tree` and every project request from a `view` client (`session.create`, `project.sessions`,
 `project.workers`, `tracker.*`) refuse with "no workspace roots configured",
 and the apps say so. A root is a tree of grouping folders with repositories at varying depth, e.g. `~/Projects/personal/apps/app` and its worker `~/Projects/personal/apps/app.workers/fix-login`
 beside it. A **workspace** is a folder under a root that
 contains `.git`; Piton doesn't descend into a workspace, so subfolders of a repository aren't shown. Hidden folders are
 skipped.
 
-- `workspaces.browse {path?}` returns one level as `{entries}`: the direct children of `path` (the roots when
-  omitted), each either `{kind: "group", name, path}` (a folder without `.git`, browsable further) or
-  `{kind: "workspace", name, path, source?}` (`source` for a worker). Groups first, by name. The phone loads a level
-  when you open it, so there is no depth limit and no full scan. Paths outside the roots are refused (canonicalized
-  first, so `..` can't climb out).
+- `workspaces.tree` returns every project under the roots as `{roots, truncated}`: each node is either
+  `{kind: "group", name, path, children}` (a folder without `.git` that holds projects somewhere below it; one that
+  holds none is left out) or `{kind: "workspace", name, path}`. Groups first, then projects, by name. The walk reads
+  at most 20,000 folders and doesn't follow symlinks; `truncated` says it stopped early (a root as wide as `~`), with
+  what it found by then listed. The apps search and browse this one tree, so a project is found by name wherever it
+  is. Every project request checks its path against the roots (canonicalized first, so `..` can't climb out).
 - A repository's workers are in its `<repo>.workers` folder, which has no `.git`, so it's a group next to the
   repository, holding them.
 - The roots are the boundary for the apps: there are no typed paths. A user who wants more sets a wider root (`~`).
@@ -526,7 +527,7 @@ Where sessions start, for the apps' new-session flow (`daemon/projects.rs`):
   candidate for project setup), or `ready`; `tracker` is `available` when there's a tracker or a GitHub forge; `next`
   is where the flow's Continue goes, decided here: `{step: "tracker"}`, or `{step: "prompt", checkout: "source" |
   "new_worker"}` (the source when it isn't set up, else a new worker). Computed under the trust the user gave.
-- `workspaces.browse` lists grouping folders and projects only: workers and the `<repo>.workers` folders that hold
+- `workspaces.tree` lists grouping folders and projects only: workers and the `<repo>.workers` folders that hold
   them are left out.
 - `tracker.issues` and `tracker.search` merge the tracker's items and the `[forge]`'s incoming pull requests (open
   ones not authored by the user, read with the forge role's own credential, newest first on Recent and in searches),
@@ -538,6 +539,10 @@ Where sessions start, for the apps' new-session flow (`daemon/projects.rs`):
 - `projects.list` → `{favorites, recent}`: the host file's `favorites`, in order, and the 10 projects sessions were
   most recently created in (the state database's `projects`, updated by `session.create`). Each is `{path, name,
   state}`, `state` `available` or `unavailable` with its `reason` (missing, not a checkout, outside the roots).
+- `project.favorite {project, favorite}` → `{favorites, recent}` after the change: adds the project to the host file's
+  `favorites` (last, written from the home folder as `~/…`) or removes every entry that expands to it. The project is
+  checked against the roots; adding it twice or removing one that isn't listed changes nothing. The apps offer it as
+  Add to Favorites and Remove from Favorites in a project row's ⌘K.
 - `project.workers {project}` → `{workers}`: the project's workers (`name`, `path`, `label`, `item_id?`, `base`), the
   listing `piton worker ls` uses, for the prompt's choice of where it runs.
 - `project.sessions {project, before?, limit?}` → `{sessions, has_more}`: the project's history, newest first, 20 a
@@ -813,10 +818,10 @@ arrive out of request order.
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
 | `daemon.logging {policy}` | `{state}`; until it expires or the daemon restarts |
-| `workspaces.browse {path?}` | `{entries}`; see "Workspace roots" |
+| `workspaces.tree` | `{roots, truncated}`; see "Workspace roots" |
 | `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider?, items, problems?}`, items (`id`, `reference?`, `title`, `url`, `kind` (`epic`, `task`, `pull_request`, `unclassified`), `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`, `prompt`); see "Tracker issues" and "Projects". `workspace` is checked as for `session.create` |
 | `tracker.search {workspace, query}` | The same reply: the item a reference names, or a text search |
-| `projects.list`, `project.open {project}`, `project.workers {project}`, `project.sessions {project, before?, limit?}` | See "Projects" |
+| `projects.list`, `project.favorite {project, favorite}`, `project.open {project}`, `project.workers {project}`, `project.sessions {project, before?, limit?}` | See "Projects" |
 | `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied. See "Sessions" |
 | `draft.retarget {draft, target}` | `{draft}`; a new session's draft only |
 | `session.create {draft}` or `{target, text, title?}` | `{session}` (its list entry, its steps started), or `{trust_needed: {source, grants, added, resources: {pi, mcp_servers}}}` when the repository needs the user's trust first (nothing created). `target` is a new session's (`project` a checkout under a root; a worker names its project and itself). See "Sessions" |
@@ -851,13 +856,20 @@ yet) come first under it, its stopped sessions fold under one row, and its menu 
 share one alignment and spacing, with `source` or the worker's name at top left and the state at top right; there are
 no separate worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
 
-New Session (⌘N, the only creation action) opens the new-session flow, built for a new worker: a picker of favorites
-and recent projects (the project on screen preselected) with "Choose a folder…" for the roots' tree; choosing one
-asks its trust question first (`project.open`). In the picker's keymap context (`new_session_picker`, configurable),
-↩ continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an empty prompt
-in a new worker or the source, ⌥⌘↩ one in an existing worker, and ⌘K lists them all. The tracker step lists
-Priority (Recent fetched beside it, with incoming pull requests), ←→ switching while its field is empty, and searches
-as it's typed; a first row takes no item. Then the session view itself is the prompt: no history, the prompt box at
+New Session (⌘N) opens the new-session flow, built for a new worker, as a selector: favorites and recent projects (the
+project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
+its folders closed: → opens a folder and ← closes it, ← on a project selects its folder, a click on a chevron
+toggles it. A project listed above shows in the tree only inside an open folder; the selector grows with the tree up to
+`selector.tall.height` of the window. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
+under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row, ↩
+continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an empty prompt in a
+new worker or the source, ⌥⌘↩ (`new_session_existing_worker`, in the `selector` context) one in an existing worker,
+and ⌘K lists them all. Two more entries skip ahead for the project on screen: New Empty Session (⇧⌘N,
+`new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
+`next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step. With
+no project on screen, both show the projects with ↩ doing that instead of Continue. The tracker step lists Priority (Recent fetched beside it, with incoming pull requests, in the selector's menu),
+searches the host as it's typed, and its first row takes no item. The existing workers are a step too; Esc goes back
+one. Then the session view itself is the prompt: no history, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it, and the steps show where the history will be.
 
@@ -938,13 +950,13 @@ Every connection starts with a hello declaring its protocol:
 - **`rpc`:** after the hello, raw pi RPC for one session. Used by `piton attach`. Possible later over the tailnet.
 - **`view`:** Piton's control and view protocol (the full list is in "The `view` protocol"):
   - `sessions.list` (every session in any state), `sessions.subscribe` (list changes);
-  - `projects.list`, `project.open`, `project.workers`, `project.sessions`; `draft.save`, `draft.retarget`;
+  - `projects.list`, `project.favorite`, `project.open`, `project.workers`, `project.sessions`; `draft.save`, `draft.retarget`;
     `session.create`, `session.retry`, `session.resume`, `session.discard`, `session.rename`, `session.stop {id}`;
   - `session.watch {id, from?}` → snapshot + changes, `session.unwatch`, `session.history {id, before, limit}`;
   - `session.send {id, message_id, text, images?, mode: prompt|steer|follow_up}`, `session.abort {id}`,
     `session.answer {id, requestId, value|confirmed|cancelled}`, `session.decide {id, question, answer}` (a Piton
     question's typed answer);
-  - `workspaces.browse {path?}`; later `devices.register {apnsToken}`, `presence {id?, foreground}`.
+  - `workspaces.tree`; later `devices.register {apnsToken}`, `presence {id?, foreground}`.
 
   Commands map to pi RPC commands, so pi sees the same thing whichever client sent it.
 
@@ -1050,7 +1062,7 @@ controls `control.<part or state>.<property>`
   (the original near-black #0B0C0E / #111316 / #171A1D), both dark, and Light: near-black ink #14171A on a cool gray
   canvas #E8EBEE with lighter panels, the accent and status colors deepened to about 5:1 against the canvas (cyan
   #006E86), white text on an accent fill, and no glow on status dots. With no choice the apps follow the system:
-  Light, or Graphite. Its corners are rounded: 2 pt on controls, 4 pt on overlays and panels (`chamfer` brings back
+  Light, or Graphite. Its corners are rounded: 4 pt on controls, overlays, and panels (`chamfer` brings back
   the cut-corner look).
 - **Choosing** (`config.client.toml` `[appearance]`, each per device): `theme`, `mode` (`system`, `light`, `dark`),
   and `light_palette` / `dark_palette` (unset: the theme's default). A theme with palettes of one appearance only uses
