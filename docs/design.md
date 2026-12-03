@@ -941,8 +941,9 @@ picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the 
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
-when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. Scrolled
-to its bottom, a conversation stays there as the box grows or shrinks, so the box never covers the last line.
+when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. At or
+near its bottom (within four lines, so a small nudge still counts), a conversation stays at its bottom as the box grows
+or shrinks, so the box never covers the last line; scrolled further up, it stays put.
 
 Creating a session keeps one layout from the submit until the session is live: its project at the top, what's
 happening centered where the history will be, the prompt box at the bottom (`CreationProgress`, `SessionStateView`).

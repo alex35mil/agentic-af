@@ -52,6 +52,8 @@ struct ConversationView: View {
     @State private var draft: PromptDraft
     /// The prompt box's images, kept with its draft.
     @State private var attachments: DraftImages
+    /// The history is near its bottom: it stays there as the prompt box resizes.
+    @State private var following = true
     /// The history's width and its content's: what a scroll bar takes between them.
     @State private var scrollWidth: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
@@ -107,10 +109,22 @@ struct ConversationView: View {
             } action: {
                 scrollWidth = $0
             }
-            // Scrolled to the bottom, the history stays there as the prompt box below grows or shrinks (its inset
-            // changes the visible height) and as items grow, so the box never covers the last line. Scrolled up, it
-            // stays put.
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // Near the bottom (within a few lines: a nudge of the wheel or trackpad still counts), the history stays at
+            // its bottom as the prompt box below grows or shrinks, so the box never covers the last line. Scrolled
+            // further up, it stays put. Only a change of the visible height (the box) scrolls; the user's own scrolling
+            // decides whether it's following.
+            .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
+                ScrollSpot(
+                    distance: geometry.contentSize.height + geometry.contentInsets.bottom
+                        - geometry.contentOffset.y - geometry.containerSize.height,
+                    visible: geometry.containerSize.height)
+            } action: { old, new in
+                if old.visible == new.visible {
+                    following = new.distance <= theme.length("font.body.size") * 4
+                } else if following {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             .onChange(of: model?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -157,6 +171,12 @@ struct ConversationView: View {
         .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
+    }
+
+    /// How far the history is from its bottom, and how tall its visible part is.
+    private struct ScrollSpot: Equatable {
+        let distance: CGFloat
+        let visible: CGFloat
     }
 
     /// The width a scroll bar takes beside the history (none when it floats over it).

@@ -81,7 +81,9 @@ struct AttachmentsRow: View {
             return .handled
         }
         .onKeyPress(keys: ["d", .delete, .deleteForward]) { press in
-            guard selection != nil, press.modifiers.subtracting([.capsLock, .numericPad]).isEmpty else { return .ignored }
+            guard selection != nil, press.modifiers.subtracting([.capsLock, .numericPad]).isEmpty else {
+                return .ignored
+            }
             removeSelected()
             return .handled
         }
