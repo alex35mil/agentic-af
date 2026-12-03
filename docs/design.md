@@ -904,7 +904,7 @@ worker's latest session, and its second action opens a new session in that worke
 prompt is New Empty Session's or a project row's ⌘↩. A line under the selector's field sweeps while it waits on the
 host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no history, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
-once there's any; submitting creates the session from it, and the steps show where the history will be.
+once there's any; submitting creates the session from it.
 
 Every session screen ends in the same prompt box (`PromptBox`): one surface drawing the text and every control, the
 text above a buttons row. The text grows with its lines up to the theme's `prompt.lines.max`, then scrolls. On the
@@ -918,9 +918,18 @@ takes it as its screen appears (switching to a session, a new session with or wi
 when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. Scrolled
 to its bottom, a conversation stays there as the box grows or shrinks, so the box never covers the last line.
 
-A selected session that isn't live shows its state where the history will be: the steps as they run, a failure with
-Retry (asking the protected-files or trust question first when that's the error) and Discard, its prompt in the box
-below, or Resume. Every prompt box (a new session's, a live composer, a failed run's) saves its draft after a pause in
+Creating a session keeps one layout from the submit until the session is live: its project at the top, what's
+happening centered where the history will be, the prompt box at the bottom (`CreationProgress`, `SessionStateView`).
+Submitting disables the box, keeping its text, and shows the progress at once, before the host answers: an
+indeterminate `PitonProgressBar` under the running step's status, "Generating title…", "Preparing the worker…", then
+"Starting the agent…" for both launching it and sending it the prompt (a step the session doesn't need isn't run, so
+its text never shows). Once live, the conversation takes over with the same box in the same place. When a step fails,
+the text is back in the box, enabled and focused, and the error shows where the progress was, with Discard; sending
+from the box retries. A failure that asks something first (approving the protected files a new worker's update
+writes, deciding the project's trust) asks it in a dialog (`PitonDialog`) over everything, its primary button focused,
+and the retry runs after the answer. A failed resume has no box: its error comes with Retry and Cancel. A stopped
+session shows Resume there. The trust question is that dialog wherever it's asked: choosing a project in the
+new-session flow, a new session's submit, and a failed run's retry. Every prompt box (a new session's, a live one's, a failed run's) saves its draft after a pause in
 typing. Text typed in a box and not saved yet (a save in flight, a failed one) is never replaced by the host's copy: the
 box follows the host's copy (another device's text, the draft sent or deleted) only while it shows what was last saved,
 and another device's later save wins only when this box's save reaches the host. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
@@ -1193,8 +1202,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   lists them all, `selector_menu` (⇧⌘K) opens the selector's menu. Esc closes an open menu, else goes back a step
   (a step keeps its own query and selection), else closes; ⌘W closes. The topmost selector registers with the
   window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal.
-- **Modals close with Esc and ⌘W,** every one: the palette, sheets (new session, the trust question), the stop
-  confirmation, the image viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
+- **Modals close with Esc and ⌘W,** every one: the palette, selectors (new session), sheets, the window's dialog
+  (`ActionHandler.dialog`: the trust question, a new worker's protected files), the stop confirmation, the image
+  viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
   the keys close the topmost, before the keymap sees them; ⌘W closes the window only when none is open. A new modal
   joins the same way.
 - **Menus** show each action's first single-chord shortcut on the focused path, recomputed as focus moves; on iPadOS

@@ -240,6 +240,18 @@ extension SessionState {
     }
 }
 
+extension SessionState {
+    /// Which screen a session that isn't live shows: a first run's (its prompt box), a resume's, or a stopped one's.
+    var screen: String {
+        switch self {
+        case .creating(.first, _), .failed(.first, _, _, _): "first"
+        case .creating(.resume, _), .failed(.resume, _, _, _): "resume"
+        case .stopped: "stopped"
+        case .live: "live"
+        }
+    }
+}
+
 extension SessionStep {
     /// What the step is doing, for the list and the creation progress. Starting the agent and sending it the first
     /// prompt read as one.

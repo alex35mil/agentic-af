@@ -1,7 +1,8 @@
 import PitonKit
 import SwiftUI
 
-/// One session: a live one's conversation; otherwise its state (`SessionStateView`): its steps, a failure, or Resume.
+/// One session: a live one's conversation; otherwise its state (`SessionStateView`): its progress, a failure, or
+/// Resume.
 public struct SessionView: View {
     let store: Store
     let session: SessionKey
@@ -17,8 +18,9 @@ public struct SessionView: View {
     public var body: some View {
         Group {
             if let entry, entry.live == nil {
-                // A new state gets a new view: a failed run's prompt box starts from its draft.
-                SessionStateView(store: store, session: entry).id("\(session)-\(entry.state.label)")
+                // One view per run: a first run's box stays put (and keeps what's typed) from its steps to its failure
+                // and back; a resume or a stopped session is another.
+                SessionStateView(store: store, session: entry).id("\(session)-\(entry.state.screen)")
             } else {
                 ConversationView(store: store, session: session, draft: entry?.draft)
             }

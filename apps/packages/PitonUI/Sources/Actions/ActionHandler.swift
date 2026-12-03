@@ -23,6 +23,8 @@ public final class ActionHandler {
     var deletingWorker: WorkerToDelete?
     /// The Refresh Credentials sheet is open.
     var refreshingCredentials = false
+    /// The dialog over the whole window, while one is open (`.pitonDialog` presents it here).
+    var dialog: WindowDialog?
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
     var palette: [KeymapContext]?
     /// The innermost context keyboard focus is in (`app` when it's in none).
