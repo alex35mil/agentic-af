@@ -15,6 +15,10 @@ Piton: the user's setup for running pi coding agents on macOS.
   integration hooks are in `nvim/README.md`; no globals or built-in keymaps. Snacks and pi.nvim are dependencies,
   not the user's dotfiles. `mise run nvim:test` loads every module and tests the UI boundaries in clean Neovim.
 
+Each area's code structure (where a new module, file, or type goes, and how it's named) is a path-scoped rule in
+`.agents/rules/`: `cli-structure.md`, `pi-extensions-structure.md`, `pi-workflows-structure.md`, `apps-structure.md`,
+`nvim-structure.md`. Update an area's rule in the same change that reshapes its structure.
+
 ## Docs
 
 - `docs/design.md`: problem, principles, architecture, scope, and what Piton relies on from pi.nvim. Read before

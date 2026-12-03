@@ -26,12 +26,17 @@ cli/               Rust crate: the `piton` binary (daemon + CLI)
 apps/              Swift side
   Package.swift    all library code (PitonKit, PitonUI)
   project.yml      XcodeGen spec for the app targets; Piton.xcodeproj and Info.plist are generated, not committed
-  packages/        PitonKit (protocol, connection, session store; no UI), PitonUI (shared SwiftUI)
+  packages/        PitonKit (protocol, connection, session store; no UI), PitonUI (shared SwiftUI); both grouped by
+                   the same feature folders
   ios/             iOS/iPadOS app target (thin)
   macos/           macOS menu bar app target (thin)
 nvim/              Neovim plugin (Lua): lua/piton/; public API and hooks in nvim/README.md, headless tests in tests/
 docs/              confirmed documentation
 ```
+
+Each area's module layout and naming are recorded as path-scoped rules in `.agents/rules/` (`cli-structure.md`,
+`pi-extensions-structure.md`, `pi-workflows-structure.md`, `apps-structure.md`, `nvim-structure.md`), which agents
+load when they read the area's files.
 
 ## Tasks
 
