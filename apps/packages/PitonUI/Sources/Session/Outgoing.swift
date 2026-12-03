@@ -16,7 +16,13 @@ struct OutgoingView: View {
             case .failed:
                 SectionLabel("User · not sent", color: theme.danger.fg)
             }
-            Text(message.text).font(typography.content()).foregroundStyle(theme.secondary)
+            if !message.text.isEmpty {
+                Text(message.text).font(typography.content()).foregroundStyle(theme.secondary)
+            }
+            if message.images > 0 {
+                Label(message.images == 1 ? "1 image" : "\(message.images) images", systemImage: "photo")
+                    .font(typography.data(.caption)).foregroundStyle(theme.dim)
+            }
             switch message.state {
             case .sending:
                 EmptyView()

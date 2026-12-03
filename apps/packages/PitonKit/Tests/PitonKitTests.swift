@@ -372,6 +372,9 @@ private let decoder = JSONDecoder()
                 project: "/Users/me/Projects/app", checkout: .newWorker, mode: .sandbox,
                 item: SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login")
             ).target)
+    // A draft's images are listed with it.
+    #expect(list.drafts[0].images == [DraftImage(id: "0f3a", mimeType: "image/png", size: 2048)])
+    #expect(sessions[1].draft?.images == [])
     // A first run's chosen model and level until it launches; nothing chosen is pi's defaults.
     #expect(sessions[1].choice == .defaults)
     #expect(
@@ -458,9 +461,21 @@ private let decoder = JSONDecoder()
     #expect(always?["runtime"]?.string == "sandbox")
     #expect(always?["scope"]?.string == "global")
     #expect(always?["pattern"]?.string == "git *")
-    let send = Request.sessionSend(7, messageID: "m1", text: "hi", mode: .followUp).json(id: "y")
+    let send = Request.sessionSend(7, messageID: "m1", text: "hi", mode: .followUp, draft: nil).json(id: "y")
     #expect(send["mode"]?.string == "follow_up")
     #expect(send["message_id"]?.string == "m1")
+    #expect(send["draft"] == nil)
+    #expect(
+        Request.sessionSend(7, messageID: "m2", text: "", mode: .prompt, draft: "d9").json(id: "y")["draft"]?.string
+            == "d9")
+    let attach = Request.draftAttach(
+        key: "d1", target: .session(7), mimeType: "image/png", data: Data([1, 2, 3]), at: 4
+    ).json(id: "a")
+    #expect(attach["type"]?.string == "draft.attach")
+    #expect(attach["data"]?.string == "AQID")
+    #expect(attach["mime_type"]?.string == "image/png")
+    #expect(Request.draftDetach(key: "d1", image: "i1").json(id: "a")["image"]?.string == "i1")
+    #expect(Request.draftImage(key: "d1", image: "i1").json(id: "a")["type"]?.string == "draft.image")
     let target = NewSession(
         project: "/p/app", checkout: .worker("fix"), mode: .host,
         item: SessionItem(id: "github:o/r#1", reference: "#1", title: "T")

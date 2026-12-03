@@ -235,6 +235,10 @@ public final class Store {
         public let session: SessionKey
         public let text: String
         public let mode: SendMode
+        /// The prompt box's draft: its images go with the message (the host reads them when it sends).
+        public let draft: String?
+        /// How many images went with it, to show.
+        public let images: Int
         public internal(set) var state: State
     }
 
@@ -246,8 +250,12 @@ public final class Store {
     /// Sends a message. It waits in the outbox until the daemon confirms it. When the connection drops before the
     /// reply, the message may or may not have reached pi: it's sent again with the same id after reconnecting, and the
     /// daemon passes it on only if it hadn't.
-    public func send(_ session: SessionKey, text: String, mode: SendMode = .prompt) {
-        let message = Outgoing(id: UUID().uuidString, session: session, text: text, mode: mode, state: .sending)
+    public func send(
+        _ session: SessionKey, text: String, mode: SendMode = .prompt, draft: String? = nil, images: Int = 0
+    ) {
+        let message = Outgoing(
+            id: UUID().uuidString, session: session, text: text, mode: mode, draft: draft, images: images,
+            state: .sending)
         outbox.append(message)
         diagnostics.record(
             "outbox.queued message=\(message.id) session=\(session) mode=\(mode.rawValue)", detail: .info)
@@ -289,7 +297,8 @@ public final class Store {
         let id = message.id
         do {
             diagnostics.record("outbox.sending message=\(id)")
-            try await connection.sendMessage(message.session, text: message.text, mode: message.mode, id: id)
+            try await connection.sendMessage(
+                message.session, text: message.text, mode: message.mode, id: id, draft: message.draft)
             diagnostics.record("outbox.confirmed message=\(id)", detail: .info)
             discard(id)
             return true
@@ -405,6 +414,22 @@ public final class Store {
     /// request failed.
     public func saveDraft(key: String, target: DraftTarget, text: String, at: UInt64) async throws -> Draft? {
         try await require().saveDraft(key: key, target: target, text: text, at: at)
+    }
+
+    /// Adds an image to a draft: the draft as kept. Throws the host's refusal (a type, a limit).
+    public func attachImage(key: String, target: DraftTarget, mimeType: String, data: Data) async throws -> Draft {
+        try await require().attachImage(
+            key: key, target: target, mimeType: mimeType, data: data, at: UInt64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    /// Removes one image from a draft: the draft as kept, or nil when it's gone.
+    public func detachImage(key: String, image: String) async throws -> Draft? {
+        try await require().detachImage(key: key, image: image)
+    }
+
+    /// One image of a draft, with its data.
+    public func draftImage(key: String, image: String) async throws -> ImageData {
+        try await require().draftImage(key: key, image: image)
     }
 
     /// Changes where a new session's draft runs, or sandbox or host. False when it failed (`lastError` says why).

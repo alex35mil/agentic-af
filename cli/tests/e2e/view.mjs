@@ -476,6 +476,56 @@ const tests = {
         c.close();
     },
 
+    async "draft images: kept with the draft, sent with its message, gone with it"(ctx) {
+        const c = viewClient(ctx, "mac");
+        // A 2×2 RGB PNG.
+        const png = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001449444154789c63f8cfc0c000c20cffffffff0f001fee05fbb0b897c90000000049454e44ae426082", "hex").toString("base64");
+        const target = newSession(ctx.ws);
+        // An image alone makes a draft: listed with the draft, fetched by id.
+        const { draft } = await c.req("draft.attach", { draft: "img-1", target, mime_type: "image/png", data: png, at: 1 });
+        assert.equal(draft.text, "");
+        assert.deepEqual(draft.images.map((i) => i.mime_type), ["image/png"]);
+        assert.equal((await c.req("sessions.list")).drafts[0].images.length, 1);
+        const fetched = await c.req("draft.image", { draft: "img-1", image: draft.images[0].id });
+        assert.equal(fetched.data, png);
+        // Refusals are typed and attach nothing.
+        const heic = await c.reqRaw("draft.attach", { draft: "img-1", target, mime_type: "image/heic", data: png, at: 2 });
+        assert.equal(heic.ok, false);
+        assert.match(heic.error, /isn't an image type/);
+        // Text saves keep the images; removing the last image of a draft without text removes the draft.
+        await c.req("draft.save", { draft: "img-1", target, text: "look", at: 3 });
+        assert.equal((await c.req("sessions.list")).drafts[0].images.length, 1);
+        await c.req("draft.save", { draft: "img-1", target, text: "", at: 4 });
+        assert.equal((await c.req("sessions.list")).drafts.length, 1, "images keep a draft without text");
+        assert.deepEqual(await c.req("draft.detach", { draft: "img-1", image: draft.images[0].id }), {});
+        assert.equal((await c.req("sessions.list")).drafts.length, 0);
+        const files = join(ctx.dir, "attachments", "img-1");
+        assert.ok(!existsSync(files), "its files go with it");
+
+        // A new session's first prompt takes its draft's images: pi gets them (the user item shows an image).
+        await writeTitleModel(ctx);
+        await c.req("draft.attach", { draft: "img-2", target, mime_type: "image/png", data: png, at: 5 });
+        await c.req("draft.save", { draft: "img-2", target, text: "what's this", at: 6 });
+        const { session } = await c.req("session.create", { draft: "img-2" });
+        await waitLive(c, session.key);
+        await c.req("session.watch", { session: session.key });
+        await c.wait(() => c.model(session.key).items.some((i) => i.type === "assistant" && !i.streaming), 20000);
+        const first = c.model(session.key).items.find((i) => i.type === "user");
+        assert.ok(first.content.some((b) => b.type === "image"), JSON.stringify(first));
+        assert.ok(!existsSync(join(ctx.dir, "attachments", "img-2")), "sent: the images are gone");
+
+        // A live session's message takes its box's images too, and ends its draft.
+        const box = { kind: "session", session: session.key };
+        await c.req("draft.attach", { draft: "img-3", target: box, mime_type: "image/png", data: png, at: 7 });
+        await c.req("session.send", { session: session.key, message_id: "m-img", text: "", draft: "img-3" });
+        await c.wait(() => c.model(session.key).items.filter((i) => i.type === "user").length >= 2, 20000);
+        const second = c.model(session.key).items.filter((i) => i.type === "user")[1];
+        assert.ok(second.content.some((b) => b.type === "image"), JSON.stringify(second));
+        for (let i = 0; i < 100 && existsSync(join(ctx.dir, "attachments", "img-3")); i++) await sleep(50);
+        assert.ok(!existsSync(join(ctx.dir, "attachments", "img-3")), "sent: the box's images are gone");
+        c.close();
+    },
+
     async "nvim and phone on one session: same conversation both ways"(ctx) {
         // The phone starts a session; pi.nvim joins it through piton attach.
         const c = viewClient(ctx, "phone");

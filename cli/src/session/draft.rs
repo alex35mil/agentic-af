@@ -62,14 +62,24 @@ pub enum DraftTarget {
     Session { session: SessionKey },
 }
 
-/// A prompt box's unsent text.
+/// A prompt box's unsent text and images.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     pub key: DraftKey,
     pub text: String,
+    /// The images attached, in order (`session::attachments`): sent with the text.
+    #[serde(default)]
+    pub images: Vec<super::attachments::Attachment>,
     pub target: DraftTarget,
     /// Unix milliseconds of when the text was typed, on the device that typed it: the newer save wins.
     pub updated_at: u64,
+}
+
+impl Draft {
+    /// A draft exists while it has text or images.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.images.is_empty()
+    }
 }
 
 impl DraftTarget {

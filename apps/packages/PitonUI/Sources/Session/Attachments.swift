@@ -1,0 +1,149 @@
+import PitonKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+#if canImport(UIKit)
+    import UIKit
+#else
+    import AppKit
+#endif
+
+/// A prompt box's images above its text: a thumbnail for each (the host's, fetched once; an upload's from its data),
+/// with a remove button while the box is enabled.
+struct AttachmentsRow: View {
+    let store: Store
+    let images: DraftImages
+    let enabled: Bool
+    @State private var loaded: [String: PlatformImage] = [:]
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: theme.space.s) {
+                ForEach(images.attached) { image in
+                    tile(loaded[image.id], remove: enabled ? { Task { await images.remove(image) } } : nil)
+                        .task(id: image.id) { await fetch(image) }
+                }
+                ForEach(images.uploading) { upload in
+                    tile(PlatformImage(data: upload.data), remove: nil)
+                        .overlay { PitonProgressBar(active: true).padding(.horizontal, theme.space.xs) }
+                }
+            }
+            .padding(.top, theme.space.xs)
+        }
+        .scrollIndicators(.hidden)
+        .opacity(enabled ? 1 : theme.control.disabled)
+    }
+
+    private var side: CGFloat { theme.length("font.body.size") * 4 }
+
+    private func tile(_ image: PlatformImage?, remove: (() -> Void)?) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                } else {
+                    theme.base
+                }
+            }
+            .frame(width: side, height: side)
+            .clipped()
+            .pitonShape(.s, fill: .clear, border: theme.hairline)
+            if let remove {
+                Button("Remove", systemImage: "xmark", action: remove)
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .bold))
+                    .foregroundStyle(theme.text)
+                    .frame(width: 18, height: 18)
+                    .background(theme.raised, in: Circle())
+                    .buttonStyle(.plain)
+                    .padding(2)
+            }
+        }
+    }
+
+    private func fetch(_ image: DraftImage) async {
+        guard loaded[image.id] == nil,
+            let data = try? await store.draftImage(key: images.key, image: image.id),
+            let bytes = Data(base64Encoded: data.data), let decoded = PlatformImage(data: bytes)
+        else { return }
+        loaded[image.id] = decoded
+    }
+}
+
+/// The + button: the system's file picker for images, several at once.
+struct AttachButton: View {
+    let images: DraftImages
+    @State private var picking = false
+
+    var body: some View {
+        Button("Attach images", systemImage: "plus") { picking = true }
+            .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
+            .labelStyle(.iconOnly)
+            .help("Attach images")
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) {
+                result in
+                guard case .success(let urls) = result else { return }
+                let files = urls.compactMap(AttachableImages.read(url:))
+                Task { await images.add(files) }
+            }
+    }
+}
+
+/// Turning what the user gives (a file, the pasteboard, a drop) into images the host takes: PNG, JPEG, GIF, and WebP as
+/// they are, anything else an image can be read from converted to PNG.
+enum AttachableImages {
+    /// An image file's data in a type the host takes; nil when it isn't an image.
+    static func read(url: URL) -> (mimeType: String, data: Data)? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let type = UTType(filenameExtension: url.pathExtension)
+        return taken(data, type: type)
+    }
+
+    /// `data` as it is when its type is one the host takes, else converted to PNG.
+    static func taken(_ data: Data, type: UTType?) -> (mimeType: String, data: Data)? {
+        if let mime = type?.preferredMIMEType, AttachableImage.types.contains(mime) { return (mime, data) }
+        guard let image = PlatformImage(data: data), let png = image.png else { return nil }
+        return ("image/png", png)
+    }
+
+    /// The images on the pasteboard: files first, else image data; none when it holds text only.
+    @MainActor static func pasted() -> [(mimeType: String, data: Data)] {
+        #if canImport(UIKit)
+            let board = UIPasteboard.general
+            if let urls = board.urls, !urls.isEmpty {
+                let files = urls.filter(\.isFileURL).compactMap(read(url:))
+                if !files.isEmpty { return files }
+            }
+            return board.images?.compactMap { $0.png.map { ("image/png", $0) } } ?? []
+        #else
+            let board = NSPasteboard.general
+            if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+                as? [URL], !urls.isEmpty
+            {
+                let files = urls.compactMap(read(url:))
+                if !files.isEmpty { return files }
+            }
+            for type in [NSPasteboard.PasteboardType.png, .tiff] {
+                if let data = board.data(forType: type) {
+                    return taken(data, type: type == .png ? .png : .tiff).map { [$0] } ?? []
+                }
+            }
+            return []
+        #endif
+    }
+}
+
+extension PlatformImage {
+    /// The image as PNG data.
+    var png: Data? {
+        #if canImport(UIKit)
+            pngData()
+        #else
+            guard let tiff = tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+            return bitmap.representation(using: .png, properties: [:])
+        #endif
+    }
+}

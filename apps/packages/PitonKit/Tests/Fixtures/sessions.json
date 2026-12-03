@@ -145,6 +145,13 @@
     {
       "key": "new-1",
       "text": "/task #12 Fix login ",
+      "images": [
+        {
+          "id": "0f3a",
+          "mime_type": "image/png",
+          "size": 2048
+        }
+      ],
       "target": {
         "kind": "new_session",
         "project": "/Users/me/Projects/app",

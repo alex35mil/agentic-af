@@ -1,6 +1,7 @@
 //! One task per pi process. It owns pi's stdin and stdout, routes responses to the client that asked, broadcasts
 //! events, keeps the replay state that neither `get_state` nor `get_entries` contains, and runs the stop sequence.
 
+pub mod attachments;
 mod commands;
 mod draft;
 mod lifecycle;
@@ -90,6 +91,8 @@ pub enum ViewCommand {
     Send {
         message: String,
         text: String,
+        /// pi's `images` for the message (its draft's, read by the caller): `{type: "image", data, mimeType}`.
+        images: Vec<Value>,
         mode: SendMode,
     },
     Abort,
@@ -1302,7 +1305,12 @@ impl SessionTask {
     /// A native client's command: steering commands make it the writer, like pi RPC from an rpc client.
     fn view_command(&mut self, watcher: ClientId, command: ViewCommand, reply: ViewReply) {
         let (rpc, pending) = match command {
-            ViewCommand::Send { message, text, mode } => {
+            ViewCommand::Send {
+                message,
+                text,
+                images,
+                mode,
+            } => {
                 if self.restarting() {
                     let _ = reply.send(Err(RESTARTING.into()));
                     return;
@@ -1325,7 +1333,10 @@ impl SessionTask {
                     SendMode::Prompt | SendMode::FollowUp => "followUp",
                     SendMode::Steer => "steer",
                 };
-                let rpc = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
+                let mut rpc = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
+                if !images.is_empty() {
+                    rpc["images"] = Value::Array(images);
+                }
                 self.remember_sent(message.clone(), Sent::Waiting(vec![reply]));
                 let command = command_type(rpc.as_object().expect("an object"));
                 (rpc, Pending::Send { command, message })

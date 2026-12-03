@@ -9,6 +9,7 @@ struct NewSessionView: View {
     let store: Store
     @State private var prompt: NewPrompt
     @State private var draft: PromptDraft
+    @State private var images: DraftImages
     @State private var workers: [ProjectWorker] = []
     @State private var busy = false
     @Environment(ActionHandler.self) private var actions
@@ -32,6 +33,8 @@ struct NewSessionView: View {
         // A prompt opened from a tracker item starts with its text, not yet saved.
         if !prompt.saved, !prompt.text.isEmpty { box.edit(prompt.text) }
         _draft = State(initialValue: box)
+        let saved = store.drafts.first { $0.key == prompt.id }?.images ?? []
+        _images = State(initialValue: DraftImages(store: store, draft: box, attached: saved))
     }
 
     /// The prompt keeps its draft key so the sidebar's draft and this view stay one.
@@ -70,7 +73,8 @@ struct NewSessionView: View {
         .background(GridBackground())
         .safeAreaInset(edge: .bottom) {
             PromptBox(
-                draft: draft, placeholder: "What should the agent do?", state: busy ? .disabled : .enabled,
+                store: store, draft: draft, images: images, placeholder: "What should the agent do?",
+                state: busy ? .disabled : .enabled,
                 send: .first { text in Task { await submit(text) } }
             ) {
                 ModelControls(store: store, source: .draft(listTarget), choice: prompt.session.choice) { choice in
@@ -105,23 +109,29 @@ struct NewSessionView: View {
 
     /// What the host has for this prompt's key.
     private enum HostState: Equatable {
-        case draft(text: String)
+        case draft(text: String, images: [DraftImage])
         /// Submitted (here or on another device): the session it created.
         case session(SessionKey)
         case none
     }
 
     private var hostState: HostState {
-        if let saved = store.drafts.first(where: { $0.key == draft.key }) { return .draft(text: saved.text) }
+        if let saved = store.drafts.first(where: { $0.key == draft.key }) {
+            return .draft(text: saved.text, images: saved.images)
+        }
         if let session = store.sessions.first(where: { $0.draft?.key == draft.key }) { return .session(session.key) }
         return .none
     }
 
     private func follow(_ state: HostState) {
         switch state {
-        case .draft(let text): draft.follow(text)
+        case .draft(let text, let saved):
+            draft.follow(text)
+            images.follow(saved)
         case .session(let key): created(key)
-        case .none: draft.follow(nil)
+        case .none:
+            draft.follow(nil)
+            images.follow(nil)
         }
     }
 
@@ -174,6 +184,8 @@ struct NewSessionView: View {
     private func apply(_ session: NewSession) {
         prompt.session = session
         let target = session.target
+        // An image added from now on creates the draft for the new choices.
+        images.target = target
         Task {
             await draft.retarget(target) { key, target in await store.retargetDraft(key: key, target: target) }
         }
@@ -186,6 +198,7 @@ struct NewSessionView: View {
         defer { busy = false }
         error = nil
         draft.edit(text)
+        // A draft with images exists on the host already; with only images, there's no text to save.
         await draft.commit()
         if let failure = draft.error {
             error = failure

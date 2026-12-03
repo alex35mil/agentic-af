@@ -10,8 +10,8 @@ struct SessionStateView: View {
     @Environment(\.theme) private var theme
     let store: Store
     let session: SessionEntry
-    /// A first run's prompt box: its draft, disabled while the steps run.
-    @State private var draft: PromptDraft?
+    /// A first run's prompt box: its draft and images, disabled while the steps run.
+    @State private var box: (draft: PromptDraft, images: DraftImages)?
     @Environment(\.typography) private var typography
     @Environment(ActionHandler.self) private var actions
 
@@ -20,14 +20,17 @@ struct SessionStateView: View {
         self.session = session
         switch session.state {
         case .creating(.first, _), .failed(.first, _, _, _):
-            _draft = State(
-                initialValue: PromptDraft(
-                    store: store, target: .session(session.key), key: session.draft?.key ?? UUID().uuidString,
-                    existing: session.draft?.text))
+            let draft = PromptDraft(
+                store: store, target: .session(session.key), key: session.draft?.key ?? UUID().uuidString,
+                existing: session.draft?.text)
+            let images = DraftImages(store: store, draft: draft, attached: session.draft?.images ?? [])
+            _box = State(initialValue: (draft, images))
         case .creating(.resume, _), .failed(.resume, _, _, _), .live, .stopped:
-            _draft = State(initialValue: nil)
+            _box = State(initialValue: nil)
         }
     }
+
+    private var draft: PromptDraft? { box?.draft }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,8 +46,11 @@ struct SessionStateView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(GridBackground())
         .safeAreaInset(edge: .bottom) {
-            if let draft {
-                PromptBox(draft: draft, placeholder: "Prompt", state: promptState, send: .first { _ in retry() }) {
+            if let box {
+                PromptBox(
+                    store: store, draft: box.draft, images: box.images, placeholder: "Prompt", state: promptState,
+                    send: .first { _ in retry() }
+                ) {
                     ModelControls(store: store, source: .firstRun(session.key), choice: session.choice) { choice in
                         Task { _ = await store.choose(session.key, choice) }
                     }
@@ -55,6 +61,7 @@ struct SessionStateView: View {
             }
         }
         .onChange(of: session.draft?.text) { _, text in draft?.follow(text) }
+        .onChange(of: session.draft?.images) { _, images in box?.images.follow(images) }
     }
 
     /// Disabled while the steps run; enabled once they failed, to edit and send again.

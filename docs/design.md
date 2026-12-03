@@ -583,16 +583,24 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
   `first {file?}` (it ends by sending the session's draft as the first prompt; `file` once pi saved one) or
   `resume {file}`. pi's file lives in the states that have one, so `stopped` always means resumable. An event a state
   doesn't take is a typed `WrongState` refusal.
-- **Drafts** are the unsent text of every prompt box, each its own record (`session/draft.rs`, `daemon/drafts.rs`,
-  the state database's `drafts`): `{key, text, target, updated_at}`, `target` a new session (`{kind: "new_session",
+- **Drafts** are the unsent text and images of every prompt box, each its own record (`session/draft.rs`,
+  `daemon/drafts.rs`, the state database's `drafts`): `{key, text, images, target, updated_at}`, `target` a new session (`{kind: "new_session",
   project, checkout: source | new_worker | worker {name}, mode, item?, choice?}`, `choice` the model and thinking
   level it launches with, see "Models") or a session (`{kind: "session", session}`:
   a live session's composer, a failed first run's prompt). `draft.save {draft, target, text, at}` creates one (the
   key is the client's id for its prompt box, so saves racing the first never make two), saves its text, or, empty,
   deletes it; a save typed (`at`) before the kept one loses, and the reply carries the kept draft. A draft exists only
-  while it has text, at most 256 KiB (`DraftTooLarge`). `draft.retarget` changes a new session's choices, checked as
-  a new one is. New-session drafts are in the session list's `drafts`; a session's in its entry's `draft`. A message
-  sent from a session's box ends its draft; a session's draft goes with it.
+  while it has text (at most 256 KiB, `DraftTooLarge`) or images. `draft.retarget` changes a new session's choices,
+  checked as a new one is. New-session drafts are in the session list's `drafts`; a session's in its entry's `draft`.
+  A message sent from a session's box ends its draft; a session's draft goes with it.
+- **Images** (`session/attachments.rs`): a draft's `images` are `[{id, mime_type, size}]` in order, each a file in
+  the state folder's `attachments/<draft key>/<id>` (owner-only). `draft.attach` adds one (base64; PNG, JPEG, GIF, or
+  WebP, what pi takes; at most 20 MB and 10 per draft, refused typed otherwise), creating the draft when it has none;
+  `draft.detach` removes one; `draft.image` returns one's data. Text saves leave them alone. They go to pi in its
+  `images` field with the message: a live session's when `session.send` names the box's `draft`, a new session's
+  first prompt (and every retry of it) from its draft. They're deleted with their draft (sent, emptied, deleted, its
+  session gone), and at start the daemon deletes the files no kept draft lists. A first prompt of images only gets the
+  title "Images": the title model takes text.
 - **Creating** (`session.create`) takes a saved new-session draft (`{draft}`: the apps' submit) or a target and the
   first prompt (`{target, text, title?}`: `piton start`, and later #427's agents). It checks the project (roots for
   the apps, a checkout, trust: `trust_needed` creates nothing), saves the record at its first step, and the draft
@@ -841,7 +849,10 @@ arrive out of request order.
 | `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider?, items, problems?}`, items (`id`, `reference?`, `title`, `url`, `kind` (`epic`, `task`, `pull_request`, `unclassified`), `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`, `prompt`); see "Tracker issues" and "Projects". `workspace` is checked as for `session.create` |
 | `tracker.search {workspace, query}` | The same reply: the item a reference (`#12`, `ENG-12`) or a link names (a GitHub issue or pull request, a GitHub Project item's pane: by `issue=owner|repo|n`, or by `itemId=`, which the daemon reads through GitHub's REST API, as the board's own links carry only the item, a Linear issue or Project), each with `worker` when the project has one for it; or a text search, which leaves those out. A link to another repository or team is refused, naming it |
 | `projects.list`, `project.favorite {project, favorite}`, `project.open {project}`, `project.workers {project}`, `project.sessions {project, before?, limit?}` | See "Projects" |
-| `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied. See "Sessions" |
+| `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied (no text, no images). See "Sessions" |
+| `draft.attach {draft, target, mime_type, data, at}` | `{draft}`: an image (base64) added to the draft, created for `target` when needed. Refused with the reason: a type pi doesn't take, over 20 MB, over 10 images. See "Images" |
+| `draft.detach {draft, image}` | `{draft?}`: absent when the draft is gone (no text, no images left) |
+| `draft.image {draft, image}` | `{mime_type, data}`: one image's base64 data |
 | `draft.retarget {draft, target}` | `{draft}`; a new session's draft only |
 | `session.create {draft}` or `{target, text, title?}` | `{session}` (its list entry, its steps started), or `{trust_needed: {source, grants, added, resources: {pi, mcp_servers}}}` when the repository needs the user's trust first (nothing created). `target` is a new session's (`project` a checkout under a root; a worker names its project and itself). See "Sessions" |
 | `session.retry {session, approve?}` | `{}`; runs a failed session again from its failed step; `approve` is the commit a new worker's protected-files refusal named |
@@ -862,7 +873,7 @@ arrive out of request order.
 | `session.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
 | `session.image {session, image}` | `{mime_type, data}`: one image's base64 data, by the id in its reference |
-| `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies") |
+| `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it |
 | `session.abort {session}` | `{}` |
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
 | `credentials.list` | `{state: "fnox_off"}`, or `{state: "ready", secrets: [{secret, sessions}], sessions: [{session, title?, status}]}`: the secrets the live sessions' fnox proxies use. See "Credential proxy" |
@@ -906,9 +917,12 @@ host (a list loading, a search, a project opening). The existing workers are a s
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it.
 
-Every session screen ends in the same prompt box (`PromptBox`): one surface drawing the text and every control, the
-text above a buttons row. The text grows with its lines up to the theme's `prompt.lines.max`, then scrolls. On the
-row's left are the model and the thinking level (`ModelControls`: the model picker searches the list, each model with
+Every session screen ends in the same prompt box (`PromptBox`): one surface drawing its images, the text, and every
+control, the text above a buttons row. The text grows with its lines up to the theme's `prompt.lines.max`, then
+scrolls. The draft's images show as thumbnails above the text, each with a remove button (`AttachmentsRow`); they're
+added with + (the system file picker, several at once), by ⌘V with an image on the pasteboard, or by dropping image
+files on the box, and a type pi doesn't take (HEIC, TIFF) is converted to PNG first. Send takes images without text.
+On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list, each model with
 `provider/id` under its name; the thinking picker offers the levels the model supports, and is disabled for a model
 that doesn't reason), and for a new session where it runs and sandbox or host (host in the warning color), all
 `PitonPicker`s. On the right is Send, or while the agent works Steer (Follow up in the menu beside it) and Abort.

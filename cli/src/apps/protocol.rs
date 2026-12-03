@@ -93,6 +93,27 @@ pub enum ViewRequest {
         text: String,
         at: u64,
     },
+    /// Adds an image to a draft (`data` base64), creating the draft for `target` when needed: replies with the draft.
+    #[serde(rename = "draft.attach")]
+    DraftAttach {
+        draft: crate::session::DraftKey,
+        target: crate::daemon::DraftTargetRequest,
+        mime_type: String,
+        data: String,
+        at: u64,
+    },
+    /// Removes one image from a draft: replies `{draft?}`, absent when the draft is gone (no text, no images left).
+    #[serde(rename = "draft.detach")]
+    DraftDetach {
+        draft: crate::session::DraftKey,
+        image: String,
+    },
+    /// One image of a draft: `{mime_type, data}` (base64).
+    #[serde(rename = "draft.image")]
+    DraftImage {
+        draft: crate::session::DraftKey,
+        image: String,
+    },
     /// Changes what a new session's draft is for: where it runs, sandbox or host.
     #[serde(rename = "draft.retarget")]
     DraftRetarget {
@@ -215,6 +236,9 @@ pub enum ViewRequest {
         text: String,
         #[serde(default)]
         mode: SendModeWire,
+        /// The prompt box's draft: its images go with the message.
+        #[serde(default)]
+        draft: Option<crate::session::DraftKey>,
     },
     #[serde(rename = "session.abort")]
     SessionAbort { session: u64 },

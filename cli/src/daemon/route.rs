@@ -94,6 +94,9 @@ pub enum RouteError {
     NotASessionFile { path: PathBuf },
     #[error("{message}")]
     State { message: String },
+    /// An image wasn't attached, or isn't there.
+    #[error(transparent)]
+    Image(#[from] crate::session::attachments::AttachError),
 }
 
 impl From<crate::state::StateError> for RouteError {
@@ -231,6 +234,9 @@ impl Daemon {
                 Some(_) | None => drafts.push(draft),
             }
         }
+        // Images whose draft is gone (removed above, or while the daemon was down) go too.
+        let kept: Vec<_> = drafts.iter().map(|d| (d.key.clone(), d.images.clone())).collect();
+        self.attachments.keep_only(&kept);
         self.drafts.replace(drafts);
         if let Some(max) = state.max_session_key()? {
             self.next_key.fetch_max(max + 1, std::sync::atomic::Ordering::Relaxed);
@@ -428,7 +434,7 @@ impl Daemon {
                 (self.new_draft(target, text, caller)?, title)
             }
         };
-        if draft.text.trim().is_empty() {
+        if draft.text.trim().is_empty() && draft.images.is_empty() {
             return Err(RouteError::WrongState {
                 state: "draft",
                 message: "the first prompt is empty".into(),
@@ -1026,10 +1032,14 @@ impl Daemon {
     /// The title from the draft, made in the project's source checkout in the session's mode.
     async fn title_step(&self, record: &Record) -> std::result::Result<(), StepError> {
         let prompt = self.drafts.of_session(record.key).map(|d| d.text).unwrap_or_default();
-        let title = self
-            .title(&record.project, record.mode, &prompt)
-            .await
-            .map_err(|e| StepError::Title { message: e.to_string() })?;
+        // A prompt of images only has nothing to title: the title model takes text.
+        let title = match prompt.trim().is_empty() {
+            true => crate::pi::title::Title::named("Images"),
+            false => self
+                .title(&record.project, record.mode, &prompt)
+                .await
+                .map_err(|e| StepError::Title { message: e.to_string() })?,
+        };
         // A title given meanwhile (a rename) wins.
         self.update(record.key, |current| {
             let unset = current.title.is_none();
@@ -1152,9 +1162,16 @@ impl Daemon {
         }
     }
 
-    /// The draft as pi's first prompt, through the session's prompt queue; pi's answer decides it.
+    /// The draft as pi's first prompt, its images with it, through the session's prompt queue; pi's answer decides it.
     async fn prompt_step(&self, record: &Record) -> std::result::Result<(), StepError> {
-        let text = self.drafts.of_session(record.key).map(|d| d.text).unwrap_or_default();
+        let draft = self.drafts.of_session(record.key);
+        let images = match &draft {
+            Some(draft) => self
+                .images_for_pi(&draft.key)
+                .map_err(|e| StepError::Prompt { message: e.to_string() })?,
+            None => Vec::new(),
+        };
+        let text = draft.map(|d| d.text).unwrap_or_default();
         let handle = self.session(record.key).ok_or_else(|| StepError::Prompt {
             message: "pi isn't running".into(),
         })?;
@@ -1164,6 +1181,7 @@ impl Daemon {
             command: ViewCommand::Send {
                 message: format!("piton:first:{}", record.key),
                 text,
+                images,
                 mode: session::SendMode::Prompt,
             },
             reply,

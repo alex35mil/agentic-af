@@ -178,6 +178,26 @@ public actor Connection {
         return try decode(draft, as: Draft.self)
     }
 
+    /// Adds an image to a draft (creating it for `target` when needed): the draft as kept.
+    public func attachImage(key: String, target: DraftTarget, mimeType: String, data: Data, at: UInt64) async throws
+        -> Draft
+    {
+        let reply = try await send(.draftAttach(key: key, target: target, mimeType: mimeType, data: data, at: at))
+        return try decode(reply["draft"], as: Draft.self)
+    }
+
+    /// Removes one image from a draft: the draft as kept, or nil when it's gone (nothing left in it).
+    public func detachImage(key: String, image: String) async throws -> Draft? {
+        let reply = try await send(.draftDetach(key: key, image: image))
+        guard let draft = reply["draft"] else { return nil }
+        return try decode(draft, as: Draft.self)
+    }
+
+    /// One image of a draft, with its data.
+    public func draftImage(key: String, image: String) async throws -> ImageData {
+        try decode(try await send(.draftImage(key: key, image: image)), as: ImageData.self)
+    }
+
     /// Changes what a new session's draft is for.
     public func retargetDraft(key: String, target: DraftTarget) async throws {
         try await send(.draftRetarget(key: key, target: target))
@@ -336,9 +356,10 @@ public actor Connection {
 
     /// Sends a message. Repeating it with the same `id` (after a lost reply) reaches pi only once.
     public func sendMessage(
-        _ session: SessionKey, text: String, mode: SendMode = .prompt, id: String = UUID().uuidString
+        _ session: SessionKey, text: String, mode: SendMode = .prompt, id: String = UUID().uuidString,
+        draft: String? = nil
     ) async throws {
-        try await send(.sessionSend(session, messageID: id, text: text, mode: mode))
+        try await send(.sessionSend(session, messageID: id, text: text, mode: mode, draft: draft))
     }
 
     public func abort(_ session: SessionKey) async throws {

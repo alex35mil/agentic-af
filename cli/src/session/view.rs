@@ -1635,6 +1635,7 @@ mod tests {
                 Some(crate::session::ListedDraft {
                     key: crate::session::DraftKey::parse(key).unwrap(),
                     text: text.into(),
+                    images: Vec::new(),
                     updated_at: 4,
                 })
             };
@@ -1731,6 +1732,11 @@ mod tests {
                 json!({"type":"sessions","sessions":entries,"drafts":[crate::session::Draft {
                     key: crate::session::DraftKey::parse("new-1").unwrap(),
                     text: "/task #12 Fix login ".into(),
+                    images: vec![crate::session::attachments::Attachment {
+                        id: "0f3a".into(),
+                        mime_type: crate::session::attachments::ImageType::Png,
+                        size: 2048,
+                    }],
                     target: crate::session::DraftTarget::NewSession {
                         project: "/Users/me/Projects/app".into(),
                         checkout: crate::session::NewCheckout::NewWorker,

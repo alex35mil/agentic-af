@@ -331,6 +331,27 @@ fn handle(
             .map(|saved| json!(saved))
             .map_err(|e| e.to_string())
             .into(),
+        ViewRequest::DraftAttach {
+            draft,
+            target,
+            mime_type,
+            data,
+            at,
+        } => daemon
+            .attach_image(draft, target, &mime_type, &data, at, crate::daemon::Caller::Apps)
+            .map(|draft| json!({"draft": draft}))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::DraftDetach { draft, image } => daemon
+            .detach_image(&draft, &image)
+            .map(|saved| json!(saved))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::DraftImage { draft, image } => daemon
+            .draft_image(&draft, &image)
+            .map(|(kind, data)| json!({"mime_type": kind, "data": data}))
+            .map_err(|e| e.to_string())
+            .into(),
         ViewRequest::DraftRetarget { draft, target } => daemon
             .retarget_draft(&draft, target, crate::daemon::Caller::Apps)
             .map(|draft| json!({"draft": draft}))
@@ -542,6 +563,7 @@ fn handle(
             message_id,
             text,
             mode,
+            draft,
         } => {
             crate::log!("view client {watcher}: message received for session {session}");
             let mode = match mode {
@@ -549,9 +571,16 @@ fn handle(
                 SendModeWire::Steer => SendMode::Steer,
                 SendModeWire::FollowUp => SendMode::FollowUp,
             };
+            // The box's images go with the message. A repeat of a sent message (the same id) is answered by the
+            // session before it reads them, and its draft is gone by then.
+            let images = match draft.map(|key| daemon.images_for_pi(&key)).transpose() {
+                Ok(images) => images.unwrap_or_default(),
+                Err(e) => return Handled::Now(Err(e.to_string())),
+            };
             let command = ViewCommand::Send {
                 message: message_id,
                 text,
+                images,
                 mode,
             };
             let daemon = daemon.clone();

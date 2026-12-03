@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 use super::{Daemon, route::RouteError};
 use crate::{
     launch::LaunchMode,
-    session::{CheckoutOf, Draft, DraftKey, DraftTarget, NewCheckout, SessionKey, lock},
+    session::{
+        CheckoutOf, Draft, DraftKey, DraftTarget, NewCheckout, SessionKey,
+        attachments::{AttachError, ImageType},
+        lock,
+    },
 };
 
 /// The saved drafts, by key.
@@ -155,7 +159,8 @@ impl Daemon {
     }
 
     /// Saves a prompt box's text under `key` (the client's id for it): creates the draft, saves its text, or, with empty
-    /// text, deletes it. A save older (`at`) than the kept one loses, and the reply carries the kept one.
+    /// text and no images, deletes it. A save older (`at`) than the kept one loses, and the reply carries the kept one.
+    /// The images stay as they are (`attach_image`, `detach_image` change them).
     pub fn save_draft(
         &self,
         key: DraftKey,
@@ -178,27 +183,34 @@ impl Daemon {
             });
         }
         // A draft's target is checked when it's made; later saves keep it (`draft.retarget` changes it).
-        let target = match drafts.get(&key) {
-            Some(kept) => kept.target.clone(),
-            None => self.draft_target(target, caller)?,
+        let (target, images) = match drafts.get(&key) {
+            Some(kept) => (kept.target.clone(), kept.images.clone()),
+            None => (self.draft_target(target, caller)?, Vec::new()),
         };
-        if text.is_empty() {
+        let draft = Draft {
+            key: key.clone(),
+            text,
+            images,
+            target,
+            updated_at: at,
+        };
+        if draft.is_empty() {
             lock(&self.state).delete_draft(&key)?;
             drafts.remove(&key);
             drop(drafts);
             let _ = self.list_changed.send(());
             return Ok(Saved { draft: None });
         }
-        let draft = Draft {
-            key: key.clone(),
-            text,
-            target,
-            updated_at: at,
-        };
         lock(&self.state).put_draft(&draft)?;
-        // A session has one draft: another key for it replaces the first.
+        // A session has one draft: another key for it replaces the first, images and all.
         if let Some(session) = draft.target.session() {
-            drafts.retain(|k, d| k == &key || d.target.session() != Some(session));
+            drafts.retain(|k, d| {
+                let replaced = k != &key && d.target.session() == Some(session);
+                if replaced {
+                    self.attachments.remove_all(k);
+                }
+                !replaced
+            });
         }
         drafts.insert(key, draft.clone());
         drop(drafts);
@@ -259,12 +271,97 @@ impl Daemon {
         drafts
     }
 
-    /// Removes a draft (sent, or its session gone).
+    /// Removes a draft and its images (sent, or its session gone).
     pub(super) fn drop_draft(&self, key: &DraftKey) -> Result<()> {
         lock(&self.state).delete_draft(key)?;
         lock(&self.drafts.0).remove(key);
+        self.attachments.remove_all(key);
         let _ = self.list_changed.send(());
         Ok(())
+    }
+
+    /// Adds an image to the draft `key` (creating the draft for `target` when there's none): the draft as kept.
+    pub fn attach_image(
+        &self,
+        key: DraftKey,
+        target: TargetRequest,
+        mime_type: &str,
+        data: &str,
+        at: u64,
+        caller: super::Caller,
+    ) -> Result<Draft> {
+        let mut drafts = lock(&self.drafts.0);
+        let mut draft = match drafts.get(&key) {
+            Some(kept) => kept.clone(),
+            None => Draft {
+                key: key.clone(),
+                text: String::new(),
+                images: Vec::new(),
+                target: self.draft_target(target, caller)?,
+                updated_at: at,
+            },
+        };
+        let image = self.attachments.add(&key, draft.images.len(), mime_type, data)?;
+        draft.images.push(image.clone());
+        draft.updated_at = draft.updated_at.max(at);
+        if let Err(e) = lock(&self.state).put_draft(&draft) {
+            self.attachments.remove(&key, &image.id);
+            return Err(e.into());
+        }
+        drafts.insert(key, draft.clone());
+        drop(drafts);
+        let _ = self.list_changed.send(());
+        Ok(draft)
+    }
+
+    /// Removes one image from a draft; a draft left with no text and no images is gone. The draft as kept, or none.
+    pub fn detach_image(&self, key: &DraftKey, image: &str) -> Result<Saved> {
+        let mut drafts = lock(&self.drafts.0);
+        let Some(kept) = drafts.get(key) else {
+            return Err(RouteError::NoDraft { key: key.clone() });
+        };
+        let mut draft = kept.clone();
+        let before = draft.images.len();
+        draft.images.retain(|i| i.id != image);
+        if draft.images.len() == before {
+            return Err(crate::session::attachments::AttachError::Unknown { id: image.to_string() }.into());
+        }
+        if draft.is_empty() {
+            lock(&self.state).delete_draft(key)?;
+            drafts.remove(key);
+            self.attachments.remove_all(key);
+            drop(drafts);
+            let _ = self.list_changed.send(());
+            return Ok(Saved { draft: None });
+        }
+        lock(&self.state).put_draft(&draft)?;
+        self.attachments.remove(key, image);
+        drafts.insert(key.clone(), draft.clone());
+        drop(drafts);
+        let _ = self.list_changed.send(());
+        Ok(Saved { draft: Some(draft) })
+    }
+
+    /// One image of a draft, with its data (base64).
+    pub fn draft_image(&self, key: &DraftKey, image: &str) -> Result<(ImageType, String)> {
+        let draft = self
+            .drafts
+            .get(key)
+            .ok_or_else(|| RouteError::NoDraft { key: key.clone() })?;
+        let found = draft
+            .images
+            .iter()
+            .find(|i| i.id == image)
+            .ok_or_else(|| AttachError::Unknown { id: image.to_string() })?;
+        Ok((found.mime_type, self.attachments.read(key, found)?))
+    }
+
+    /// pi's `images` for a message from the draft `key`: none when there's no draft or it has none.
+    pub(crate) fn images_for_pi(&self, key: &DraftKey) -> Result<Vec<serde_json::Value>> {
+        match self.drafts.get(key) {
+            Some(draft) => Ok(self.attachments.for_pi(key, &draft.images)?),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Moves a submitted new-session draft to the session it created: its text is the first prompt until it's sent.
@@ -286,7 +383,7 @@ impl Daemon {
         let saved = self.save_draft(key, target, text, crate::session::now_ms(), caller)?;
         saved.draft.ok_or_else(|| RouteError::WrongState {
             state: "draft",
-            message: "a draft needs text".into(),
+            message: "a draft needs text or images".into(),
         })
     }
 }

@@ -50,6 +50,8 @@ struct ConversationView: View {
     let hostDraft: SessionDraft?
     /// The prompt box's text: a draft the host keeps, so it's there on every device and after a restart.
     @State private var draft: PromptDraft
+    /// The prompt box's images, kept with its draft.
+    @State private var attachments: DraftImages
     @Environment(ActionHandler.self) private var actions
     /// The session's images, fetched once while the conversation is open.
     @State private var images: ImageLibrary
@@ -58,9 +60,10 @@ struct ConversationView: View {
         self.store = store
         self.session = session
         self.hostDraft = draft
-        _draft = State(
-            initialValue: PromptDraft(
-                store: store, target: .session(session), key: draft?.key ?? UUID().uuidString, existing: draft?.text))
+        let box = PromptDraft(
+            store: store, target: .session(session), key: draft?.key ?? UUID().uuidString, existing: draft?.text)
+        _draft = State(initialValue: box)
+        _attachments = State(initialValue: DraftImages(store: store, draft: box, attached: draft?.images ?? []))
         _images = State(initialValue: ImageLibrary(store: store, session: session))
     }
 
@@ -117,7 +120,8 @@ struct ConversationView: View {
                     }
                 }
                 PromptBox(
-                    draft: draft, placeholder: isWorking ? "Steer or follow up…" : "Message",
+                    store: store, draft: draft, images: attachments,
+                    placeholder: isWorking ? "Steer or follow up…" : "Message",
                     send: .live(
                         working: isWorking, send: { mode, text in send(mode, text) },
                         abort: { Task { await store.abort(session) } })
@@ -135,6 +139,7 @@ struct ConversationView: View {
         // Its bindings while focus is in it.
         .keymapContext(.conversation)
         .onChange(of: hostDraft?.text) { _, text in draft.follow(text) }
+        .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
@@ -161,8 +166,14 @@ struct ConversationView: View {
     private func send(_ mode: SendMode, _ text: String) {
         // The store keeps it until the daemon confirms it, re-sending after a reconnect. The host drops the draft when
         // the message is sent; the box empties now, and saves that so it follows the host's copy again.
-        store.send(session, text: text, mode: mode)
+        // The images go with it: the host reads them from the draft when it sends, and drops them with it.
+        let images = attachments.attached.count
+        store.send(session, text: text, mode: mode, draft: images > 0 ? draft.key : nil, images: images)
+        attachments.follow(nil)
         draft.edit("")
+        // With images, the host drops the draft itself once it sent them; saving the emptied text now would delete
+        // the draft, and its images with it, before the message reads them.
+        guard images == 0 else { return }
         let draft = draft
         Task { await draft.commit() }
     }

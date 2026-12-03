@@ -152,6 +152,8 @@ pub struct SessionEntry {
 pub struct ListedDraft {
     pub key: super::DraftKey,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<super::attachments::Attachment>,
     pub updated_at: u64,
 }
 
@@ -160,6 +162,7 @@ impl From<&super::Draft> for ListedDraft {
         ListedDraft {
             key: draft.key.clone(),
             text: draft.text.clone(),
+            images: draft.images.clone(),
             updated_at: draft.updated_at,
         }
     }
@@ -320,6 +323,7 @@ mod tests {
         let draft = ListedDraft {
             key: crate::session::DraftKey::parse("d1").unwrap(),
             text: "hi".into(),
+            images: Vec::new(),
             updated_at: 3,
         };
         let pending = SessionEntry::of(&record(pending()), None, Some(draft.clone())).unwrap();

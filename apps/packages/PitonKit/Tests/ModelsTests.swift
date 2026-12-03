@@ -30,6 +30,44 @@ import Testing
     #expect(none.defaults.model == nil && none.defaults.thinking == .medium)
 }
 
+/// A box's images: added in order (an upload shows until the host answers), limits checked before sending, removed one
+/// at a time, following the host's list, and a refusal shown without losing what's attached.
+@MainActor @Test func draftImagesFollowTheHost() async {
+    var hosted: [DraftImage] = []
+    var refuse = false
+    let images = DraftImages(
+        key: "d1", target: .session(7),
+        attach: { key, target, mimeType, data in
+            if refuse { throw Connection.RequestError.refused("no") }
+            hosted.append(DraftImage(id: "i\(hosted.count)", mimeType: mimeType, size: data.count))
+            return try JSON.object([
+                "key": .string(key), "text": .string(""), "target": target.json, "updated_at": .integer(1),
+                "images": .array(
+                    hosted.map {
+                        .object([
+                            "id": .string($0.id), "mime_type": .string($0.mimeType), "size": .integer(Int64($0.size)),
+                        ])
+                    }),
+            ]).decode(Draft.self)
+        },
+        detach: { _, image in
+            hosted.removeAll { $0.id == image }
+            return nil
+        })
+    await images.add([("image/png", Data([1])), ("image/jpeg", Data([2, 3]))])
+    #expect(images.attached.map(\.mimeType) == ["image/png", "image/jpeg"])
+    #expect(images.uploading.isEmpty)
+    await images.add([("image/png", Data(count: AttachableImage.maxBytes + 1))])
+    #expect(images.error != nil && images.count == 2, "too large: not sent")
+    refuse = true
+    await images.add([("image/png", Data([4]))])
+    #expect(images.error != nil && images.count == 2, "refused: what's attached stays")
+    await images.remove(images.attached[0])
+    #expect(images.attached.isEmpty, "the host dropped the draft: nothing left")
+    images.follow([DraftImage(id: "x", mimeType: "image/gif", size: 1)])
+    #expect(images.attached.map(\.id) == ["x"])
+}
+
 /// The creation screen's status for every step: starting the agent and sending it the prompt read as one.
 @Test func everyStepHasItsStatus() {
     #expect(

@@ -22,15 +22,19 @@ enum PromptSend {
     case live(working: Bool, send: (SendMode, String) -> Void, abort: () -> Void)
 }
 
-/// Every session screen's prompt box: one surface with the text, which grows with its content up to the theme's line
-/// count and then scrolls, above the buttons row: `leading` controls (model and thinking, and a new session's where and
-/// sandbox or host) on the left, Send (or Steer and Abort) on the right. Its text is a draft the host keeps
-/// (`PromptDraft`): saved after a pause in typing and when the box goes, shown on every device.
+/// Every session screen's prompt box: one surface with its images (thumbnails, `AttachmentsRow`) and its text, which
+/// grows with its content up to the theme's line count and then scrolls, above the buttons row: + (attach images), then
+/// the `leading` controls (model and thinking, and a new session's where and sandbox or host) on the left, Send (or
+/// Steer and Abort) on the right. Images also come by pasting (⌘V with an image on the pasteboard) and dropping files on
+/// the box. Its text and images are a draft the host keeps (`PromptDraft`, `DraftImages`): the text saved after a pause
+/// in typing and when the box goes, each image as it's added or removed, all shown on every device.
 ///
 /// On the Mac an enabled box holds keyboard focus whenever no modal is open: it takes it as it appears and back when the
 /// last modal closes, and a disabled box gives it up. iOS keeps the keyboard down until a tap.
 struct PromptBox<Leading: View>: View {
+    let store: Store
     let draft: PromptDraft
+    let images: DraftImages
     let placeholder: String
     var state: PromptState = .enabled
     let send: PromptSend
@@ -42,8 +46,12 @@ struct PromptBox<Leading: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.space.s) {
+            if !images.isEmpty {
+                AttachmentsRow(store: store, images: images, enabled: state == .enabled)
+            }
             text
             HStack(spacing: theme.space.s) {
+                AttachButton(images: images)
                 leading()
                 Spacer(minLength: theme.space.s)
                 status
@@ -60,6 +68,14 @@ struct PromptBox<Leading: View>: View {
         .contentShape(Rectangle())
         // A click anywhere on the box (between its controls too) puts the caret in the text.
         .onTapGesture { if state == .enabled { focused = true } }
+        // Image files dropped on the box are attached.
+        .dropDestination(for: URL.self) { urls, _ in
+            guard state == .enabled else { return false }
+            let files = urls.compactMap(AttachableImages.read(url:))
+            guard !files.isEmpty else { return false }
+            Task { await images.add(files) }
+            return true
+        }
         .onDisappear { saveNow() }
         #if os(macOS)
             .onAppear { takeFocus() }
@@ -83,13 +99,23 @@ struct PromptBox<Leading: View>: View {
             .onKeyPress(keys: [.return]) { press in
                 press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
             }
+            // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual.
+            .onKeyPress(keys: ["v"]) { press in
+                guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
+                let pasted = AttachableImages.pasted()
+                guard !pasted.isEmpty else { return .ignored }
+                Task { await images.add(pasted) }
+                return .handled
+            }
             .padding(.horizontal, theme.space.xs)
             .padding(.top, theme.space.xs)
     }
 
-    /// The draft's save problem, or that another device's text replaced it.
+    /// An image the host refused, the draft's save problem, or that another device's text replaced it.
     @ViewBuilder private var status: some View {
-        if let error = draft.error {
+        if let error = images.error {
+            Text(error).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
+        } else if let error = draft.error {
             Text(error).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
         } else if draft.replaced {
             Text("Updated from another device").font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
@@ -97,8 +123,13 @@ struct PromptBox<Leading: View>: View {
         }
     }
 
+    /// Nothing to send: no text, no images (or images still uploading).
+    private var empty: Bool {
+        draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
+            || !images.uploading.isEmpty
+    }
+
     @ViewBuilder private var buttons: some View {
-        let empty = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         switch send {
         case .first:
             Button("Send", systemImage: "arrow.up") { submit(.prompt) }
@@ -154,7 +185,7 @@ struct PromptBox<Leading: View>: View {
 
     private func submit(_ mode: SendMode) {
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard state == .enabled, !text.isEmpty else { return }
+        guard state == .enabled, !empty else { return }
         saving?.cancel()
         saving = nil
         switch send {

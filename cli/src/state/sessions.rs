@@ -112,11 +112,12 @@ impl State {
             .map_err(|source| sqlite(self.path(), source))?;
         }
         conn.execute(
-            "INSERT INTO drafts (key, text, target, session, updated_at) VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT (key) DO UPDATE SET text = ?2, target = ?3, session = ?4, updated_at = ?5",
+            "INSERT INTO drafts (key, text, images, target, session, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (key) DO UPDATE SET text = ?2, images = ?3, target = ?4, session = ?5, updated_at = ?6",
             params![
                 draft.key.as_str(),
                 draft.text,
+                self.json(&draft.images)?,
                 self.json(&draft.target)?,
                 session,
                 draft.updated_at as i64
@@ -138,17 +139,20 @@ impl State {
         let path = self.path();
         let mut statement = self
             .conn()
-            .prepare("SELECT key, text, target, updated_at FROM drafts ORDER BY key")
+            .prepare("SELECT key, text, images, target, updated_at FROM drafts ORDER BY key")
             .map_err(|source| sqlite(path, source))?;
-        let rows: Vec<(String, String, String, i64)> = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        let rows: Vec<(String, String, String, String, i64)> = statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
             .and_then(Iterator::collect)
             .map_err(|source| sqlite(path, source))?;
         rows.into_iter()
-            .map(|(key, text, target, updated_at)| {
+            .map(|(key, text, images, target, updated_at)| {
                 Ok(Draft {
                     key: DraftKey::parse(&key).ok_or_else(|| self.encoding(format!("draft key {key:?}")))?,
                     text,
+                    images: serde_json::from_str(&images).map_err(|e| self.encoding(format!("draft images: {e}")))?,
                     target: serde_json::from_str(&target).map_err(|e| self.encoding(format!("draft target: {e}")))?,
                     updated_at: updated_at as u64,
                 })
@@ -344,6 +348,11 @@ mod tests {
         let draft = |key: &str, text: &str, target| Draft {
             key: DraftKey::parse(key).unwrap(),
             text: text.into(),
+            images: vec![crate::session::attachments::Attachment {
+                id: "a1".into(),
+                mime_type: crate::session::attachments::ImageType::Png,
+                size: 3,
+            }],
             target,
             updated_at: 9,
         };

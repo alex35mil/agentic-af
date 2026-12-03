@@ -27,6 +27,8 @@ pub(super) const MIGRATIONS: &[&str] = &[
      CREATE TABLE drafts (key TEXT PRIMARY KEY, text TEXT NOT NULL, target TEXT NOT NULL, \
      session INTEGER UNIQUE REFERENCES sessions (key), updated_at INTEGER NOT NULL); \
      CREATE TABLE projects (source TEXT PRIMARY KEY, last_used INTEGER NOT NULL);",
+    // 4: a draft's images: their listing (JSON, in order; the files are in the state folder's `attachments/`).
+    "ALTER TABLE drafts ADD COLUMN images TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// Tables whose rows are this host's identity rather than state an import would lose.
