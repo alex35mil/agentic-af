@@ -41,25 +41,48 @@ struct PromptControl: ButtonStyle {
                 // Hovered: the muted layer twice over.
                 .background(hovered, in: PitonShape(.s, in: theme))
                 .contentShape(PitonShape(.s, in: theme))
-                .opacity(isEnabled ? (configuration.isPressed ? theme.control.pressed : 1) : theme.control.disabled)
+                // Disabled reads by its colors (`PromptControlColors`), not by fading: a faded fill turns murky.
+                .opacity(configuration.isPressed && isEnabled ? theme.control.pressed : 1)
                 #if os(macOS)
                     .onHover { hovering = $0 }
                 #endif
         }
 
-        private var foreground: Color {
-            if style.primary { return theme.accent.onFill }
-            if let role = style.role { return role.colors(theme).fg }
-            return theme.color("prompt.control.text")
+        private var colors: PromptControlColors {
+            PromptControlColors(theme: theme, primary: style.primary, role: style.role, enabled: isEnabled)
         }
 
-        private var background: Color {
-            if style.primary { return theme.accent.fill }
-            return theme.color("prompt.control.background")
-        }
+        private var foreground: Color { colors.foreground }
+        private var background: Color { colors.background }
 
         private var hovered: Color {
             hovering && isEnabled && !style.primary ? theme.color("prompt.control.background") : .clear
+        }
+    }
+}
+
+/// A prompt control's colors in each state. Enabled: the accent fill (primary), a role's text, or neutral. Disabled:
+/// neutral and muted whatever it is, its text the tertiary color, so it still reads and doesn't look like a faded
+/// accent.
+struct PromptControlColors {
+    let foreground: Color
+    let background: Color
+
+    init(theme: Theme, primary: Bool, role: Role?, enabled: Bool) {
+        let muted = theme.color("prompt.control.background")
+        switch (enabled, primary, role) {
+        case (false, _, _):
+            foreground = theme.dim
+            background = muted
+        case (true, true, _):
+            foreground = theme.accent.onFill
+            background = theme.accent.fill
+        case (true, false, let role?):
+            foreground = role.colors(theme).fg
+            background = muted
+        case (true, false, nil):
+            foreground = theme.color("prompt.control.text")
+            background = muted
         }
     }
 }

@@ -929,9 +929,13 @@ disabled for a model that doesn't reason), and for a new session where it runs a
 symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
 the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
 (`prompt.control.background`, `.text`); only Send and Steer are filled with the accent, Abort is in the danger color,
-and Host in the warning color. The box's outline is neutral (`prompt.border.color`), focused or not. A picker opens
-the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control (`WindowMenu`), and
-its key (⇧⌘M, ⇧⌘T) opens it centered. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
+and Host in the warning color. A disabled control is neutral and muted whatever it is, its symbol in the tertiary text
+color, so it reads (a faded accent didn't). The box's outline is neutral (`prompt.border.color`), focused or not; its
+spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, text, and controls, thumbnails
+`prompt.image.size`), and a conversation's box lines up with its history's cards, a scroll bar's width included. A
+picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
+(`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
+comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
 when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. Scrolled

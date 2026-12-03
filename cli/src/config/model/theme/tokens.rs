@@ -702,6 +702,24 @@ pub static TOKENS: &[Token] = &[
         "A prompt box's outline, focused or not: neutral, so the box doesn't compete with what's selected.",
     ),
     token(
+        "prompt.padding",
+        Length,
+        "\"{space.m}\"",
+        "Inside a prompt box: around its images, text, and controls.",
+    ),
+    token(
+        "prompt.gap",
+        Length,
+        "\"{space.m}\"",
+        "Between a prompt box's images, its text, and its controls.",
+    ),
+    token(
+        "prompt.image.size",
+        Length,
+        "\"{font.body.size} * 5\"",
+        "A prompt box's image thumbnails' side.",
+    ),
+    token(
         "prompt.control.height",
         Length,
         "28",

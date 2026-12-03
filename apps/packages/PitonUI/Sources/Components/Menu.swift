@@ -11,6 +11,8 @@ struct MenuEntry: Identifiable {
     var shortcut: KeySequence?
     var role: Role = .quiet
     var section: String?
+    /// The current value of a picker's menu: a check at the trailing edge, and the menu opens on it.
+    var chosen = false
     let run: () -> Void
 
     /// What a search matches: the title, and the subtitle after it.
@@ -94,6 +96,11 @@ struct PitonMenuList: View {
                                     selected: index == selected
                                 ) {
                                     if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
+                                    if entry.chosen {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: theme.length("font.caption.size"), weight: .semibold))
+                                            .foregroundStyle(theme.accent.fg)
+                                    }
                                 }
                                 .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
                             }
@@ -152,6 +159,8 @@ struct PitonMenuList: View {
             focus = target
         }
         .onChange(of: query) { selected = 0 }
+        // A picker's menu opens on its current value.
+        .onAppear { selected = entries.firstIndex(where: \.chosen) ?? 0 }
         .onKeyPress(.downArrow) { move(1) }
         .onKeyPress(.upArrow) { move(-1) }
         // Esc closes the menu only, wherever its focus is (on iOS the focused list or field sees it first).

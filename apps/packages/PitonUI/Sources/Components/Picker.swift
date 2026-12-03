@@ -130,8 +130,7 @@ struct PitonPicker<Value: Hashable>: View {
                 entries: options.map { option in
                     MenuEntry(
                         id: option.id, title: option.title, subtitle: option.subtitle,
-                        systemImage: option.value == selection ? "checkmark" : nil,
-                        run: { selection = option.value })
+                        chosen: option.value == selection, run: { selection = option.value })
                 },
                 title: title, close: { close() })
         case .loading:

@@ -52,6 +52,9 @@ struct ConversationView: View {
     @State private var draft: PromptDraft
     /// The prompt box's images, kept with its draft.
     @State private var attachments: DraftImages
+    /// The history's width and its content's: what a scroll bar takes between them.
+    @State private var scrollWidth: CGFloat = 0
+    @State private var contentWidth: CGFloat = 0
     @Environment(ActionHandler.self) private var actions
     /// The session's images, fetched once while the conversation is open.
     @State private var images: ImageLibrary
@@ -93,6 +96,16 @@ struct ConversationView: View {
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding()
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.width
+                } action: {
+                    contentWidth = $0
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.width
+            } action: {
+                scrollWidth = $0
             }
             // Scrolled to the bottom, the history stays there as the prompt box below grows or shrinks (its inset
             // changes the visible height) and as items grow, so the box never covers the last line. Scrolled up, it
@@ -133,6 +146,8 @@ struct ConversationView: View {
                 }
             }
             .padding(.horizontal)
+            // Lined up with the history's cards: a scroll bar that takes room (the Mac's, with a mouse) narrows them.
+            .padding(.trailing, scroller)
             .padding(.vertical, theme.space.s)
             .background(theme.base.opacity(0.94))
         }
@@ -143,6 +158,9 @@ struct ConversationView: View {
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
+
+    /// The width a scroll bar takes beside the history (none when it floats over it).
+    private var scroller: CGFloat { max(scrollWidth - contentWidth, 0) }
 
     private var isWorking: Bool {
         switch model?.state?.status ?? live?.status ?? .idle {

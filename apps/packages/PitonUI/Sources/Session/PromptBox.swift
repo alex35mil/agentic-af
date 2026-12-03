@@ -41,11 +41,15 @@ struct PromptBox<Leading: View>: View {
     @ViewBuilder let leading: () -> Leading
     @State private var saving: Task<Void, Never>?
     @FocusState private var focused: Bool
+    /// The caret or selection in the text: kept while focus is away (a picker's menu), and put back when it returns,
+    /// so a field taking focus again doesn't select all its text.
+    @State private var selection: TextSelection?
+    @State private var kept: TextSelection?
     @Environment(\.theme) private var theme
     @Environment(ActionHandler.self) private var actions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.space.s) {
+        VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
             if !images.isEmpty {
                 AttachmentsRow(store: store, images: images, enabled: state == .enabled)
             }
@@ -59,7 +63,7 @@ struct PromptBox<Leading: View>: View {
             }
             .disabled(state == .disabled)
         }
-        .padding(theme.space.s)
+        .padding(theme.length("prompt.padding"))
         // A neutral outline, focused or not.
         .pitonShape(.m, fill: theme.raised, border: theme.color("prompt.border.color"))
         .contentShape(Rectangle())
@@ -77,6 +81,8 @@ struct PromptBox<Leading: View>: View {
         }
         .onDisappear { saveNow() }
         #if os(macOS)
+            // The caret while the text has focus: what's put back when it returns. (Losing focus clears `selection`.)
+            .onChange(of: selection) { _, now in if focused, let now { kept = now } }
             .onAppear { takeFocus() }
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
@@ -84,39 +90,41 @@ struct PromptBox<Leading: View>: View {
     }
 
     private var text: some View {
-        TextField(placeholder, text: Binding(get: { draft.text }, set: { edit($0) }), axis: .vertical)
-            .lineLimit(1...Int(theme.number("prompt.lines.max")))
-            .textFieldStyle(.plain)
-            .font(theme.typography.content())
-            .foregroundStyle(state == .enabled ? theme.text : theme.dim)
-            .focused($focused)
-            .disabled(state == .disabled)
-            // Return on a hardware keyboard (Mac, iPad) sends; Option+Return breaks the line. The on-screen
-            // keyboard's Return keeps inserting a newline.
-            .onSubmit { submit(.prompt) }
-            // Shift+Return also breaks the line, as in chat apps. Lock and keypad state aren't held modifiers.
-            .onKeyPress(keys: [.return]) { press in
-                press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
-            }
-            // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual. On the Mac ⌘V is the
-            // Edit menu's key equivalent, which never reaches a key handler: a window key monitor sees it first
-            // (`ImagePasteMonitor`), while the box has focus.
-            #if os(macOS)
-                .background(
-                    ImagePasteMonitor(active: focused && state == .enabled) { pasted in
-                        Task { await images.add(pasted) }
-                    })
-            #else
-                .onKeyPress(keys: ["v"]) { press in
-                    guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
-                    let pasted = AttachableImages.pasted()
-                    guard !pasted.isEmpty else { return .ignored }
+        TextField(
+            placeholder, text: Binding(get: { draft.text }, set: { edit($0) }), selection: $selection, axis: .vertical
+        )
+        .lineLimit(1...Int(theme.number("prompt.lines.max")))
+        .textFieldStyle(.plain)
+        .font(theme.typography.content())
+        .foregroundStyle(state == .enabled ? theme.text : theme.dim)
+        .focused($focused)
+        .disabled(state == .disabled)
+        // Return on a hardware keyboard (Mac, iPad) sends; Option+Return breaks the line. The on-screen
+        // keyboard's Return keeps inserting a newline.
+        .onSubmit { submit(.prompt) }
+        // Shift+Return also breaks the line, as in chat apps. Lock and keypad state aren't held modifiers.
+        .onKeyPress(keys: [.return]) { press in
+            press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
+        }
+        // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual. On the Mac ⌘V is the
+        // Edit menu's key equivalent, which never reaches a key handler: a window key monitor sees it first
+        // (`ImagePasteMonitor`), while the box has focus.
+        #if os(macOS)
+            .background(
+                ImagePasteMonitor(active: focused && state == .enabled) { pasted in
                     Task { await images.add(pasted) }
-                    return .handled
-                }
-            #endif
-            .padding(.horizontal, theme.space.xs)
-            .padding(.top, theme.space.xs)
+                })
+        #else
+            .onKeyPress(keys: ["v"]) { press in
+                guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
+                let pasted = AttachableImages.pasted()
+                guard !pasted.isEmpty else { return .ignored }
+                Task { await images.add(pasted) }
+                return .handled
+            }
+        #endif
+        // In line with the controls' text below it.
+        .padding(.horizontal, theme.space.xs)
     }
 
     /// An image the host refused, the draft's save problem, or that another device's text replaced it.
@@ -163,9 +171,13 @@ struct PromptBox<Leading: View>: View {
             switch state {
             case .enabled where actions.modals.isEmpty:
                 // After the modal's own focus has gone: a field that's joining the window can't take it yet.
+                let caret = kept
                 Task {
                     await Task.yield()
                     focused = true
+                    // Taking focus selects all the text: the caret goes back where it was (at the end the first time).
+                    await Task.yield()
+                    selection = caret ?? TextSelection(insertionPoint: draft.text.endIndex)
                 }
             case .enabled, .disabled:
                 focused = false
@@ -230,6 +242,7 @@ private struct SteerButton: View {
 
     var body: some View {
         let height = theme.length("prompt.control.height")
+        let colors = PromptControlColors(theme: theme, primary: true, role: nil, enabled: !disabled)
         HStack(spacing: 0) {
             Button("Steer", systemImage: "arrow.turn.up.right") { send(.steer) }
                 .labelStyle(.iconOnly)
@@ -237,7 +250,7 @@ private struct SteerButton: View {
                 .contentShape(Rectangle())
                 .help("Steer now")
             Rectangle()
-                .fill(theme.accent.onFill.opacity(0.35))
+                .fill(colors.foreground.opacity(0.35))
                 .frame(width: theme.borderWidth, height: height * 0.55)
             Button("More", systemImage: "chevron.down") { openMenu() }
                 .labelStyle(.iconOnly)
@@ -248,9 +261,8 @@ private struct SteerButton: View {
         }
         .buttonStyle(.plain)
         .font(theme.typography.content(.footnote))
-        .foregroundStyle(theme.accent.onFill)
-        .background(theme.accent.fill, in: PitonShape(.s, in: theme))
-        .opacity(disabled ? theme.control.disabled : 1)
+        .foregroundStyle(colors.foreground)
+        .background(colors.background, in: PitonShape(.s, in: theme))
         .disabled(disabled)
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)

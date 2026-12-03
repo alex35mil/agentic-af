@@ -29,13 +29,12 @@ struct AttachmentsRow: View {
                         .overlay { PitonProgressBar(active: true).padding(.horizontal, theme.space.xs) }
                 }
             }
-            .padding(.top, theme.space.xs)
         }
         .scrollIndicators(.hidden)
         .opacity(enabled ? 1 : theme.control.disabled)
     }
 
-    private var side: CGFloat { theme.length("font.body.size") * 4 }
+    private var side: CGFloat { theme.length("prompt.image.size") }
 
     private func tile(_ image: PlatformImage?, remove: (() -> Void)?) -> some View {
         ZStack(alignment: .topTrailing) {
@@ -57,7 +56,7 @@ struct AttachmentsRow: View {
                     .frame(width: 18, height: 18)
                     .background(theme.raised, in: Circle())
                     .buttonStyle(.plain)
-                    .padding(2)
+                    .padding(theme.space.xs)
             }
         }
     }
