@@ -144,7 +144,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     let keymap = Keymap(
         file: [
             wire([("j", .action("new_session")), ("command+c", .action("stop_session"))]),
-            wire(["conversation"], [("command+k", .action("next_session"))]),
+            wire(["conversation"], [("command+k", .action("change_model"))]),
             wire(["session_list"], [("command+n", .action("next_session")), ("x", .action("stop_session"))]),
         ], device: .mac)
     func issues(_ sequence: String, _ path: [KeymapContext]) throws -> [KeymapIssue] {
@@ -226,7 +226,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(keymap.check(try seq("command+e"), for: .newSession, in: .app, device: nil) == .reserved(.mac))
     #expect(keymap.check(try seq("k"), for: .newSession, in: .app, device: nil) == .plainKey)
     #expect(keymap.check(try seq("j"), for: .nextSession, in: .sessionList, device: nil) == .ok)
-    #expect(keymap.check(try seq("command+k"), for: .nextSession, in: .app, device: nil) == .outsideContext)
+    #expect(keymap.check(try seq("command+k"), for: .changeModel, in: .app, device: nil) == .outsideContext)
     // A prefix of another binding conflicts too, and siblings don't.
     #expect(
         keymap.check(try seq("command+n x"), for: .stopSession, in: .app, device: .mac)
@@ -307,10 +307,10 @@ private let conversation: [KeymapContext] = [.app, .conversation]
         AppAction.available(on: window, device: .mac) == [
             .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
             .refreshCredentials,
-            .commandPalette,
+            .commandPalette, .nextSession, .previousSession,
         ])
-    #expect(AppAction.available(on: list, device: .mac).contains(.nextSession))
-    #expect(!AppAction.available(on: conversation, device: .mac).contains(.nextSession))
+    #expect(AppAction.available(on: [.app, .conversation, .prompt], device: .mac).contains(.changeModel))
+    #expect(!AppAction.available(on: list, device: .mac).contains(.changeModel))
 }
 
 @Test func unknownNamesAreLeftOutAndListed() {

@@ -1213,8 +1213,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   One resolution (`Keymap.resolve`) decides every key.
 - **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
   one selected and shown, after a confirmation), Command Palette ⌘P, in the window (Refresh Credentials has none: it
-  clears secrets and restarts sessions); Next and Previous Session ↓ and ↑
-  in the session list. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
+  clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
+  the Mac the prompt box keeps focus, taking it back from the list). The composer's Return, Shift+Return, and Option+Return aren't actions yet.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the

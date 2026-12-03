@@ -128,9 +128,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var context: KeymapContext {
         switch self {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
-            .refreshCredentials, .commandPalette:
+            .refreshCredentials, .commandPalette, .nextSession, .previousSession:
             .app
-        case .nextSession, .previousSession: .sessionList
         case .newSessionExistingWorker, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             .selector
         case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt

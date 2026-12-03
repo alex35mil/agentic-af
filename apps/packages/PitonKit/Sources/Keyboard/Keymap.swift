@@ -321,13 +321,10 @@ public struct Keymap: Sendable, Hashable {
             (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),
+            // In the window, not the session list: on the Mac the prompt box keeps focus, so the list rarely has it.
+            (KeySequence(KeyChord(.down, [.option])), .action(.nextSession)),
+            (KeySequence(KeyChord(.up, [.option])), .action(.previousSession)),
         ]),
-        KeymapBlock(
-            context: [.sessionList],
-            bindings: [
-                (KeySequence(KeyChord(.down)), .action(.nextSession)),
-                (KeySequence(KeyChord(.up)), .action(.previousSession)),
-            ]),
         KeymapBlock(
             context: [.prompt],
             bindings: [

@@ -218,15 +218,15 @@ dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's de
 "color.accent.fg" = "#7AE7FF"
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
-bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session" }
+bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
 
 [[keyboard.shortcuts]]
 device = "ipad"                           # mac, mobile, iphone, ipad; absent: every device
 bindings = { "shift+command+n" = "new_session" }
 
 [[keyboard.shortcuts]]
-context = ["session_list"]                # while focus is in the session list
-bindings = { j = "next_session", k = "previous_session", x = "stop_session" }
+context = ["session_list"]                # while focus is in the session list (on the Mac: no prompt box shown)
+bindings = { x = "stop_session" }
 
 [[keyboard.shortcuts]]
 context = ["conversation"]
