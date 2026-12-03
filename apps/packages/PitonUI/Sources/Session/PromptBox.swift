@@ -4,6 +4,7 @@ import SwiftUI
 #if os(macOS)
     import AppKit
 #else
+    import GameController
     import UIKit
 #endif
 
@@ -100,10 +101,13 @@ struct PromptBox<Leading: View>: View {
         .simultaneousGesture(
             TapGesture().onEnded {
                 endImageSelection("click")
-                // On the Mac the text always has focus anyway. On touch a tap on a control (+, a picker) isn't a tap on
-                // the text: raising the keyboard there would push the box up while the control's menu opens.
+                // On the Mac the text always has focus anyway; so does it on iOS with a hardware keyboard. Touch-only,
+                // a tap on a control (+, a picker) isn't a tap on the text: raising the on-screen keyboard there would
+                // push the box up while the control's menu opens.
                 #if os(macOS)
                     if state == .enabled { focused = true }
+                #else
+                    if state == .enabled, GCKeyboard.coalesced != nil { focused = true }
                 #endif
             }
         )

@@ -1,6 +1,10 @@
 import PitonKit
 import SwiftUI
 
+#if os(iOS)
+    import GameController
+#endif
+
 /// One entry of a Piton menu: a title, an optional symbol and keycap, and what it does. `role: .danger` colors it.
 struct MenuEntry: Identifiable {
     let id: String
@@ -147,8 +151,8 @@ struct PitonMenuList: View {
         // here would also keep the field inside from taking it.
         .modifier(ListFocus(enabled: !searchable && takesKeys, focus: $focus))
         .task {
-            // On touch with no hardware keyboard nothing types into the menu: taking focus would only drop the
-            // keyboard of the field behind it (the prompt box jumping down and back up).
+            // Touch-only with no search field, nothing types into the menu: taking focus would only drop the keyboard of
+            // the field behind it (the prompt box jumping down and back up).
             guard takesKeys else { return }
             // The field joins the window a moment after the menu appears, and setting the same value again is no
             // change: ask after it's in, and once more from no focus in case the first ask came too early.
@@ -180,13 +184,14 @@ struct PitonMenuList: View {
 
     private static func rowID(_ id: String) -> String { "row:" + id }
 
-    /// Whether the menu takes keyboard focus: always on the Mac; on iOS only with a search field (it's typed into), so a
-    /// short menu leaves the on-screen keyboard where it is.
+    /// Whether the menu takes keyboard focus: on the Mac, and on iOS with a hardware keyboard (its arrows and ↩ work the
+    /// menu), or with a search field (it's typed into). Touch-only, a short menu leaves the on-screen keyboard where it
+    /// is.
     private var takesKeys: Bool {
         #if os(macOS)
             true
         #else
-            searchable
+            searchable || GCKeyboard.coalesced != nil
         #endif
     }
 
