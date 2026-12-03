@@ -179,10 +179,9 @@ enum AttachableImages {
     }
 
     /// `data` as it is when its type is one the host takes, else converted to PNG.
+    /// `data` in a type the host takes (`AttachableImage.convert`).
     static func taken(_ data: Data, type: UTType?) -> (mimeType: String, data: Data)? {
-        if let mime = type?.preferredMIMEType, AttachableImage.types.contains(mime) { return (mime, data) }
-        guard let image = PlatformImage(data: data), let png = image.png else { return nil }
-        return ("image/png", png)
+        AttachableImage.convert(data, type: type)
     }
 
     #if os(iOS)

@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @testable import PitonKit
 
@@ -146,4 +149,33 @@ import Testing
     #expect(removed.selection?.range == 0...0, "the one left")
     #expect(selection.press(.escape, count: 5) == ImageKeyOutcome(selection: nil, remove: nil, handled: true))
     #expect(selection.press(.other, count: 5) == ImageKeyOutcome(selection: nil, remove: nil, handled: false))
+}
+
+/// An image's bytes decide its type: a JPEG listed as HEIC goes as JPEG, untouched; another format converts, an opaque
+/// one to JPEG and one with transparency to PNG; what isn't an image is refused.
+@Test func imagesConvertByTheirBytes() throws {
+    func encoded(_ type: UTType, alpha: Bool) throws -> Data {
+        let context = try #require(
+            CGContext(
+                data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: alpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: alpha ? 0.5 : 1)
+        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        let image = try #require(context.makeImage())
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return out as Data
+    }
+    let jpeg = try encoded(.jpeg, alpha: false)
+    let kept = try #require(AttachableImage.convert(jpeg, type: .heic))
+    #expect(kept.mimeType == "image/jpeg" && kept.data == jpeg, "the bytes win over the listed type")
+    let tiff = try encoded(.tiff, alpha: false)
+    #expect(AttachableImage.convert(tiff)?.mimeType == "image/jpeg", "an opaque image converts to JPEG")
+    let clear = try encoded(.tiff, alpha: true)
+    #expect(AttachableImage.convert(clear)?.mimeType == "image/png", "transparency converts to PNG")
+    #expect(AttachableImage.convert(Data("not an image".utf8)) == nil)
 }

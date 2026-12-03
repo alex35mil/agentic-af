@@ -922,7 +922,9 @@ control, the text above a buttons row. The text grows with its lines up to the t
 scrolls. The draft's images show as thumbnails above the text, each with a remove button (`AttachmentsRow`); they're
 added with + (on the Mac the system file picker, several at once; on iOS a menu first: Photo Library, the system's
 photo picker, which needs no access to the library, or Files), by ⌘V with an image on the pasteboard, or by dropping image
-files on the box, and a type pi doesn't take (HEIC, TIFF) is converted to PNG first. Send takes images without text.
+files on the box. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are,
+another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. Send takes images
+without text.
 By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
 selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
 its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
