@@ -11,7 +11,7 @@ import { describe, it } from "node:test"
 
 import { createEventBus, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { MCP_TOOL_CATALOG_EVENT, type McpToolMetadata } from "../extensions/__lib/mcp.ts"
-import { resolveMode, type Mode } from "../extensions/permissions/index.ts"
+import { resolveMode, type Mode } from "../extensions/permissions/rules.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { buildIntegrationContext, IntegrationContextValidator } from "../workflows/extensions/integrations/index.ts"
 import {
