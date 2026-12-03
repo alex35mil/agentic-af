@@ -113,11 +113,11 @@ struct ConversationView: View {
             // its bottom as the prompt box below grows or shrinks, so the box never covers the last line. Scrolled
             // further up, it stays put. Only a change of the visible height (the box) scrolls; the user's own scrolling
             // decides whether it's following.
+            // The visible part is what the insets leave: the box sits in the bottom inset, so its growth shrinks it.
             .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
                 ScrollSpot(
-                    distance: geometry.contentSize.height + geometry.contentInsets.bottom
-                        - geometry.contentOffset.y - geometry.containerSize.height,
-                    visible: geometry.containerSize.height)
+                    distance: geometry.contentSize.height - geometry.visibleRect.maxY,
+                    visible: geometry.visibleRect.height)
             } action: { old, new in
                 if old.visible == new.visible {
                     following = new.distance <= theme.length("font.body.size") * 4
