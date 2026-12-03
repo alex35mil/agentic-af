@@ -35,8 +35,8 @@ private final class Opened {
 }
 
 @MainActor
-private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen, _ log: Opened) -> NewSessionSteps {
-    NewSessionSteps(
+private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen, _ log: Opened) -> NewSessionFlow {
+    NewSessionFlow(
         host: .init(
             open: { try answer($0) },
             decideTrust: { _, decision, _ in log.decided.append(decision) },
@@ -149,8 +149,8 @@ private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen
 /// The flow closed (Esc) while the host was still answering an opening: nothing opens, and no question is asked.
 @Test @MainActor func closingWhileAnOpeningIsInFlightOpensNothing() async throws {
     let log = Opened()
-    var flow: NewSessionSteps!
-    flow = NewSessionSteps(
+    var flow: NewSessionFlow!
+    flow = NewSessionFlow(
         host: .init(
             open: { path in
                 // The user closes the flow while the host is answering.
@@ -163,8 +163,8 @@ private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen
     #expect(log.chosen.isEmpty, "no prompt after the close")
     #expect(flow.step == .project)
     // A trust question arriving late isn't asked either.
-    var asking: NewSessionSteps!
-    asking = NewSessionSteps(
+    var asking: NewSessionFlow!
+    asking = NewSessionFlow(
         host: .init(
             open: { path in
                 asking.close()

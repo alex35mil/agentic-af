@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// The new-session flow as a selector: its pages built from the flow's steps (`NewSessionSteps`, which decides where
+/// The new-session flow as a selector: its pages built from the flow's steps (`NewSessionFlow`, which decides where
 /// things go) and what the host lists. Projects are the root page: favorites, recent projects, and every project under
 /// the roots as a folder tree (→ and ← open and close a folder; a search finds any project by name, then by path). A
 /// project row's actions: its entry's first (↩: Continue, or an empty prompt, or its tracker), New Worker (⌘↩), Source
@@ -10,9 +10,9 @@ import SwiftUI
 /// The trust question stays a sheet (`trust`).
 @MainActor
 @Observable
-final class NewSessionFlow {
+final class NewSessionPickerModel {
     let store: Store
-    let steps: NewSessionSteps
+    let steps: NewSessionFlow
     let model: SelectorModel
     let entry: NewSessionEntry
     /// The projects offered: favorites, then recent (only those sessions can start in).
@@ -64,7 +64,7 @@ final class NewSessionFlow {
         self.store = store
         self.showSession = showSession
         entry = start.entry
-        let steps = NewSessionSteps(host: .of(store), selected: start.project, open: open)
+        let steps = NewSessionFlow(host: .of(store), selected: start.project, open: open)
         self.steps = steps
         model = SelectorModel(SelectorPage(title: "New Session", sections: [], status: .loading))
         if let project = start.project {
@@ -302,11 +302,11 @@ final class NewSessionFlow {
     }
 
     /// Opens `project` (its trust question first, when it needs one) and goes where `goal` says.
-    private func go(_ project: ProjectEntry, _ goal: NewSessionSteps.Goal) {
+    private func go(_ project: ProjectEntry, _ goal: NewSessionFlow.Goal) {
         Task { await open(project, goal) }
     }
 
-    private func open(_ project: ProjectEntry, _ goal: NewSessionSteps.Goal) async {
+    private func open(_ project: ProjectEntry, _ goal: NewSessionFlow.Goal) async {
         // One opening at a time (the steps refuse a second while one runs): a pick while one is in flight waits for
         // nothing and changes nothing.
         guard !steps.opening else { return }

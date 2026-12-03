@@ -31,7 +31,7 @@ public struct ChosenPrompt: Equatable, Sendable {
 /// only follows it. The views (PitonUI's picker) render it and run its actions.
 @MainActor
 @Observable
-public final class NewSessionSteps {
+public final class NewSessionFlow {
     public enum Step: Equatable, Sendable {
         case project
         /// The project's trust question, before anything else.
