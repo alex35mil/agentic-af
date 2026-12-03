@@ -123,8 +123,9 @@ struct PromptBox<Leading: View>: View {
                 return .handled
             }
         #endif
-        // In line with the controls' text below it.
+        // In line with the controls' text below it; off the box's top edge as before when it's first.
         .padding(.horizontal, theme.space.xs)
+        .padding(.top, images.isEmpty ? theme.space.xs : 0)
     }
 
     /// An image the host refused, the draft's save problem, or that another device's text replaced it.

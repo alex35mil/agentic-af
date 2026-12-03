@@ -299,7 +299,7 @@
           "prompt.gap": 12.0,
           "prompt.image.size": 80.0,
           "prompt.lines.max": 10.0,
-          "prompt.padding": 12.0,
+          "prompt.padding": 8.0,
           "row.hover.border.width": 0.0,
           "row.inset": 8.0,
           "row.padding.horizontal": 12.0,

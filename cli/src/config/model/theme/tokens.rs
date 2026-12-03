@@ -704,7 +704,7 @@ pub static TOKENS: &[Token] = &[
     token(
         "prompt.padding",
         Length,
-        "\"{space.m}\"",
+        "\"{space.s}\"",
         "Inside a prompt box: around its images, text, and controls.",
     ),
     token(
