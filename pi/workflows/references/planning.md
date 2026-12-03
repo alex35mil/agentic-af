@@ -77,7 +77,7 @@ The plan informs the user. It waits for approval only when the item is marked (b
 
 A Task plan waits for the user's approval when its tracker item carries the `plan` value of the configured `gate` label group. The user sets that label; never add or remove it yourself.
 
-- **Check:** when `inspect_integrations` shows a `gate` group with a `plan` value, read the item's labels fresh and call `inspect_gate` with `gate: "plan"`. Check before choosing the path and again after publication, so a label added during planning counts.
+- **Check:** when `inspect_integrations` shows a `gate` group with a `plan` value, pass the item's fresh labels to `inspect_gate` as `current`, with `gate: "plan"`. Check before choosing the path and again after publication, so a label added during planning counts.
 - **Chat wins:** "wait for my approval" makes any plan wait; "just do it" lets a marked plan continue. Both apply to this run only.
 - **While waiting:** set Execution (when Phase is configured) and implement only after the user approves, or after a chat decision changes the plan. Republish that change as usual.
 - **On resume** with a published plan and implementation not started, check again and ask for approval while the plan still waits.
