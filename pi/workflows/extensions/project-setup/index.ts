@@ -24,7 +24,10 @@ import {
 } from "../__lib/project-config.js"
 import { inspectProjectMcp } from "../integrations/mcp.js"
 import { setupRoot } from "./root.js"
-import { inspectLinearWorkspace, LinearWorkspaceInspectionToolSchema } from "../integrations/tracker/linear.js"
+import {
+    inspectLinearWorkspace,
+    LinearWorkspaceInspectionToolSchema,
+} from "../integrations/tracker/linear/workspace.js"
 import {
     GitHubProjectSetupToolSchema,
     GitHubProjectSetupToolValidator,

@@ -38,8 +38,8 @@ import {
     isResourceIdsKind,
     readCachedResourceIds,
     type ResourceIdsScope,
-} from "../integrations/resource-ids.js"
-import { resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
+} from "../integrations/resource-ids/resource-ids.js"
+import { resolveResourceIdsContext } from "../integrations/resource-ids/operations.js"
 
 // The tools that move a Task that ships in parts through its states: mark it, record a merged or dropped part, discard
 // an unsubmitted part branch, and start the next part. Each reads metadata, applies one transition from `parts.ts`,

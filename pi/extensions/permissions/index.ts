@@ -40,12 +40,9 @@
  *   grep/find/ls — matched against path argument
  */
 
-import * as fs from "node:fs"
-import * as path from "node:path"
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent"
 
-import { parseFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent"
-
-import { MCP_TOOL_CATALOG_EVENT, type McpToolCatalog, type McpToolMetadata, validateMcpName } from "../__lib/mcp.js"
+import { MCP_TOOL_CATALOG_EVENT, type McpToolCatalog } from "../__lib/mcp.js"
 import { currentRuntime, type Runtime } from "../__lib/runtime.js"
 import { isProtected, protectedHint, type DeniedChange } from "../__lib/protected.js"
 import {
@@ -56,8 +53,25 @@ import {
     section,
     type Sharing,
 } from "../__lib/settings.js"
-import { analyzeBash, type BashAnalyzer } from "./bash.js"
+import { analyzeBash } from "./bash.js"
 import { registerPermissionFiles } from "./files.js"
+import {
+    denyReason,
+    getMatchValue,
+    matchesAnyRule,
+    matchesMcpRule,
+    matchPattern,
+    type Mode,
+    parseMcpRule,
+    parseRule,
+    type ParsedMcpRule,
+    type PermissionSettings,
+    resolveMode,
+    resolveSingleMode,
+    STATUS_REJECTED,
+    validatePermissionSettings,
+} from "./rules.js"
+import { mergeSkillAllowRules, skillGrants } from "./skill-grants.js"
 import { PROTECTED_TOOLS, registerProtectedTools } from "./protected.js"
 import { registerCodemode } from "./codemode.js"
 import { registerSandboxBash } from "./sandbox.js"
@@ -66,32 +80,6 @@ import { channel, type LiftsStream } from "../__lib/agent.js"
 import { holdLifts, LIFT_GRANTED_EVENT } from "../__lib/lift.js"
 
 export const EXTENSION = "permissions"
-const BUILT_IN_ALLOW_RULES = ["bash(true)", "bash(false)"]
-
-export type Mode = "allow" | "ask" | "deny"
-
-export interface PermissionSettings {
-    defaultMode?: Mode
-    /** Whether loaded skills' `allowed-tools` become allow rules. Off unless set. */
-    skillGrants?: boolean
-    allow?: string[]
-    deny?: string[]
-    ask?: string[]
-}
-
-interface ParsedRule {
-    toolPattern: string
-    argPattern?: string
-}
-
-type PermissionList = "allow" | "ask" | "deny"
-
-type McpSelector = { type: "tool"; value: string } | { type: "hint"; value: "readOnly" }
-
-interface ParsedMcpRule {
-    server: string
-    selector: McpSelector
-}
 
 interface ResolvedPermissions {
     settings: PermissionSettings
@@ -102,27 +90,6 @@ interface ResolvedPermissions {
 
 type SettingsResult = ResolvedPermissions | { error: Error }
 
-interface SkillCommandInfo {
-    name: string
-    sourceInfo: {
-        path: string
-        scope: "user" | "project" | "temporary"
-    }
-}
-
-interface SkillAllowSource {
-    skill: string
-    location: string
-    path: string
-    rules: string[]
-}
-
-interface DerivedSkillAllowState {
-    cacheKey: string
-    rules: string[]
-    sources: SkillAllowSource[]
-}
-
 /** Tools whose calls piton's daemon decides itself: the workers extension's, and the protected-file tools. */
 export function daemonDecides(toolName: string): boolean {
     return [...WORKER_TOOLS, ...PROTECTED_TOOLS].some((tool) => tool === toolName)
@@ -130,10 +97,6 @@ export function daemonDecides(toolName: string): boolean {
 
 // Runtime mode overrides (toggled by user during session, not persisted)
 const SessionModeOverrides = new Map<string, Mode>()
-const STATUS_REJECTED = "[rejected]"
-
-const LOCAL_SKILL_SCOPES = new Set(["user", "project", "temporary"])
-let cachedDerivedSkillAllowState: DerivedSkillAllowState | undefined
 
 export default async function (pi: ExtensionAPI) {
     const runtime = await currentRuntime()
@@ -634,453 +597,4 @@ function editStatusText(status: EditStatus): string | undefined {
         case "none":
             return undefined
     }
-}
-
-function parseRuleList(value: unknown): string[] {
-    if (Array.isArray(value)) {
-        return value
-            .filter((entry): entry is string => typeof entry === "string")
-            .filter((entry) => entry.trim().length > 0)
-    }
-
-    if (typeof value === "string") return value.trim() ? [value] : []
-    return []
-}
-
-function getSkillAllowedRules(skillPath: string): string[] {
-    let rules: string[]
-    try {
-        const content = fs.readFileSync(skillPath, "utf-8")
-        const { frontmatter } = parseFrontmatter<Record<string, unknown>>(content)
-        rules = [...parseRuleList(frontmatter.allowed_tools), ...parseRuleList(frontmatter["allowed-tools"])]
-    } catch {
-        return []
-    }
-
-    validatePermissionSettings({ allow: rules })
-    return expandSkillRelativeRules(
-        rules.map((rule) => rule.trim()),
-        path.dirname(skillPath),
-    )
-}
-
-function expandSkillRelativeRules(rules: string[], skillDir: string): string[] {
-    return rules.map((rule) => expandSkillRelativeRule(rule, skillDir))
-}
-
-function expandSkillRelativeRule(rule: string, skillDir: string): string {
-    const parsed = parseRule(rule)
-    if (!parsed.argPattern) return rule
-
-    const expandedArgPattern = parsed.argPattern.replace(
-        /(^|\s)(\.\/\S+)/g,
-        (_match, prefix: string, token: string) => {
-            return `${prefix}${path.resolve(skillDir, token)}`
-        },
-    )
-    if (expandedArgPattern === parsed.argPattern) return rule
-    return `${parsed.toolPattern}(${expandedArgPattern})`
-}
-
-function buildSkillAllowCacheKey(skills: SkillCommandInfo[]): string {
-    return skills
-        .map((skill) => {
-            const skillPath = skill.sourceInfo.path ?? ""
-            let stamp = "missing"
-
-            if (skillPath) {
-                try {
-                    const stat = fs.statSync(skillPath)
-                    stamp = `${stat.mtimeMs}:${stat.size}`
-                } catch {
-                    stamp = "missing"
-                }
-            }
-
-            return `${skill.sourceInfo.scope}:${skillPath}:${stamp}`
-        })
-        .sort()
-        .join("\n")
-}
-
-function getDerivedSkillAllowState(pi: ExtensionAPI): DerivedSkillAllowState {
-    const skills = pi
-        .getCommands()
-        .filter(
-            (command) =>
-                command.source === "skill" &&
-                LOCAL_SKILL_SCOPES.has(command.sourceInfo.scope) &&
-                typeof command.sourceInfo.path === "string",
-        )
-        .map(
-            (command): SkillCommandInfo => ({
-                name: command.name,
-                sourceInfo: {
-                    path: command.sourceInfo.path,
-                    scope: command.sourceInfo.scope,
-                },
-            }),
-        )
-        .sort((a, b) => a.sourceInfo.path.localeCompare(b.sourceInfo.path))
-
-    const cacheKey = buildSkillAllowCacheKey(skills)
-    if (cachedDerivedSkillAllowState?.cacheKey === cacheKey) {
-        return cachedDerivedSkillAllowState
-    }
-
-    const sources = skills
-        .map((skill) => {
-            const rules = getSkillAllowedRules(skill.sourceInfo.path)
-            return {
-                skill: skill.name.replace(/^skill:/, ""),
-                location: skill.sourceInfo.scope,
-                path: skill.sourceInfo.path,
-                rules,
-            }
-        })
-        .filter((skill) => skill.rules.length > 0)
-
-    cachedDerivedSkillAllowState = {
-        cacheKey,
-        rules: [...new Set(sources.flatMap((skill) => skill.rules))],
-        sources,
-    }
-    return cachedDerivedSkillAllowState
-}
-
-const NO_SKILL_GRANTS: Omit<DerivedSkillAllowState, "cacheKey"> = { rules: [], sources: [] }
-
-/** Skills' `allowed-tools` as allow rules, when the settings opt in (`skill_grants = true`); none otherwise. */
-function skillGrants(pi: ExtensionAPI, settings: PermissionSettings): Omit<DerivedSkillAllowState, "cacheKey"> {
-    return settings.skillGrants === true ? getDerivedSkillAllowState(pi) : NO_SKILL_GRANTS
-}
-
-function mergeSkillAllowRules(settings: PermissionSettings, skillRules: string[]): PermissionSettings {
-    if (skillRules.length === 0) return settings
-
-    return {
-        ...settings,
-        allow: [...new Set([...(settings.allow ?? []), ...skillRules])],
-    }
-}
-
-function parseRule(rule: string): ParsedRule {
-    const match = rule.match(/^([^(]+)\((.+)\)$/)
-    if (match) {
-        return { toolPattern: match[1], argPattern: match[2] }
-    }
-    return { toolPattern: rule }
-}
-
-function validateMcpSelector(kind: "server" | "tool", value: string): void {
-    if (value !== "*") validateMcpName(kind, value)
-}
-
-function parseMcpRule(rule: string): ParsedMcpRule | undefined {
-    const trimmedRule = rule.trim()
-    if (!/^mcp\s*\(/.test(trimmedRule)) return undefined
-    if (rule !== trimmedRule) throw new Error("MCP rules cannot have leading or trailing whitespace")
-    if (!rule.startsWith("mcp(") || !rule.endsWith(")")) throw new Error("malformed MCP rule")
-
-    const parts = rule.slice(4, -1).split(",")
-    if (parts.length !== 2) throw new Error("expected mcp(server, selector)")
-
-    const server = parts[0].trim()
-    const selector = parts[1].trim()
-    validateMcpSelector("server", server)
-
-    if (selector.startsWith("hint:")) {
-        const hint = selector.slice(5).trim()
-        if (hint !== "readOnly") throw new Error(`unknown MCP hint ${JSON.stringify(hint)}`)
-        return { server, selector: { type: "hint", value: hint } }
-    }
-
-    validateMcpSelector("tool", selector)
-    return { server, selector: { type: "tool", value: selector } }
-}
-
-export function validatePermissionSettings(settings: PermissionSettings): PermissionSettings {
-    for (const list of ["deny", "ask", "allow"] as const satisfies readonly PermissionList[]) {
-        const rules: unknown = settings[list]
-        if (rules === undefined) continue
-        if (!Array.isArray(rules)) throw new Error(`Invalid permission setting ${list}: expected an array`)
-
-        for (const rule of rules) {
-            if (typeof rule !== "string") throw new Error(`Invalid permission rule in ${list}: expected a string`)
-
-            try {
-                parseMcpRule(rule)
-                if (parseRule(rule.trim()).toolPattern.startsWith("mcp__")) {
-                    throw new Error("legacy mcp__ rules are not supported; use mcp(server, selector)")
-                }
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                throw new Error(`Invalid permission rule in ${list}: ${JSON.stringify(rule)} (${message})`)
-            }
-        }
-    }
-
-    return settings
-}
-
-/** The glob of permission rules: `*` is any text, and a trailing ` *` also matches the bare command. */
-export function matchPattern(pattern: string, value: string): boolean {
-    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")
-    // Make trailing " .*" optional so "cmd *" also matches bare "cmd"
-    const adjusted = escaped.replace(/ \.\*$/, "( .*)?")
-    return new RegExp(`^${adjusted}$`, "s").test(value)
-}
-
-function matchesMcpRule(rule: ParsedMcpRule, tool: McpToolMetadata): boolean {
-    if (rule.server !== "*" && rule.server !== tool.serverName) return false
-    if (rule.selector.type === "hint") return tool.annotations?.readOnlyHint === true
-    return rule.selector.value === "*" || rule.selector.value === tool.serverToolName
-}
-
-/** The first rule in `rules` that matches the call, if any. */
-function matchingRule(
-    rules: string[],
-    toolName: string,
-    argValue: string,
-    mcpTool?: McpToolMetadata,
-): string | undefined {
-    return rules.find((rule) => {
-        if (mcpTool) {
-            if (rule === "*") return true
-            const parsedMcpRule = parseMcpRule(rule)
-            return parsedMcpRule ? matchesMcpRule(parsedMcpRule, mcpTool) : false
-        }
-
-        if (parseMcpRule(rule)) return false
-        const parsed = parseRule(rule)
-        if (!matchPattern(parsed.toolPattern, toolName)) return false
-        if (parsed.argPattern) return matchPattern(parsed.argPattern, argValue)
-        return true
-    })
-}
-
-function matchesAnyRule(rules: string[], toolName: string, argValue: string, mcpTool?: McpToolMetadata): boolean {
-    return matchingRule(rules, toolName, argValue, mcpTool) !== undefined
-}
-
-function getMatchValue(tool: string, input: Record<string, unknown>): string | undefined {
-    switch (tool) {
-        case "bash":
-            return input.command as string | undefined
-        case "edit":
-        case "write":
-        case "read":
-            return input.path as string | undefined
-        case "fetch":
-            return input.url as string | undefined
-        case "grep":
-        case "find":
-        case "ls":
-            return (input.path as string | undefined) ?? ""
-        default:
-            return undefined
-    }
-}
-
-/** Why a call was denied. Bash variants name the command node that caused it. */
-export type DenyCause =
-    | { kind: "rule"; rule: string }
-    | { kind: "bashRule"; rule: string; command: string }
-    | { kind: "session" }
-    | { kind: "default" }
-    | { kind: "bashDefault"; command: string }
-    | { kind: "unparsedBash" }
-    | { kind: "mcpMetadata" }
-
-export type Decision = { mode: "allow" } | { mode: "ask" } | { mode: "deny"; cause: DenyCause }
-
-const ALLOW = { mode: "allow" } as const
-const ASK = { mode: "ask" } as const
-const deny = (cause: DenyCause): Decision => ({ mode: "deny", cause })
-
-/** The reason returned to the model when a call is denied. */
-export function denyReason(toolName: string, cause: DenyCause): string {
-    switch (cause.kind) {
-        case "rule":
-            return `${STATUS_REJECTED} Denied by permission rule \`${cause.rule}\``
-        case "bashRule":
-            return `${STATUS_REJECTED} Denied by permission rule \`${cause.rule}\` for command \`${cause.command}\``
-        case "session":
-            return `${STATUS_REJECTED} Denied by session permission mode for \`${toolName}\``
-        case "default":
-            return `${STATUS_REJECTED} Denied by default_mode \`deny\` (no allow rule matched)`
-        case "bashDefault":
-            return `${STATUS_REJECTED} Denied by default_mode \`deny\`: no allow rule matched command \`${cause.command}\``
-        case "unparsedBash":
-            return `${STATUS_REJECTED} Denied: the shell command could not be parsed`
-        case "mcpMetadata":
-            return `${STATUS_REJECTED} Denied: no live MCP metadata for \`${toolName}\`, so permission rules can't be checked`
-    }
-}
-
-// An explicit deny or ask rule matching the call; a deny carries its rule.
-type Restriction = { mode: "deny"; rule: string } | { mode: "ask" } | undefined
-
-function explicitRestriction(
-    settings: PermissionSettings,
-    toolName: string,
-    argValue: string,
-    mcpTool?: McpToolMetadata,
-): Restriction {
-    const denied = matchingRule(settings.deny ?? [], toolName, argValue, mcpTool)
-    if (denied !== undefined) return { mode: "deny", rule: denied }
-    if (matchesAnyRule(settings.ask ?? [], toolName, argValue, mcpTool)) return { mode: "ask" }
-    return undefined
-}
-
-function restrictionRules(settings: PermissionSettings): string[] {
-    return [...(settings.deny ?? []), ...(settings.ask ?? [])]
-}
-
-/** Whether any deny/ask rule could match an MCP tool, whatever its metadata. */
-function mayRestrictMcp(settings: PermissionSettings): boolean {
-    return restrictionRules(settings).some((rule) => rule === "*" || parseMcpRule(rule) !== undefined)
-}
-
-/** Whether any deny/ask rule could match some command of a non-MCP tool. */
-function mayRestrictTool(settings: PermissionSettings, toolName: string): boolean {
-    return restrictionRules(settings).some(
-        (rule) => !parseMcpRule(rule) && matchPattern(parseRule(rule).toolPattern, toolName),
-    )
-}
-
-// A non-deny session mode combined with an explicit restriction; the restriction can only tighten it.
-function withSession(session: "allow" | "ask", restriction: Restriction, deniedBy: (rule: string) => DenyCause) {
-    if (restriction?.mode === "deny") return deny(deniedBy(restriction.rule))
-    if (restriction?.mode === "ask" || session === "ask") return ASK
-    return ALLOW
-}
-
-// One call or Bash node without a session mode. `default` marks a defaultMode deny.
-type SingleDecision = { mode: "allow" } | { mode: "ask" } | { mode: "deny"; rule: string } | { mode: "default" }
-
-function resolveSingle(
-    settings: PermissionSettings,
-    toolName: string,
-    argValue: string,
-    mcpTool?: McpToolMetadata,
-): SingleDecision {
-    const restriction = explicitRestriction(settings, toolName, argValue, mcpTool)
-    if (restriction) return restriction
-    if (matchesAnyRule(BUILT_IN_ALLOW_RULES, toolName, argValue, mcpTool)) return ALLOW
-    if (matchesAnyRule(settings.allow ?? [], toolName, argValue, mcpTool)) return ALLOW
-
-    const fallback = settings.defaultMode ?? "ask"
-    switch (fallback) {
-        case "allow":
-            return ALLOW
-        case "ask":
-            return ASK
-        case "deny":
-            return { mode: "default" }
-    }
-}
-
-function resolveSingleMode(
-    settings: PermissionSettings,
-    toolName: string,
-    argValue: string,
-    mcpTool?: McpToolMetadata,
-): Mode {
-    const decision = resolveSingle(settings, toolName, argValue, mcpTool)
-    return decision.mode === "default" ? "deny" : decision.mode
-}
-
-function wholeCallDecision(decision: SingleDecision): Decision {
-    switch (decision.mode) {
-        case "allow":
-        case "ask":
-            return decision
-        case "deny":
-            return deny({ kind: "rule", rule: decision.rule })
-        case "default":
-            return deny({ kind: "default" })
-    }
-}
-
-// Starting Bash decision from writable redirects. The check stops narrow allow rules
-// from writing files, so it adds nothing when the effective defaultMode is `allow`.
-function redirectDecision(settings: PermissionSettings, writesFile: boolean): Decision {
-    const fallback = settings.defaultMode ?? "ask"
-    switch (fallback) {
-        case "allow":
-            return ALLOW
-        case "ask":
-        case "deny":
-            return writesFile ? ASK : ALLOW
-    }
-}
-
-/**
- * Resolve the permission decision for a tool call.
- * Bash commands are extracted from their syntax tree and evaluated separately.
- * The strictest mode wins: deny > ask > allow. A deny carries its cause.
- * A session mode is combined with explicit deny/ask rules and can never weaken them.
- */
-export async function resolveMode(
-    settings: PermissionSettings,
-    toolName: string,
-    argValue: string,
-    cwd?: string,
-    sessionOverrides: ReadonlyMap<string, Mode> = SessionModeOverrides,
-    bashAnalyzer: BashAnalyzer = analyzeBash,
-    mcpTool?: McpToolMetadata,
-): Promise<Decision> {
-    const session = sessionOverrides.get(toolName)
-    if (session === "deny") return deny({ kind: "session" })
-    const wholeRule = (rule: string): DenyCause => ({ kind: "rule", rule })
-
-    if (toolName.startsWith("mcp__") && !mcpTool) {
-        // Rules can't be matched without metadata: fail closed unless no rule could apply.
-        if (session && !mayRestrictMcp(settings)) return { mode: session }
-        return deny({ kind: "mcpMetadata" })
-    }
-
-    if (toolName !== "bash" || !argValue) {
-        return session
-            ? withSession(session, explicitRestriction(settings, toolName, argValue, mcpTool), wholeRule)
-            : wholeCallDecision(resolveSingle(settings, toolName, argValue, mcpTool))
-    }
-
-    if (session && !mayRestrictTool(settings, toolName)) return { mode: session }
-
-    let analysis
-    try {
-        analysis = await bashAnalyzer(argValue, cwd)
-    } catch {
-        return deny({ kind: "unparsedBash" })
-    }
-
-    if (session) {
-        let asked = false
-        for (const command of analysis.commands) {
-            const restriction = explicitRestriction(settings, toolName, command)
-            if (restriction?.mode === "deny") return deny({ kind: "bashRule", rule: restriction.rule, command })
-            if (restriction?.mode === "ask") asked = true
-        }
-        return withSession(session, asked ? { mode: "ask" } : undefined, wholeRule)
-    }
-
-    let worst = redirectDecision(settings, analysis.writesFile)
-    for (const command of analysis.commands) {
-        const decision = resolveSingle(settings, toolName, command)
-        switch (decision.mode) {
-            case "deny":
-                return deny({ kind: "bashRule", rule: decision.rule, command })
-            case "default":
-                return deny({ kind: "bashDefault", command })
-            case "ask":
-                worst = ASK
-                break
-            case "allow":
-                break
-        }
-    }
-
-    return worst
 }

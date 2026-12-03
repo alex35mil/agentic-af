@@ -8,7 +8,7 @@ import { workflowTools } from "../__lib/tools.js"
 
 import * as project from "../../../extensions/__lib/project.js"
 import { observeMcpTools, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { EvidenceSchema } from "../integrations/resource-id-tool.js"
+import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import {
     incomingPullRequestContext,
     incomingRevision,

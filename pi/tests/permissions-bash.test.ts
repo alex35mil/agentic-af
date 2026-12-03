@@ -5,7 +5,7 @@ import * as fs from "node:fs"
 import { describe, it } from "node:test"
 
 import { analyzeBash, type BashAnalysis, type BashAnalyzer } from "../extensions/permissions/bash.ts"
-import { matchPattern, resolveMode, type Mode, type PermissionSettings } from "../extensions/permissions/index.ts"
+import { matchPattern, resolveMode, type Mode, type PermissionSettings } from "../extensions/permissions/rules.ts"
 
 const noOverrides = new Map<string, Mode>()
 

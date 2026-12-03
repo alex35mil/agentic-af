@@ -11,7 +11,7 @@ import { createToolSearchExtension } from "@earendil-works/pi-coding-agent"
 import { getMcpToolName, observeMcpTools, type McpToolCatalog } from "../extensions/__lib/mcp.ts"
 import { registerNativeMcp } from "../extensions/mcp/index.ts"
 import registerPermission from "../extensions/permissions/index.ts"
-import { registerWorkflowPublication } from "../workflows/extensions/integrations/publication-mcp.ts"
+import { registerWorkflowPublication } from "../workflows/extensions/integrations/publication/signature-mcp.ts"
 import { nativeMcpFixture } from "./native-mcp-fixture.ts"
 import { answer, call, nativeSessionFixture } from "./native-session-fixture.ts"
 

@@ -4,7 +4,7 @@ import { compile } from "../../../extensions/__lib/schema.js"
 import { type LifecycleState, type Phase, projectedPhase } from "../__lib/domain.js"
 import type { EntityType } from "../__lib/domain.js"
 import type { GitHubPhaseField, LinearTracker, TrackerConfig } from "./config.js"
-import type { LinearPhaseGroup, LinearPhaseGroups } from "./labels.js"
+import type { LinearPhaseGroup, LinearPhaseGroups } from "./labels/labels.js"
 import {
     githubProjectFieldWrite,
     type McpToolResolver,

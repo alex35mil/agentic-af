@@ -1,9 +1,9 @@
 import { mcpResponsePayload, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import type { TrackerConfig } from "./config.js"
 import { requireProviderCall } from "./provider-evidence.js"
-import { stripPublicationSignature } from "./publication.js"
+import { stripPublicationSignature } from "./publication/signature.js"
 import type { TrackerRecord } from "./records.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
+import type { ProviderEvidence } from "./resource-ids/operations.js"
 
 /** A validated fresh read of a Deliverable's own tracker issue. */
 export type TrackerIssueRead =

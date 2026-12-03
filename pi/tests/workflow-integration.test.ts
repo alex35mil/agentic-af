@@ -33,7 +33,7 @@ import registerIntegrations, {
     renderEntityProviderBody,
 } from "../workflows/extensions/integrations/index.ts"
 
-import { verifyMarkdownProjection } from "../workflows/extensions/integrations/projection.ts"
+import { verifyMarkdownProjection } from "../workflows/extensions/integrations/publication/projection.ts"
 import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"
 import { linearPriorityNumber } from "../workflows/extensions/integrations/records.ts"
 

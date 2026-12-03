@@ -31,22 +31,22 @@ import * as Git from "../../../extensions/__lib/git.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
 import { type IssueFacts, issueParent, IssueReadsSchema } from "../integrations/issue-parent.js"
-import { stripPublicationSignature } from "../integrations/publication.js"
+import { stripPublicationSignature } from "../integrations/publication/signature.js"
 import {
     type ParentTaskParent,
     type TaskTrackerParent,
     trackerRecordFromObject,
     type TrackerRecord,
 } from "../integrations/records.js"
-import { EvidenceSchema } from "../integrations/resource-id-tool.js"
+import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import { resolveDefaultBranch } from "./entity.js"
-import { restorePublishedPlan } from "../integrations/published-plan.js"
+import { restorePublishedPlan } from "../integrations/publication/published-plan.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue, startedTask } from "./route.js"
 import { partBranchPrefix } from "../__lib/parts.js"
 import type { PartPullRequest } from "../integrations/forge/github/task-parts.js"
 import { trackerReference } from "../integrations/records.js"
-import { parseResourceIds, type ResourceIds } from "../integrations/resource-ids.js"
+import { parseResourceIds, type ResourceIds } from "../integrations/resource-ids/resource-ids.js"
 import { listsParentTasks, parentPlan, plannedTask, requireParent, restoredChildStart } from "../__lib/parent.js"
 
 // Rebuilds a Task started in another clone from what's shared: the tracker issue decides identity, parent,

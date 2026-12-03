@@ -23,13 +23,13 @@ import {
     stripPublicationSignature,
     type PublicationOperation,
     type PublicationProvider,
-} from "../workflows/extensions/integrations/publication.ts"
+} from "../workflows/extensions/integrations/publication/signature.ts"
 import {
     decoratePublicationTool,
     readHarnessName,
     readPublicationIdentity,
-} from "../workflows/extensions/integrations/publication-tool.ts"
-import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
+} from "../workflows/extensions/integrations/publication/signature-tool.ts"
+import { renderProviderBody } from "../workflows/extensions/integrations/publication/projection.ts"
 import { withToolExecution } from "./extension-context-fixture.ts"
 
 const identity = { harness: "Pi", provider: "openrouter", modelId: "anthropic/claude-sonnet-4-5" }

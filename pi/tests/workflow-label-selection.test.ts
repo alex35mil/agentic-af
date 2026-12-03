@@ -3,13 +3,17 @@ import "./host-runtime.ts"
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import type { GitHubLabelGroup, GitHubLabels, LinearLabels } from "../workflows/extensions/integrations/labels.ts"
+import type {
+    GitHubLabelGroup,
+    GitHubLabels,
+    LinearLabels,
+} from "../workflows/extensions/integrations/labels/labels.ts"
 import {
     LabelSelectionFailure,
     planGitHubLabelUpdate,
     planLinearLabelUpdate,
     selectedLabelNames,
-} from "../workflows/extensions/integrations/label-selection.ts"
+} from "../workflows/extensions/integrations/labels/selection.ts"
 import { parsePlanTasks } from "../workflows/extensions/__lib/plan-tasks.ts"
 import type { TrackerConfig } from "../workflows/extensions/integrations/config.ts"
 import { gateOutcome } from "../workflows/extensions/integrations/gate.ts"

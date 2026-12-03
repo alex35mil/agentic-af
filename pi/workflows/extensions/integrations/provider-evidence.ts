@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { requireMcpTool, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
+import type { ProviderEvidence } from "./resource-ids/operations.js"
 
 // GitHub owner and repository names are case-insensitive; every other argument must match exactly.
 const caseInsensitiveArguments = new Set(["owner", "repo", "item_owner", "item_repo"])

@@ -8,8 +8,8 @@ import { readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__
 import * as Git from "../../../extensions/__lib/git.js"
 import * as Branch from "../__lib/branch.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
-import { resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
-import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids.js"
+import { resolveResourceIdsContext } from "../integrations/resource-ids/operations.js"
+import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids/resource-ids.js"
 
 // Merged-state proof extracted from the configured PR-get evidence.
 const MergeEvidenceSchema = Type.Object(

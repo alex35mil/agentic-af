@@ -2,7 +2,7 @@ import { type McpToolCatalog, resolveMcpTool } from "../../../extensions/__lib/m
 import type { DeliverableStatus } from "../__lib/entity.js"
 import type { ShippedPart } from "../__lib/parts.js"
 import type { IntegrationRoles } from "./config.js"
-import { hasLinearFoldLine, overviewText } from "./projection.js"
+import { hasLinearFoldLine, overviewText } from "./publication/projection.js"
 
 // What the Task's issue says when a part ships. A part's `Part of` line doesn't show on a GitHub issue beyond a
 // timeline mention, so each merged part posts a comment, and the published plan lists every finished part.

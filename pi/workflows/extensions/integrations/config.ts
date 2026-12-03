@@ -11,7 +11,7 @@ import {
     validateTable,
 } from "../../../extensions/__lib/settings.js"
 import { type LifecycleState, PRIORITY_NOT_SET } from "../__lib/domain.js"
-import { GitHubLabelsSchema, LinearLabelsSchema, LinearPhaseGroupsSchema } from "./labels.js"
+import { GitHubLabelsSchema, LinearLabelsSchema, LinearPhaseGroupsSchema } from "./labels/labels.js"
 import { linearPriorityNumber } from "./records.js"
 
 /*

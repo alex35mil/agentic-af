@@ -3,16 +3,18 @@ import { type Static, Type } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import { LifecycleStateSchema, type LifecycleState } from "../__lib/domain.js"
 import {
-    LINEAR_ISSUE_STATUS_TYPES,
-    LINEAR_PROJECT_STATUS_TYPES,
     LinearApiError,
     type LinearClient,
     linearClientFor,
     type LinearStatus,
     type LinearStatusDefinition,
     type LinearTeam,
+} from "../integrations/linear/client.js"
+import {
+    LINEAR_ISSUE_STATUS_TYPES,
+    LINEAR_PROJECT_STATUS_TYPES,
     projectStatusesForTeam,
-} from "../integrations/tracker/linear.js"
+} from "../integrations/tracker/linear/workspace.js"
 import { planHash } from "./label-catalog.js"
 
 const LIFECYCLE_ORDER = LifecycleStateSchema.enum as readonly LifecycleState[]

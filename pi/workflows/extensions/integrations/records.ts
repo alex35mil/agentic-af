@@ -8,9 +8,9 @@ import {
     TIMESTAMP_PATTERN,
     type TrackerReference,
 } from "../__lib/domain.js"
-import { type PlanAnnouncement, PlanAnnouncementSchema } from "./plan-announcement.js"
-import { assertPlanCommentUrl, type PlanComment, PlanCommentSchema } from "./plan-comment.js"
-import { assertPlanDocumentUrl, type PlanDocument, PlanDocumentSchema } from "./plan-document.js"
+import { type PlanAnnouncement, PlanAnnouncementSchema } from "./publication/plan-announcement.js"
+import { assertPlanCommentUrl, type PlanComment, PlanCommentSchema } from "./publication/plan-comment.js"
+import { assertPlanDocumentUrl, type PlanDocument, PlanDocumentSchema } from "./publication/plan-document.js"
 
 const LINEAR_PRIORITIES = {
     Urgent: 1,

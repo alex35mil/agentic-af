@@ -5,8 +5,8 @@
 // reactions, state, status, title, updated_at, and user. Keep it that way here.
 // Task initialization, routing, restore, and the resume parent check take these as `reads`.
 
-import { planPublicationMarker } from "../workflows/extensions/integrations/plan-publication.ts"
-import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
+import { planPublicationMarker } from "../workflows/extensions/integrations/publication/plan-publication.ts"
+import { renderProviderBody } from "../workflows/extensions/integrations/publication/projection.ts"
 
 const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 

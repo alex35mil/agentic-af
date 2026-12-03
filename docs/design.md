@@ -1137,7 +1137,7 @@ larger than 2000 × 2000 px or 4.5 MB (base64) before the model sees it and keep
 a model's `inputLimits.images.resize`), so a Retina full-screen screenshot opens at about 40% of the Mac's screen.
 
 Look: design tokens and themes (#497). Views take every color, font, size, spacing, and shape from the theme in their
-environment (`PitonUI/Sources/Shared/Theme.swift`), never constants. A token is a named, typed value (color, length,
+environment (`PitonUI/Sources/Theme/Theme.swift`), never constants. A token is a named, typed value (color, length,
 number, font family, font weight, keyword) with a default; most defaults derive from other tokens (`{font.body.size} * 0.25`,
 `{color.ink} @ 0.58`, `lighten({color.surface.base}, 2.75%)`, `mix(...)`), so sizes follow the body size and colors
 follow a few base colors. The token catalog is the daemon's (`cli/src/config/model/theme/tokens.rs`).

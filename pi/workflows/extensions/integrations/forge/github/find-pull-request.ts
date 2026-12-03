@@ -2,7 +2,7 @@ import { type EntityStatus, requireDelivery } from "../../../__lib/entity.js"
 import * as project from "../../../../../extensions/__lib/project.js"
 import * as Git from "../../../../../extensions/__lib/git.js"
 import { loadIntegrationRoles } from "../../config.js"
-import { githubApi, type GitHubApiOptions } from "../../github-api.js"
+import { githubApi, type GitHubApiOptions } from "../../github/api.js"
 import { closingIssueNumber } from "./issue-link.js"
 
 export interface PullRequestCandidate {

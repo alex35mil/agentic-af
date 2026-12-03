@@ -1,7 +1,7 @@
 import * as path from "node:path"
 
 import * as project from "../../../extensions/__lib/project.js"
-import { parseResourceIds, recordResourceIds, type ResourceIds } from "../integrations/resource-ids.js"
+import { parseResourceIds, recordResourceIds, type ResourceIds } from "../integrations/resource-ids/resource-ids.js"
 import type { TrackerConfig } from "../integrations/config.js"
 import type { TrackerObject } from "../integrations/records.js"
 import type { InitializedEntity } from "./entity.js"

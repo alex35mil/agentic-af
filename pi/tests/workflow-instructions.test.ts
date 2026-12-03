@@ -302,16 +302,16 @@ describe("workflow guidance structure", () => {
     })
 
     it("keeps publication policy separate from the Pi wrapper and MCP attachment", () => {
-        const publication = fs.readFileSync("workflows/extensions/integrations/publication.ts", "utf-8")
+        const publication = fs.readFileSync("workflows/extensions/integrations/publication/signature.ts", "utf-8")
         assert.doesNotMatch(publication, /^import\b/m)
-        const wrapper = fs.readFileSync("workflows/extensions/integrations/publication-tool.ts", "utf-8")
+        const wrapper = fs.readFileSync("workflows/extensions/integrations/publication/signature-tool.ts", "utf-8")
         assert.deepEqual(
             [...wrapper.matchAll(/from "([^"]+)"/g)].map((match) => match[1]),
-            ["node:fs", "node:path", "@earendil-works/pi-coding-agent", "typebox", "./publication.js"],
+            ["node:fs", "node:path", "@earendil-works/pi-coding-agent", "typebox", "./signature.js"],
         )
         assert.match(
             fs.readFileSync("workflows/extensions/integrations/index.ts", "utf-8"),
-            /from "\.\/publication-mcp\.js"/,
+            /from "\.\/publication\/signature-mcp\.js"/,
         )
     })
 })

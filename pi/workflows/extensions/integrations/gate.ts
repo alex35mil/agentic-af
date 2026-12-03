@@ -1,6 +1,6 @@
 import type { TrackerConfig } from "./config.js"
-import { type LabelFacts, linearLabelFacts, linearLabelsNamed } from "./label-selection.js"
-import { type Gate, GATE_GROUP_KEY } from "./labels.js"
+import { type LabelFacts, linearLabelFacts, linearLabelsNamed } from "./labels/selection.js"
+import { type Gate, GATE_GROUP_KEY } from "./labels/labels.js"
 
 /**
  * Whether a Task waits for the user's approval at one gate. The user marks an item with the

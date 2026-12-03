@@ -33,7 +33,7 @@ import { acceptPlanTasks, assertAcceptedTaskList } from "../workflows/extensions
 import { parsePlanBranching } from "../workflows/extensions/__lib/plan-tasks.ts"
 import { pushUmbrellaBranch, syncUmbrellaBranch } from "../workflows/extensions/__lib/umbrella.ts"
 import { runDeliveryCleanup } from "../workflows/extensions/deliverable/cleanup.ts"
-import { resolveAnnouncementOrigin } from "../workflows/extensions/integrations/announcement-state.ts"
+import { resolveAnnouncementOrigin } from "../workflows/extensions/integrations/publication/announcement-state.ts"
 import type { ProgramRunner } from "../workflows/extensions/__lib/branch.ts"
 import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import {
@@ -60,10 +60,10 @@ import {
     preflightTaskConversion,
 } from "../workflows/extensions/init/convert.ts"
 import { prepareLinearIssueRetirement } from "../workflows/extensions/integrations/issue-retirement.ts"
-import { recordResourceIds } from "../workflows/extensions/integrations/resource-ids.ts"
+import { recordResourceIds } from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
 import { resourceIdsFromTrackerObject } from "../workflows/extensions/init/resource-ids.ts"
-import { planPublicationMarker } from "../workflows/extensions/integrations/plan-publication.ts"
-import { renderProviderBody } from "../workflows/extensions/integrations/projection.ts"
+import { planPublicationMarker } from "../workflows/extensions/integrations/publication/plan-publication.ts"
+import { renderProviderBody } from "../workflows/extensions/integrations/publication/projection.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { githubCommentPage, githubReads, linearReads } from "./workflow-issue-reads-fixture.ts"
 

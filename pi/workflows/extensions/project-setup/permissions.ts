@@ -12,11 +12,8 @@ import {
     resolveSettings,
     type Sharing,
 } from "../../../extensions/__lib/settings.js"
-import {
-    inspectMcpAllowRules,
-    inspectPersistentPermissions,
-    validatePermissionSettings,
-} from "../../../extensions/permissions/index.js"
+import { inspectMcpAllowRules, inspectPersistentPermissions } from "../../../extensions/permissions/index.js"
+import { validatePermissionSettings } from "../../../extensions/permissions/rules.js"
 import { writeProtected } from "../../../extensions/__lib/protected.js"
 import { ensureLocalSettingsExclusion } from "./local-settings.js"
 import { setupRoot } from "./root.js"

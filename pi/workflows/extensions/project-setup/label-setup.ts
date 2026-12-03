@@ -15,8 +15,8 @@ import {
     LinearLabelScopeSchema,
     type GitHubLabels,
     type LinearLabels,
-} from "../integrations/labels.js"
-import { type LinearClient, linearClientFor } from "../integrations/tracker/linear.js"
+} from "../integrations/labels/labels.js"
+import { type LinearClient, linearClientFor } from "../integrations/linear/client.js"
 import { clientFor, type GitHubClient } from "./github-project.js"
 import {
     type CatalogAction,

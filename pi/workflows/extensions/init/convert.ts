@@ -38,7 +38,7 @@ import {
     trackerRecordFromObject,
     type TrackerRecord,
 } from "../integrations/records.js"
-import type { ResourceIds } from "../integrations/resource-ids.js"
+import type { ResourceIds } from "../integrations/resource-ids/resource-ids.js"
 import { initializeEntity, type InitializedEntity } from "./entity.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue, startedTask } from "./route.js"

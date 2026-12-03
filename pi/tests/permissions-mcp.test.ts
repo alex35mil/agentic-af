@@ -12,14 +12,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { MCP_TOOL_CATALOG_EVENT, type McpToolCatalog, type McpToolMetadata } from "../extensions/__lib/mcp.ts"
 import { clearSettingsCache } from "../extensions/__lib/settings.ts"
 import { analyzeBash } from "../extensions/permissions/bash.ts"
-import permissionExtension, {
-    inspectMcpAllowRules,
+import permissionExtension, { inspectMcpAllowRules, type PermissionSource } from "../extensions/permissions/index.ts"
+import {
     resolveMode,
     validatePermissionSettings,
     type Mode,
     type PermissionSettings,
-    type PermissionSource,
-} from "../extensions/permissions/index.ts"
+} from "../extensions/permissions/rules.ts"
 
 import { fixtureToolName } from "./mcp-catalog-fixture.ts"
 

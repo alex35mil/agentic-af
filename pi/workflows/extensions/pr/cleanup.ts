@@ -3,7 +3,7 @@ import type { IncomingRevision } from "../integrations/forge/github/incoming-pr-
 import { incomingPullRequestContext } from "../integrations/forge/github/incoming-pr-context.js"
 import { incomingProjectContext } from "../integrations/forge/github/incoming-pr-project.js"
 import { planGitHubMerge } from "../integrations/forge/github/merge.js"
-import type { ProviderEvidence } from "../integrations/resource-id-operations.js"
+import type { ProviderEvidence } from "../integrations/resource-ids/operations.js"
 import { requireAddress, type CheckoutState, type IncomingCleanupCompletion } from "./state.js"
 
 /**

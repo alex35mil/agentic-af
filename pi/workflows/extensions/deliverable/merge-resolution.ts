@@ -6,9 +6,9 @@ import { compile, parse } from "../../../extensions/__lib/schema.js"
 import { getMcpToolName, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
 import * as Git from "../../../extensions/__lib/git.js"
-import { foldedDiff, MAX_COMMENT_BODY } from "../integrations/comment-diff.js"
-import { resolveResourceIdsContext } from "../integrations/resource-id-operations.js"
-import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids.js"
+import { foldedDiff, MAX_COMMENT_BODY } from "../integrations/publication/comment-diff.js"
+import { resolveResourceIdsContext } from "../integrations/resource-ids/operations.js"
+import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids/resource-ids.js"
 
 // Records a pushed merge-conflict resolution on its PR: the push-approved summary plus the
 // `git show --remerge-diff` of the merge commit, folded like every other generated diff.
