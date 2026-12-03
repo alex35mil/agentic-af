@@ -147,7 +147,7 @@ The same contract applies when an open PR's synchronized `result.md` or `report.
 
 Editing a published plan notifies nobody, so every update to a published Epic or Task plan also posts one discussion comment on that entity's own tracker item: a GitHub issue comment, or a Linear Project or issue comment. The first publication has no note. Post it without asking.
 
-1. **Write** a one-line summary of what changed and why; say when the change is only editorial. Pass it as `announcement.summary` to `prepare_tracker_publication_update`. Set `announcement.origin` only for an Epic update made from one of its Tasks.
+1. **Write** a one-line summary of what changed and why; say when the change is only editorial. Pass it as `announcement.summary` to `prepare_tracker_publication_update`. Set `announcement.origin` only for an Epic update made from one of its Tasks, with that Task's directory as its `entityDir`, not its marker.
 2. **Rendering** is code-owned: `**Plan updated**`, `from Task <marker>` when an Epic update came from a Task, the summary, a link to the plan, and a folded diff of the published plan against the new one. An oversized diff is left out.
 3. **Run** the returned plan update, then record its clear success with `record_tracker_publication`. That returns the note; run it and record it the same way.
 4. **Until it's recorded**, every publication of that entity returns the pending note. When the outcome is uncertain, read [recovery](./recovery.md#pending-plan-update-note).

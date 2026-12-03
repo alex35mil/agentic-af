@@ -26,7 +26,7 @@ These rules apply to every Deliverable commit, including a local commit step bef
 Every Deliverable ships through a merged PR. Without a forge, submission stops after the local commits ([when a role is off](../integrations/shared.md#when-a-role-is-off)).
 
 1. **Save PR intent.** After the last Deliverable commit, call `prepare_integration_pull_request`, then `begin_resource_creation`, and let both finish.
-   - With a tracker item and the tracker on, read it fresh and pass it to `begin_resource_creation`: the issue, or a Linear Epic's `get_project`. The PR title comes from it, so a retitle since initialization is kept. Report an `updated` title in one line.
+   - With a tracker item and the tracker on, read it fresh and pass that read to `begin_resource_creation` as `evidence`: the issue, or a Linear Epic's `get_project`. The PR title comes from it, so a retitle since initialization is kept. Report an `updated` title in one line.
    - `begin_resource_creation` saves the immutable PR repository, head, and target, and the current title, in the local `metadata.json`, and returns the PR create call. It's a local checkpoint and authorizes no push or PR.
    - It refuses until the newest final review cycle finished. A blocked verification pass counts; an unverified blocked review doesn't.
    - When intent already exists or IDs are missing, investigate through the configured tools. Never prepare a replacement creation.
