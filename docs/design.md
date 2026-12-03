@@ -925,7 +925,8 @@ files on the box, and a type pi doesn't take (HEIC, TIFF) is converted to PNG fi
 By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
 selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
 its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
-its focus. Esc, any other key, or removing the last image ends the selection, and the text has the keys again. The
+its focus. Esc, any other key, removing the last image, a click in the box, a menu or modal opening, or the box losing
+focus ends the selection, and the keys are the text's (or whatever has them) again. The
 keys are logged (`prompt` category) when app logging is on.
 
 As the box grows or shrinks (its measured height), the conversation moves by as much: at its bottom it stays there,

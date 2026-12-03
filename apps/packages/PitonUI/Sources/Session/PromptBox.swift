@@ -84,10 +84,25 @@ struct PromptBox<Leading: View>: View {
             imageSelection = imageSelection?.clamped(count: count)
         }
         #if os(macOS)
-            .background(ImageKeyMonitor(active: imageSelection != nil && state == .enabled) { key in pressImages(key) })
+            // Only while the selection owns the keyboard: no menu or modal open, and the text (which keeps focus) not
+            // left for something else.
+            .background(
+                ImageKeyMonitor(
+                    active: imageSelection != nil && state == .enabled && actions.modals.isEmpty
+                        && actions.menu == nil && focused
+                ) { key in pressImages(key) })
         #endif
-        // A click anywhere on the box (between its controls too) puts the caret in the text.
-        .onTapGesture { if state == .enabled { focused = true } }
+        // A menu or a modal over the box, or focus leaving it, ends the selection: its keys are someone else's then.
+        .onChange(of: actions.modals.isEmpty) { _, empty in if !empty { endImageSelection("modal") } }
+        .onChange(of: actions.menu?.id) { _, menu in if menu != nil { endImageSelection("menu") } }
+        .onChange(of: focused) { _, now in if !now { endImageSelection("focus") } }
+        // A click anywhere on the box (between its controls too) puts the caret in the text, and ends an image selection.
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                endImageSelection("click")
+                if state == .enabled { focused = true }
+            }
+        )
         // Image files dropped on the box are attached.
         .dropDestination(for: URL.self) { urls, _ in
             guard state == .enabled else { return false }
@@ -104,6 +119,12 @@ struct PromptBox<Leading: View>: View {
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
         #endif
+    }
+
+    private func endImageSelection(_ why: String) {
+        guard imageSelection != nil else { return }
+        imageSelection = nil
+        AppLogging.shared.record("images.end reason=\(why)", category: "prompt", detail: .info)
     }
 
     /// A key while images are selected: it moves, extends, selects all, removes, or ends the selection.
