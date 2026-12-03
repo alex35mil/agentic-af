@@ -922,9 +922,14 @@ control, the text above a buttons row. The text grows with its lines up to the t
 scrolls. The draft's images show as thumbnails above the text, each with a remove button (`AttachmentsRow`); they're
 added with + (the system file picker, several at once), by ⌘V with an image on the pasteboard, or by dropping image
 files on the box, and a type pi doesn't take (HEIC, TIFF) is converted to PNG first. Send takes images without text.
-By keyboard, Select Images (⇧⌘I) moves focus to the images with the first one selected (an accent outline): ← and →
-move, ⇧← and ⇧→ extend the selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection`). Esc
-gives focus back to the text, and so does removing the last image.
+By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
+selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
+its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
+its focus. Esc, any other key, or removing the last image ends the selection, and the text has the keys again. The
+keys are logged (`prompt` category) when app logging is on.
+
+As the box grows or shrinks (its measured height), the conversation moves by as much: at its bottom it stays there,
+and scrolled up, what was just above the box stays just above it.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
 each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
 disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
@@ -941,9 +946,7 @@ picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the 
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
-when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. As the
-box grows or shrinks, the conversation scrolls by as much, wherever it's scrolled, so what was just above the box stays
-just above it and the box never covers the lines being read.
+when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap.
 
 Creating a session keeps one layout from the submit until the session is live: its project at the top, what's
 happening centered where the history will be, the prompt box at the bottom (`CreationProgress`, `SessionStateView`).

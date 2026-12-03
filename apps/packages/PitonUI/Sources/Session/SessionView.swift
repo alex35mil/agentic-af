@@ -54,8 +54,10 @@ struct ConversationView: View {
     @State private var attachments: DraftImages
     /// The history's scroll position, moved by as much as the prompt box resizes.
     @State private var position = ScrollPosition()
-    /// How far the history is scrolled from its top.
-    @State private var scrolled: CGFloat = 0
+    /// How far the history is scrolled, and how far it can go.
+    @State private var scrolled = ScrollSpot(offset: 0, bottom: 0)
+    /// The prompt box's height (and its questions and dialogs above it): what covers the history's bottom.
+    @State private var boxHeight: CGFloat = 0
     /// The history's width and its content's: what a scroll bar takes between them.
     @State private var scrollWidth: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
@@ -111,22 +113,31 @@ struct ConversationView: View {
             } action: {
                 scrollWidth = $0
             }
-            // The prompt box below grows or shrinks over the history's bottom edge (it sits in the bottom inset, so its
-            // growth shrinks the visible part): what was at the bottom of the view stays there, wherever the history is
-            // scrolled, so the box never covers the lines being read. At the very top there's nothing to move.
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.visibleRect.height
-            } action: { old, new in
-                let delta = old - new
-                guard delta != 0, old > 0 else { return }
-                position.scrollTo(y: max(scrolled + delta, 0))
-            }
-            .onScrollGeometryChange(for: CGFloat.self) {
-                $0.contentOffset.y + $0.contentInsets.top
-            } action: { _, y in
-                scrolled = y
+            // How far the history is scrolled, and how far it can go: the prompt box's growth moves it by as much.
+            .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
+                ScrollSpot(
+                    offset: geometry.contentOffset.y,
+                    bottom: geometry.contentSize.height + geometry.contentInsets.bottom
+                        - geometry.containerSize.height)
+            } action: { _, spot in
+                scrolled = spot
             }
             .scrollPosition($position)
+            // The prompt box grows or shrinks over the history's bottom edge (by its measured height, whatever the
+            // scroll view makes of the inset): the history moves by as much, wherever it's scrolled, so what was just
+            // above the box stays there and the box never covers the lines being read. At the bottom it stays at the
+            // bottom.
+            .onChange(of: boxHeight) { old, new in
+                let delta = new - old
+                guard delta != 0, old > 0 else { return }
+                let atBottom = scrolled.bottom - scrolled.offset <= 2
+                if atBottom {
+                    // Once the layout took the new inset in.
+                    Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) }
+                } else {
+                    position.scrollTo(y: max(scrolled.offset + delta, 0))
+                }
+            }
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             .onChange(of: model?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -166,6 +177,11 @@ struct ConversationView: View {
             .padding(.trailing, scroller)
             .padding(.vertical, theme.space.s)
             .background(theme.base.opacity(0.94))
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                boxHeight = $0
+            }
         }
         // Its bindings while focus is in it.
         .keymapContext(.conversation)
@@ -173,6 +189,12 @@ struct ConversationView: View {
         .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
+    }
+
+    /// How far the history is scrolled from its top, and the furthest it can go.
+    private struct ScrollSpot: Equatable {
+        let offset: CGFloat
+        let bottom: CGFloat
     }
 
     /// The width a scroll bar takes beside the history (none when it floats over it).

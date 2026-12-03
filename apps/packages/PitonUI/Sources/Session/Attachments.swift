@@ -11,19 +11,17 @@ import UniformTypeIdentifiers
 /// A prompt box's images above its text: a thumbnail for each (the host's, fetched once; an upload's from its data),
 /// with a remove button while the box is enabled.
 ///
-/// By keyboard (`focus_images`, ⇧⌘I): the row takes focus with the first image selected (`selection`); ← and → move,
-/// ⇧← and ⇧→ extend, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected. Esc gives focus back to the text, and so does
-/// removing the last image (`done`).
+/// By keyboard (`focus_images`, ⇧⌘I): the first image is selected (`selection`); ← and → move, ⇧← and ⇧→ extend, ⌘A
+/// selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). Esc, or any other key, ends it and the
+/// text has the keys again, as does removing the last image. The keys reach the selection whatever has SwiftUI's focus:
+/// the box routes them (`ImageKeys`) while there's one.
 struct AttachmentsRow: View {
     let store: Store
     let images: DraftImages
     let enabled: Bool
-    /// The selected images while the row has focus; nil: the row doesn't have it.
-    @Binding var selection: ImageSelection?
-    /// Focus goes back to the text.
-    let done: () -> Void
+    /// The selected images; nil: none, the text has the keys.
+    let selection: ImageSelection?
     @State private var loaded: [String: PlatformImage] = [:]
-    @FocusState private var focused: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -54,55 +52,6 @@ struct AttachmentsRow: View {
             }
         }
         .opacity(enabled ? 1 : theme.control.disabled)
-        .focusable(selection != nil)
-        .focusEffectDisabled()
-        .focused($focused)
-        .onChange(of: selection != nil) { _, selecting in focused = selecting }
-        // Focus elsewhere (a click on the text) ends the selection.
-        .onChange(of: focused) { _, now in if !now { selection = nil } }
-        // Another device removed some: the selection stays inside what's left.
-        .onChange(of: images.attached.count) { _, count in
-            guard selection != nil else { return }
-            selection = selection?.clamped(count: count)
-            if selection == nil { done() }
-        }
-        .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
-            guard let current = selection else { return .ignored }
-            let delta = press.key == .leftArrow ? -1 : 1
-            let count = images.attached.count
-            selection =
-                press.modifiers.contains(.shift)
-                ? current.extended(by: delta, count: count) : current.moved(by: delta, count: count)
-            return .handled
-        }
-        .onKeyPress(keys: ["a"]) { press in
-            guard selection != nil, press.modifiers == .command else { return .ignored }
-            selection = .all(count: images.attached.count)
-            return .handled
-        }
-        .onKeyPress(keys: ["d", .delete, .deleteForward]) { press in
-            guard selection != nil, press.modifiers.subtracting([.capsLock, .numericPad]).isEmpty else {
-                return .ignored
-            }
-            removeSelected()
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            guard selection != nil else { return .ignored }
-            selection = nil
-            done()
-            return .handled
-        }
-    }
-
-    private func removeSelected() {
-        guard let current = selection, enabled else { return }
-        let attached = images.attached
-        let removed = current.range.filter(attached.indices.contains).map { attached[$0] }
-        let next = current.afterRemoving(count: attached.count)
-        selection = next
-        if next == nil { done() }
-        Task { await images.remove(removed) }
     }
 
     private var side: CGFloat { theme.length("prompt.image.size") }
@@ -117,10 +66,18 @@ struct AttachmentsRow: View {
                 }
             }
             .frame(width: side, height: side)
-            .clipped()
-            .pitonShape(
-                .s, fill: .clear, border: selected ? theme.accent.fg : theme.hairline,
-                borderWidth: selected ? theme.borderWidth * 2 : nil)
+            // Clipped to the tile's own shape, so the outline drawn on that shape meets the image at every corner.
+            .clipShape(PitonShape(.s, in: theme))
+            .overlay {
+                // The stroke straddles the shape's edge: clipped to the shape, its inner half is what shows, the same at
+                // every corner and side.
+                PitonShape(.s, in: theme)
+                    .stroke(
+                        selected ? theme.accent.fg : theme.hairline,
+                        lineWidth: (selected ? theme.borderWidth * 2 : theme.borderWidth) * 2
+                    )
+                    .clipShape(PitonShape(.s, in: theme))
+            }
             if let remove {
                 Button("Remove", systemImage: "xmark", action: remove)
                     .labelStyle(.iconOnly)
@@ -250,6 +207,73 @@ enum AttachableImages {
                     guard !pasted.isEmpty else { return event }
                     self.paste(pasted)
                     return nil
+                }
+            }
+
+            override func removeFromSuperview() {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                super.removeFromSuperview()
+            }
+        }
+    }
+#endif
+
+#if os(macOS)
+    /// The keys of a prompt box's image selection, while there's one (`active`): a local key monitor sees them before the
+    /// text field (which would take ⌫, ⌘A, and the arrows) and the menus. A key the selection takes goes no further;
+    /// any other key ends the selection (`press` says so) and goes on to the text.
+    struct ImageKeyMonitor: NSViewRepresentable {
+        let active: Bool
+        let press: (ImageKey) -> Bool
+
+        func makeNSView(context: Context) -> MonitorView {
+            let view = MonitorView()
+            update(view)
+            return view
+        }
+
+        func updateNSView(_ view: MonitorView, context: Context) { update(view) }
+
+        private func update(_ view: MonitorView) {
+            view.active = active
+            view.press = press
+        }
+
+        /// The key an event is, for the selection.
+        static func key(_ event: NSEvent) -> ImageKey {
+            let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
+            switch (event.keyCode, modifiers) {
+            case (123, []): return .left
+            case (124, []): return .right
+            case (123, .shift): return .shiftLeft
+            case (124, .shift): return .shiftRight
+            // ⌫ and ⌦ (forward delete).
+            case (51, []), (117, []): return .remove
+            case (53, []): return .escape
+            default: break
+            }
+            switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+            case ("a", .command): return .selectAll
+            case ("d", []): return .remove
+            default: return .other
+            }
+        }
+
+        final class MonitorView: NSView {
+            var active = false
+            var press: (ImageKey) -> Bool = { _ in false }
+            private var monitor: Any?
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                guard let window else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+                    guard let self, self.active, event.window === window else { return event }
+                    let handled = MainActor.assumeIsolated { self.press(ImageKeyMonitor.key(event)) }
+                    return handled ? nil : event
                 }
             }
 

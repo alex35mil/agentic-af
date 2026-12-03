@@ -45,7 +45,7 @@ struct PromptBox<Leading: View>: View {
     /// so a field taking focus again doesn't select all its text.
     @State private var selection: TextSelection?
     @State private var kept: TextSelection?
-    /// The images selected by keyboard while the images row has focus (`focus_images`).
+    /// The images selected by keyboard (`focus_images`): while there's one, the keys are the selection's.
     @State private var imageSelection: ImageSelection?
     @Environment(\.theme) private var theme
     @Environment(ActionHandler.self) private var actions
@@ -53,11 +53,7 @@ struct PromptBox<Leading: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
             if !images.isEmpty {
-                AttachmentsRow(
-                    store: store, images: images, enabled: state == .enabled, selection: $imageSelection
-                ) {
-                    focused = true
-                }
+                AttachmentsRow(store: store, images: images, enabled: state == .enabled, selection: imageSelection)
             }
             text
             HStack(spacing: theme.space.xs) {
@@ -75,11 +71,21 @@ struct PromptBox<Leading: View>: View {
         .contentShape(Rectangle())
         // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A, ⇧⌘I by default) while focus is in it.
         .keymapContext(.prompt)
-        // ⇧⌘I: the images row takes focus, its first image selected.
+        // ⇧⌘I: the first image selected; the selection takes the keys until it ends.
         .onChange(of: actions.promptRequests.focusImages) {
             guard state == .enabled else { return }
             imageSelection = ImageSelection(count: images.attached.count)
+            AppLogging.shared.record(
+                "images.select count=\(images.attached.count) selected=\(imageSelection != nil)", category: "prompt",
+                detail: .info)
         }
+        // Another device removed some: the selection stays inside what's left.
+        .onChange(of: images.attached.count) { _, count in
+            imageSelection = imageSelection?.clamped(count: count)
+        }
+        #if os(macOS)
+            .background(ImageKeyMonitor(active: imageSelection != nil && state == .enabled) { key in pressImages(key) })
+        #endif
         // A click anywhere on the box (between its controls too) puts the caret in the text.
         .onTapGesture { if state == .enabled { focused = true } }
         // Image files dropped on the box are attached.
@@ -98,6 +104,23 @@ struct PromptBox<Leading: View>: View {
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
         #endif
+    }
+
+    /// A key while images are selected: it moves, extends, selects all, removes, or ends the selection.
+    private func pressImages(_ key: ImageKey) -> Bool {
+        guard let current = imageSelection else { return false }
+        let attached = images.attached
+        let outcome = current.press(key, count: attached.count)
+        imageSelection = outcome.selection
+        AppLogging.shared.record(
+            "images.key \(key) range=\(current.range) -> \(outcome.selection.map { "\($0.range)" } ?? "none") "
+                + "remove=\(outcome.remove.map { "\($0)" } ?? "none") count=\(attached.count)",
+            category: "prompt", detail: .info)
+        if let range = outcome.remove {
+            let removed = range.filter(attached.indices.contains).map { attached[$0] }
+            Task { await images.remove(removed) }
+        }
+        return outcome.handled
     }
 
     private var text: some View {

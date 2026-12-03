@@ -132,3 +132,18 @@ import Testing
     await images.remove(Array(images.attached.prefix(2)))
     #expect(images.attached.map(\.id) == ["c"])
 }
+
+/// Every key on a selection of several: ⌫ and d both remove the whole range, ⇧→ extends past two, any other key ends
+/// the selection and goes to the text.
+@Test func imageKeysWorkOnTheWholeSelection() throws {
+    let all = try #require(ImageSelection.all(count: 4))
+    #expect(all.press(.remove, count: 4) == ImageKeyOutcome(selection: nil, remove: 0...3, handled: true))
+    var selection = try #require(ImageSelection(count: 5))
+    for _ in 0..<3 { selection = try #require(selection.press(.shiftRight, count: 5).selection) }
+    #expect(selection.range == 0...3, "extends past two")
+    let removed = selection.press(.remove, count: 5)
+    #expect(removed.remove == 0...3)
+    #expect(removed.selection?.range == 0...0, "the one left")
+    #expect(selection.press(.escape, count: 5) == ImageKeyOutcome(selection: nil, remove: nil, handled: true))
+    #expect(selection.press(.other, count: 5) == ImageKeyOutcome(selection: nil, remove: nil, handled: false))
+}
