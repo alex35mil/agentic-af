@@ -5,11 +5,16 @@ import SwiftUI
 struct MenuEntry: Identifiable {
     let id: String
     let title: String
+    /// A second line under the title (a model's `provider/id`); searched with it.
+    var subtitle: String?
     var systemImage: String?
     var shortcut: KeySequence?
     var role: Role = .quiet
     var section: String?
     let run: () -> Void
+
+    /// What a search matches: the title, and the subtitle after it.
+    var searched: String { subtitle.map { "\(title) \($0)" } ?? title }
 }
 
 /// A small searchable list over the content: the theme's menu surface (a step above the overlay it opens over, opaque),
@@ -84,7 +89,10 @@ struct PitonMenuList: View {
                             Button {
                                 run(entry)
                             } label: {
-                                PitonRow(entry.title, systemImage: entry.systemImage, selected: index == selected) {
+                                PitonRow(
+                                    entry.title, subtitle: entry.subtitle, systemImage: entry.systemImage,
+                                    selected: index == selected
+                                ) {
                                     if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
                                 }
                                 .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
@@ -172,7 +180,7 @@ struct PitonMenuList: View {
     }
 
     private var shown: [MenuEntry] {
-        query.isEmpty ? entries : FuzzyMatch.rank(entries, query: query, title: \.title)
+        query.isEmpty ? entries : FuzzyMatch.rank(entries, query: query, title: \.searched)
     }
 
     private func move(_ offset: Int) -> KeyPress.Result {

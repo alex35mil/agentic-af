@@ -1,9 +1,9 @@
 import PitonKit
 import SwiftUI
 
-/// A session not created yet: the session view with no history, and the prompt box at the bottom with where it runs
-/// and sandbox or host. Its text is a draft once there's any (listed in the sidebar, shown on every device). Submitting
-/// saves it and creates the session from it; `created` gets the session's key.
+/// A session not created yet: the session view with no history, and the prompt box at the bottom with its model and
+/// thinking level, where it runs, and sandbox or host. Its text is a draft once there's any (listed in the sidebar,
+/// shown on every device). Submitting saves it and creates the session from it; `created` gets the session's key.
 struct NewSessionView: View {
     @Environment(\.theme) private var theme
     let store: Store
@@ -57,14 +57,19 @@ struct NewSessionView: View {
         .background(GridBackground())
         .safeAreaInset(edge: .bottom) {
             PromptBox(
-                draft: draft, placeholder: "What should pi do?", canSubmit: !busy,
-                submit: { text in Task { await submit(text) } }
+                draft: draft, placeholder: "What should the agent do?", state: busy ? .disabled : .enabled,
+                send: .first { text in Task { await submit(text) } }
             ) {
+                ModelControls(store: store, source: .draft(listTarget), choice: prompt.session.choice) { choice in
+                    var session = prompt.session
+                    session.choice = choice
+                    apply(session)
+                }
                 placement
                 mode
             }
             .padding(.horizontal)
-            .padding(.vertical, 8)
+            .padding(.vertical, theme.space.s)
             .background(theme.base.opacity(0.94))
         }
         .navigationTitle("New session")
@@ -122,44 +127,36 @@ struct NewSessionView: View {
         }
     }
 
+    /// Where the model list comes from: the project and where it runs, whatever's chosen (a choice doesn't change the
+    /// list, so the list isn't fetched again for one).
+    private var listTarget: DraftTarget {
+        var session = prompt.session
+        session.choice = .defaults
+        return session.target
+    }
+
     /// Where it runs: a new worker (the default), the source checkout, or an existing worker.
     private var placement: some View {
-        Menu {
-            Button("New worker") { retarget(.newWorker) }
-            Button("Source") { retarget(.source) }
-            if !workers.isEmpty {
-                Divider()
-                ForEach(workers) { worker in
-                    Button(worker.name) { retarget(.worker(worker.name)) }
-                }
-            }
-        } label: {
-            Label(label(prompt.session.checkout), systemImage: "arrow.triangle.branch")
-        }
-        .menuIndicator(.hidden)
-        .fixedSize()
+        PitonPicker(
+            selection: Binding(get: { prompt.session.checkout }, set: { retarget($0) }),
+            options: [(CheckoutChoice.newWorker, "New worker"), (.source, "Source")]
+                + workers.map { (CheckoutChoice.worker($0.name), $0.name) },
+            systemImage: "arrow.triangle.branch", role: .quiet)
     }
 
+    /// Sandbox or host; host in the warning color.
     private var mode: some View {
-        Button {
-            var session = prompt.session
-            session.mode = session.mode == .sandbox ? .host : .sandbox
-            apply(session)
-        } label: {
-            Label(
-                prompt.session.mode == .sandbox ? "Sandbox" : "Host",
-                systemImage: prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield")
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(prompt.session.mode == .sandbox ? theme.secondary : theme.warning.fg)
-    }
-
-    private func label(_ checkout: CheckoutChoice) -> String {
-        switch checkout {
-        case .source: "Source"
-        case .newWorker: "New worker"
-        case .worker(let name): name
-        }
+        PitonPicker(
+            selection: Binding(
+                get: { prompt.session.mode },
+                set: { mode in
+                    var session = prompt.session
+                    session.mode = mode
+                    apply(session)
+                }),
+            options: [(LaunchMode.sandbox, "Sandbox"), (.host, "Host")],
+            systemImage: prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield",
+            role: prompt.session.mode == .sandbox ? .quiet : .warning)
     }
 
     private func retarget(_ checkout: CheckoutChoice) {

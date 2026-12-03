@@ -906,6 +906,18 @@ host (a list loading, a search, a project opening). The existing workers are a s
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it, and the steps show where the history will be.
 
+Every session screen ends in the same prompt box (`PromptBox`): one surface drawing the text and every control, the
+text above a buttons row. The text grows with its lines up to the theme's `prompt.lines.max`, then scrolls. On the
+row's left are the model and the thinking level (`ModelControls`: the model picker searches the list, each model with
+`provider/id` under its name; the thinking picker offers the levels the model supports, and is disabled for a model
+that doesn't reason), and for a new session where it runs and sandbox or host (host in the warning color), all
+`PitonPicker`s. On the right is Send, or while the agent works Steer (Follow up in the menu beside it) and Abort.
+Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
+its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
+takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
+when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. Scrolled
+to its bottom, a conversation stays there as the box grows or shrinks, so the box never covers the last line.
+
 A selected session that isn't live shows its state where the history will be: the steps as they run, a failure with
 Retry (asking the protected-files or trust question first when that's the error) and Discard, its prompt in the box
 below, or Resume. Every prompt box (a new session's, a live composer, a failed run's) saves its draft after a pause in

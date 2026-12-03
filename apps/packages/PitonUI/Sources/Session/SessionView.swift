@@ -39,16 +39,15 @@ public struct SessionView: View {
     }
 }
 
-/// A live session: the history, pending dialogs, and the prompt.
+/// A live session: the history, pending dialogs, and the prompt box.
 struct ConversationView: View {
     @Environment(\.theme) private var theme
     let store: Store
     let session: SessionKey
-    /// The host's copy of the composer's draft.
+    /// The host's copy of the prompt box's draft.
     let hostDraft: SessionDraft?
-    /// The composer's text: a draft the host keeps, so it's there on every device and after a restart.
+    /// The prompt box's text: a draft the host keeps, so it's there on every device and after a restart.
     @State private var draft: PromptDraft
-    @State private var saving: Task<Void, Never>?
     @Environment(ActionHandler.self) private var actions
     /// The session's images, fetched once while the conversation is open.
     @State private var images: ImageLibrary
@@ -90,6 +89,10 @@ struct ConversationView: View {
                 }
                 .padding()
             }
+            // Scrolled to the bottom, the history stays there as the prompt box below grows or shrinks (its inset
+            // changes the visible height) and as items grow, so the box never covers the last line. Scrolled up, it
+            // stays put.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             .onChange(of: model?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -111,24 +114,25 @@ struct ConversationView: View {
                         Task { await store.answer(session, dialog: dialog.id, with: answer) }
                     }
                 }
-                Composer(
-                    draft: Binding(get: { draft.text }, set: { edit($0) }), working: isWorking,
-                    send: { mode in send(mode) },
-                    abort: { Task { await store.abort(session) } })
+                PromptBox(
+                    draft: draft, placeholder: isWorking ? "Steer or follow up…" : "Message",
+                    send: .live(
+                        working: isWorking, send: { mode, text in send(mode, text) },
+                        abort: { Task { await store.abort(session) } })
+                ) {
+                    ModelControls(
+                        store: store, source: .live(session), choice: .defaults,
+                        current: (model?.state?.model, model?.state?.thinkingLevel)
+                    ) { choice in change(choice) }
+                }
             }
             .padding(.horizontal)
-            .padding(.vertical, 8)
+            .padding(.vertical, theme.space.s)
             .background(theme.base.opacity(0.94))
         }
         // Its bindings while focus is in it.
         .keymapContext(.conversation)
         .onChange(of: hostDraft?.text) { _, text in draft.follow(text) }
-        .onDisappear {
-            guard saving != nil else { return }
-            saving?.cancel()
-            let draft = draft
-            Task { await draft.commit() }
-        }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
@@ -140,23 +144,19 @@ struct ConversationView: View {
         }
     }
 
-    /// The composer changed: saved after a pause in typing.
-    private func edit(_ text: String) {
-        draft.edit(text)
-        saving?.cancel()
-        let draft = draft
-        saving = Task {
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled else { return }
-            await draft.commit()
+    /// A model or level picked in the box: the pi uses it from its next turn, and the state shows it.
+    private func change(_ choice: ModelChoice) {
+        let current = model?.state
+        Task {
+            if let ref = choice.model, ref != current?.model?.ref {
+                _ = await store.setModel(session, ref)
+            } else if let level = choice.thinking, level != current?.thinkingLevel {
+                _ = await store.setThinking(session, level)
+            }
         }
     }
 
-    private func send(_ mode: SendMode) {
-        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        saving?.cancel()
-        saving = nil
+    private func send(_ mode: SendMode, _ text: String) {
         // The store keeps it until the daemon confirms it, re-sending after a reconnect. The host drops the draft when
         // the message is sent; the box empties now, and saves that so it follows the host's copy again.
         store.send(session, text: text, mode: mode)

@@ -690,6 +690,12 @@ pub static TOKENS: &[Token] = &[
         "A menu grows with its entries up to this many; past it, it scrolls.",
     ),
     token(
+        "prompt.lines.max",
+        Number,
+        "10",
+        "A prompt box's text grows with its lines up to this many; past it, it scrolls.",
+    ),
+    token(
         "overlay.offset",
         Length,
         "\"{space.xxl} * 2.5\"",

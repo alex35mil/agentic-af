@@ -58,11 +58,13 @@ struct SessionStateView: View {
         .background(GridBackground())
         .safeAreaInset(edge: .bottom) {
             if let draft {
-                PromptBox(draft: draft, placeholder: "Prompt", canSubmit: true, submit: { _ in retry(nil) }) {
-                    EmptyView()
+                PromptBox(draft: draft, placeholder: "Prompt", send: .first { _ in retry(nil) }) {
+                    ModelControls(store: store, source: .firstRun(session.key), choice: session.choice) { choice in
+                        Task { _ = await store.choose(session.key, choice) }
+                    }
                 }
                 .padding(.horizontal)
-                .padding(.vertical, 8)
+                .padding(.vertical, theme.space.s)
                 .background(theme.base.opacity(0.94))
             }
         }

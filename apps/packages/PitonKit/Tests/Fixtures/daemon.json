@@ -295,6 +295,7 @@
           "menu.rows.max": 8.0,
           "overlay.offset": 80.0,
           "overlay.width": 576.0,
+          "prompt.lines.max": 10.0,
           "row.hover.border.width": 0.0,
           "row.inset": 8.0,
           "row.padding.horizontal": 12.0,
