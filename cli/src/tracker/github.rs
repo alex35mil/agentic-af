@@ -30,7 +30,8 @@ const ISSUE: &str = "number title url state createdAt repository { nameWithOwner
 /// on the Project), and the issue.
 fn item_fields() -> String {
     format!(
-        "status: fieldValueByName(name: $status) {{ ... on ProjectV2ItemFieldSingleSelectValue {{ name }} }} \
+        "databaseId \
+         status: fieldValueByName(name: $status) {{ ... on ProjectV2ItemFieldSingleSelectValue {{ name }} }} \
          priority: fieldValueByName(name: $priority) {{ \
            ... on ProjectV2ItemFieldSingleSelectValue {{ name }} \
            ... on ProjectV2ItemIssueFieldValue {{ issueFieldValue {{ ... on IssueFieldSingleSelectValue {{ name }} }} }} \
@@ -60,7 +61,7 @@ fn project_query(owner_type: OwnerType) -> String {
 /// The issue search, newest first, each issue with its items on every Project (this board's is picked here).
 const RECENT: &str = "query($q: String!, $first: Int!, $after: String, $status: String!, $priority: String!) { \
   search(type: ISSUE, query: $q, first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { \
-    ... on Issue { NUMBER_FIELDS projectItems(first: 20) { nodes { \
+    ... on Issue { NUMBER_FIELDS projectItems(first: 20) { nodes { databaseId \
       project { number owner { ... on User { login } ... on Organization { login } } } \
       status: fieldValueByName(name: $status) { ... on ProjectV2ItemFieldSingleSelectValue { name } } \
       priority: fieldValueByName(name: $priority) { \
@@ -75,7 +76,7 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", s.replace('"', ""))
 }
 
-fn repository(config: &GitHubTracker) -> String {
+pub(super) fn repository(config: &GitHubTracker) -> String {
     format!(
         "{}/{}",
         config.repository.owner.as_str(),
@@ -277,6 +278,7 @@ pub fn as_project_item(config: &GitHubTracker, issue: &Value) -> Value {
         content.insert("__typename".into(), json!("Issue"));
     }
     json!({
+        "databaseId": board.and_then(|b| b.get("databaseId")).cloned().unwrap_or(Value::Null),
         "status": board.and_then(|b| b.get("status")).cloned().unwrap_or(Value::Null),
         "priority": board.and_then(|b| b.get("priority")).cloned().unwrap_or(Value::Null),
         "content": content,
@@ -329,6 +331,12 @@ pub fn items_of(config: &GitHubTracker, nodes: &[Value]) -> Vec<Item> {
                 status,
                 priority,
                 created_at: content.get("createdAt")?.as_str()?.to_string(),
+                worker: None,
+                // The board item's ID, read with it: its pane on the board.
+                board_url: node
+                    .get("databaseId")
+                    .and_then(Value::as_u64)
+                    .map(|id| super::board_url(&config.project, id)),
             })
         })
         .collect()
@@ -364,6 +372,35 @@ fn kind(issue: &Value, epic_label: Option<&str>) -> ItemKind {
         Some(label) if has_label(issue, label) => ItemKind::Epic,
         Some(_) => ItemKind::Task { parent: Parent::None },
     }
+}
+
+/// The issue or pull request a board item is, as a link to it: GitHub's REST read of the item (GraphQL can't look an item
+/// up by its numeric ID). None when the board has no such item, or it's a draft (no issue behind it).
+pub async fn board_item(
+    client: &Client,
+    item: &super::query::BoardItem,
+) -> Result<Option<super::query::Link>, TrackerError> {
+    let owners = match item.owner_type {
+        OwnerType::User => "users",
+        OwnerType::Org => "orgs",
+    };
+    let path = format!(
+        "/{owners}/{}/projectsV2/{}/items/{}",
+        item.owner, item.project, item.item_id
+    );
+    let Some(read) = client.github_get(&path).await? else {
+        return Ok(None);
+    };
+    let url = read.pointer("/content/html_url").and_then(Value::as_str).unwrap_or("");
+    Ok(match super::query::parse(url) {
+        super::query::Query::Link(link @ super::query::Link::GitHub { .. }) => Some(link),
+        super::query::Query::Link(
+            super::query::Link::GitHubBoardItem(_)
+            | super::query::Link::LinearIssue(_)
+            | super::query::Link::LinearProject(_),
+        )
+        | super::query::Query::Text(_) => None,
+    })
 }
 
 /// `#473`: the issue number a reference names.

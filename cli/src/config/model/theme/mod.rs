@@ -660,7 +660,7 @@ mod tests {
     fn the_corner_style_is_a_keyword() {
         let theme = resolved(&Catalog::built_in(), &Selection::default());
         assert_eq!(theme.tokens["shape.corner"], ValueWire::Keyword("round"));
-        assert_eq!(number(&theme, "corner.s"), 2.0);
+        assert_eq!(number(&theme, "corner.s"), 4.0);
         assert_eq!(number(&theme, "corner.m"), 4.0);
         assert_eq!(number(&theme, "corner.l"), 4.0);
         let tech = catalog(&[(

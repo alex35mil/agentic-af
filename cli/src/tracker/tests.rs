@@ -98,9 +98,17 @@ fn github_items_kinds_and_open_filter() {
         json!({"status": {"name": "Todo"}, "content": {"__typename": "PullRequest", "number": 16}}),
         json!({"status": {"name": "Todo"}, "content": {"__typename": "DraftIssue"}}),
     ];
+    let mut nodes = nodes;
+    nodes[0]["databaseId"] = json!(304435234);
     let items = github::items_of(&github_config(true), &nodes);
     let refs: Vec<_> = items.iter().map(|i| i.reference.clone().unwrap()).collect();
     assert_eq!(refs, ["#208", "#473", "#10", "#11", "#17"]);
+    // The board item's ID, read with it: its pane on the configured board; without one, no board page.
+    assert_eq!(
+        items[0].board_url.as_deref(),
+        Some("https://github.com/users/o/projects/2?pane=issue&itemId=304435234")
+    );
+    assert_eq!(items[1].board_url, None);
 
     let item = |n: usize| &items[n];
     assert_eq!(item(4).status, Status::Unset);
@@ -325,6 +333,8 @@ fn item(reference: &str, created: &str) -> Item {
         },
         priority: None,
         created_at: created.into(),
+        worker: None,
+        board_url: None,
         prompt: format!("/epic {reference} {reference} "),
     }
 }
@@ -442,6 +452,8 @@ fn tracker_fixture() {
             },
             priority: priority.map(str::to_string),
             created_at: "2026-11-30T09:50:59Z".into(),
+            worker: None,
+            board_url: None,
         };
     let task = ItemKind::Task {
         parent: Parent::Epic {
@@ -460,12 +472,25 @@ fn tracker_fixture() {
         serde_json::to_value(Listing::Ready {
             provider: Some(Provider::Github),
             items: vec![
-                item(Some("#473"), task, Some(OpenLifecycle::InProgress), Some("High")),
+                Item {
+                    board_url: Some("https://github.com/users/o/projects/2?pane=issue&itemId=304435234".into()),
+                    ..item(Some("#473"), task, Some(OpenLifecycle::InProgress), Some("High"))
+                },
                 item(Some("#208"), ItemKind::Epic, Some(OpenLifecycle::Todo), None),
                 item(Some("#9"), ItemKind::Task { parent: Parent::None }, None, None),
                 item(Some("#12"), ItemKind::Unclassified, Some(OpenLifecycle::Backlog), None),
                 unmapped,
                 item(Some("#77"), ItemKind::PullRequest, None, None),
+                // Found by a reference while a worker is for it.
+                Item {
+                    worker: Some("/p/r.workers/12-fix-login".into()),
+                    ..item(
+                        Some("#12"),
+                        ItemKind::Unclassified,
+                        Some(OpenLifecycle::InProgress),
+                        None,
+                    )
+                },
             ],
             problems: vec![],
         }),
@@ -677,7 +702,11 @@ async fn graphql_server(
                         })
                         .unwrap_or("")
                         .to_string();
-                    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    // A REST read has no body: the handler sees its request line (`GET /users/…`) as `{"get": path}`.
+                    let body: Value = match head.lines().next().and_then(|l| l.strip_prefix("GET ")) {
+                        Some(rest) => json!({"get": rest.split(' ').next().unwrap_or("")}),
+                        None => serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    };
                     let (status, reply) = answer(&authorization, &body);
                     seen.lock().unwrap().push((authorization, body));
                     let reply = reply.to_string();
@@ -698,6 +727,8 @@ fn client(github: &str, linear: &str) -> http::Client {
         credential::Secret::for_tests("lin_api_x"),
         http::Endpoints {
             github: github.into(),
+            // The test server answers every path; a REST read goes to its root.
+            github_rest: github.trim_end_matches("/graphql").into(),
             linear: linear.into(),
         },
     )
@@ -954,7 +985,9 @@ async fn the_forge_lists_incoming_pull_requests() {
         "provider = \"github\"\nmcp_server = \"github\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
     )
     .unwrap();
-    let recent = forge::recent(&client(&url, "http://unused"), &forge).await.unwrap();
+    let recent = forge::recent(&client(&url, "http://unused"), &forge, None)
+        .await
+        .unwrap();
     assert_eq!(
         recent.iter().map(|i| i.reference.clone().unwrap()).collect::<Vec<_>>(),
         ["#9"]
@@ -967,7 +1000,7 @@ async fn the_forge_lists_incoming_pull_requests() {
         .unwrap()
         .to_string();
     assert!(q.starts_with("repo:o/r is:pr is:open"), "{q}");
-    let named = forge::search(&client(&url, "http://unused"), &forge, "#19")
+    let named = forge::search(&client(&url, "http://unused"), &forge, None, "#19")
         .await
         .unwrap();
     assert_eq!(
@@ -990,6 +1023,7 @@ async fn one_role_failing_leaves_the_other() {
     };
     let forge_connection = || ForgeConnection {
         forge: forge.clone(),
+        board: None,
         client: client("http://unused", "http://unused"),
     };
     let failed = || TrackerError::NotFound("gone".into());
@@ -1058,4 +1092,142 @@ async fn one_role_failing_leaves_the_other() {
     .await
     .unwrap();
     assert!(matches!(alone, Listing::Ready { provider: None, ref items, .. } if items.len() == 1));
+}
+
+/// A link goes to the role that reads its provider and repository or team: a GitHub issue to a GitHub tracker of that
+/// repository, a pull request to the forge, a Project item pane to either; anything else to neither.
+#[test]
+fn links_go_to_the_role_that_reads_them() {
+    let forge: crate::config::tables::forge::GitHubForge = toml::from_str(
+        "provider = \"github\"\nmcp_server = \"github\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
+    )
+    .unwrap();
+    let github = crate::config::tables::tracker::TrackerProvider::GitHub(Box::new(github_config(false)));
+    let linear = crate::config::tables::tracker::TrackerProvider::Linear(Box::new(linear_config()));
+    let link = |text: &str| match query::parse(text) {
+        query::Query::Link(link) => link,
+        query::Query::Text(text) => panic!("{text} isn't a link"),
+    };
+    let issue = link("https://github.com/O/R/issues/12");
+    let pull = link("https://github.com/o/r/pull/9");
+    let pane = link("https://github.com/users/o/projects/2/views/1?pane=issue&issue=o%7Cr%7C12");
+    let other = link("https://github.com/o/other/issues/1");
+    let linear_issue = link("https://linear.app/acme/issue/ALE-7/x");
+    assert!(tracker_takes(&github, &issue), "repositories compare ignoring case");
+    assert!(!tracker_takes(&github, &pull) && forge_takes(&forge, &pull));
+    assert!(tracker_takes(&github, &pane) && forge_takes(&forge, &pane));
+    assert!(!tracker_takes(&github, &other) && !forge_takes(&forge, &other));
+    assert!(tracker_takes(&linear, &linear_issue) && !tracker_takes(&github, &linear_issue));
+    assert!(!tracker_takes(&linear, &issue));
+    assert_eq!(other.describe(), "o/other#1");
+}
+
+/// An item found while a worker is for it names that worker; GitHub's IDs compare ignoring case.
+#[test]
+fn found_items_name_their_worker() {
+    let listing = Listing::Ready {
+        provider: Some(Provider::Github),
+        items: vec![
+            Item {
+                id: "github:o/r#12".into(),
+                ..item("#12", "2026-11-30")
+            },
+            item("#13", "2026-11-30"),
+        ],
+        problems: vec![],
+    };
+    let workers = [crate::project::WorkerItem {
+        item_id: "github:O/R#12".into(),
+        worker: "/p/r.workers/12-fix".into(),
+    }];
+    let Listing::Ready { items, .. } = with_workers(listing, &workers) else {
+        panic!("ready")
+    };
+    assert_eq!(
+        items[0].worker.as_deref(),
+        Some(std::path::Path::new("/p/r.workers/12-fix"))
+    );
+    assert_eq!(items[1].worker, None);
+}
+
+/// A board item's link (the board's own, by the item's ID) reads the item through GitHub's REST API and becomes a link
+/// to the issue it is; one the board doesn't have, or a draft, is none.
+#[tokio::test]
+async fn a_board_items_link_reads_its_issue() {
+    let (url, seen) = graphql_server(|_, body| match body["get"].as_str() {
+        Some("/users/o/projectsV2/2/items/77") => (
+            200,
+            json!({"id": 77, "content_type": "Issue", "content": {"number": 12, "html_url": "https://github.com/o/r/issues/12"}}),
+        ),
+        Some("/users/o/projectsV2/2/items/78") => (200, json!({"id": 78, "content_type": "DraftIssue", "content": {}})),
+        Some(_) | None => (404, json!({"message": "Not Found"})),
+    })
+    .await;
+    let client = client(&url, "http://unused");
+    let item = |id: u64| query::BoardItem {
+        owner_type: crate::config::tables::tracker::OwnerType::User,
+        owner: "o".into(),
+        project: 2,
+        item_id: id,
+    };
+    assert_eq!(
+        github::board_item(&client, &item(77)).await.unwrap(),
+        Some(query::Link::GitHub {
+            repository: "o/r".into(),
+            number: 12,
+            kind: query::GitHubKind::Issue,
+        })
+    );
+    assert_eq!(github::board_item(&client, &item(78)).await.unwrap(), None, "a draft");
+    assert_eq!(
+        github::board_item(&client, &item(79)).await.unwrap(),
+        None,
+        "not on the board"
+    );
+    assert!(seen.lock().unwrap()[0].0.starts_with("Bearer "));
+    // Only the configured board's items are read: another owner's or number isn't.
+    let board: crate::config::tables::tracker::GitHubProject =
+        toml::from_str("owner = \"O\"\nowner_type = \"user\"\nnumber = 2\n").unwrap();
+    assert!(item(77).on(&board));
+    assert!(!query::BoardItem { project: 3, ..item(77) }.on(&board));
+}
+
+/// A pasted Linear link to another team's issue or Project is refused, naming the team; the configured team's is
+/// found; an unknown one is none. A typed reference of another team stays a quiet miss (it may be ordinary text).
+#[tokio::test]
+async fn linear_links_to_another_team_are_refused() {
+    let (url, _) = graphql_server(|_, body| {
+        let id = body.pointer("/variables/id").and_then(Value::as_str).unwrap_or("");
+        let query = body["query"].as_str().unwrap_or("");
+        let team = |key: &str| json!({"id": format!("t-{key}"), "key": key, "name": key});
+        if query.contains("issue(id:") {
+            let mut issue = linear_issue(id, ("Todo", "unstarted"), 2, 0.0, "2026-01-01T00:00:00Z", Value::Null);
+            issue["team"] = match id {
+                "ALE-1" => team("ALE"),
+                "ENG-2" => team("ENG"),
+                _ => return (200, json!({"errors": [{"message": "Entity not found"}]})),
+            };
+            return (200, json!({"data": {"issue": issue}}));
+        }
+        let mut project = linear_project(id, 2, "2026-01-01T00:00:00Z");
+        project["teams"] = json!({"nodes": [team(if id == "ours" { "ALE" } else { "ENG" })]});
+        (200, json!({"data": {"project": project}}))
+    })
+    .await;
+    let client = client("http://unused", &url);
+    let config = linear_config();
+    assert_eq!(linear::issue(&client, &config, "ALE-1").await.unwrap().len(), 1);
+    let other = linear::issue(&client, &config, "ENG-2").await.unwrap_err().to_string();
+    assert!(other.contains("ENG-2 is ENG's") && other.contains("(ALE)"), "{other}");
+    assert!(linear::issue(&client, &config, "ALE-9").await.unwrap().is_empty());
+    assert!(
+        linear::search(&client, &config, "ENG-2", &[]).await.unwrap().is_empty(),
+        "typed: a quiet miss"
+    );
+    assert_eq!(linear::project(&client, &config, "ours").await.unwrap().len(), 1);
+    let theirs = linear::project(&client, &config, "theirs")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(theirs.contains("ENG's") && theirs.contains("(ALE)"), "{theirs}");
 }

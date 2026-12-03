@@ -6,15 +6,13 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     case app
     case sessionList = "session_list"
     case conversation
-    /// The new-session flow's project picker.
-    case newSessionPicker = "new_session_picker"
-    /// Any selector: a search over a list with its actions (the command palette).
+    /// Any selector: a search over a list with its actions (the command palette, the new-session flow).
     case selector
 
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
-        case .sessionList, .conversation, .newSessionPicker, .selector: .app
+        case .sessionList, .conversation, .selector: .app
         }
     }
 
@@ -33,8 +31,6 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .sessionList: false
         // The composer.
         case .conversation: true
-        // A list without a field: plain keys (↩) are its own.
-        case .newSessionPicker: false
         // Its search field has focus.
         case .selector: true
         }
@@ -48,7 +44,6 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .app: "Everywhere"
         case .sessionList: "Session list"
         case .conversation: "Conversation"
-        case .newSessionPicker: "New session: project"
         case .selector: "Selectors"
         }
     }
@@ -58,16 +53,15 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
 /// context, devices, and a handler before it compiles. Default keys live in `Keymap.defaults`, not here.
 public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case newSession = "new_session"
-    /// The chosen project's default next step: its tracker, or an empty prompt.
-    case newSessionContinue = "new_session_continue"
-    /// An empty prompt in a new worker of the chosen project.
-    case newSessionNewWorker = "new_session_new_worker"
-    /// An empty prompt in the chosen project's source checkout.
-    case newSessionSource = "new_session_source"
-    /// A prompt in one of the chosen project's existing workers.
+    /// An empty prompt for the project on screen; with none, the projects first, ↩ opening an empty prompt.
+    case newEmptySession = "new_empty_session"
+    /// The tracker step for the project on screen; with none, the projects first, ↩ going to their tracker.
+    case newSessionFromTracker = "new_session_from_tracker"
+    /// The same, opening on the Recent list instead of Priority.
+    case newSessionFromRecent = "new_session_from_recent"
+    /// In the new-session flow, a prompt in one of the selected project's existing workers: the project row's action
+    /// beyond the three slots (Continue, New Worker, Source), with its own binding.
     case newSessionExistingWorker = "new_session_existing_worker"
-    /// Everything the chosen project offers, in a menu.
-    case newSessionActions = "new_session_actions"
     /// Renames the active session.
     case renameSession = "rename_session"
     /// Stops the active session: the one selected and shown.
@@ -92,11 +86,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var title: String {
         switch self {
         case .newSession: "New Session"
-        case .newSessionContinue: "Continue"
-        case .newSessionNewWorker: "Empty Prompt in a New Worker"
-        case .newSessionSource: "Empty Prompt in the Source"
+        case .newEmptySession: "New Empty Session"
+        case .newSessionFromTracker: "New Session from Tracker"
+        case .newSessionFromRecent: "New Session from Recent Items"
         case .newSessionExistingWorker: "In an Existing Worker…"
-        case .newSessionActions: "Project Actions"
         case .renameSession: "Rename Session"
         case .stopSession: "Stop Session"
         case .refreshCredentials: "Refresh Credentials…"
@@ -113,21 +106,21 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// The context it runs in. It can be bound there or in any context inside it, never outside.
     public var context: KeymapContext {
         switch self {
-        case .newSession, .renameSession, .stopSession, .refreshCredentials, .commandPalette: .app
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
+            .refreshCredentials, .commandPalette:
+            .app
         case .nextSession, .previousSession: .sessionList
-        case .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
-            .newSessionActions:
-            .newSessionPicker
-        case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu: .selector
+        case .newSessionExistingWorker, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
+            .selector
         }
     }
 
     /// Where it applies; elsewhere it isn't offered, bound, or shown.
     public var devices: Set<ClientDevice> {
         switch self {
-        case .newSession, .renameSession, .stopSession, .refreshCredentials, .commandPalette, .nextSession,
-            .previousSession, .newSessionContinue, .newSessionNewWorker, .newSessionSource, .newSessionExistingWorker,
-            .newSessionActions, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
+            .refreshCredentials, .commandPalette, .nextSession, .previousSession, .newSessionExistingWorker,
+            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             Set(ClientDevice.allCases)
         }
     }

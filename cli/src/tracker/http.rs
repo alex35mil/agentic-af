@@ -42,10 +42,12 @@ pub struct Client {
     endpoints: Endpoints,
 }
 
-/// Where each provider's GraphQL API is.
+/// Where each provider's API is: the GraphQL endpoints, and GitHub's REST root (for the reads GraphQL has no field
+/// for).
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub github: String,
+    pub github_rest: String,
     pub linear: String,
 }
 
@@ -53,6 +55,7 @@ impl Default for Endpoints {
     fn default() -> Self {
         Self {
             github: format!("https://{}/graphql", super::github::HOST),
+            github_rest: format!("https://{}", super::github::HOST),
             linear: format!("https://{}/graphql", super::linear::HOST),
         }
     }
@@ -142,6 +145,46 @@ impl Client {
                 url: url.into(),
                 status,
                 message,
+            }),
+        }
+    }
+}
+
+impl Client {
+    /// GETs `path` under GitHub's REST root with the credential as `Bearer`: its JSON, or `None` for a 404 (nothing
+    /// there, or not visible to the credential).
+    pub async fn github_get(&self, path: &str) -> Result<Option<Value>, HttpError> {
+        let url = format!("{}{path}", self.endpoints.github_rest);
+        let response = self
+            .http
+            .get(&url)
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", self.secret.expose()),
+            )
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| match e.is_timeout() {
+                true => HttpError::TimedOut { url: url.clone() },
+                false => HttpError::Request {
+                    url: url.clone(),
+                    message: e.without_url().to_string(),
+                },
+            })?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(|e| HttpError::Request {
+            url: url.clone(),
+            message: e.without_url().to_string(),
+        })?;
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(text_of(&bytes)));
+        match status {
+            200 => Ok(Some(body)),
+            404 => Ok(None),
+            _ => Err(HttpError::Status {
+                url,
+                status,
+                message: errors(&body),
             }),
         }
     }

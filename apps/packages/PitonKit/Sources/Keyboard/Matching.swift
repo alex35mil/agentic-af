@@ -173,17 +173,33 @@ public struct KeymapCache {
 /// better: characters at word starts and runs of consecutive characters count more. nil: no match.
 public enum FuzzyMatch {
     public static func score(_ query: String, in title: String) -> Int? {
-        let query = Array(query.lowercased().filter { !$0.isWhitespace })
-        guard let first = query.first else { return 0 }
-        let chars = Array(title.lowercased())
-        // The best of every place the first character starts, each continued greedily.
-        return chars.indices.filter { chars[$0] == first }
-            .compactMap { score(query, in: chars, from: $0) }
-            .max()
+        best(query, in: title)?.score
     }
 
-    private static func score(_ query: [Character], in chars: [Character], from start: Int) -> Int? {
+    /// The characters of `title` the best-scoring match found, in order: what a view highlights. nil: no match; empty for
+    /// an empty query.
+    public static func matched(_ query: String, in title: String) -> [String.Index]? {
+        guard let found = best(query, in: title) else { return nil }
+        let indices = Array(title.indices)
+        return found.offsets.map { indices[$0] }
+    }
+
+    /// The best of every place the query's first character starts, each continued greedily.
+    private static func best(_ query: String, in title: String) -> (score: Int, offsets: [Int])? {
+        let query = Array(query.lowercased().filter { !$0.isWhitespace })
+        guard let first = query.first else { return (0, []) }
+        // Lowercased one character at a time, so offsets stay the title's (a character can lowercase to several).
+        let chars = title.map { Character($0.lowercased().first.map(String.init) ?? String($0)) }
+        return chars.indices.filter { chars[$0] == first }
+            .compactMap { match(query, in: chars, from: $0) }
+            .max { $0.score < $1.score }
+    }
+
+    private static func match(_ query: [Character], in chars: [Character], from start: Int) -> (
+        score: Int, offsets: [Int]
+    )? {
         var score = 0
+        var offsets: [Int] = []
         var index = start
         var previous: Int?
         for wanted in query {
@@ -191,10 +207,11 @@ public enum FuzzyMatch {
             score += 1
             if found == 0 || !(chars[found - 1].isLetter || chars[found - 1].isNumber) { score += 3 }
             if let previous, found == previous + 1 { score += 2 }
+            offsets.append(found)
             previous = found
             index = found + 1
         }
-        return score
+        return (score, offsets)
     }
 
     /// `items` matching `query`, best first; ties keep their order.

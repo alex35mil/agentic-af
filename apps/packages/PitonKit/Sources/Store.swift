@@ -482,6 +482,11 @@ public final class Store {
         try await require().projects()
     }
 
+    /// Adds `project` to the host's favorites (`favorites` in its host file) or removes it; the projects after.
+    public func setFavorite(_ project: String, _ favorite: Bool) async throws -> Projects {
+        try await require().setFavorite(project, favorite)
+    }
+
     /// A project's workers, for the new-session sheet.
     public func projectWorkers(_ project: String) async throws -> [ProjectWorker] {
         try await require().projectWorkers(project)
@@ -508,10 +513,10 @@ public final class Store {
         await attempt { try await self.require().decideTrust(workspace: workspace, decision, grants: grants) }
     }
 
-    /// One level of the daemon's workspace roots. Throws when the daemon refuses (for example, no roots configured)
-    /// or isn't connected; the error describes why.
-    public func browse(_ path: String?) async throws -> [WorkspaceEntry] {
-        try await require().browse(path)
+    /// Every project under the daemon's workspace roots, in their folders. Throws when the daemon refuses (for example,
+    /// no roots configured) or isn't connected; the error describes why.
+    public func workspaceTree() async throws -> WorkspaceTree {
+        try await require().workspaceTree()
     }
 
     public func loadEarlier(_ session: SessionKey) async {

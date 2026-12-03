@@ -12,20 +12,45 @@ struct MenuEntry: Identifiable {
     let run: () -> Void
 }
 
-/// A small searchable list over the content: the theme's overlay surface, a search field once there are enough entries
-/// to need one, rows with keycaps. ↑↓ move, ↩ runs, typing searches. The picker's options and the selector's ⌘K and
-/// ⇧⌘K menus are these. Closing (Esc, a click outside) is its presenter's.
+/// A small searchable list over the content: the theme's menu surface (a step above the overlay it opens over, opaque),
+/// a search field (`search`), rows with keycaps.
+/// ↑↓ move, ↩ runs, typing searches. The picker's options and the selector's ⌘K and ⇧⌘K menus are these. Closing
+/// (Esc, a click outside) is its presenter's.
 struct PitonMenuList: View {
     let entries: [MenuEntry]
     var title: String?
+    var search: MenuSearch = .whenLong
+    /// The most height the whole menu may take (its presenter's room); nil: only the theme's row count bounds it. Past
+    /// it, the list scrolls, so the menu never runs out of its presenter (under the window's toolbar).
+    var room: CGFloat?
     let close: () -> Void
     @State private var query = ""
     @State private var selected = 0
-    @FocusState private var focused: Bool
+    /// The title's and the search field's heights, measured: what the list leaves room for.
+    @State private var titleHeight: CGFloat = 0
+    @State private var fieldHeight: CGFloat = 0
+    /// Where the keys go: the search field when there is one, else the list.
+    @FocusState private var focus: MenuFocus?
     @Environment(\.theme) private var theme
 
-    /// Above this many entries the list gets a search field.
-    private static let searchable = 6
+    /// When a menu has a search field.
+    enum MenuSearch {
+        /// Always: a selector's menus, searched as they're typed, like the selector.
+        case always
+        /// Above six entries: a picker's options.
+        case whenLong
+    }
+
+    private enum MenuFocus: Hashable {
+        case list, field
+    }
+
+    private var searchable: Bool {
+        switch search {
+        case .always: true
+        case .whenLong: entries.count > 6
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -36,50 +61,88 @@ struct PitonMenuList: View {
                     .padding(.horizontal, theme.space.m)
                     .padding(.top, theme.space.s)
                     .padding(.bottom, theme.space.xs)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        titleHeight = $0
+                    }
             }
-            FittedScroll(
-                min: 0,
-                max: RowMetrics(theme: theme).height(rows: theme.number("menu.rows.max"))
-                    + 2 * theme.length("row.inset")
-            ) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
-                        if let section = entry.section, index == 0 || shown[index - 1].section != section {
-                            SectionLabel(section).padding(.horizontal, theme.space.m).padding(.top, theme.space.s)
-                        }
-                        Button {
-                            run(entry)
-                        } label: {
-                            PitonRow(entry.title, systemImage: entry.systemImage, selected: index == selected) {
-                                if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
+            ScrollViewReader { proxy in
+                FittedScroll(min: 0, max: listMax) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
+                            // A new group: a rule after the one before it, as far from the rows as their highlight is
+                            // from the menu's sides (`row.inset`), then its title.
+                            if index > 0, shown[index - 1].section != entry.section {
+                                PitonDivider().padding(.vertical, theme.length("row.inset"))
                             }
-                            .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
+                            if let section = entry.section, index == 0 || shown[index - 1].section != section {
+                                SectionLabel(section)
+                                    .padding(.horizontal, theme.space.m)
+                                    .padding(.bottom, theme.length("row.inset"))
+                            }
+                            Button {
+                                run(entry)
+                            } label: {
+                                PitonRow(entry.title, systemImage: entry.systemImage, selected: index == selected) {
+                                    if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
+                                }
+                                .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
+                            }
+                            .buttonStyle(.plain)
+                            // Its own id, apart from the ForEach's: that one also covers the group's rule and title
+                            // above the row, so scrolling to it stopped once they showed.
+                            .id(Self.rowID(entry.id))
                         }
-                        .buttonStyle(.plain)
+                        if shown.isEmpty {
+                            Text("No matches")
+                                .font(theme.typography.content(.footnote))
+                                .foregroundStyle(theme.dim)
+                                .padding(theme.space.m)
+                        }
                     }
-                    if shown.isEmpty {
-                        Text("No matches")
-                            .font(theme.typography.content(.footnote))
-                            .foregroundStyle(theme.dim)
-                            .padding(theme.space.m)
-                    }
+                    .padding(.vertical, theme.length("row.inset"))
                 }
-                .padding(.vertical, theme.length("row.inset"))
+                // The selected entry stays in view as ↑↓ move past the visible ones.
+                .onChange(of: selected) { _, index in
+                    guard shown.indices.contains(index) else { return }
+                    proxy.scrollTo(Self.rowID(shown[index].id))
+                }
             }
-            if entries.count > Self.searchable {
+            if searchable {
                 PitonDivider()
-                PitonSearchField(placeholder: "Search…", text: $query, focused: $focused)
+                PitonSearchField(placeholder: "Search…", text: $query, focus: $focus, equals: .field)
+                    .onSubmit {
+                        if shown.indices.contains(selected) { run(shown[selected]) }
+                    }
                     .padding(.horizontal, theme.space.m)
                     .padding(.vertical, theme.space.s)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        fieldHeight = $0
+                    }
             }
         }
         .frame(minWidth: 240, idealWidth: 300)
-        .pitonShape(.m, fill: theme.color("overlay.background"))
-        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        .onAppear { focused = true }
+        .pitonShape(.m, fill: theme.color("menu.background"))
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+        // Without a field the list itself takes the keys. With one, the list stays out of focus: `.focusable(false)`
+        // here would also keep the field inside from taking it.
+        .modifier(ListFocus(enabled: !searchable, focus: $focus))
+        .task {
+            // The field joins the window a moment after the menu appears, and setting the same value again is no
+            // change: ask after it's in, and once more from no focus in case the first ask came too early.
+            let target: MenuFocus = searchable ? .field : .list
+            await Task.yield()
+            focus = target
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            focus = nil
+            await Task.yield()
+            focus = target
+        }
         .onChange(of: query) { selected = 0 }
         .onKeyPress(.downArrow) { move(1) }
         .onKeyPress(.upArrow) { move(-1) }
@@ -95,6 +158,19 @@ struct PitonMenuList: View {
         }
     }
 
+    private static func rowID(_ id: String) -> String { "row:" + id }
+
+    /// The list's maximum: the theme's row count, and within `room` what the title and the field leave (at least two
+    /// rows, so a cramped menu still shows where it scrolls).
+    private var listMax: CGFloat {
+        let metrics = RowMetrics(theme: theme)
+        let inset = 2 * theme.length("row.inset")
+        let rows = metrics.height(rows: theme.number("menu.rows.max")) + inset
+        guard let room else { return rows }
+        let chrome = titleHeight + (searchable ? fieldHeight + theme.borderWidth : 0)
+        return Swift.min(rows, Swift.max(metrics.height(rows: 2) + inset, room - chrome))
+    }
+
     private var shown: [MenuEntry] {
         query.isEmpty ? entries : FuzzyMatch.rank(entries, query: query, title: \.title)
     }
@@ -108,5 +184,19 @@ struct PitonMenuList: View {
     private func run(_ entry: MenuEntry) {
         close()
         entry.run()
+    }
+
+    /// The list as a focus target, only when it has no field.
+    private struct ListFocus: ViewModifier {
+        let enabled: Bool
+        var focus: FocusState<MenuFocus?>.Binding
+
+        func body(content: Content) -> some View {
+            if enabled {
+                content.focusable().focusEffectDisabled().focused(focus, equals: .list)
+            } else {
+                content
+            }
+        }
     }
 }

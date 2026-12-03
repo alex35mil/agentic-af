@@ -58,15 +58,15 @@ pub enum ViewRequest {
     /// Push the session list now and whenever it changes.
     #[serde(rename = "sessions.subscribe")]
     SessionsSubscribe,
-    /// The direct children of `path` under the configured roots (the roots when omitted): groups and checkouts.
-    #[serde(rename = "workspaces.browse")]
-    WorkspacesBrowse {
-        #[serde(default)]
-        path: Option<PathBuf>,
-    },
+    /// Every project under the configured roots, in their folders (`workspaces::Tree`).
+    #[serde(rename = "workspaces.tree")]
+    WorkspacesTree,
     /// Favorites and recent projects, each with whether sessions can start there.
     #[serde(rename = "projects.list")]
     ProjectsList,
+    /// Adds a project to the host file's favorites, or removes it.
+    #[serde(rename = "project.favorite")]
+    ProjectFavorite { project: PathBuf, favorite: bool },
     /// A project's workers, for the new-session sheet's checkout choice.
     #[serde(rename = "project.workers")]
     ProjectWorkers { project: PathBuf },

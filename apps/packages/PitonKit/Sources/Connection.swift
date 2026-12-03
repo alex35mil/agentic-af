@@ -148,9 +148,9 @@ public actor Connection {
         try decode(try await send(.daemonLogging(policy))["state"], as: DaemonState.self)
     }
 
-    /// One level of the daemon's workspace roots (the roots when `path` is nil).
-    public func browse(_ path: String? = nil) async throws -> [WorkspaceEntry] {
-        try decode(try await send(.workspacesBrowse(path: path))["entries"], as: [WorkspaceEntry].self)
+    /// Every project under the daemon's workspace roots, in their folders.
+    public func workspaceTree() async throws -> WorkspaceTree {
+        try decode(try await send(.workspacesTree), as: WorkspaceTree.self)
     }
 
     /// One list (a creation route tab) of `workspace`'s tracker's open items that no worker is for yet, or why it offers
@@ -249,6 +249,11 @@ public actor Connection {
 
     public func projects() async throws -> Projects {
         try decode(try await send(.projectsList), as: Projects.self)
+    }
+
+    /// Adds `project` to the host's favorites or removes it; the projects as they are after.
+    public func setFavorite(_ project: String, _ favorite: Bool) async throws -> Projects {
+        try decode(try await send(.projectFavorite(project: project, favorite: favorite)), as: Projects.self)
     }
 
     public func projectWorkers(_ project: String) async throws -> [ProjectWorker] {

@@ -33,21 +33,34 @@ struct PitonTextField: View {
     }
 }
 
-/// A search field: a magnifier, the query, and a clear button once there's text. The selector's field.
-struct PitonSearchField: View {
+/// A search field: a magnifier, the query, and a clear button once there's text. The selector's and menus' field. It
+/// has focus while `focus` is `equals`. The placeholder is drawn here, not by the field: AppKit's own moves a point or
+/// two when the field takes focus.
+struct PitonSearchField<Focus: Hashable>: View {
     let placeholder: String
     @Binding var text: String
-    var focused: FocusState<Bool>.Binding
+    var focus: FocusState<Focus>.Binding
+    let equals: Focus
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: theme.space.s) {
             Image(systemName: "magnifyingglass").foregroundStyle(theme.dim)
-            TextField(placeholder, text: $text)
+            TextField("", text: $text, prompt: nil)
+                .accessibilityLabel(placeholder)
                 .textFieldStyle(.plain)
                 .font(theme.typography.content())
                 .foregroundStyle(theme.text)
-                .focused(focused)
+                .focused(focus, equals: equals)
+                .background(alignment: .leading) {
+                    if text.isEmpty {
+                        Text(placeholder)
+                            .font(theme.typography.content())
+                            .foregroundStyle(theme.dim)
+                            .lineLimit(1)
+                            .allowsHitTesting(false)
+                    }
+                }
             if !text.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { text = "" }
                     .labelStyle(.iconOnly)

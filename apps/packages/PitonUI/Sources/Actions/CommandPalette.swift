@@ -16,9 +16,7 @@ struct CommandPalette: View {
     }
 
     var body: some View {
-        PitonOverlay(close: close) {
-            PitonSelector(model: model, close: close)
-        }
+        SelectorOverlay(model: model, close: close)
     }
 
     private func close() {

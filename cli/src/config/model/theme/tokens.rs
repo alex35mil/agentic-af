@@ -407,7 +407,7 @@ pub static TOKENS: &[Token] = &[
     token(
         "corner.s",
         Length,
-        "2",
+        "4",
         "A control's corners: buttons, fields, the composer.",
     ),
     token("border.width", Length, "1", "Hairline width."),
@@ -663,7 +663,13 @@ pub static TOKENS: &[Token] = &[
         "overlay.background",
         Color,
         "\"{color.surface.overlay}\"",
-        "The command palette's, a selector's, and a menu's background.",
+        "The command palette's and a selector's background.",
+    ),
+    token(
+        "menu.background",
+        Color,
+        "\"lighten({color.surface.overlay}, 4%)\"",
+        "A menu's background: a step above the selector it opens over, so its edges show.",
     ),
     token(
         "selector.rows.min",
@@ -672,10 +678,10 @@ pub static TOKENS: &[Token] = &[
         "A selector's list is at least this many rows tall, so a short list doesn't jump as it narrows.",
     ),
     token(
-        "selector.rows.max",
+        "selector.height",
         Number,
-        "8",
-        "A selector's list grows with its rows up to this many; past it, it scrolls.",
+        "0.9",
+        "A selector grows with its rows up to this share of the window's height, its offset from the top included; past it, its list scrolls.",
     ),
     token(
         "menu.rows.max",

@@ -60,7 +60,8 @@ struct PitonShape: Shape {
 }
 
 extension View {
-    /// Fills and outlines this view's background in the theme's shape: the common surface treatment.
+    /// Fills and outlines this view's background in the theme's shape: the common surface treatment. The outline is
+    /// part of the background, under the content: something drawn over the surface (a menu over a selector) covers it.
     func pitonShape(
         _ size: CornerSize, fill: Color, border: Color? = nil, borderWidth: CGFloat? = nil
     ) -> some View {
@@ -78,8 +79,10 @@ private struct ShapeBackground: ViewModifier {
     func body(content: Content) -> some View {
         let shape = PitonShape(size, in: theme)
         content
-            .background(shape.fill(fill))
-            .overlay(shape.stroke(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth))
+            .background {
+                shape.fill(fill)
+                shape.stroke(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth)
+            }
             .contentShape(shape)
     }
 }
