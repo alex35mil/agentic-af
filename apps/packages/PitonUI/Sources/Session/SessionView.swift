@@ -139,9 +139,14 @@ struct ConversationView: View {
                     insetBottom: geometry.contentInsets.bottom)
             } action: { old, new in
                 guard old.visible != new.visible, old.visible > 0 else { return }
-                let target = old.offset + old.insetTop + old.visible - new.visible
-                let furthest = max(new.content - (new.visible - new.insetTop - new.insetBottom), 0)
-                position.scrollTo(y: min(max(target, 0), furthest))
+                // Only a history taller than its frame has a bottom edge to keep; a short one rests at its top, and
+                // scrolling it anyway fed back into layout until AppKit gave up on the window (a crash on a new
+                // session's two items). The same when the scroll is already where it'd go.
+                let furthest = new.content - (new.visible - new.insetTop - new.insetBottom)
+                guard furthest > 0 else { return }
+                let target = min(max(old.offset + old.insetTop + old.visible - new.visible, 0), furthest)
+                guard abs(target - (new.offset + new.insetTop)) >= 1 else { return }
+                position.scrollTo(y: target)
             }
             .scrollPosition($position)
             .scrollContentBackground(.hidden)
