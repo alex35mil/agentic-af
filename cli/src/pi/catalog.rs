@@ -1,5 +1,5 @@
-//! What pi can reach and which models it can use: one source for the network gate (which hosts pi may reach without
-//! asking) and the apps' provider selector.
+//! What pi can reach: the network gate's source for which hosts pi may reach without asking. The models a session can
+//! use are [`super::models`]'s.
 //!
 //! Trusted, from what a sandboxed session can't write:
 //! - pi's built-in providers and their sign-in hosts, read from pi's installation by running `builtin.mjs` with Node on
@@ -10,7 +10,7 @@
 //!   aren't trusted: they're asked about like any host.
 //!
 //! Discovered, untrusted: `models-store.json`, which pi rewrites at startup and the sandbox can write. Its models are
-//! listed for a selector, never used for hosts: an agent could point a cached model anywhere.
+//! listed (`piton sandbox show`), never used for hosts: an agent could point a cached model anywhere.
 //!
 //! Files are read again when their modification time changes, so an edit applies to the next connection.
 
@@ -269,7 +269,7 @@ impl Catalog {
         hosts
     }
 
-    /// The models in pi's catalog cache: for a selector, never for hosts.
+    /// The models in pi's catalog cache: listed by `piton sandbox show`, never used for hosts.
     pub fn discovered(&self) -> Vec<DiscoveredModel> {
         discovered(&self.files.agent_dir.join("models-store.json"))
     }
@@ -475,7 +475,7 @@ mod tests {
             "the catalog cache is never trusted"
         );
 
-        // The cache's models are listed for a selector.
+        // The cache's models are listed.
         assert_eq!(
             catalog.discovered(),
             [DiscoveredModel {

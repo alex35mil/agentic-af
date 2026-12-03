@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(test)]
 pub use self::settings::{AppliesInfo, CODE_FONT, Location as SettingLocation, TEXT_FONT, ValueType};
 pub use self::{
-    protocol::{DaemonState, ResumeTarget, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
+    protocol::{DaemonState, ModelsFor, ResumeTarget, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
     settings::{
         Change as SettingChange, Destination as SettingDestination, SetError as SettingError, SettingInfo,
         Snapshot as SettingsSnapshot, ThemeState, validate as validate_setting, write as write_setting,
@@ -331,6 +331,27 @@ fn handle(
             .map(|saved| json!(saved))
             .map_err(|e| e.to_string())
             .into(),
+        ViewRequest::DraftAttach {
+            draft,
+            target,
+            mime_type,
+            data,
+            at,
+        } => daemon
+            .attach_image(draft, target, &mime_type, &data, at, crate::daemon::Caller::Apps)
+            .map(|draft| json!({"draft": draft}))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::DraftDetach { draft, image } => daemon
+            .detach_image(&draft, &image)
+            .map(|saved| json!(saved))
+            .map_err(|e| e.to_string())
+            .into(),
+        ViewRequest::DraftImage { draft, image } => daemon
+            .draft_image(&draft, &image)
+            .map(|(kind, data)| json!({"mime_type": kind, "data": data}))
+            .map_err(|e| e.to_string())
+            .into(),
         ViewRequest::DraftRetarget { draft, target } => daemon
             .retarget_draft(&draft, target, crate::daemon::Caller::Apps)
             .map(|draft| json!({"draft": draft}))
@@ -389,6 +410,47 @@ fn handle(
         ViewRequest::SessionRename { session, title } => {
             let daemon = daemon.clone();
             route(async move { daemon.rename_session(session, &title).await })
+        }
+        ViewRequest::ModelsList(ModelsFor::Session { session }) => match daemon.session(session) {
+            // A live session's pi knows its models.
+            Some(handle) => view_command(Ok(handle), watcher, ViewCommand::Models),
+            None => {
+                let daemon = daemon.clone();
+                Handled::Later(
+                    async move {
+                        daemon
+                            .session_models(session)
+                            .await
+                            .map(|list| json!(list))
+                            .map_err(|e| e.to_string())
+                    }
+                    .boxed(),
+                )
+            }
+        },
+        ViewRequest::ModelsList(ModelsFor::Target { target }) => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    daemon
+                        .target_models(target, crate::daemon::Caller::Apps)
+                        .await
+                        .map(|list| json!(list))
+                        .map_err(|e| e.to_string())
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::SessionChoose { session, choice } => {
+            let daemon = daemon.clone();
+            route(async move { daemon.choose_model(session, choice).await })
+        }
+        ViewRequest::SessionSetModel { session, model } => {
+            crate::log!("view client {watcher}: session {session} uses {}", model.pattern());
+            view_command(find(session), watcher, ViewCommand::SetModel(model))
+        }
+        ViewRequest::SessionSetThinking { session, level } => {
+            view_command(find(session), watcher, ViewCommand::SetThinking(level))
         }
         ViewRequest::SessionDelete(target) => {
             let daemon = daemon.clone();
@@ -501,6 +563,7 @@ fn handle(
             message_id,
             text,
             mode,
+            draft,
         } => {
             crate::log!("view client {watcher}: message received for session {session}");
             let mode = match mode {
@@ -508,9 +571,16 @@ fn handle(
                 SendModeWire::Steer => SendMode::Steer,
                 SendModeWire::FollowUp => SendMode::FollowUp,
             };
+            // The box's images go with the message. A repeat of a sent message (the same id) is answered by the
+            // session before it reads them, and its draft is gone by then.
+            let images = match draft.map(|key| daemon.images_for_pi(&key)).transpose() {
+                Ok(images) => images.unwrap_or_default(),
+                Err(e) => return Handled::Now(Err(e.to_string())),
+            };
             let command = ViewCommand::Send {
                 message: message_id,
                 text,
+                images,
                 mode,
             };
             let daemon = daemon.clone();

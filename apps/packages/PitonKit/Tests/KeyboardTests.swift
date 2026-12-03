@@ -56,6 +56,20 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(Key(usCharacter: "{") == .leftBracket)
 }
 
+/// The prompt box's keys run inside a box, a live session's (in its conversation) as a new session's, and nowhere else.
+@Test func thePromptBoxKeysRunInABox() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let inBox: [KeymapContext] = [.app, .conversation, .prompt]
+    let resolve = { (path: [KeymapContext], sequence: String) in
+        keymap.resolve(try seq(sequence), on: path)
+    }
+    #expect(try resolve(inBox, "shift+command+m") == .action(.changeModel))
+    #expect(try resolve(inBox, "shift+command+t") == .action(.changeThinking))
+    #expect(try resolve(inBox, "shift+command+a") == .action(.attachImages))
+    #expect(try resolve(conversation, "shift+command+m") != .action(.changeModel), "not outside the box")
+    #expect(KeymapContext.prompt.path == inBox)
+}
+
 @Test func theDaemonsBlocksDecode() throws {
     let url = try #require(Bundle.module.url(forResource: "daemon.json", withExtension: nil, subdirectory: "Fixtures"))
     let message = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))
@@ -75,7 +89,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func theDefaultsAreValid() {
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
-        for path in [window, list, conversation] {
+        for path in [window, list, conversation, KeymapContext.prompt.path] {
             let clean = keymap.resolved(on: path).allSatisfy { $0.issues.isEmpty }
             #expect(clean, "\(device) \(path)")
         }
@@ -130,7 +144,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     let keymap = Keymap(
         file: [
             wire([("j", .action("new_session")), ("command+c", .action("stop_session"))]),
-            wire(["conversation"], [("command+k", .action("next_session"))]),
+            wire(["conversation"], [("command+k", .action("change_model"))]),
             wire(["session_list"], [("command+n", .action("next_session")), ("x", .action("stop_session"))]),
         ], device: .mac)
     func issues(_ sequence: String, _ path: [KeymapContext]) throws -> [KeymapIssue] {
@@ -212,7 +226,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(keymap.check(try seq("command+e"), for: .newSession, in: .app, device: nil) == .reserved(.mac))
     #expect(keymap.check(try seq("k"), for: .newSession, in: .app, device: nil) == .plainKey)
     #expect(keymap.check(try seq("j"), for: .nextSession, in: .sessionList, device: nil) == .ok)
-    #expect(keymap.check(try seq("command+k"), for: .nextSession, in: .app, device: nil) == .outsideContext)
+    #expect(keymap.check(try seq("command+k"), for: .changeModel, in: .app, device: nil) == .outsideContext)
     // A prefix of another binding conflicts too, and siblings don't.
     #expect(
         keymap.check(try seq("command+n x"), for: .stopSession, in: .app, device: .mac)
@@ -293,10 +307,10 @@ private let conversation: [KeymapContext] = [.app, .conversation]
         AppAction.available(on: window, device: .mac) == [
             .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
             .refreshCredentials,
-            .commandPalette,
+            .commandPalette, .nextSession, .previousSession,
         ])
-    #expect(AppAction.available(on: list, device: .mac).contains(.nextSession))
-    #expect(!AppAction.available(on: conversation, device: .mac).contains(.nextSession))
+    #expect(AppAction.available(on: [.app, .conversation, .prompt], device: .mac).contains(.changeModel))
+    #expect(!AppAction.available(on: list, device: .mac).contains(.changeModel))
 }
 
 @Test func unknownNamesAreLeftOutAndListed() {

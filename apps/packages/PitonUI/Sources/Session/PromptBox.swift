@@ -1,41 +1,275 @@
 import PitonKit
 import SwiftUI
 
-/// A prompt box whose text is a draft the host keeps (`PromptDraft`): saved after a pause in typing and when the box
-/// goes, shown on every device. Its body grows as it's typed; `controls` is the row under it (where a new session runs,
-/// sandbox or host, and later the model and attachments). `submit` gets the text.
-struct PromptBox<Controls: View>: View {
-    @Environment(\.theme) private var theme
+#if os(macOS)
+    import AppKit
+#else
+    import GameController
+    import UIKit
+#endif
+
+/// Whether a prompt box takes input. A disabled box keeps its text, dimmed, while what it sent runs (a session being
+/// created); it takes no typing, sends nothing, and gives up focus.
+enum PromptState: Equatable {
+    case enabled
+    case disabled
+}
+
+/// What a prompt box's send does: a new or failed session's first prompt, or a live session's message.
+enum PromptSend {
+    /// The first prompt: a new session's submit, or a failed first run's retry.
+    case first((String) -> Void)
+    /// A live session's message: `working` shows Steer (Follow up in its menu) and Abort instead of Send.
+    case live(working: Bool, send: (SendMode, String) -> Void, abort: () -> Void)
+}
+
+/// Every session screen's prompt box: one surface with its images (thumbnails, `AttachmentsRow`) and its text, which
+/// grows with its content up to the theme's line count and then scrolls, above the buttons row: + (attach images), then
+/// the `leading` controls (model and thinking, and a new session's where and sandbox or host) on the left, Send (or
+/// Steer and Abort) on the right. Images also come by pasting (⌘V with an image on the pasteboard) and dropping files on
+/// the box. Its text and images are a draft the host keeps (`PromptDraft`, `DraftImages`): the text saved after a pause
+/// in typing and when the box goes, each image as it's added or removed, all shown on every device.
+///
+/// On the Mac an enabled box holds keyboard focus whenever no modal is open: it takes it as it appears and back when the
+/// last modal closes, and a disabled box gives it up. iOS keeps the keyboard down until a tap.
+struct PromptBox<Leading: View>: View {
+    let store: Store
     let draft: PromptDraft
+    let images: DraftImages
     let placeholder: String
-    let canSubmit: Bool
-    let submit: (String) -> Void
-    @ViewBuilder let controls: () -> Controls
+    var state: PromptState = .enabled
+    let send: PromptSend
+    @ViewBuilder let leading: () -> Leading
     @State private var saving: Task<Void, Never>?
-    @Environment(\.typography) private var typography
+    @FocusState private var focused: Bool
+    /// The caret or selection in the text: kept while focus is away (a picker's menu), and put back when it returns,
+    /// so a field taking focus again doesn't select all its text.
+    @State private var selection: TextSelection?
+    @State private var kept: TextSelection?
+    /// The images selected by keyboard (`focus_images`): while there's one, the keys are the selection's.
+    @State private var imageSelection: ImageSelection?
+    @Environment(\.theme) private var theme
+    @Environment(ActionHandler.self) private var actions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Composer(
-                draft: Binding(get: { draft.text }, set: { text in edit(text) }), working: false,
-                send: { _ in send() }, abort: {})
-            HStack(spacing: 10) {
-                controls()
-                Spacer()
-                if let error = draft.error {
-                    Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
-                } else if draft.replaced {
-                    Text("Updated from another device").font(typography.data(.caption)).foregroundStyle(theme.dim)
-                }
+        VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
+            if !images.isEmpty {
+                AttachmentsRow(store: store, images: images, enabled: state == .enabled, selection: imageSelection)
             }
-            .font(typography.data(.caption))
+            text
+            HStack(spacing: theme.space.xs) {
+                AttachButton(images: images, opening: actions.promptRequests.images)
+                leading()
+                Spacer(minLength: theme.space.s)
+                status
+                buttons
+            }
+            .disabled(state == .disabled)
+        }
+        .padding(theme.length("prompt.padding"))
+        // A neutral outline, focused or not.
+        .pitonShape(.m, fill: theme.raised, border: theme.color("prompt.border.color"))
+        .contentShape(Rectangle())
+        // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A, ⇧⌘I by default) while focus is in it.
+        .keymapContext(.prompt)
+        // ⇧⌘I: the first image selected; the selection takes the keys until it ends.
+        .onChange(of: actions.promptRequests.focusImages) {
+            guard state == .enabled else { return }
+            imageSelection = ImageSelection(count: images.attached.count)
+            AppLogging.shared.record(
+                "images.select count=\(images.attached.count) selected=\(imageSelection != nil)", category: "prompt",
+                detail: .info)
+        }
+        // Another device removed some: the selection stays inside what's left.
+        .onChange(of: images.attached.count) { _, count in
+            imageSelection = imageSelection?.clamped(count: count)
+        }
+        #if os(macOS)
+            // Only while the selection owns the keyboard: no menu or modal open, and the text (which keeps focus) not
+            // left for something else.
+            .background(
+                ImageKeyMonitor(
+                    active: imageSelection != nil && state == .enabled && actions.modals.isEmpty
+                        && actions.menu == nil && focused
+                ) { key in pressImages(key) })
+        #endif
+        // A menu or a modal over the box, or focus leaving it, ends the selection: its keys are someone else's then.
+        .onChange(of: actions.modals.isEmpty) { _, empty in if !empty { endImageSelection("modal") } }
+        .onChange(of: actions.menu?.id) { _, menu in if menu != nil { endImageSelection("menu") } }
+        .onChange(of: focused) { _, now in if !now { endImageSelection("focus") } }
+        // A click anywhere on the box (between its controls too) puts the caret in the text, and ends an image selection.
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                endImageSelection("click")
+                // On the Mac the text always has focus anyway; so does it on iOS with a hardware keyboard. Touch-only,
+                // a tap on a control (+, a picker) isn't a tap on the text: raising the on-screen keyboard there would
+                // push the box up while the control's menu opens.
+                #if os(macOS)
+                    if state == .enabled { focused = true }
+                #else
+                    if state == .enabled, GCKeyboard.coalesced != nil { focused = true }
+                #endif
+            }
+        )
+        // Image files dropped on the box are attached.
+        .dropDestination(for: URL.self) { urls, _ in
+            guard state == .enabled else { return false }
+            let files = urls.compactMap(AttachableImages.read(url:))
+            guard !files.isEmpty else { return false }
+            Task { await images.add(files) }
+            return true
         }
         .onDisappear { saveNow() }
+        #if os(macOS)
+            // The caret while the text has focus: what's put back when it returns. (Losing focus clears `selection`.)
+            // Kept once the field still has focus a moment later: as it loses focus to a click elsewhere, AppKit first
+            // reports a caret at the start while the field still counts as focused (checked in a probe), and keeping
+            // that put the caret at the start when focus came back.
+            .onChange(of: selection) { _, now in
+                guard focused, let now else { return }
+                Task {
+                    await Task.yield()
+                    if focused { kept = now }
+                }
+            }
+            .onAppear { takeFocus() }
+            .onChange(of: state) { takeFocus() }
+            .onChange(of: actions.modals.isEmpty) { takeFocus() }
+            // The session list refuses focus on clicks (`ListRefusesFocus`); if it gets it anyway (its table not found),
+            // the box takes it back. Questions' fields and menus elsewhere keep theirs.
+            .onChange(of: actions.focused) { _, context in
+                switch context {
+                case .sessionList: takeFocus()
+                case .app, .conversation, .prompt, .selector: break
+                }
+            }
+        #endif
     }
+
+    private func endImageSelection(_ why: String) {
+        guard imageSelection != nil else { return }
+        imageSelection = nil
+        AppLogging.shared.record("images.end reason=\(why)", category: "prompt", detail: .info)
+    }
+
+    /// A key while images are selected: it moves, extends, selects all, removes, or ends the selection.
+    private func pressImages(_ key: ImageKey) -> Bool {
+        guard let current = imageSelection else { return false }
+        let attached = images.attached
+        let outcome = current.press(key, count: attached.count)
+        imageSelection = outcome.selection
+        AppLogging.shared.record(
+            "images.key \(key) range=\(current.range) -> \(outcome.selection.map { "\($0.range)" } ?? "none") "
+                + "remove=\(outcome.remove.map { "\($0)" } ?? "none") count=\(attached.count)",
+            category: "prompt", detail: .info)
+        if let range = outcome.remove {
+            let removed = range.filter(attached.indices.contains).map { attached[$0] }
+            Task { await images.remove(removed) }
+        }
+        return outcome.handled
+    }
+
+    private var text: some View {
+        TextField(
+            placeholder, text: Binding(get: { draft.text }, set: { edit($0) }), selection: $selection, axis: .vertical
+        )
+        .lineLimit(1...Int(theme.number("prompt.lines.max")))
+        .textFieldStyle(.plain)
+        .font(theme.typography.content())
+        .foregroundStyle(state == .enabled ? theme.text : theme.dim)
+        .focused($focused)
+        .disabled(state == .disabled)
+        // Return on a hardware keyboard (Mac, iPad) sends; Option+Return breaks the line. The on-screen
+        // keyboard's Return keeps inserting a newline.
+        .onSubmit { submit(.prompt) }
+        // Shift+Return also breaks the line, as in chat apps. Lock and keypad state aren't held modifiers.
+        .onKeyPress(keys: [.return]) { press in
+            press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
+        }
+        // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual. On the Mac ⌘V is the
+        // Edit menu's key equivalent, which never reaches a key handler: a window key monitor sees it first
+        // (`ImagePasteMonitor`), while the box has focus.
+        #if os(macOS)
+            .background(
+                ImagePasteMonitor(active: focused && state == .enabled) { pasted in
+                    Task { await images.add(pasted) }
+                })
+        #else
+            .onKeyPress(keys: ["v"]) { press in
+                guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
+                let pasted = AttachableImages.pasted()
+                guard !pasted.isEmpty else { return .ignored }
+                Task { await images.add(pasted) }
+                return .handled
+            }
+        #endif
+        // In line with the controls' text below it; off the box's top edge as before when it's first.
+        .padding(.horizontal, theme.space.xs)
+        .padding(.top, images.isEmpty ? theme.space.xs : 0)
+    }
+
+    /// An image the host refused, the draft's save problem, or that another device's text replaced it.
+    @ViewBuilder private var status: some View {
+        if let error = images.error {
+            Text(error).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
+        } else if let error = draft.error {
+            Text(error).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
+        } else if draft.replaced {
+            Text("Updated from another device").font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
+                .lineLimit(1)
+        }
+    }
+
+    /// Nothing to send: no text, no images (or images still uploading).
+    private var empty: Bool {
+        draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
+            || !images.uploading.isEmpty
+    }
+
+    @ViewBuilder private var buttons: some View {
+        switch send {
+        case .first:
+            Button("Send", systemImage: "arrow.up") { submit(.prompt) }
+                .buttonStyle(PromptControl(kind: .icon, primary: true))
+                .disabled(empty)
+        case .live(let working, _, let abort):
+            if working {
+                Button("Abort", systemImage: "stop.fill", action: abort)
+                    .buttonStyle(PromptControl(kind: .icon, role: .danger))
+                    .help("Abort")
+                SteerButton(disabled: empty) { mode in submit(mode) }
+            } else {
+                Button("Send", systemImage: "arrow.up") { submit(.prompt) }
+                    .buttonStyle(PromptControl(kind: .icon, primary: true))
+                    .disabled(empty)
+            }
+        }
+    }
+
+    #if os(macOS)
+        /// An enabled box takes focus while no modal is open; a disabled one gives it up.
+        private func takeFocus() {
+            switch state {
+            case .enabled where actions.modals.isEmpty:
+                // After the modal's own focus has gone: a field that's joining the window can't take it yet.
+                let caret = kept
+                Task {
+                    await Task.yield()
+                    focused = true
+                    // Taking focus selects all the text: the caret goes back where it was (at the end the first time).
+                    await Task.yield()
+                    selection = caret ?? TextSelection(insertionPoint: draft.text.endIndex)
+                }
+            case .enabled, .disabled:
+                focused = false
+            }
+        }
+    #endif
 
     private func edit(_ text: String) {
         draft.edit(text)
         saving?.cancel()
+        let draft = draft
         saving = Task {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
@@ -51,11 +285,79 @@ struct PromptBox<Controls: View>: View {
         Task { await draft.commit() }
     }
 
-    private func send() {
+    private func submit(_ mode: SendMode) {
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSubmit, !text.isEmpty else { return }
+        guard state == .enabled, !empty else { return }
         saving?.cancel()
         saving = nil
-        submit(draft.text)
+        switch send {
+        case .first(let first): first(draft.text)
+        case .live(let working, let live, _):
+            // Return while the agent works steers it, as the Steer button does.
+            live(working && mode == .prompt ? .steer : mode, text)
+        }
+    }
+
+    /// Inserts a line break at the caret through the platform's text editing, so the caret and undo stay native.
+    private func insertNewline() -> KeyPress.Result {
+        #if os(macOS)
+            // A field editor ends editing on a plain newline; this is the action Option+Return sends.
+            NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+            return .handled
+        #else
+            // UIKit's text input takes the newline as typed text from the first responder.
+            UIApplication.shared.sendAction(#selector(UIKeyInput.insertText(_:)), to: nil, from: "\n", for: nil)
+            return .handled
+        #endif
+    }
+}
+
+/// Steer, with Follow up in its menu: one solid button with two sides, the symbol on the left (steers now) and a caret on
+/// the right (the menu: Steer now, Follow up after), a rule between them. What Send is while the agent works.
+private struct SteerButton: View {
+    let disabled: Bool
+    let send: (SendMode) -> Void
+    @State private var frame: CGRect = .zero
+    @Environment(\.theme) private var theme
+    @Environment(ActionHandler.self) private var actions
+
+    var body: some View {
+        let height = theme.length("prompt.control.height")
+        let colors = PromptControlColors(theme: theme, primary: true, role: nil, enabled: !disabled)
+        HStack(spacing: 0) {
+            Button("Steer", systemImage: "arrow.turn.up.right") { send(.steer) }
+                .labelStyle(.iconOnly)
+                .frame(width: height, height: height)
+                .contentShape(Rectangle())
+                .help("Steer now")
+            Rectangle()
+                .fill(colors.foreground.opacity(0.35))
+                .frame(width: theme.borderWidth, height: height * 0.55)
+            Button("More", systemImage: "chevron.down") { openMenu() }
+                .labelStyle(.iconOnly)
+                .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .semibold))
+                .frame(width: height * 0.75, height: height)
+                .contentShape(Rectangle())
+                .help("Steer or follow up")
+        }
+        .buttonStyle(.plain)
+        .font(theme.typography.content(.footnote))
+        .foregroundStyle(colors.foreground)
+        .background(colors.background, in: PitonShape(.s, in: theme))
+        .disabled(disabled)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: {
+            frame = $0
+        }
+    }
+
+    private func openMenu() {
+        let list = PitonMenuList(
+            entries: [
+                MenuEntry(id: "steer", title: "Steer now", systemImage: "arrow.turn.up.right") { send(.steer) },
+                MenuEntry(id: "follow", title: "Follow up after", systemImage: "text.append") { send(.followUp) },
+            ], close: { actions.menu = nil })
+        actions.menu = WindowMenu(anchor: frame, content: AnyView(list))
     }
 }

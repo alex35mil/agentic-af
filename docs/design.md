@@ -583,19 +583,43 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
   `first {file?}` (it ends by sending the session's draft as the first prompt; `file` once pi saved one) or
   `resume {file}`. pi's file lives in the states that have one, so `stopped` always means resumable. An event a state
   doesn't take is a typed `WrongState` refusal.
-- **Drafts** are the unsent text of every prompt box, each its own record (`session/draft.rs`, `daemon/drafts.rs`,
-  the state database's `drafts`): `{key, text, target, updated_at}`, `target` a new session (`{kind: "new_session",
-  project, checkout: source | new_worker | worker {name}, mode, item?}`) or a session (`{kind: "session", session}`:
+- **Drafts** are the unsent text and images of every prompt box, each its own record (`session/draft.rs`,
+  `daemon/drafts.rs`, the state database's `drafts`): `{key, text, images, target, updated_at}`, `target` a new session (`{kind: "new_session",
+  project, checkout: source | new_worker | worker {name}, mode, item?, choice?}`, `choice` the model and thinking
+  level it launches with, see "Models") or a session (`{kind: "session", session}`:
   a live session's composer, a failed first run's prompt). `draft.save {draft, target, text, at}` creates one (the
   key is the client's id for its prompt box, so saves racing the first never make two), saves its text, or, empty,
   deletes it; a save typed (`at`) before the kept one loses, and the reply carries the kept draft. A draft exists only
-  while it has text, at most 256 KiB (`DraftTooLarge`). `draft.retarget` changes a new session's choices, checked as
-  a new one is. New-session drafts are in the session list's `drafts`; a session's in its entry's `draft`. A message
-  sent from a session's box ends its draft; a session's draft goes with it.
+  while it has text (at most 256 KiB, `DraftTooLarge`) or images. `draft.retarget` changes a new session's choices,
+  checked as a new one is. New-session drafts are in the session list's `drafts`; a session's in its entry's `draft`.
+  A message sent from a session's box ends its draft; a session's draft goes with it.
+- **Images** (`session/attachments.rs`): a draft's `images` are `[{id, mime_type, size}]` in order, each a file in
+  the state folder's `attachments/<draft key>/<id>` (owner-only). `draft.attach` adds one (base64; PNG, JPEG, GIF, or
+  WebP, what pi takes; at most 20 MB and 10 per draft, refused typed otherwise), creating the draft when it has none;
+  `draft.detach` removes one; `draft.image` returns one's data. Text saves leave them alone. They go to pi in its
+  `images` field with the message: a live session's when `session.send` names the box's `draft`, a new session's
+  first prompt (and every retry of it) from its draft. They're deleted with their draft (sent, emptied, deleted, its
+  session gone), and at start the daemon deletes the files no kept draft lists. A first prompt of images only gets the
+  title "Images": the title model takes text.
 - **Creating** (`session.create`) takes a saved new-session draft (`{draft}`: the apps' submit) or a target and the
   first prompt (`{target, text, title?}`: `piton start`, and later #427's agents). It checks the project (roots for
   the apps, a checkout, trust: `trust_needed` creates nothing), saves the record at its first step, and the draft
-  becomes the session's: its prompt until it's sent. The title is the request's, else the item's.
+  becomes the session's: its prompt until it's sent. The title is the request's, else the item's. The draft's
+  `choice` goes with the first run (`Run::First`, or a pending worker until it's created) to its launch.
+- **Models** (`pi/models.rs`): a first run's `choice` (`{model?: {provider, id}, thinking?}`, each left out for pi's
+  default) launches pi with `--model provider/id` and `--thinking level`, also on the file a failed first run's pi
+  saved (pi takes `--model` over the file's own); a stopped session's resume passes neither and keeps its file's. A
+  failed first run changes it with `session.choose`, so a model that's gone can be replaced before the retry. A live
+  session changes its pi's with `session.set_model` and `session.set_thinking` (pi's `set_model` and
+  `set_thinking_level`, which record the change in the session's file and never in pi's settings) from its next turn.
+  `models.list` lists what a session can use: a live session's from its pi (`get_available_models`); otherwise
+  `models.mjs` loads the project's extensions through pi's SDK where its sessions run (as the provider lookup does)
+  and answers pi's available models (providers with credentials, extension providers included) and the model and
+  level pi would start with. That answer is cached per pi installation, checkout, mode, trust, and launch
+  environment, until a file that can change it changes: pi's settings, packages, extensions, `models.json`, the
+  project's `.pi/` settings and extensions, and `auth.json` (its modification time; the daemon never reads it). A new
+  worker's models are its project's. Each model carries the levels it supports, as pi's `getSupportedThinkingLevels`
+  decides them.
 - **The steps** run in order, each reported in the session list as it runs: `title` (skipped when the
   session has one; else made from the draft, `pi::title`), `worker` (only for a pending worker: `create_worker` named
   `Naming::Item` from the item, else `Naming::Title`, with the item as the worker's `item_id`; the placement becomes
@@ -791,7 +815,8 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 - **Changes:** `append {item}`, `replace {item}`, `delta {item, index, field: text|thinking, text}` (streaming),
   `state {state}`, `reset` (conversation replaced; a new snapshot follows).
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
-  (name, else the first line of the first user message), model, thinking level, queue (`steering`, `follow_up`),
+  (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
+  supports), `thinking_level`, queue (`steering`, `follow_up`),
   pending dialogs (pi's `extension_ui_request` records), and pending Piton questions (`questions`, typed; today the
   block question for a command, `kind: "command"`, see "The block question").
 - **Window:** the newest `limit` items (default 50, max 200); `session.history` pages back.
@@ -815,7 +840,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `workspace` is absent until a new worker is created. See "Sessions" |
+| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -824,13 +849,20 @@ arrive out of request order.
 | `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider?, items, problems?}`, items (`id`, `reference?`, `title`, `url`, `kind` (`epic`, `task`, `pull_request`, `unclassified`), `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`, `prompt`); see "Tracker issues" and "Projects". `workspace` is checked as for `session.create` |
 | `tracker.search {workspace, query}` | The same reply: the item a reference (`#12`, `ENG-12`) or a link names (a GitHub issue or pull request, a GitHub Project item's pane: by `issue=owner|repo|n`, or by `itemId=`, which the daemon reads through GitHub's REST API, as the board's own links carry only the item, a Linear issue or Project), each with `worker` when the project has one for it; or a text search, which leaves those out. A link to another repository or team is refused, naming it |
 | `projects.list`, `project.favorite {project, favorite}`, `project.open {project}`, `project.workers {project}`, `project.sessions {project, before?, limit?}` | See "Projects" |
-| `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied. See "Sessions" |
+| `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied (no text, no images). See "Sessions" |
+| `draft.attach {draft, target, mime_type, data, at}` | `{draft}`: an image (base64) added to the draft, created for `target` when needed. Refused with the reason: a type pi doesn't take, over 20 MB, over 10 images. See "Images" |
+| `draft.detach {draft, image}` | `{draft?}`: absent when the draft is gone (no text, no images left) |
+| `draft.image {draft, image}` | `{mime_type, data}`: one image's base64 data |
 | `draft.retarget {draft, target}` | `{draft}`; a new session's draft only |
 | `session.create {draft}` or `{target, text, title?}` | `{session}` (its list entry, its steps started), or `{trust_needed: {source, grants, added, resources: {pi, mcp_servers}}}` when the repository needs the user's trust first (nothing created). `target` is a new session's (`project` a checkout under a root; a worker names its project and itself). See "Sessions" |
 | `session.retry {session, approve?}` | `{}`; runs a failed session again from its failed step; `approve` is the commit a new worker's protected-files refusal named |
 | `session.resume {session}` or `{project, file}` | `{session}`; a stopped session, or a pi session file of the project no record has (it becomes a session) |
 | `session.discard {session}` | `{}`; a failed first run; a failed resume goes back to `stopped` |
 | `session.rename {session, title}` | `{}`; any state |
+| `models.list {session}` or `{target}` | `{models: [{provider, id, name, thinking}], default: {model?, thinking}}`: what a session can use and starts with; a live session's from its pi, otherwise its project's (see "Models"). The first list in a project takes seconds |
+| `session.choose {session, model?, thinking?}` | `{}`; a failed first run's model and thinking level, for its retry. Refused in any other state |
+| `session.set_model {session, model: {provider, id}}` | `{}`; a live session's model from its next turn. Refused with pi's message for a model pi doesn't have. The model is an object of its own: its `id` would be the request's |
+| `session.set_thinking {session, level}` | `{}`; a live session's thinking level from its next turn, clamped to the model's |
 | `session.delete {session}` or `{project, file}` | `{}`; a session for good, with pi's file, or an unrecorded file of the project's History. See "Sessions" |
 | `worker.delete_check {path}` | `{worker: {name, path, label?}, sessions: [{key, title?, fate}], leftovers, seen}`: every session in the worker with what deleting does to it (`stops`, `archived`, `removed`), and its uncommitted changes and unpushed commits |
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
@@ -841,7 +873,7 @@ arrive out of request order.
 | `session.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
 | `session.image {session, image}` | `{mime_type, data}`: one image's base64 data, by the id in its reference |
-| `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies") |
+| `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it |
 | `session.abort {session}` | `{}` |
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
 | `credentials.list` | `{state: "fnox_off"}`, or `{state: "ready", secrets: [{secret, sessions}], sessions: [{session, title?, status}]}`: the secrets the live sessions' fnox proxies use. See "Credential proxy" |
@@ -883,11 +915,61 @@ worker's latest session, and its second action opens a new session in that worke
 prompt is New Empty Session's or a project row's ⌘↩. A line under the selector's field sweeps while it waits on the
 host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no history, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
-once there's any; submitting creates the session from it, and the steps show where the history will be.
+once there's any; submitting creates the session from it.
 
-A selected session that isn't live shows its state where the history will be: the steps as they run, a failure with
-Retry (asking the protected-files or trust question first when that's the error) and Discard, its prompt in the box
-below, or Resume. Every prompt box (a new session's, a live composer, a failed run's) saves its draft after a pause in
+Every session screen ends in the same prompt box (`PromptBox`): one surface drawing its images, the text, and every
+control, the text above a buttons row. The text grows with its lines up to the theme's `prompt.lines.max`, then
+scrolls. The draft's images show as thumbnails above the text, each with a remove button (`AttachmentsRow`); they're
+added with + (on the Mac the system file picker, several at once; on iOS a menu first: Photo Library, the system's
+photo picker, which needs no access to the library, or Files), by ⌘V with an image on the pasteboard, or by dropping image
+files on the box. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are,
+another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. An image over the
+host's 20 MB limit (a large camera photo once converted) is scaled down until it fits; one within it goes at full size,
+and pi resizes it as its settings say. Send takes images without text.
+By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
+selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
+its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
+its focus. Esc, any other key, removing the last image, a click in the box, a menu or modal opening, or the box losing
+focus ends the selection, and the keys are the text's (or whatever has them) again. The
+keys are logged (`prompt` category) when app logging is on.
+
+The conversation sits above the box, not under it: as the box grows or shrinks, the history's frame shrinks or grows,
+and the history scrolls by as much, so its bottom edge's content stays where it was, wherever it's scrolled. (A bottom
+scroll anchor for size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) On touch with
+no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a picker)
+doesn't take focus, so the keyboard stays as it was while it's open; with a hardware keyboard (an iPad's), menus take
+the arrows and ↩ as on the Mac.
+On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
+each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
+disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
+`PitonPicker`s. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
+symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
+the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
+(`prompt.control.background`, `.text`); only Send and Steer are filled with the accent, Abort is in the danger color,
+and Host in the warning color. A disabled control is neutral and muted whatever it is, its symbol in the tertiary text
+color, so it reads (a faded accent didn't). The box's outline is neutral (`prompt.border.color`), focused or not; its
+spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, text, and controls, thumbnails
+`prompt.image.size`), and a conversation's box lines up with its history's cards, a scroll bar's width included. A
+picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
+(`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
+comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
+its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
+takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
+when the last modal (the palette, a selector, a sheet, a dialog) closes, and when a click on the session list's empty
+area moves focus to the list; on iOS the keyboard comes up on a tap.
+
+Creating a session keeps one layout from the submit until the session is live: its project at the top, what's
+happening centered where the history will be, the prompt box at the bottom (`CreationProgress`, `SessionStateView`).
+Submitting disables the box, keeping its text, and shows the progress at once, before the host answers: an
+indeterminate `PitonProgressBar` under the running step's status, "Generating title…", "Preparing the worker…", then
+"Starting the agent…" for both launching it and sending it the prompt (a step the session doesn't need isn't run, so
+its text never shows). Once live, the conversation takes over with the same box in the same place. When a step fails,
+the text is back in the box, enabled and focused, and the error shows where the progress was, with Discard; sending
+from the box retries. A failure that asks something first (approving the protected files a new worker's update
+writes, deciding the project's trust) asks it in a dialog (`PitonDialog`) over everything, its primary button focused,
+and the retry runs after the answer. A failed resume has no box: its error comes with Retry and Cancel. A stopped
+session shows Resume there. The trust question is that dialog wherever it's asked: choosing a project in the
+new-session flow, a new session's submit, and a failed run's retry. Every prompt box (a new session's, a live one's, a failed run's) saves its draft after a pause in
 typing. Text typed in a box and not saved yet (a save in flight, a failed one) is never replaced by the host's copy: the
 box follows the host's copy (another device's text, the draft sent or deleted) only while it shows what was last saved,
 and another device's later save wins only when this box's save reaches the host. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
@@ -906,14 +988,17 @@ of one pi is still answering waits for that answer, a repeat of an accepted one 
 pi again, and a refused one is forgotten so a retry tries again. Abort and dialog answers need no id: aborting twice
 is harmless and a second answer is already refused.
 
-A view client counts as a session client (writer rule). Not yet: devices/presence, images in `send`.
+A view client counts as a session client (writer rule). Not yet: devices/presence.
 An app opens the sessions it creates from its own reply; asking the apps to open a session something else created
 (an agent, the CLI) is #427's.
 
 ### Remote access (tailnet WebSocket)
 
 The `view` protocol also runs over WebSocket on this Mac's tailnet addresses (`[integrations.tailscale] port`, default 7357), one
-text frame per message, plain `ws://` (Tailscale encrypts the traffic). `cli/src/apps/tailnet.rs`,
+text frame per message, plain `ws://` (Tailscale encrypts the traffic). A message or frame may be up to twice the
+image limit (40 MB): a 20 MB image's base64 fits, and one somewhat over reaches the daemon, which refuses it with the
+reason; the library's default (16 MiB) dropped the connection on a photo of about 12 MB. A read error is logged with the
+client's name. `cli/src/apps/tailnet.rs`,
 `cli/src/apps/websocket.rs`.
 
 - **Client transport:** the apps use the system proxy settings, as any app does (diagnostics log which proxy iOS
@@ -1117,7 +1202,9 @@ decision about one is an exhaustive switch, so a new action needs all of them be
 an action: the keymap binds them. The model follows Zed's (and Kiddo's planned keymap).
 
 - **Contexts follow focus.** `app` is the window; views inside it add theirs while keyboard focus is inside them:
-  `session_list`, `conversation`. The tree is fixed in code; a diff view or picker adds a case under the context it
+  `session_list`, `conversation`, and `prompt` (a prompt box, under `conversation`: Change Model ⇧⌘M, Change Thinking
+  Level ⇧⌘T, Attach Images ⇧⌘A open its pickers and file picker as a click does; Select Images ⇧⌘I focuses its
+  images). The tree is fixed in code; a diff view or picker adds a case under the context it
   lives in. An action can be bound in its context or any context inside it (Stop Session on `x` in the list).
 - **The keymap is blocks.** `Keymap.defaults` is one list of blocks in Swift; the user's `[[keyboard.shortcuts]]`
   blocks in `config.client.toml` (all devices', sent in `daemon.state`, cached for offline start) follow it. A block
@@ -1130,8 +1217,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   One resolution (`Keymap.resolve`) decides every key.
 - **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
   one selected and shown, after a confirmation), Command Palette ⌘P, in the window (Refresh Credentials has none: it
-  clears secrets and restarts sessions); Next and Previous Session ↓ and ↑
-  in the session list. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
+  clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
+  the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
+  sessions, a project's stopped sessions only while they're unfolded. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
@@ -1160,8 +1248,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   lists them all, `selector_menu` (⇧⌘K) opens the selector's menu. Esc closes an open menu, else goes back a step
   (a step keeps its own query and selection), else closes; ⌘W closes. The topmost selector registers with the
   window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal.
-- **Modals close with Esc and ⌘W,** every one: the palette, sheets (new session, the trust question), the stop
-  confirmation, the image viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
+- **Modals close with Esc and ⌘W,** every one: the palette, selectors (new session), sheets, the window's dialog
+  (`ActionHandler.dialog`: the trust question, a new worker's protected files), the stop confirmation, the image
+  viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
   the keys close the topmost, before the keymap sees them; ⌘W closes the window only when none is open. A new modal
   joins the same way.
 - **Menus** show each action's first single-chord shortcut on the focused path, recomputed as focus moves; on iPadOS
@@ -1390,7 +1479,9 @@ SQLite (`rusqlite`, bundled), WAL, owned by the daemon alone, in its `0700` stat
 work that needs it: `host` (`host_id`); `trust` (per canonical source checkout: `trusted` or `declined`, the grants it
 was given for, when; see "Repository trust"); `sessions` (Piton's sessions: key, project, checkout, mode, title, tracker
 item, placement and state as a JSON sum type, times; see "Sessions"); `drafts` (every prompt box's unsent text, at
-most 256 KiB, its target as a JSON sum type, at most one per session); `projects` (canonical source path, last used, for the recent list); later `draft_attachments` (#199). Rows
+most 256 KiB, its images' listing as JSON (`images`, migration 4; the files are in the state folder's `attachments/`),
+its target as a JSON sum type, at most one per session); `projects` (canonical source path, last used, for the recent
+list). Rows
 decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 
 - `PRAGMA user_version` is the schema version; ordered migrations run at start in one transaction, after a

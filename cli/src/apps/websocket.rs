@@ -13,7 +13,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 use crate::{
     apps::tailnet::{self, SelfNode},
@@ -27,6 +27,18 @@ use crate::{
 const MISSED_PINGS: u32 = 3;
 /// How often to check that this Mac's tailnet addresses haven't changed while listening.
 const RECHECK: Duration = Duration::from_secs(60);
+
+/// The largest message a client may send, and its frame: twice the largest image a draft takes. That image's base64 is
+/// a third larger, and the room above it lets an image somewhat over the limit reach the daemon, which refuses it with
+/// the reason (`TooLarge`) instead of the connection dropping. tungstenite's default frame limit (16 MiB) dropped the
+/// connection on a photo of about 12 MB.
+const MAX_MESSAGE: usize = crate::session::attachments::IMAGE_LIMIT * 2;
+
+fn config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE))
+}
 
 /// Serves the tailnet for as long as the daemon runs: listens on each of this Mac's tailnet addresses. Tailscale may
 /// not be up when the daemon starts (launchd starts it at login), so this keeps trying every `retry`, and listens
@@ -158,7 +170,7 @@ async fn serve(
         "tailnet: identity accepted after {} ms; waiting for websocket upgrade",
         started.elapsed().as_millis()
     );
-    let mut ws = match tokio_tungstenite::accept_async(stream).await {
+    let mut ws = match tokio_tungstenite::accept_async_with_config(stream, Some(config())).await {
         Ok(ws) => ws,
         Err(e) => {
             crate::log!("tailnet websocket handshake with {} failed: {e}", who.name);
@@ -206,6 +218,7 @@ async fn serve(
     let heard = Arc::new(Mutex::new(Instant::now()));
     let reader = {
         let heard = heard.clone();
+        let name = who.name.clone();
         tokio::spawn(async move {
             while let Some(message) = source.next().await {
                 *lock(&heard) = Instant::now();
@@ -216,7 +229,11 @@ async fn serve(
                         }
                     }
                     Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
-                    Ok(Message::Binary(_) | Message::Close(_)) | Err(_) => break,
+                    Ok(Message::Binary(_) | Message::Close(_)) => break,
+                    Err(e) => {
+                        crate::log!("tailnet client {name}: reading failed: {e}");
+                        break;
+                    }
                 }
             }
         })

@@ -321,12 +321,17 @@ public struct Keymap: Sendable, Hashable {
             (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),
+            // In the window, not the session list: on the Mac the prompt box keeps focus, so the list rarely has it.
+            (KeySequence(KeyChord(.down, [.option])), .action(.nextSession)),
+            (KeySequence(KeyChord(.up, [.option])), .action(.previousSession)),
         ]),
         KeymapBlock(
-            context: [.sessionList],
+            context: [.prompt],
             bindings: [
-                (KeySequence(KeyChord(.down)), .action(.nextSession)),
-                (KeySequence(KeyChord(.up)), .action(.previousSession)),
+                (KeySequence(KeyChord(.m, [.shift, .command])), .action(.changeModel)),
+                (KeySequence(KeyChord(.t, [.shift, .command])), .action(.changeThinking)),
+                (KeySequence(KeyChord(.a, [.shift, .command])), .action(.attachImages)),
+                (KeySequence(KeyChord(.i, [.shift, .command])), .action(.focusImages)),
             ]),
         // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.

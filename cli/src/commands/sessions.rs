@@ -56,6 +56,7 @@ pub async fn start(config: &DaemonConfig, workspace: Option<PathBuf>, start: Sta
         checkout: checkout.clone(),
         mode: Some(mode),
         item: None,
+        choice: Default::default(),
     };
     if draft {
         return match control(

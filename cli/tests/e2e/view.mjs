@@ -24,6 +24,23 @@ async function live(c, project, options) {
     return session;
 }
 
+/// Waits for session `key` to be live in the list.
+async function waitLive(c, key) {
+    for (let i = 0; i < 400; i++) {
+        const entry = (await c.req("sessions.list")).sessions.find((s) => s.key === key);
+        if (entry?.state === "live") return entry;
+        if (entry?.state === "failed") throw new Error(`session ${key} failed: ${entry.message}`);
+        await sleep(50);
+    }
+    throw new Error(`session ${key} never went live`);
+}
+
+/// The faux model makes the project's titles, so a draft's session gets past its title step.
+async function writeTitleModel(ctx) {
+    mkdirSync(join(ctx.ws, ".piton"), { recursive: true });
+    writeFileSync(join(ctx.ws, ".piton/config.local.toml"), '[models]\ntitles = "faux/faux-1"\n');
+}
+
 /// A live session whose first prompt ("hi") is answered and settled, watched by `c`: what a test that sends its own
 /// messages starts from. Its view holds that first exchange (a user and an assistant item).
 async function settled(c, project, options) {
@@ -459,6 +476,74 @@ const tests = {
         c.close();
     },
 
+    async "draft images: kept with the draft, sent with its message, gone with it"(ctx) {
+        const c = viewClient(ctx, "mac");
+        // A 2×2 RGB PNG.
+        const png = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001449444154789c63f8cfc0c000c20cffffffff0f001fee05fbb0b897c90000000049454e44ae426082", "hex").toString("base64");
+        const target = newSession(ctx.ws);
+        // An image alone makes a draft: listed with the draft, fetched by id.
+        const { draft } = await c.req("draft.attach", { draft: "img-1", target, mime_type: "image/png", data: png, at: 1 });
+        assert.equal(draft.text, "");
+        assert.deepEqual(draft.images.map((i) => i.mime_type), ["image/png"]);
+        assert.equal((await c.req("sessions.list")).drafts[0].images.length, 1);
+        const fetched = await c.req("draft.image", { draft: "img-1", image: draft.images[0].id });
+        assert.equal(fetched.data, png);
+        // Refusals are typed and attach nothing.
+        const heic = await c.reqRaw("draft.attach", { draft: "img-1", target, mime_type: "image/heic", data: png, at: 2 });
+        assert.equal(heic.ok, false);
+        assert.match(heic.error, /isn't an image type/);
+        // Text saves keep the images; removing the last image of a draft without text removes the draft.
+        await c.req("draft.save", { draft: "img-1", target, text: "look", at: 3 });
+        assert.equal((await c.req("sessions.list")).drafts[0].images.length, 1);
+        await c.req("draft.save", { draft: "img-1", target, text: "", at: 4 });
+        assert.equal((await c.req("sessions.list")).drafts.length, 1, "images keep a draft without text");
+        assert.deepEqual(await c.req("draft.detach", { draft: "img-1", image: draft.images[0].id }), {});
+        assert.equal((await c.req("sessions.list")).drafts.length, 0);
+        const files = join(ctx.dir, "attachments", "img-1");
+        assert.ok(!existsSync(files), "its files go with it");
+
+        // A new session's first prompt takes its draft's images: pi gets them (the user item shows an image).
+        await writeTitleModel(ctx);
+        await c.req("draft.attach", { draft: "img-2", target, mime_type: "image/png", data: png, at: 5 });
+        await c.req("draft.save", { draft: "img-2", target, text: "what's this", at: 6 });
+        const { session } = await c.req("session.create", { draft: "img-2" });
+        await waitLive(c, session.key);
+        await c.req("session.watch", { session: session.key });
+        await c.wait(() => c.model(session.key).items.some((i) => i.type === "assistant" && !i.streaming), 20000);
+        const first = c.model(session.key).items.find((i) => i.type === "user");
+        assert.ok(first.content.some((b) => b.type === "image"), JSON.stringify(first));
+        assert.ok(!existsSync(join(ctx.dir, "attachments", "img-2")), "sent: the images are gone");
+
+        // A live session's message takes its box's images too, and ends its draft.
+        const box = { kind: "session", session: session.key };
+        await c.req("draft.attach", { draft: "img-3", target: box, mime_type: "image/png", data: png, at: 7 });
+        await c.req("session.send", { session: session.key, message_id: "m-img", text: "", draft: "img-3" });
+        await c.wait(() => c.model(session.key).items.filter((i) => i.type === "user").length >= 2, 20000);
+        const second = c.model(session.key).items.filter((i) => i.type === "user")[1];
+        assert.ok(second.content.some((b) => b.type === "image"), JSON.stringify(second));
+        for (let i = 0; i < 100 && existsSync(join(ctx.dir, "attachments", "img-3")); i++) await sleep(50);
+        assert.ok(!existsSync(join(ctx.dir, "attachments", "img-3")), "sent: the box's images are gone");
+
+        // A session has one draft: another device's image under its own key replaces the text draft, files and all.
+        await c.req("draft.attach", { draft: "img-4", target: box, mime_type: "image/png", data: png, at: 8 });
+        await c.req("draft.attach", { draft: "img-5", target: box, mime_type: "image/png", data: png, at: 9 });
+        const entry = (await c.req("sessions.list")).sessions.find((s) => s.key === session.key);
+        assert.equal(entry.draft.key, "img-5");
+        assert.ok(!existsSync(join(ctx.dir, "attachments", "img-4")), "the replaced draft's images are gone");
+
+        // A new session's draft made by an image takes later choices: retargeted, it's created with them.
+        await c.req("draft.attach", { draft: "img-6", target, mime_type: "image/png", data: png, at: 10 });
+        await c.req("draft.retarget", { draft: "img-6", target: { ...target, choice: { model: { provider: "faux", id: "faux-2" } } } });
+        const { session: retargeted } = await c.req("session.create", { draft: "img-6" });
+        await waitLive(c, retargeted.key);
+        await c.req("session.watch", { session: retargeted.key });
+        const model = () => c.model(retargeted.key).state?.model?.id;
+        for (let i = 0; i < 200 && model() !== "faux-2"; i++) await sleep(50);
+        assert.equal(model(), "faux-2");
+        assert.equal((await c.req("sessions.list")).sessions.find((s) => s.key === retargeted.key).title, "Images");
+        c.close();
+    },
+
     async "nvim and phone on one session: same conversation both ways"(ctx) {
         // The phone starts a session; pi.nvim joins it through piton attach.
         const c = viewClient(ctx, "phone");
@@ -526,6 +611,84 @@ const tests = {
         await c.wait((m) => m.type === "snapshot");
         other.close();
         b.close();
+        c.close();
+    },
+
+    async "models: listed for a new session, chosen at its launch, switched while live, never in pi's settings"(ctx) {
+        const c = viewClient(ctx, "mac");
+        const settingsFile = join(ctx.env.PI_CODING_AGENT_DIR, "settings.json");
+        const settings = readFileSync(settingsFile, "utf8");
+        // Before a session runs: pi's SDK lists the extension's models where the project's sessions run.
+        const listed = await c.req("models.list", { target: newSession(ctx.ws) });
+        const ids = listed.models.map((m) => `${m.provider}/${m.id}`);
+        assert.ok(ids.includes("faux/faux-1") && ids.includes("faux/faux-2"), JSON.stringify(listed));
+        assert.deepEqual(listed.models.find((m) => m.id === "faux-1").thinking, ["off"]);
+        assert.ok(listed.models.find((m) => m.id === "faux-2").thinking.includes("high"), "faux-2 reasons");
+        // A draft's choice launches its session with it.
+        const target = { ...newSession(ctx.ws), choice: { model: { provider: "faux", id: "faux-2" }, thinking: "low" } };
+        await c.req("draft.save", { draft: "models-e2e", target, text: "hi", at: 1 });
+        assert.deepEqual((await c.req("sessions.list")).drafts[0].target.choice, target.choice);
+        await writeTitleModel(ctx);
+        const { session } = await c.req("session.create", { draft: "models-e2e" });
+        await waitLive(c, session.key);
+        await c.req("session.watch", { session: session.key });
+        const state = () => c.model(session.key).state;
+        // Polls the state built from every line so far: `c.wait` matches one new line, and the line that makes the state
+        // hold may have arrived before the wait.
+        const until = async (pred, what) => {
+            for (let i = 0; i < 400; i++) {
+                if (pred(state() ?? {})) return;
+                await sleep(50);
+            }
+            const { model, thinking_level } = state() ?? {};
+            throw new Error(`${what}: never; model ${JSON.stringify(model)}, thinking ${thinking_level}`);
+        };
+        await until((s) => s.model?.id === "faux-2", "launched with faux-2");
+        assert.equal(state().thinking_level, "low");
+        assert.ok(state().model.thinking.includes("high"));
+        // A live session lists its pi's models, and switches its model and level from the next turn.
+        const live = await c.req("models.list", { session: session.key });
+        assert.deepEqual(live.default, { model: { provider: "faux", id: "faux-2" }, thinking: "low" });
+        await c.req("session.set_thinking", { session: session.key, level: "high" });
+        await until((s) => s.thinking_level === "high", "thinking high");
+        await c.req("session.set_model", { session: session.key, model: { provider: "faux", id: "faux-1" } });
+        // faux-1 doesn't reason: pi clamps the level, and the state follows without an event.
+        await until((s) => s.model?.id === "faux-1" && s.thinking_level === "off", "faux-1 clamped to off");
+        const unknown = await c.reqRaw("session.set_model", { session: session.key, model: { provider: "faux", id: "nope" } });
+        assert.equal(unknown.ok, false);
+        assert.match(unknown.error, /not found/i);
+        // A live session's model is its pi's: a first run's choice can't change it.
+        const chosen = await c.reqRaw("session.choose", { session: session.key, model: { provider: "faux", id: "faux-2" } });
+        assert.equal(chosen.ok, false);
+        assert.equal(readFileSync(settingsFile, "utf8"), settings, "pi's settings are never written");
+        c.close();
+    },
+
+    async "models: a failed first run picks another model, and its retry launches with it"(ctx) {
+        const c = viewClient(ctx, "mac");
+        await writeTitleModel(ctx);
+        // A provider pi doesn't have fails the launch. (An unknown id of a known provider doesn't: pi runs it as a custom
+        // model id, and the provider refuses it at the first turn.)
+        const target = { ...newSession(ctx.ws), choice: { model: { provider: "gone", id: "model" } } };
+        await c.req("draft.save", { draft: "models-retry", target, text: "hi", at: 1 });
+        const { session } = await c.req("session.create", { draft: "models-retry" });
+        const entry = async () => (await c.req("sessions.list")).sessions.find((s) => s.key === session.key);
+        let failed;
+        for (let i = 0; i < 400 && failed?.state !== "failed"; i++) {
+            failed = await entry();
+            await sleep(50);
+        }
+        assert.equal(failed.state, "failed", JSON.stringify(failed));
+        assert.deepEqual(failed.choice, target.choice, "the list shows the run's choice");
+        // Its pickers list the project's models while it isn't live.
+        const listed = await c.req("models.list", { session: session.key });
+        assert.ok(listed.models.some((m) => m.id === "faux-2"));
+        await c.req("session.choose", { session: session.key, model: { provider: "faux", id: "faux-2" } });
+        assert.deepEqual((await entry()).choice, { model: { provider: "faux", id: "faux-2" } });
+        await c.req("session.retry", { session: session.key });
+        await waitLive(c, session.key);
+        await c.req("session.watch", { session: session.key });
+        await c.wait(() => c.model(session.key).state?.model?.id === "faux-2", 20000);
         c.close();
     },
 

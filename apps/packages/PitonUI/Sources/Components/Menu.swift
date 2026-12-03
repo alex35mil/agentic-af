@@ -1,15 +1,26 @@
 import PitonKit
 import SwiftUI
 
+#if os(iOS)
+    import GameController
+#endif
+
 /// One entry of a Piton menu: a title, an optional symbol and keycap, and what it does. `role: .danger` colors it.
 struct MenuEntry: Identifiable {
     let id: String
     let title: String
+    /// A second line under the title (a model's `provider/id`); searched with it.
+    var subtitle: String?
     var systemImage: String?
     var shortcut: KeySequence?
     var role: Role = .quiet
     var section: String?
+    /// The current value of a picker's menu: a check at the trailing edge, and the menu opens on it.
+    var chosen = false
     let run: () -> Void
+
+    /// What a search matches: the title, and the subtitle after it.
+    var searched: String { subtitle.map { "\(title) \($0)" } ?? title }
 }
 
 /// A small searchable list over the content: the theme's menu surface (a step above the overlay it opens over, opaque),
@@ -84,8 +95,16 @@ struct PitonMenuList: View {
                             Button {
                                 run(entry)
                             } label: {
-                                PitonRow(entry.title, systemImage: entry.systemImage, selected: index == selected) {
+                                PitonRow(
+                                    entry.title, subtitle: entry.subtitle, systemImage: entry.systemImage,
+                                    selected: index == selected
+                                ) {
                                     if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
+                                    if entry.chosen {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: theme.length("font.caption.size"), weight: .semibold))
+                                            .foregroundStyle(theme.accent.fg)
+                                    }
                                 }
                                 .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
                             }
@@ -130,8 +149,11 @@ struct PitonMenuList: View {
         .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
         // Without a field the list itself takes the keys. With one, the list stays out of focus: `.focusable(false)`
         // here would also keep the field inside from taking it.
-        .modifier(ListFocus(enabled: !searchable, focus: $focus))
+        .modifier(ListFocus(enabled: !searchable && takesKeys, focus: $focus))
         .task {
+            // Touch-only with no search field, nothing types into the menu: taking focus would only drop the keyboard of
+            // the field behind it (the prompt box jumping down and back up).
+            guard takesKeys else { return }
             // The field joins the window a moment after the menu appears, and setting the same value again is no
             // change: ask after it's in, and once more from no focus in case the first ask came too early.
             let target: MenuFocus = searchable ? .field : .list
@@ -144,6 +166,8 @@ struct PitonMenuList: View {
             focus = target
         }
         .onChange(of: query) { selected = 0 }
+        // A picker's menu opens on its current value.
+        .onAppear { selected = entries.firstIndex(where: \.chosen) ?? 0 }
         .onKeyPress(.downArrow) { move(1) }
         .onKeyPress(.upArrow) { move(-1) }
         // Esc closes the menu only, wherever its focus is (on iOS the focused list or field sees it first).
@@ -160,6 +184,17 @@ struct PitonMenuList: View {
 
     private static func rowID(_ id: String) -> String { "row:" + id }
 
+    /// Whether the menu takes keyboard focus: on the Mac, and on iOS with a hardware keyboard (its arrows and ↩ work the
+    /// menu), or with a search field (it's typed into). Touch-only, a short menu leaves the on-screen keyboard where it
+    /// is.
+    private var takesKeys: Bool {
+        #if os(macOS)
+            true
+        #else
+            searchable || GCKeyboard.coalesced != nil
+        #endif
+    }
+
     /// The list's maximum: the theme's row count, and within `room` what the title and the field leave (at least two
     /// rows, so a cramped menu still shows where it scrolls).
     private var listMax: CGFloat {
@@ -172,7 +207,7 @@ struct PitonMenuList: View {
     }
 
     private var shown: [MenuEntry] {
-        query.isEmpty ? entries : FuzzyMatch.rank(entries, query: query, title: \.title)
+        query.isEmpty ? entries : FuzzyMatch.rank(entries, query: query, title: \.searched)
     }
 
     private func move(_ offset: Int) -> KeyPress.Result {

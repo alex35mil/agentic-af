@@ -58,6 +58,13 @@
       "state": "creating",
       "run": "first",
       "step": "launch",
+      "choice": {
+        "model": {
+          "provider": "anthropic",
+          "id": "claude-sonnet-4"
+        },
+        "thinking": "high"
+      },
       "draft": {
         "key": "first-9",
         "text": "go",
@@ -138,6 +145,13 @@
     {
       "key": "new-1",
       "text": "/task #12 Fix login ",
+      "images": [
+        {
+          "id": "0f3a",
+          "mime_type": "image/png",
+          "size": 2048
+        }
+      ],
       "target": {
         "kind": "new_session",
         "project": "/Users/me/Projects/app",

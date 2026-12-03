@@ -8,11 +8,17 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     case conversation
     /// Any selector: a search over a list with its actions (the command palette, the new-session flow).
     case selector
+    /// A prompt box with keyboard focus: a new session's, a failed first run's, a live session's (inside its
+    /// conversation).
+    case prompt
 
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
         case .sessionList, .conversation, .selector: .app
+        // A live session's box is in its conversation; a new session's box has no conversation around it, and the
+        // conversation's bindings apply to any box all the same.
+        case .prompt: .conversation
         }
     }
 
@@ -33,6 +39,8 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .conversation: true
         // Its search field has focus.
         case .selector: true
+        // The box's text.
+        case .prompt: true
         }
     }
 
@@ -45,6 +53,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .sessionList: "Session list"
         case .conversation: "Conversation"
         case .selector: "Selectors"
+        case .prompt: "Prompt box"
         }
     }
 }
@@ -80,6 +89,14 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case selectorActions = "selector_actions"
     /// A selector's own menu: what it offers besides the rows (filters, other places), when it has one.
     case selectorMenu = "selector_menu"
+    /// The prompt box's model picker, opened.
+    case changeModel = "change_model"
+    /// The prompt box's thinking-level picker, opened.
+    case changeThinking = "change_thinking"
+    /// The prompt box's file picker for images.
+    case attachImages = "attach_images"
+    /// The prompt box's images, by keyboard: the first one selected, to move over and delete.
+    case focusImages = "focus_images"
 
     public var id: Self { self }
 
@@ -100,6 +117,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .selectorTertiary: "Third Action"
         case .selectorActions: "Show Actions"
         case .selectorMenu: "Show Menu"
+        case .changeModel: "Change Model…"
+        case .changeThinking: "Change Thinking Level…"
+        case .attachImages: "Attach Images…"
+        case .focusImages: "Select Images"
         }
     }
 
@@ -107,11 +128,11 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var context: KeymapContext {
         switch self {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
-            .refreshCredentials, .commandPalette:
+            .refreshCredentials, .commandPalette, .nextSession, .previousSession:
             .app
-        case .nextSession, .previousSession: .sessionList
         case .newSessionExistingWorker, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             .selector
+        case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt
         }
     }
 
@@ -120,7 +141,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         switch self {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
             .refreshCredentials, .commandPalette, .nextSession, .previousSession, .newSessionExistingWorker,
-            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
+            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel, .changeThinking,
+            .attachImages, .focusImages:
             Set(ClientDevice.allCases)
         }
     }

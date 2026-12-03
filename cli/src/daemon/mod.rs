@@ -10,6 +10,7 @@ mod awake;
 mod control;
 mod credentials;
 mod drafts;
+mod models;
 mod projects;
 mod protocol;
 mod refusals;
@@ -97,6 +98,10 @@ pub struct Daemon {
     worker_locks: workers::SourceLocks,
     /// Which model each pi model pattern names, and its provider's extension (`pi::providers`).
     providers: crate::pi::providers::Cache,
+    /// The models a workspace's new sessions can use (`pi::models`).
+    models: crate::pi::models::Cache,
+    /// Drafts' images, as files in the state folder.
+    attachments: crate::session::attachments::Store,
     /// The credential refresh (`credentials`): waiting for its sessions, restarting them, or how the last one ended.
     refresh: Mutex<credentials::Refresh>,
 }
@@ -199,6 +204,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     let host_id = state.host_id()?;
     crate::log!("state: {} (host {host_id})", config.state_db().display());
     let app_settings = crate::apps::SettingsSnapshot::new(&config.paths, &integrations);
+    let attachments = crate::session::attachments::Store::new(&config.state_dir());
     let daemon = Arc::new(Daemon {
         config: std::sync::RwLock::new(Arc::new(config)),
         app_settings: Mutex::new(app_settings),
@@ -217,6 +223,8 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         agent_tokens: Arc::new(crate::agent::Tokens::default()),
         worker_locks: workers::SourceLocks::default(),
         providers: crate::pi::providers::Cache::default(),
+        models: crate::pi::models::Cache::default(),
+        attachments,
         refresh: Mutex::new(credentials::Refresh::default()),
     });
     daemon.load_sessions()?;
@@ -723,8 +731,8 @@ impl Daemon {
             name,
         };
         let resume = match &spec.session {
-            SessionArg::New => "new".to_string(),
-            SessionArg::Resume(file) => format!("resume {}", file.display()),
+            SessionArg::New(_) => "new".to_string(),
+            SessionArg::Resume(file, _) => format!("resume {}", file.display()),
         };
         let workspace_text = format!("{}{relation}", spec.workspace.path.display());
         let reported = spec.launch_token.is_some();

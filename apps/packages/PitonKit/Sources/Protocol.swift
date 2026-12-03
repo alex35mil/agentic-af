@@ -41,6 +41,8 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     public let state: SessionState
     /// Its prompt box's draft: a live session's composer, or a failed first run's kept prompt.
     public let draft: SessionDraft?
+    /// The model and thinking level a first run launches with, until it launched; a live session's are its view's.
+    public let choice: ModelChoice
     /// Unix milliseconds of its last change.
     public let updatedAt: UInt64
 
@@ -55,12 +57,13 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     }
 
     private enum Keys: String, CodingKey {
-        case key, project, checkout, workspace, mode, title, item, draft
+        case key, project, checkout, workspace, mode, title, item, draft, choice
         case updatedAt = "updated_at"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
+        choice = try c.decodeIfPresent(ModelChoice.self, forKey: .choice) ?? .defaults
         key = try c.decode(SessionKey.self, forKey: .key)
         project = try c.decode(String.self, forKey: .project)
         checkout = try c.decode(Checkout.self, forKey: .checkout)
@@ -78,21 +81,32 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
 public struct SessionDraft: Decodable, Sendable, Hashable {
     public let key: String
     public let text: String
+    public let images: [DraftImage]
     public let updatedAt: UInt64
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        text = try c.decode(String.self, forKey: .text)
+        images = try c.decodeIfPresent([DraftImage].self, forKey: .images) ?? []
+        updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
+    }
+
     enum CodingKeys: String, CodingKey {
-        case key, text
+        case key, text, images
         case updatedAt = "updated_at"
     }
 }
 
-/// The unsent text of a prompt box, kept by the daemon so every client shows it. One model for every prompt box: a
-/// session not created yet, a live session's composer, a failed first run's kept prompt. It exists only while it has
-/// text. See "Drafts" in docs/design.md.
+/// The unsent text and images of a prompt box, kept by the daemon so every client shows them. One model for every
+/// prompt box: a session not created yet, a live session's, a failed first run's kept prompt. It exists only while it
+/// has text or images. See "Drafts" in docs/design.md.
 public struct Draft: Decodable, Sendable, Hashable, Identifiable {
     /// The client's id for it (a UUID made when its prompt box opened).
     public let key: String
     public let text: String
+    /// The images attached, in order: their data comes by id (`draft.image`).
+    public let images: [DraftImage]
     public let target: DraftTarget
     /// Unix milliseconds of when its text was typed: the newer save wins.
     public let updatedAt: UInt64
@@ -100,29 +114,66 @@ public struct Draft: Decodable, Sendable, Hashable, Identifiable {
     public var id: String { key }
 
     enum CodingKeys: String, CodingKey {
-        case key, text, target
+        case key, text, target, images
         case updatedAt = "updated_at"
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        text = try c.decode(String.self, forKey: .text)
+        images = try c.decodeIfPresent([DraftImage].self, forKey: .images) ?? []
+        target = try c.decode(DraftTarget.self, forKey: .target)
+        updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
+    }
+}
+
+/// One image of a draft, as the host lists it: its id (its data comes by id), type, and size in bytes.
+public struct DraftImage: Codable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let mimeType: String
+    public let size: Int
+
+    public init(id: String, mimeType: String, size: Int) {
+        self.id = id
+        self.mimeType = mimeType
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, size
+        case mimeType = "mime_type"
+    }
+}
+
+/// The image types the agent takes. Anything else is converted to PNG before it's attached.
+public enum AttachableImage {
+    public static let types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    /// The host's limits: per image, and per draft.
+    public static let maxBytes = 20 * 1024 * 1024
+    public static let maxPerDraft = 10
 }
 
 /// What a draft is for.
 public enum DraftTarget: Sendable, Hashable, Codable {
     /// A session that doesn't exist yet: its project (the source checkout) and choices.
-    case newSession(project: String, checkout: CheckoutChoice, mode: LaunchMode, item: SessionItem?)
+    case newSession(NewSession)
     /// An existing session's prompt box.
     case session(SessionKey)
 
-    private enum Keys: String, CodingKey { case kind, project, checkout, mode, item, session }
+    private enum Keys: String, CodingKey { case kind, project, checkout, mode, item, choice, session }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .kind) {
         case "new_session":
             self = .newSession(
-                project: try c.decode(String.self, forKey: .project),
-                checkout: try c.decode(CheckoutChoice.self, forKey: .checkout),
-                mode: try c.decode(LaunchMode.self, forKey: .mode),
-                item: try c.decodeIfPresent(SessionItem.self, forKey: .item))
+                NewSession(
+                    project: try c.decode(String.self, forKey: .project),
+                    checkout: try c.decode(CheckoutChoice.self, forKey: .checkout),
+                    mode: try c.decode(LaunchMode.self, forKey: .mode),
+                    item: try c.decodeIfPresent(SessionItem.self, forKey: .item),
+                    choice: try c.decodeIfPresent(ModelChoice.self, forKey: .choice) ?? .defaults))
         case "session": self = .session(try c.decode(SessionKey.self, forKey: .session))
         case let kind: throw UnknownVariant(kind: "draft target", value: kind)
         }
@@ -131,12 +182,13 @@ public enum DraftTarget: Sendable, Hashable, Codable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case .newSession(let project, let checkout, let mode, let item):
+        case .newSession(let session):
             try c.encode("new_session", forKey: .kind)
-            try c.encode(project, forKey: .project)
-            try c.encode(checkout, forKey: .checkout)
-            try c.encode(mode, forKey: .mode)
-            try c.encodeIfPresent(item, forKey: .item)
+            try c.encode(session.project, forKey: .project)
+            try c.encode(session.checkout, forKey: .checkout)
+            try c.encode(session.mode, forKey: .mode)
+            try c.encodeIfPresent(session.item, forKey: .item)
+            if !session.choice.isEmpty { try c.encode(session.choice, forKey: .choice) }
         case .session(let key):
             try c.encode("session", forKey: .kind)
             try c.encode(key, forKey: .session)
@@ -245,6 +297,16 @@ public enum SessionStep: String, Decodable, Sendable, CaseIterable {
     case worker
     case launch
     case prompt
+
+    /// What the step is doing, as the creation screen and the session list say it. Starting the agent and sending it
+    /// the first prompt read as one.
+    public var status: String {
+        switch self {
+        case .title: "Generating title\u{2026}"
+        case .worker: "Preparing the worker\u{2026}"
+        case .launch, .prompt: "Starting the agent\u{2026}"
+        }
+    }
 }
 
 /// Why a step failed, with what a retry needs to answer.
@@ -551,17 +613,21 @@ public struct NewSession: Sendable, Hashable {
     public var checkout: CheckoutChoice
     public var mode: LaunchMode
     public var item: SessionItem?
+    /// The model and thinking level it launches with; unchosen ones are pi's defaults.
+    public var choice: ModelChoice
 
     public init(
-        project: String, checkout: CheckoutChoice = .newWorker, mode: LaunchMode = .sandbox, item: SessionItem? = nil
+        project: String, checkout: CheckoutChoice = .newWorker, mode: LaunchMode = .sandbox, item: SessionItem? = nil,
+        choice: ModelChoice = .defaults
     ) {
         self.project = project
         self.checkout = checkout
         self.mode = mode
         self.item = item
+        self.choice = choice
     }
 
-    public var target: DraftTarget { .newSession(project: project, checkout: checkout, mode: mode, item: item) }
+    public var target: DraftTarget { .newSession(self) }
 }
 
 // MARK: Items
@@ -763,8 +829,9 @@ public struct ViewState: Codable, Sendable, Hashable {
     public let sessionFile: String?
     public let sessionName: String?
     public let title: String?
-    public let model: String?
-    public let thinkingLevel: String?
+    /// The model pi answers with, with the levels it supports; none before pi has one.
+    public let model: ModelOption?
+    public let thinkingLevel: ThinkingLevel?
     public let queue: Queue
     /// Pending extension dialogs: pi's `extension_ui_request` records.
     public let dialogs: [Dialog]
@@ -1755,6 +1822,12 @@ public enum Request: Sendable, Hashable {
     case draftSave(key: String, target: DraftTarget, text: String, at: UInt64)
     /// Changes what a new session's draft is for.
     case draftRetarget(key: String, target: DraftTarget)
+    /// Adds an image to a draft, creating the draft for `target` when needed.
+    case draftAttach(key: String, target: DraftTarget, mimeType: String, data: Data, at: UInt64)
+    /// Removes one image from a draft.
+    case draftDetach(key: String, image: String)
+    /// One image of a draft, with its data.
+    case draftImage(key: String, image: String)
     /// Creates a session from a saved new-session draft.
     case sessionCreate(draft: String)
     /// Runs a failed session's steps again; `approve` answers a new worker's protected-files question.
@@ -1766,6 +1839,14 @@ public enum Request: Sendable, Hashable {
     /// Discards a draft or a failed first run; cancels a failed resume.
     case sessionDiscard(SessionKey)
     case sessionRename(SessionKey, title: String)
+    /// The models a session can use, and what it starts with.
+    case modelsList(ModelsFor)
+    /// A failed first run's model and thinking level: its retry launches with them.
+    case sessionChoose(SessionKey, ModelChoice)
+    /// The model a live session's pi answers with from its next turn.
+    case sessionSetModel(SessionKey, ModelRef)
+    /// The thinking level a live session's pi uses from its next turn.
+    case sessionSetThinking(SessionKey, ThinkingLevel)
     /// Deletes a session for good: its record and pi's file.
     case sessionDelete(SessionKey)
     /// Deletes a project's pi session file that no record has.
@@ -1785,7 +1866,8 @@ public enum Request: Sendable, Hashable {
     case sessionImage(SessionKey, image: ImageID)
     /// `messageID` is this client's id for the message: the daemon passes a message to pi once however often it's sent
     /// with the same id, so a send whose reply was lost can be repeated safely.
-    case sessionSend(SessionKey, messageID: String, text: String, mode: SendMode)
+    /// A message; `draft` is the prompt box's draft, whose images go with it.
+    case sessionSend(SessionKey, messageID: String, text: String, mode: SendMode, draft: String?)
     case sessionAbort(SessionKey)
     case sessionAnswer(SessionKey, requestID: String, answer: DialogAnswer)
     case sessionDecide(SessionKey, question: String, decision: Decision)
@@ -1869,6 +1951,21 @@ public enum Request: Sendable, Hashable {
             fields["target"] = target.json
             fields["text"] = .string(text)
             fields["at"] = .integer(Int64(at))
+        case .draftAttach(let key, let target, let mimeType, let data, let at):
+            fields["type"] = .string("draft.attach")
+            fields["draft"] = .string(key)
+            fields["target"] = target.json
+            fields["mime_type"] = .string(mimeType)
+            fields["data"] = .string(data.base64EncodedString())
+            fields["at"] = .integer(Int64(at))
+        case .draftDetach(let key, let image):
+            fields["type"] = .string("draft.detach")
+            fields["draft"] = .string(key)
+            fields["image"] = .string(image)
+        case .draftImage(let key, let image):
+            fields["type"] = .string("draft.image")
+            fields["draft"] = .string(key)
+            fields["image"] = .string(image)
         case .draftRetarget(let key, let target):
             fields["type"] = .string("draft.retarget")
             fields["draft"] = .string(key)
@@ -1894,6 +1991,26 @@ public enum Request: Sendable, Hashable {
             fields["type"] = .string("session.rename")
             session(key)
             fields["title"] = .string(title)
+        case .modelsList(let target):
+            fields["type"] = .string("models.list")
+            switch target {
+            case .session(let key): session(key)
+            case .target(let target): fields["target"] = target.json
+            }
+        case .sessionChoose(let key, let choice):
+            fields["type"] = .string("session.choose")
+            session(key)
+            if case .object(let chosen) = choice.json {
+                for (name, value) in chosen { fields[name] = value }
+            }
+        case .sessionSetModel(let key, let model):
+            fields["type"] = .string("session.set_model")
+            session(key)
+            fields["model"] = .object(["provider": .string(model.provider), "id": .string(model.id)])
+        case .sessionSetThinking(let key, let level):
+            fields["type"] = .string("session.set_thinking")
+            session(key)
+            fields["level"] = .string(level.rawValue)
         case .sessionDelete(let key):
             fields["type"] = .string("session.delete")
             session(key)
@@ -1938,12 +2055,13 @@ public enum Request: Sendable, Hashable {
             fields["type"] = .string("session.image")
             session(key)
             fields["image"] = .integer(Int64(image))
-        case .sessionSend(let key, let messageID, let text, let mode):
+        case .sessionSend(let key, let messageID, let text, let mode, let draft):
             fields["type"] = .string("session.send")
             session(key)
             fields["message_id"] = .string(messageID)
             fields["text"] = .string(text)
             fields["mode"] = .string(mode.rawValue)
+            if let draft { fields["draft"] = .string(draft) }
         case .sessionAbort(let key):
             fields["type"] = .string("session.abort")
             session(key)

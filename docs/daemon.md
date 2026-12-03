@@ -218,15 +218,15 @@ dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's de
 "color.accent.fg" = "#7AE7FF"
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
-bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session" }
+bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
 
 [[keyboard.shortcuts]]
 device = "ipad"                           # mac, mobile, iphone, ipad; absent: every device
 bindings = { "shift+command+n" = "new_session" }
 
 [[keyboard.shortcuts]]
-context = ["session_list"]                # while focus is in the session list
-bindings = { j = "next_session", k = "previous_session", x = "stop_session" }
+context = ["session_list"]                # while focus is in the session list (on the Mac: no prompt box shown)
+bindings = { x = "stop_session" }
 
 [[keyboard.shortcuts]]
 context = ["conversation"]
@@ -235,12 +235,13 @@ bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`, `selector`; absent: the window), an optional `device`, an optional `override`,
+`conversation`, `selector`, `prompt`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
 `rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `next_session`,
 `previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
-`selector_menu`, and the new-session project row's `new_session_existing_worker`) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+`selector_menu`, and the new-session project row's `new_session_existing_worker`; in `prompt`, a prompt box's
+`change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), and `focus_images` (⇧⌘I)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from

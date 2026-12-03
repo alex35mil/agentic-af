@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pi::models::ModelChoice;
+
 /// One run of the creation steps, with the pi file it runs on: a first run (pi may have saved one before it failed),
 /// or a resume of a stopped session's file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,9 @@ pub enum Run {
     First {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<PathBuf>,
+        /// The model and thinking level its launch passes to pi: the draft's, changed while the run is failed.
+        #[serde(default, skip_serializing_if = "ModelChoice::is_empty")]
+        choice: ModelChoice,
     },
     Resume {
         file: PathBuf,
@@ -29,8 +34,24 @@ impl Run {
     /// pi's file this run has: a resume's, or what a first run's pi saved.
     pub fn file(&self) -> Option<&PathBuf> {
         match self {
-            Run::First { file } => file.as_ref(),
+            Run::First { file, .. } => file.as_ref(),
             Run::Resume { file } => Some(file),
+        }
+    }
+
+    /// A first run with `choice` and no file yet.
+    pub fn first(choice: ModelChoice) -> Run {
+        Run::First { file: None, choice }
+    }
+
+    /// The same run on `file`, which pi named.
+    fn on(&self, file: PathBuf) -> Run {
+        match self {
+            Run::First { choice, .. } => Run::First {
+                file: Some(file),
+                choice: choice.clone(),
+            },
+            Run::Resume { .. } => Run::Resume { file },
         }
     }
 }
@@ -137,8 +158,12 @@ pub enum PendingWorkerStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "worker", rename_all = "snake_case")]
 pub enum WorkerPlacement {
-    /// "New worker" was chosen and the worker isn't created yet.
-    Pending { status: PendingWorkerStatus },
+    /// "New worker" was chosen and the worker isn't created yet. `choice` is its first run's, once the worker exists.
+    Pending {
+        status: PendingWorkerStatus,
+        #[serde(default, skip_serializing_if = "ModelChoice::is_empty")]
+        choice: ModelChoice,
+    },
     /// The worker `<repo>.workers/<name>` exists.
     Active { name: String, lifecycle: Lifecycle },
     /// The worker was deleted; pi's file is kept. Not resumable (#493 may restore it).
@@ -193,6 +218,8 @@ pub enum Event {
     Discard,
     /// The worker is gone (deleted through Piton, or found missing).
     CheckoutDeleted,
+    /// A new model and thinking level for a failed first run: its retry launches with them.
+    Choose(ModelChoice),
 }
 
 /// What a transition comes to: a new placement, or the session's removal.
@@ -225,6 +252,7 @@ fn refusal(state: &'static str, event: &Event) -> TransitionError {
             Event::PiRestarting => "restart its pi",
             Event::Discard => "be discarded",
             Event::CheckoutDeleted => "lose its checkout",
+            Event::Choose(_) => "change its model",
         },
     }
 }
@@ -266,7 +294,7 @@ impl Lifecycle {
             // The prompt was the last step: pi runs on the file the launch reported.
             (
                 Lifecycle::Creating {
-                    run: Run::First { file: Some(file) },
+                    run: Run::First { file: Some(file), .. },
                     step: Step::Prompt,
                 },
                 Event::StepDone { next: None },
@@ -279,10 +307,7 @@ impl Lifecycle {
                 Event::Launched { file, next },
             ) => match next {
                 Some(step) => Ok(Moved::To(Lifecycle::Creating {
-                    run: match run {
-                        Run::First { .. } => Run::First { file: Some(file) },
-                        Run::Resume { .. } => Run::Resume { file },
-                    },
+                    run: run.on(file),
                     step,
                 })),
                 None => Ok(Moved::To(Lifecycle::Live { file })),
@@ -302,7 +327,7 @@ impl Lifecycle {
             // A first run pi saved stops on its file instead: the conversation is there to resume.
             (
                 Lifecycle::Failed {
-                    run: Run::First { file },
+                    run: Run::First { file, .. },
                     ..
                 },
                 Event::Discard,
@@ -324,11 +349,24 @@ impl Lifecycle {
             })),
             (Lifecycle::Live { .. }, Event::FileChanged { file }) => Ok(Moved::To(Lifecycle::Live { file })),
             (Lifecycle::Creating { run, step }, Event::FileChanged { file }) => Ok(Moved::To(Lifecycle::Creating {
-                run: match run {
-                    Run::First { .. } => Run::First { file: Some(file) },
-                    Run::Resume { .. } => Run::Resume { file },
+                run: run.on(file),
+                step: *step,
+            })),
+            // A failed first run's retry launches with the new choice.
+            (
+                Lifecycle::Failed {
+                    run: Run::First { file, .. },
+                    step,
+                    error,
+                },
+                Event::Choose(choice),
+            ) => Ok(Moved::To(Lifecycle::Failed {
+                run: Run::First {
+                    file: file.clone(),
+                    choice,
                 },
                 step: *step,
+                error: error.clone(),
             })),
             (Lifecycle::Live { file }, Event::PiEnded) => Ok(Moved::To(Lifecycle::Stopped { file: file.clone() })),
             (Lifecycle::Live { file }, Event::PiRestarting) => Ok(Moved::To(Lifecycle::Creating {
@@ -356,7 +394,8 @@ impl Lifecycle {
                 | Event::PiEnded
                 | Event::PiRestarting
                 | Event::Discard
-                | Event::CheckoutDeleted),
+                | Event::CheckoutDeleted
+                | Event::Choose(_)),
             ) => Err(refuse(&event)),
         }
     }
@@ -395,10 +434,11 @@ impl PendingWorkerStatus {
         }
     }
 
-    fn next(&self, event: Event) -> Result<Next, TransitionError> {
-        let pending = |status| {
+    /// The state after `event`, for a pending worker whose first run will have `choice`.
+    fn next(&self, choice: &ModelChoice, event: Event) -> Result<Next, TransitionError> {
+        let pending = |status, choice: ModelChoice| {
             Ok(Next::State(Placement::Worker {
-                worker: WorkerPlacement::Pending { status },
+                worker: WorkerPlacement::Pending { status, choice },
             }))
         };
         match (self, event) {
@@ -407,25 +447,27 @@ impl PendingWorkerStatus {
                 Event::StepDone {
                     next: Some(Step::Worker),
                 },
-            ) => pending(PendingWorkerStatus::Creating { step: Step::Worker }),
+            ) => pending(PendingWorkerStatus::Creating { step: Step::Worker }, choice.clone()),
             (PendingWorkerStatus::Creating { step: Step::Worker }, Event::WorkerCreated { name, next }) => {
                 Ok(Next::State(Placement::Worker {
                     worker: WorkerPlacement::Active {
                         name,
                         lifecycle: Lifecycle::Creating {
-                            run: Run::First { file: None },
+                            run: Run::first(choice.clone()),
                             step: next,
                         },
                     },
                 }))
             }
             (PendingWorkerStatus::Creating { step }, Event::StepFailed(error)) => {
-                pending(PendingWorkerStatus::Failed { step: *step, error })
+                pending(PendingWorkerStatus::Failed { step: *step, error }, choice.clone())
             }
             (PendingWorkerStatus::Failed { step, .. }, Event::Retry { .. }) => {
-                pending(PendingWorkerStatus::Creating { step: *step })
+                pending(PendingWorkerStatus::Creating { step: *step }, choice.clone())
             }
             (PendingWorkerStatus::Failed { .. }, Event::Discard) => Ok(Next::Removed),
+            // Nothing has launched yet: the choice waits for the worker.
+            (status @ PendingWorkerStatus::Failed { .. }, Event::Choose(new)) => pending(status.clone(), new),
             (
                 status,
                 event @ (Event::StepDone { .. }
@@ -438,7 +480,8 @@ impl PendingWorkerStatus {
                 | Event::PiEnded
                 | Event::PiRestarting
                 | Event::Discard
-                | Event::CheckoutDeleted),
+                | Event::CheckoutDeleted
+                | Event::Choose(_)),
             ) => Err(refusal(status.name(), &event)),
         }
     }
@@ -453,11 +496,40 @@ impl Placement {
                 worker: WorkerPlacement::Active { lifecycle, .. },
             } => lifecycle.name(),
             Placement::Worker {
-                worker: WorkerPlacement::Pending { status },
+                worker: WorkerPlacement::Pending { status, .. },
             } => status.name(),
             Placement::Worker {
                 worker: WorkerPlacement::Archived { .. },
             } => "archived",
+        }
+    }
+
+    /// The model and thinking level a first run launches with; `None` once it launched, or for a resume.
+    pub fn choice(&self) -> Option<&ModelChoice> {
+        match self {
+            Placement::Worker {
+                worker: WorkerPlacement::Pending { choice, .. },
+            } => Some(choice),
+            Placement::Source { .. } | Placement::Worker { .. } => match self.lifecycle()? {
+                Lifecycle::Creating {
+                    run: Run::First { choice, .. },
+                    ..
+                }
+                | Lifecycle::Failed {
+                    run: Run::First { choice, .. },
+                    ..
+                } => Some(choice),
+                Lifecycle::Creating {
+                    run: Run::Resume { .. },
+                    ..
+                }
+                | Lifecycle::Failed {
+                    run: Run::Resume { .. },
+                    ..
+                }
+                | Lifecycle::Live { .. }
+                | Lifecycle::Stopped { .. } => None,
+            },
         }
     }
 
@@ -510,11 +582,11 @@ impl Placement {
             })),
             (
                 Placement::Worker {
-                    worker: WorkerPlacement::Pending { status },
+                    worker: WorkerPlacement::Pending { status, choice },
                 },
                 // Nothing of a pending session is in any worker yet.
                 event,
-            ) => status.next(event),
+            ) => status.next(choice, event),
             (
                 Placement::Worker {
                     worker: WorkerPlacement::Active { lifecycle, .. },
@@ -568,6 +640,7 @@ impl Placement {
                 worker:
                     WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Creating { step },
+                        choice,
                     },
             } => Placement::Worker {
                 worker: WorkerPlacement::Pending {
@@ -575,12 +648,14 @@ impl Placement {
                         step,
                         error: StepError::Interrupted { step },
                     },
+                    choice,
                 },
             },
             other @ Placement::Worker {
                 worker:
                     WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Failed { .. },
+                        ..
                     }
                     | WorkerPlacement::Archived { .. },
             } => other,
@@ -592,7 +667,7 @@ impl Placement {
     pub fn takes_draft(&self) -> bool {
         match self {
             Placement::Worker {
-                worker: WorkerPlacement::Pending { status },
+                worker: WorkerPlacement::Pending { status, .. },
             } => match status {
                 PendingWorkerStatus::Failed { .. } => true,
                 PendingWorkerStatus::Creating { .. } => false,
@@ -618,10 +693,11 @@ impl Placement {
         }
     }
 
-    /// A new session's first state, at its first step: in `checkout`, or waiting for its new worker.
-    pub fn created(checkout: &super::draft::NewCheckout, first: Step) -> Placement {
+    /// A new session's first state, at its first step: in `checkout`, or waiting for its new worker, to launch with
+    /// `choice`.
+    pub fn created(checkout: &super::draft::NewCheckout, first: Step, choice: ModelChoice) -> Placement {
         let creating = Lifecycle::Creating {
-            run: Run::First { file: None },
+            run: Run::first(choice.clone()),
             step: first,
         };
         match checkout {
@@ -635,6 +711,7 @@ impl Placement {
             super::draft::NewCheckout::NewWorker => Placement::Worker {
                 worker: WorkerPlacement::Pending {
                     status: PendingWorkerStatus::Creating { step: first },
+                    choice,
                 },
             },
         }
@@ -680,7 +757,10 @@ mod tests {
 
     fn pending(status: PendingWorkerStatus) -> Placement {
         Placement::Worker {
-            worker: WorkerPlacement::Pending { status },
+            worker: WorkerPlacement::Pending {
+                status,
+                choice: ModelChoice::default(),
+            },
         }
     }
 
@@ -695,16 +775,28 @@ mod tests {
         "/s/a.jsonl".into()
     }
 
+    /// A first run with pi's defaults, on `file` once pi saved one.
+    fn first_run(file: Option<PathBuf>) -> Run {
+        Run::First {
+            file,
+            choice: ModelChoice::default(),
+        }
+    }
+
     #[test]
     fn a_first_run_goes_live_on_the_file_pi_named() {
-        let creating = Placement::created(&super::super::draft::NewCheckout::Source, Step::Title);
+        let creating = Placement::created(
+            &super::super::draft::NewCheckout::Source,
+            Step::Title,
+            ModelChoice::default(),
+        );
         let launching = state(creating.next(Event::StepDone {
             next: Some(Step::Launch),
         }));
         assert_eq!(
             launching,
             source(Lifecycle::Creating {
-                run: Run::First { file: None },
+                run: first_run(None),
                 step: Step::Launch
             })
         );
@@ -729,7 +821,11 @@ mod tests {
 
     #[test]
     fn a_new_worker_waits_then_becomes_active() {
-        let creating = Placement::created(&super::super::draft::NewCheckout::NewWorker, Step::Title);
+        let creating = Placement::created(
+            &super::super::draft::NewCheckout::NewWorker,
+            Step::Title,
+            ModelChoice::default(),
+        );
         assert_eq!(creating, pending(PendingWorkerStatus::Creating { step: Step::Title }));
         let cloning = state(creating.next(Event::StepDone {
             next: Some(Step::Worker),
@@ -746,7 +842,7 @@ mod tests {
         assert_eq!(
             created,
             active(Lifecycle::Creating {
-                run: Run::First { file: None },
+                run: first_run(None),
                 step: Step::Launch
             })
         );
@@ -764,10 +860,74 @@ mod tests {
         assert!(cloning.next(Event::CheckoutDeleted).is_err());
     }
 
+    /// A failed first run's choice changes, and its retry launches with it, a new worker's included; nothing else
+    /// takes a choice.
+    #[test]
+    fn a_failed_first_run_changes_its_model_for_the_retry() {
+        let chosen = ModelChoice::new(Some(crate::pi::models::ModelRef::new("faux", "faux-2")), None);
+        let failed = source(Lifecycle::Failed {
+            run: Run::first(ModelChoice::default()),
+            step: Step::Launch,
+            error: StepError::Launch {
+                message: "Model not found".into(),
+            },
+        });
+        let changed = state(failed.next(Event::Choose(chosen.clone())));
+        assert_eq!(changed.choice(), Some(&chosen));
+        let retried = state(changed.next(Event::Retry { live: false }));
+        assert_eq!(
+            retried,
+            source(Lifecycle::Creating {
+                run: Run::first(chosen.clone()),
+                step: Step::Launch
+            })
+        );
+        // Not while the steps run, once live, or for a resume.
+        assert!(retried.next(Event::Choose(chosen.clone())).is_err());
+        assert!(
+            source(Lifecycle::Live { file: file() })
+                .next(Event::Choose(chosen.clone()))
+                .is_err()
+        );
+        assert!(
+            source(Lifecycle::Failed {
+                run: Run::Resume { file: file() },
+                step: Step::Launch,
+                error: StepError::Launch { message: "x".into() },
+            })
+            .next(Event::Choose(chosen.clone()))
+            .is_err()
+        );
+        // A new worker that failed keeps the choice until the worker exists.
+        let worker = Placement::Worker {
+            worker: WorkerPlacement::Pending {
+                status: PendingWorkerStatus::Failed {
+                    step: Step::Worker,
+                    error: StepError::Launch { message: "x".into() },
+                },
+                choice: ModelChoice::default(),
+            },
+        };
+        let worker = state(worker.next(Event::Choose(chosen.clone())));
+        let worker = state(worker.next(Event::Retry { live: false }));
+        assert_eq!(worker.choice(), Some(&chosen));
+        let created = state(worker.next(Event::WorkerCreated {
+            name: "fix".into(),
+            next: Step::Launch,
+        }));
+        assert_eq!(
+            created,
+            active(Lifecycle::Creating {
+                run: Run::first(chosen),
+                step: Step::Launch
+            })
+        );
+    }
+
     #[test]
     fn a_failure_keeps_its_step_and_retries_there() {
         let creating = source(Lifecycle::Creating {
-            run: Run::First { file: None },
+            run: first_run(None),
             step: Step::Launch,
         });
         let failed = state(creating.next(Event::StepFailed(StepError::Launch { message: "x".into() })));
@@ -775,14 +935,14 @@ mod tests {
         assert_eq!(
             state(failed.next(Event::Retry { live: false })),
             source(Lifecycle::Creating {
-                run: Run::First { file: None },
+                run: first_run(None),
                 step: Step::Launch
             })
         );
         assert_eq!(failed.next(Event::Discard), Ok(Next::Removed));
         // A failed first run pi saved stops on its file when discarded: the conversation stays.
         let saved = source(Lifecycle::Failed {
-            run: Run::First { file: Some(file()) },
+            run: first_run(Some(file())),
             step: Step::Prompt,
             error: StepError::Prompt { message: "x".into() },
         });
@@ -796,7 +956,7 @@ mod tests {
     #[test]
     fn a_failed_prompt_retries_with_or_without_pi() {
         let failed = source(Lifecycle::Failed {
-            run: Run::First { file: Some(file()) },
+            run: first_run(Some(file())),
             step: Step::Prompt,
             error: StepError::Prompt { message: "x".into() },
         });
@@ -808,7 +968,7 @@ mod tests {
         assert_eq!(at(false), Step::Launch);
         // pi ending mid-run fails it at its launch.
         let creating = source(Lifecycle::Creating {
-            run: Run::First { file: Some(file()) },
+            run: first_run(Some(file())),
             step: Step::Prompt,
         });
         assert!(matches!(
@@ -865,7 +1025,7 @@ mod tests {
         );
         assert_eq!(
             archived(Lifecycle::Failed {
-                run: Run::First { file: Some(file()) },
+                run: first_run(Some(file())),
                 step: Step::Prompt,
                 error: StepError::Prompt { message: "x".into() }
             }),
@@ -873,7 +1033,7 @@ mod tests {
         );
         assert_eq!(
             active(Lifecycle::Creating {
-                run: Run::First { file: None },
+                run: first_run(None),
                 step: Step::Launch
             })
             .next(Event::CheckoutDeleted),
@@ -881,7 +1041,7 @@ mod tests {
         );
         assert_eq!(
             active(Lifecycle::Failed {
-                run: Run::First { file: None },
+                run: first_run(None),
                 step: Step::Launch,
                 error: StepError::Launch { message: "x".into() }
             })

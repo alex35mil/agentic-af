@@ -27,8 +27,10 @@ Piton: the user's setup for running pi coding agents on macOS.
 
 ## Rules
 
-- Piton hasn't shipped: never add compatibility for earlier versions (format or schema version bumps, migrations,
-  aliases, messages naming removed keys). Change formats in place.
+- Piton hasn't shipped: never add compatibility for earlier versions (format version bumps, aliases, messages naming
+  removed keys). Change formats in place. The exception is the state database (`cli/src/state/db.rs`): its schema
+  changes only through a new migration appended to `MIGRATIONS`, never by editing an existing one, so a database
+  already at that version is migrated instead of silently missing the change.
 - Clients hold no logic. Branches, names, and every other decision live in the piton core (`cli/`); the apps, the
   Neovim plugin, and the pi package's tools send intent and show results. Design for the native apps first; the
   Neovim plugin adapts to the core afterwards.

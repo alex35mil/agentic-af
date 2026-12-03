@@ -1,6 +1,10 @@
 import PitonKit
 import SwiftUI
 
+#if os(macOS)
+    import AppKit
+#endif
+
 /// Every session grouped by project (its workers under it), needing attention first, with a button to start one. A
 /// project's stopped sessions fold under one row; its history (every stopped conversation, pi's own files included) is
 /// in the project's menu.
@@ -9,8 +13,6 @@ struct SessionListView: View {
     @Binding var selected: Selected?
     @Environment(ActionHandler.self) private var actions
     @Environment(\.theme) private var theme
-    /// Projects whose stopped sessions are shown.
-    @State private var unfolded: Set<String> = []
     /// The project whose history is open.
     @State private var history: ProjectGroup?
 
@@ -44,18 +46,13 @@ struct SessionListView: View {
                     ForEach(project.drafts) { draft in draftRow(draft) }
                     let stopped = project.checkouts.flatMap(\.sessions).filter(\.isStopped)
                     ForEach(project.checkouts) { checkout in
-                        ForEach(checkout.sessions.filter { !$0.isStopped || unfolded.contains(project.path) }) {
-                            session in
-                            row(session)
-                        }
+                        ForEach(actions.shownSessions(checkout, in: project)) { session in row(session) }
                     }
                     if !stopped.isEmpty {
-                        StoppedToggle(count: stopped.count, unfolded: unfolded.contains(project.path)) {
-                            if unfolded.contains(project.path) {
-                                unfolded.remove(project.path)
-                            } else {
-                                unfolded.insert(project.path)
-                            }
+                        StoppedToggle(
+                            count: stopped.count, unfolded: actions.unfoldedProjects.contains(project.path)
+                        ) {
+                            actions.toggleStopped(in: project.path)
                         }
                         .listRowStyle()
                         .selectionDisabled()
@@ -64,11 +61,13 @@ struct SessionListView: View {
             }
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 0)
-            // Its bindings (↓ and ↑ by default) while focus is in the list.
+            // Its bindings while focus is in the list.
             .keymapContext(.sessionList)
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             #if os(macOS)
+                // A click never takes focus from the prompt box, so its caret doesn't blink away and back.
+                .background(ListRefusesFocus())
                 .onChange(of: selection) { _, key in
                     if let key { proxy.scrollTo(key) }
                 }
@@ -212,6 +211,44 @@ struct SessionListView: View {
         }
     }
 }
+
+#if os(macOS)
+    /// Makes the list it's attached to refuse keyboard focus: a click on a row or on the empty area below them leaves
+    /// focus where it was. A Mac `List` is an `NSTableView` that becomes first responder on any click that isn't on a
+    /// button; SwiftUI has no modifier for that (`.focusable(false)` doesn't stop it, checked in a probe). The table is
+    /// found among the views beside this one, nearest first.
+    private struct ListRefusesFocus: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView { Finder() }
+        func updateNSView(_ view: NSView, context: Context) {}
+
+        final class Finder: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                guard window != nil else { return }
+                // Once the list's table has joined the window too.
+                DispatchQueue.main.async { [weak self] in
+                    var container = self?.superview
+                    while let view = container {
+                        if let table = Self.table(in: view) {
+                            table.refusesFirstResponder = true
+                            return
+                        }
+                        container = view.superview
+                    }
+                    AppLogging.shared.record("session_list.table_not_found", category: "prompt", detail: .info)
+                }
+            }
+
+            private static func table(in view: NSView) -> NSTableView? {
+                if let table = view as? NSTableView { return table }
+                for child in view.subviews {
+                    if let table = table(in: child) { return table }
+                }
+                return nil
+            }
+        }
+    }
+#endif
 
 extension View {
     /// A row on the grid: no system background or separator.
@@ -363,8 +400,8 @@ struct DraftRow: View {
     }
 
     private var checkoutLabel: String {
-        guard case .newSession(_, let checkout, _, _) = draft.target else { return "" }
-        switch checkout {
+        guard case .newSession(let session) = draft.target else { return "" }
+        switch session.checkout {
         case .source: return "source"
         case .newWorker: return "new worker"
         case .worker(let name): return name

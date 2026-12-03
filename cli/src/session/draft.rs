@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::{SessionKey, record::TrackerItem};
-use crate::launch::LaunchMode;
+use crate::{launch::LaunchMode, pi::models::ModelChoice};
 
 /// A draft's identity: a UUID the client makes when its prompt box opens, so saves racing the first one never make two.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -54,19 +54,32 @@ pub enum DraftTarget {
         mode: LaunchMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<TrackerItem>,
+        /// The model and thinking level it launches with; unchosen ones are pi's defaults.
+        #[serde(default, skip_serializing_if = "ModelChoice::is_empty")]
+        choice: ModelChoice,
     },
     /// An existing session's prompt box: a live session's composer, or a failed first run's prompt to retry.
     Session { session: SessionKey },
 }
 
-/// A prompt box's unsent text.
+/// A prompt box's unsent text and images.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     pub key: DraftKey,
     pub text: String,
+    /// The images attached, in order (`session::attachments`): sent with the text.
+    #[serde(default)]
+    pub images: Vec<super::attachments::Attachment>,
     pub target: DraftTarget,
     /// Unix milliseconds of when the text was typed, on the device that typed it: the newer save wins.
     pub updated_at: u64,
+}
+
+impl Draft {
+    /// A draft exists while it has text or images.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.images.is_empty()
+    }
 }
 
 impl DraftTarget {
@@ -98,10 +111,28 @@ mod tests {
             checkout: NewCheckout::Worker { name: "fix".into() },
             mode: LaunchMode::Sandbox,
             item: None,
+            choice: ModelChoice::default(),
         };
         let json = serde_json::to_value(&target).unwrap();
         assert_eq!(json["checkout"], serde_json::json!({"kind": "worker", "name": "fix"}));
+        assert!(json.get("choice").is_none(), "nothing chosen is left out");
         assert_eq!(serde_json::from_value::<DraftTarget>(json).unwrap(), target);
+        let chosen = DraftTarget::NewSession {
+            project: "/p/app".into(),
+            checkout: NewCheckout::NewWorker,
+            mode: LaunchMode::Host,
+            item: None,
+            choice: ModelChoice::new(
+                Some(crate::pi::models::ModelRef::new("anthropic", "claude-sonnet-4")),
+                Some(crate::pi::models::ThinkingLevel::High),
+            ),
+        };
+        let json = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(
+            json["choice"],
+            serde_json::json!({"model": {"provider": "anthropic", "id": "claude-sonnet-4"}, "thinking": "high"})
+        );
+        assert_eq!(serde_json::from_value::<DraftTarget>(json).unwrap(), chosen);
         assert_eq!(DraftTarget::Session { session: 7 }.session(), Some(7));
     }
 }

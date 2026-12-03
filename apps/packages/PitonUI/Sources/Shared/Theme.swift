@@ -232,7 +232,7 @@ extension SessionState {
     var label: String {
         switch self {
         case .live(let live): live.status.label
-        case .creating(.first, let step): step.progress
+        case .creating(.first, let step): step.status
         case .creating(.resume, _): "Resuming"
         case .failed: "Failed"
         case .stopped: "Stopped"
@@ -240,23 +240,14 @@ extension SessionState {
     }
 }
 
-extension SessionStep {
-    /// What the step is doing, for the list and the steps view.
-    var progress: String {
+extension SessionState {
+    /// Which screen a session that isn't live shows: a first run's (its prompt box), a resume's, or a stopped one's.
+    var screen: String {
         switch self {
-        case .title: "Naming"
-        case .worker: "Creating the worker"
-        case .launch: "Starting pi"
-        case .prompt: "Sending"
-        }
-    }
-
-    var name: String {
-        switch self {
-        case .title: "Title"
-        case .worker: "Create the worker"
-        case .launch: "Start pi"
-        case .prompt: "Send the prompt"
+        case .creating(.first, _), .failed(.first, _, _, _): "first"
+        case .creating(.resume, _), .failed(.resume, _, _, _): "resume"
+        case .stopped: "stopped"
+        case .live: "live"
         }
     }
 }

@@ -132,6 +132,11 @@ pub const INSTRUCTIONS: &str = "You write titles. Reply with only a short title 
 pub struct Title(String);
 
 impl Title {
+    /// A title the daemon gives without a model (a prompt with nothing to title).
+    pub fn named(title: &str) -> Self {
+        Title(title.to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

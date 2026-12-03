@@ -69,11 +69,13 @@ pub enum LaunchError {
     Package(#[from] package::PackageError),
 }
 
-/// Which session pi starts with.
+/// Which session pi starts with: a new one, or a saved one. A first run's model and thinking level (`New`, or `Resume`
+/// of the file a failed first run's pi saved) are passed as chosen; pi takes `--model` over the file's own. A stopped
+/// session's resume passes none and keeps the file's.
 #[derive(Debug, Clone)]
 pub enum SessionArg {
-    New,
-    Resume(PathBuf),
+    New(crate::pi::models::ModelChoice),
+    Resume(PathBuf, crate::pi::models::ModelChoice),
 }
 
 /// Captures the user's shell environment once (launchd's is minimal): a non-interactive login shell, which runs
@@ -466,10 +468,11 @@ pub fn command_line(
     pi.extend(package.args());
     pi.push(approve_flag(project_trusted).into());
     match session {
-        SessionArg::New => {}
-        SessionArg::Resume(file) => {
+        SessionArg::New(choice) => pi.extend(choice.args()),
+        SessionArg::Resume(file, choice) => {
             pi.push("--session".into());
             pi.push(file.to_string_lossy().into_owned());
+            pi.extend(choice.args());
         }
     }
     pi
@@ -667,7 +670,7 @@ mod tests {
         let config = DaemonConfig::for_tests();
         let argv = command_line(
             &config,
-            &SessionArg::Resume("/s.jsonl".into()),
+            &SessionArg::Resume("/s.jsonl".into(), Default::default()),
             false,
             &package::PackageLoad::for_tests("/p", false),
         );
@@ -912,7 +915,7 @@ mod tests {
         let config = DaemonConfig::for_tests();
         let argv = command_line(
             &config,
-            &SessionArg::New,
+            &SessionArg::New(Default::default()),
             true,
             &package::PackageLoad::for_tests("/p", true),
         );
@@ -932,6 +935,29 @@ mod tests {
         assert_eq!(started.program, "pi");
         assert_eq!(started.args, expected[1..]);
         assert_eq!(started.env, env);
+    }
+
+    /// A new session's chosen model and thinking level follow the user's arguments; a resume keeps its file's own.
+    #[test]
+    fn a_new_session_starts_with_its_choice() {
+        let config = DaemonConfig::for_tests();
+        let package = package::PackageLoad::for_tests("/p", false);
+        let choice = crate::pi::models::ModelChoice::new(
+            Some(crate::pi::models::ModelRef::new("anthropic", "claude-sonnet-4")),
+            Some(crate::pi::models::ThinkingLevel::Low),
+        );
+        let argv = command_line(&config, &SessionArg::New(choice), false, &package);
+        assert_eq!(
+            argv[argv.len() - 4..],
+            ["--model", "anthropic/claude-sonnet-4", "--thinking", "low"]
+        );
+        let resumed = command_line(
+            &config,
+            &SessionArg::Resume("/s.jsonl".into(), Default::default()),
+            false,
+            &package,
+        );
+        assert!(!resumed.iter().any(|a| a == "--model" || a == "--thinking"));
     }
 
     #[test]

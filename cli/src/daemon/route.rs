@@ -94,6 +94,9 @@ pub enum RouteError {
     NotASessionFile { path: PathBuf },
     #[error("{message}")]
     State { message: String },
+    /// An image wasn't attached, or isn't there.
+    #[error(transparent)]
+    Image(#[from] crate::session::attachments::AttachError),
 }
 
 impl From<crate::state::StateError> for RouteError {
@@ -231,6 +234,9 @@ impl Daemon {
                 Some(_) | None => drafts.push(draft),
             }
         }
+        // Images whose draft is gone (removed above, or while the daemon was down) go too.
+        let kept: Vec<_> = drafts.iter().map(|d| (d.key.clone(), d.images.clone())).collect();
+        self.attachments.keep_only(&kept);
         self.drafts.replace(drafts);
         if let Some(max) = state.max_session_key()? {
             self.next_key.fetch_max(max + 1, std::sync::atomic::Ordering::Relaxed);
@@ -402,11 +408,13 @@ impl Daemon {
                         checkout,
                         mode,
                         item,
+                        choice,
                     } => super::drafts::TargetRequest::NewSession {
                         project: project.clone(),
                         checkout: checkout.clone(),
                         mode: Some(*mode),
                         item: item.clone(),
+                        choice: choice.clone(),
                     },
                     DraftTarget::Session { .. } => {
                         return Err(RouteError::WrongState {
@@ -426,7 +434,7 @@ impl Daemon {
                 (self.new_draft(target, text, caller)?, title)
             }
         };
-        if draft.text.trim().is_empty() {
+        if draft.text.trim().is_empty() && draft.images.is_empty() {
             return Err(RouteError::WrongState {
                 state: "draft",
                 message: "the first prompt is empty".into(),
@@ -437,6 +445,7 @@ impl Daemon {
             checkout,
             mode,
             item,
+            choice,
         } = draft.target.clone()
         else {
             return Err(RouteError::WrongState {
@@ -449,6 +458,7 @@ impl Daemon {
             checkout: checkout.clone(),
             mode: Some(mode),
             item: item.clone(),
+            choice: choice.clone(),
         };
         if let Some(needed) = self.trust_question(&request)? {
             return Ok(Created::TrustNeeded(needed));
@@ -471,7 +481,7 @@ impl Daemon {
             mode,
             title,
             item,
-            placement: Placement::created(&checkout, session::first_step(needs)),
+            placement: Placement::created(&checkout, session::first_step(needs), choice),
             created_at: now,
             updated_at: now,
         };
@@ -535,6 +545,15 @@ impl Daemon {
         self.transition(key, Event::Retry { live })?;
         crate::log!("session {key}: retried");
         self.spawn_steps(key, answers.approve, held);
+        Ok(())
+    }
+
+    /// Changes a failed first run's model and thinking level: its retry launches with them. Refused in any other state
+    /// (a live session changes its pi's with `session.set_model` and `session.set_thinking`).
+    pub async fn choose_model(&self, key: SessionKey, choice: crate::pi::models::ModelChoice) -> Result<()> {
+        let _held = self.records.lock_of(key).lock_owned().await;
+        self.transition(key, Event::Choose(choice))?;
+        crate::log!("session {key}: its first run's model changed");
         Ok(())
     }
 
@@ -718,6 +737,7 @@ impl Daemon {
                     }
                     | WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Creating { .. },
+                        ..
                     },
             } => return Err(refuse(record.placement.name())),
             Placement::Source {
@@ -731,6 +751,7 @@ impl Daemon {
                     }
                     | WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Failed { .. },
+                        ..
                     }
                     | WorkerPlacement::Archived { .. },
             } => {}
@@ -922,6 +943,7 @@ impl Daemon {
                 worker:
                     WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Creating { step },
+                        ..
                     },
             } => Some((*step, true)),
             Placement::Source { .. } | Placement::Worker { .. } => match record.placement.lifecycle() {
@@ -1010,10 +1032,14 @@ impl Daemon {
     /// The title from the draft, made in the project's source checkout in the session's mode.
     async fn title_step(&self, record: &Record) -> std::result::Result<(), StepError> {
         let prompt = self.drafts.of_session(record.key).map(|d| d.text).unwrap_or_default();
-        let title = self
-            .title(&record.project, record.mode, &prompt)
-            .await
-            .map_err(|e| StepError::Title { message: e.to_string() })?;
+        // A prompt of images only has nothing to title: the title model takes text.
+        let title = match prompt.trim().is_empty() {
+            true => crate::pi::title::Title::named("Images"),
+            false => self
+                .title(&record.project, record.mode, &prompt)
+                .await
+                .map_err(|e| StepError::Title { message: e.to_string() })?,
+        };
         // A title given meanwhile (a rename) wins.
         self.update(record.key, |current| {
             let unset = current.title.is_none();
@@ -1089,14 +1115,20 @@ impl Daemon {
         let handle = match self.session(record.key) {
             Some(handle) => handle,
             None => {
+                // A first run launches with its choice, also on the file pi saved before it failed; a resume keeps
+                // the file's.
+                let choice = match run {
+                    Run::First { choice, .. } => choice.clone(),
+                    Run::Resume { .. } => crate::pi::models::ModelChoice::default(),
+                };
                 let session = match run.file() {
                     Some(file) => {
                         if let Some(live) = self.live_with_file(&file.to_string_lossy(), record.key) {
                             return Err(StepError::FileInUse { session: live.key });
                         }
-                        SessionArg::Resume(file.clone())
+                        SessionArg::Resume(file.clone(), choice)
                     }
-                    None => SessionArg::New,
+                    None => SessionArg::New(choice),
                 };
                 // pi's session is named with the session's title on every launch, so a rename made while it was
                 // stopped holds.
@@ -1130,9 +1162,16 @@ impl Daemon {
         }
     }
 
-    /// The draft as pi's first prompt, through the session's prompt queue; pi's answer decides it.
+    /// The draft as pi's first prompt, its images with it, through the session's prompt queue; pi's answer decides it.
     async fn prompt_step(&self, record: &Record) -> std::result::Result<(), StepError> {
-        let text = self.drafts.of_session(record.key).map(|d| d.text).unwrap_or_default();
+        let draft = self.drafts.of_session(record.key);
+        let images = match &draft {
+            Some(draft) => self
+                .images_for_pi(&draft.key)
+                .map_err(|e| StepError::Prompt { message: e.to_string() })?,
+            None => Vec::new(),
+        };
+        let text = draft.map(|d| d.text).unwrap_or_default();
         let handle = self.session(record.key).ok_or_else(|| StepError::Prompt {
             message: "pi isn't running".into(),
         })?;
@@ -1142,6 +1181,7 @@ impl Daemon {
             command: ViewCommand::Send {
                 message: format!("piton:first:{}", record.key),
                 text,
+                images,
                 mode: session::SendMode::Prompt,
             },
             reply,
@@ -1251,7 +1291,7 @@ mod tests {
         assert_eq!(
             at_start(
                 &active(Lifecycle::Creating {
-                    run: Run::First { file: None },
+                    run: Run::first(Default::default()),
                     step: Step::Launch
                 }),
                 true
@@ -1273,6 +1313,7 @@ mod tests {
                     step: Step::Worker,
                     error: StepError::Launch { message: "x".into() },
                 },
+                choice: Default::default(),
             },
         };
         assert_eq!(at_start(&pending, true), Some(pending.clone()));

@@ -191,6 +191,27 @@ private func ticking() -> @MainActor () -> UInt64 {
     #expect(sent == ["k"], "the host has the draft: retarget reaches it")
 }
 
+/// An image attached first makes the draft on the host: the box's later choices reach it.
+@Test @MainActor func aDraftMadeByAnImageTakesRetargets() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    var retargeted: [String] = []
+    let retarget = { (key: String, _: DraftTarget) async -> Bool in
+        retargeted.append(key)
+        return true
+    }
+    await draft.retarget(.session(2), send: retarget)
+    #expect(retargeted.isEmpty, "nothing on the host yet")
+    let images = DraftImages(
+        key: draft.key, target: draft.target,
+        attach: { key, _, _, _ in try makeDraft(key, "", 1) },
+        detach: { _, _ in nil })
+    images.onCreated = { draft.created() }
+    await images.add([("image/png", Data([1]))])
+    await draft.retarget(.session(3), send: retarget)
+    #expect(retargeted == ["k"])
+}
+
 @Test @MainActor func aLostReplyTheHostMatchesClearsTheError() async throws {
     let host = FakeHost()
     let draft = box(host, clock: ticking())
