@@ -136,6 +136,10 @@ pub struct SessionEntry {
     pub item: Option<TrackerItem>,
     #[serde(flatten)]
     pub state: ListedState,
+    /// The model and thinking level a first run launches with, until it launched (a live session's are its view's);
+    /// absent when nothing was chosen (pi's defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<crate::pi::models::ModelChoice>,
     /// Its prompt box's draft: a live session's composer, or a failed first run's kept prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<ListedDraft>,
@@ -190,7 +194,7 @@ impl SessionEntry {
                 lifecycle_state(lifecycle),
             ),
             Placement::Worker {
-                worker: WorkerPlacement::Pending { status },
+                worker: WorkerPlacement::Pending { status, .. },
             } => (
                 ListedCheckout::NewWorker,
                 match status {
@@ -214,6 +218,7 @@ impl SessionEntry {
             title: record.title.clone(),
             item: record.item.clone(),
             state,
+            choice: record.placement.choice().filter(|c| !c.is_empty()).cloned(),
             draft,
             updated_at: record.updated_at,
         })
@@ -263,13 +268,14 @@ mod tests {
         Placement::Worker {
             worker: WorkerPlacement::Pending {
                 status: PendingWorkerStatus::Creating { step: Step::Title },
+                choice: Default::default(),
             },
         }
     }
 
     fn first() -> Lifecycle {
         Lifecycle::Creating {
-            run: Run::First { file: None },
+            run: Run::first(Default::default()),
             step: Step::Title,
         }
     }

@@ -452,6 +452,26 @@ public final class Store {
         await attempt { try await self.require().rename(session, title: title) }
     }
 
+    /// The models a session can use, and what it starts with. Throws when the host can't list them.
+    public func models(for target: ModelsFor) async throws -> ModelList {
+        try await require().models(for: target)
+    }
+
+    /// A failed first run's model and thinking level, for its retry.
+    public func choose(_ session: SessionKey, _ choice: ModelChoice) async -> Bool {
+        await attempt { try await self.require().choose(session, choice) }
+    }
+
+    /// The model a live session answers with from its next turn.
+    public func setModel(_ session: SessionKey, _ model: ModelRef) async -> Bool {
+        await attempt { try await self.require().setModel(session, model) }
+    }
+
+    /// The thinking level a live session uses from its next turn.
+    public func setThinking(_ session: SessionKey, _ level: ThinkingLevel) async -> Bool {
+        await attempt { try await self.require().setThinking(session, level) }
+    }
+
     /// Deletes a session for good, with pi's file: confirm with the user first.
     public func deleteSession(_ session: SessionKey) async -> Bool {
         await attempt { try await self.require().delete(session) }
@@ -690,8 +710,8 @@ public final class Store {
         let byProject = Dictionary(grouping: sessions, by: \.project)
         var draftsByProject: [String: [Draft]] = [:]
         for draft in drafts {
-            if case .newSession(let project, _, _, _) = draft.target {
-                draftsByProject[project, default: []].append(draft)
+            if case .newSession(let session) = draft.target {
+                draftsByProject[session.project, default: []].append(draft)
             }
         }
         let paths = Set(byProject.keys).union(draftsByProject.keys)

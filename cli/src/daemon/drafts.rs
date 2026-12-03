@@ -49,6 +49,9 @@ pub enum TargetRequest {
         mode: Option<LaunchMode>,
         #[serde(default)]
         item: Option<crate::session::TrackerItem>,
+        /// The model and thinking level; left out, pi's defaults.
+        #[serde(default)]
+        choice: crate::pi::models::ModelChoice,
     },
     Session {
         session: SessionKey,
@@ -65,6 +68,37 @@ pub struct Saved {
 type Result<T> = std::result::Result<T, RouteError>;
 
 impl Daemon {
+    /// Where a new session's models are listed, and in which mode: its existing worker, or the project's source
+    /// checkout (a new worker is cloned from it).
+    pub(super) fn models_workspace(
+        &self,
+        request: TargetRequest,
+        caller: super::Caller,
+    ) -> Result<(std::path::PathBuf, LaunchMode)> {
+        match self.draft_target(request, caller)? {
+            DraftTarget::NewSession {
+                project,
+                checkout,
+                mode,
+                ..
+            } => {
+                let workspace = match checkout {
+                    NewCheckout::Source | NewCheckout::NewWorker => project,
+                    NewCheckout::Worker { name } => crate::project::workers_dir(&project)
+                        .map(|dir| dir.join(name))
+                        .ok_or_else(|| RouteError::Project {
+                            message: format!("{} has no workers", project.display()),
+                        })?,
+                };
+                Ok((workspace, mode))
+            }
+            DraftTarget::Session { .. } => Err(RouteError::WrongState {
+                state: "draft",
+                message: "a session's models are its own: list them by session".into(),
+            }),
+        }
+    }
+
     /// The target a client asks for, checked: a new session's project (roots for the apps, a checkout; a worker given
     /// as the project names its project and that worker) and existing worker, or a session whose prompt box takes a
     /// draft.
@@ -75,6 +109,7 @@ impl Daemon {
                 checkout,
                 mode,
                 item,
+                choice,
             } => {
                 let (project, picked) = self.project_of(&project, caller)?;
                 let checkout = match (checkout, picked) {
@@ -103,6 +138,7 @@ impl Daemon {
                     checkout,
                     mode: mode.unwrap_or(LaunchMode::Sandbox),
                     item,
+                    choice,
                 })
             }
             TargetRequest::Session { session } => {

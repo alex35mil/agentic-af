@@ -427,9 +427,10 @@ struct IntegrationTests {
         try await eventually(state: describe) { store.link == .connected }
 
         // A draft, saved as it's typed and listed with its text; submitted, it goes live and its item names it.
-        let target = DraftTarget.newSession(
+        let target = NewSession(
             project: daemon.workspace.path, checkout: .source, mode: .host,
-            item: SessionItem(id: "test:hello", reference: nil, title: "Hello"))
+            item: SessionItem(id: "test:hello", reference: nil, title: "Hello")
+        ).target
         let box = PromptDraft(store: store, target: target)
         box.edit("hello store")
         await box.commit()
@@ -565,9 +566,10 @@ struct IntegrationTests {
         try await eventually { phone.daemon?.keepAwake == true && phone.daemon?.awake == false }
         let awake = PromptDraft(
             store: mac,
-            target: .newSession(
+            target: NewSession(
                 project: daemon.workspace.path, checkout: .source, mode: .host,
-                item: SessionItem(id: "test:awake", reference: nil, title: "Awake")))
+                item: SessionItem(id: "test:awake", reference: nil, title: "Awake")
+            ).target)
         awake.edit("hi")
         await awake.commit()
         _ = try #require(await mac.createSession(draft: awake.key)?.created)

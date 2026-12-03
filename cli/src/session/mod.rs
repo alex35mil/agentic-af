@@ -106,6 +106,13 @@ pub enum ViewCommand {
     Rename {
         name: String,
     },
+    /// The models pi can switch to (`session.models`): replies with a [`crate::pi::models::ModelList`].
+    Models,
+    /// The model pi uses from its next turn (`session.set_model`). pi records it in the session's file, never in its
+    /// settings.
+    SetModel(crate::pi::models::ModelRef),
+    /// The thinking level pi uses from its next turn (`session.set_thinking`), clamped to the model's.
+    SetThinking(crate::pi::models::ThinkingLevel),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -543,8 +550,8 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         mode: spec.mode,
         id: None,
         file: match &spec.session {
-            SessionArg::New => None,
-            SessionArg::Resume(file) => Some(file.to_string_lossy().into_owned()),
+            SessionArg::New(_) => None,
+            SessionArg::Resume(file, _) => Some(file.to_string_lossy().into_owned()),
         },
         status: SessionStatus::Idle,
         clients: 0,
@@ -1333,6 +1340,21 @@ impl SessionTask {
                 let command = command_type(rpc.as_object().expect("an object"));
                 (rpc, Pending::View { command, reply })
             }
+            ViewCommand::Models => {
+                let rpc = json!({"type": "get_available_models"});
+                let command = command_type(rpc.as_object().expect("an object"));
+                (rpc, Pending::View { command, reply })
+            }
+            ViewCommand::SetModel(model) => {
+                let rpc = json!({"type": "set_model", "provider": model.provider, "modelId": model.id});
+                let command = command_type(rpc.as_object().expect("an object"));
+                (rpc, Pending::View { command, reply })
+            }
+            ViewCommand::SetThinking(level) => {
+                let rpc = json!({"type": "set_thinking_level", "level": level.as_str()});
+                let command = command_type(rpc.as_object().expect("an object"));
+                (rpc, Pending::View { command, reply })
+            }
             ViewCommand::Decide { question, answer } => {
                 let result = self.decide(&question, &answer);
                 let _ = reply.send(result.map(|()| json!({})));
@@ -1565,9 +1587,10 @@ impl SessionTask {
         }
         let changes = self.view.apply(&kind, &record);
         self.broadcast(changes);
-        if kind == "session_info_changed" {
-            // The name changed: the title follows, and a kept session saves it.
-            self.publish_view_state();
+        match kind.as_str() {
+            // The name changed: the title follows, and a kept session saves it. The thinking level is the state's too.
+            "session_info_changed" | "thinking_level_changed" => self.publish_view_state(),
+            _ => {}
         }
         if kind == "compaction_end" && record.get("result").is_some() {
             // The conversation was rewritten: rebuild the view from entries.
@@ -2662,7 +2685,14 @@ impl SessionTask {
             Some(Pending::Internal(command)) if is_response => self.after_response(command.kind(), &record),
             Some(Pending::View { command, reply }) if is_response => {
                 self.after_response(&command, &record);
-                let _ = reply.send(view_result(&record));
+                let result = match command.as_str() {
+                    // The list as the apps take it, with the session's current model and level as its default.
+                    "get_available_models" => view_result(&record).map(|data| self.view.model_list(&data)),
+                    // Its reply carries the whole model; the view state says what changed.
+                    "set_model" | "set_thinking_level" => view_result(&record).map(|_| json!({})),
+                    _ => view_result(&record),
+                };
+                let _ = reply.send(result);
             }
             Some(Pending::Send { command, message }) if is_response => {
                 self.after_response(&command, &record);
@@ -2712,8 +2742,9 @@ impl SessionTask {
                 self.internal(Internal::GetState);
                 self.internal(Internal::GetEntries);
             }
-            // pi emits no event for its own name change over RPC: read it back.
-            "set_session_name" => self.internal(Internal::GetState),
+            // pi emits no event for its own name change, or a model change, over RPC: read it back. (A thinking change
+            // emits `thinking_level_changed`, but a model change clamps the level without one.)
+            "set_session_name" | "set_model" | "set_thinking_level" => self.internal(Internal::GetState),
             _ => {}
         }
     }

@@ -43,6 +43,11 @@ private let decoder = JSONDecoder()
     #expect(state.status == .needsInput)
     #expect(state.mode == .sandbox)
     #expect(state.title == "run it")
+    // pi's model with the levels it supports (`minimal` turned off by its map), and the session's level.
+    #expect(state.model?.ref == ModelRef(provider: "anthropic", id: "claude-sonnet-4"))
+    #expect(state.model?.name == "Claude Sonnet 4")
+    #expect(state.model?.thinking == [.off, .low, .medium, .high])
+    #expect(state.thinkingLevel == .high)
     #expect(state.dialogs.first?.method == .select)
     #expect(state.dialogs.first?.options == ["Allow", "Block"])
     #expect(state.dialogs.first?.timeout == 30000)
@@ -363,9 +368,15 @@ private let decoder = JSONDecoder()
     #expect(list.drafts.map(\.key) == ["new-1"])
     #expect(
         list.drafts[0].target
-            == .newSession(
+            == NewSession(
                 project: "/Users/me/Projects/app", checkout: .newWorker, mode: .sandbox,
-                item: SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login")))
+                item: SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login")
+            ).target)
+    // A first run's chosen model and level until it launches; nothing chosen is pi's defaults.
+    #expect(sessions[1].choice == .defaults)
+    #expect(
+        sessions[2].choice
+            == ModelChoice(model: ModelRef(provider: "anthropic", id: "claude-sonnet-4"), thinking: .high))
     #expect(sessions[1].workspace == nil)
     #expect(sessions[1].item == SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login"))
     #expect(sessions[2].state == .creating(run: .first, step: .launch))
@@ -462,6 +473,28 @@ private let decoder = JSONDecoder()
     #expect(save["target"]?["checkout"] == .object(["kind": .string("worker"), "name": .string("fix")]))
     #expect(save["target"]?["mode"]?.string == "host")
     #expect(save["target"]?["item"]?["reference"]?.string == "#1")
+    #expect(save["target"]?["choice"] == nil, "nothing chosen: pi's defaults")
+    // A chosen model and level travel with the target, and back.
+    var chosen = NewSession(project: "/p/app")
+    chosen.choice = ModelChoice(model: ModelRef(provider: "faux", id: "faux-2"), thinking: .low)
+    let choice = Request.draftRetarget(key: "d1", target: chosen.target).json(id: "r")["target"]?["choice"]
+    #expect(choice?["model"]?["id"]?.string == "faux-2")
+    #expect(choice?["thinking"]?.string == "low")
+    #expect(
+        try JSON.object([
+            "kind": .string("new_session"), "project": .string("/p/app"),
+            "checkout": .object(["kind": .string("new_worker")]), "mode": .string("sandbox"), "choice": choice ?? .null,
+        ]).decode(DraftTarget.self) == chosen.target)
+    // Model requests: listing for a session or a target, a failed run's choice, a live session's model and level.
+    #expect(Request.modelsList(.session(3)).json(id: "m")["session"] == .integer(3))
+    #expect(Request.modelsList(.target(chosen.target)).json(id: "m")["target"]?["kind"]?.string == "new_session")
+    let choose = Request.sessionChoose(3, ModelChoice(thinking: .high)).json(id: "m")
+    #expect(choose["type"]?.string == "session.choose")
+    #expect(choose["thinking"]?.string == "high" && choose["model"] == nil)
+    let setModel = Request.sessionSetModel(3, ModelRef(provider: "faux", id: "faux-1")).json(id: "m")
+    #expect(setModel["model"] == .object(["provider": .string("faux"), "id": .string("faux-1")]))
+    #expect(setModel["id"]?.string == "m", "the request's id, not the model's")
+    #expect(Request.sessionSetThinking(3, .xhigh).json(id: "m")["level"]?.string == "xhigh")
     #expect(
         Request.draftSave(key: "d2", target: .session(7), text: "x", at: 1).json(id: "s")["target"]
             == .object(["kind": .string("session"), "session": .integer(7)]))

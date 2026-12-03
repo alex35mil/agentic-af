@@ -41,6 +41,8 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     public let state: SessionState
     /// Its prompt box's draft: a live session's composer, or a failed first run's kept prompt.
     public let draft: SessionDraft?
+    /// The model and thinking level a first run launches with, until it launched; a live session's are its view's.
+    public let choice: ModelChoice
     /// Unix milliseconds of its last change.
     public let updatedAt: UInt64
 
@@ -55,12 +57,13 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     }
 
     private enum Keys: String, CodingKey {
-        case key, project, checkout, workspace, mode, title, item, draft
+        case key, project, checkout, workspace, mode, title, item, draft, choice
         case updatedAt = "updated_at"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
+        choice = try c.decodeIfPresent(ModelChoice.self, forKey: .choice) ?? .defaults
         key = try c.decode(SessionKey.self, forKey: .key)
         project = try c.decode(String.self, forKey: .project)
         checkout = try c.decode(Checkout.self, forKey: .checkout)
@@ -108,21 +111,23 @@ public struct Draft: Decodable, Sendable, Hashable, Identifiable {
 /// What a draft is for.
 public enum DraftTarget: Sendable, Hashable, Codable {
     /// A session that doesn't exist yet: its project (the source checkout) and choices.
-    case newSession(project: String, checkout: CheckoutChoice, mode: LaunchMode, item: SessionItem?)
+    case newSession(NewSession)
     /// An existing session's prompt box.
     case session(SessionKey)
 
-    private enum Keys: String, CodingKey { case kind, project, checkout, mode, item, session }
+    private enum Keys: String, CodingKey { case kind, project, checkout, mode, item, choice, session }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .kind) {
         case "new_session":
             self = .newSession(
-                project: try c.decode(String.self, forKey: .project),
-                checkout: try c.decode(CheckoutChoice.self, forKey: .checkout),
-                mode: try c.decode(LaunchMode.self, forKey: .mode),
-                item: try c.decodeIfPresent(SessionItem.self, forKey: .item))
+                NewSession(
+                    project: try c.decode(String.self, forKey: .project),
+                    checkout: try c.decode(CheckoutChoice.self, forKey: .checkout),
+                    mode: try c.decode(LaunchMode.self, forKey: .mode),
+                    item: try c.decodeIfPresent(SessionItem.self, forKey: .item),
+                    choice: try c.decodeIfPresent(ModelChoice.self, forKey: .choice) ?? .defaults))
         case "session": self = .session(try c.decode(SessionKey.self, forKey: .session))
         case let kind: throw UnknownVariant(kind: "draft target", value: kind)
         }
@@ -131,12 +136,13 @@ public enum DraftTarget: Sendable, Hashable, Codable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case .newSession(let project, let checkout, let mode, let item):
+        case .newSession(let session):
             try c.encode("new_session", forKey: .kind)
-            try c.encode(project, forKey: .project)
-            try c.encode(checkout, forKey: .checkout)
-            try c.encode(mode, forKey: .mode)
-            try c.encodeIfPresent(item, forKey: .item)
+            try c.encode(session.project, forKey: .project)
+            try c.encode(session.checkout, forKey: .checkout)
+            try c.encode(session.mode, forKey: .mode)
+            try c.encodeIfPresent(session.item, forKey: .item)
+            if !session.choice.isEmpty { try c.encode(session.choice, forKey: .choice) }
         case .session(let key):
             try c.encode("session", forKey: .kind)
             try c.encode(key, forKey: .session)
@@ -551,17 +557,21 @@ public struct NewSession: Sendable, Hashable {
     public var checkout: CheckoutChoice
     public var mode: LaunchMode
     public var item: SessionItem?
+    /// The model and thinking level it launches with; unchosen ones are pi's defaults.
+    public var choice: ModelChoice
 
     public init(
-        project: String, checkout: CheckoutChoice = .newWorker, mode: LaunchMode = .sandbox, item: SessionItem? = nil
+        project: String, checkout: CheckoutChoice = .newWorker, mode: LaunchMode = .sandbox, item: SessionItem? = nil,
+        choice: ModelChoice = .defaults
     ) {
         self.project = project
         self.checkout = checkout
         self.mode = mode
         self.item = item
+        self.choice = choice
     }
 
-    public var target: DraftTarget { .newSession(project: project, checkout: checkout, mode: mode, item: item) }
+    public var target: DraftTarget { .newSession(self) }
 }
 
 // MARK: Items
@@ -763,8 +773,9 @@ public struct ViewState: Codable, Sendable, Hashable {
     public let sessionFile: String?
     public let sessionName: String?
     public let title: String?
-    public let model: String?
-    public let thinkingLevel: String?
+    /// The model pi answers with, with the levels it supports; none before pi has one.
+    public let model: ModelOption?
+    public let thinkingLevel: ThinkingLevel?
     public let queue: Queue
     /// Pending extension dialogs: pi's `extension_ui_request` records.
     public let dialogs: [Dialog]
@@ -1766,6 +1777,14 @@ public enum Request: Sendable, Hashable {
     /// Discards a draft or a failed first run; cancels a failed resume.
     case sessionDiscard(SessionKey)
     case sessionRename(SessionKey, title: String)
+    /// The models a session can use, and what it starts with.
+    case modelsList(ModelsFor)
+    /// A failed first run's model and thinking level: its retry launches with them.
+    case sessionChoose(SessionKey, ModelChoice)
+    /// The model a live session's pi answers with from its next turn.
+    case sessionSetModel(SessionKey, ModelRef)
+    /// The thinking level a live session's pi uses from its next turn.
+    case sessionSetThinking(SessionKey, ThinkingLevel)
     /// Deletes a session for good: its record and pi's file.
     case sessionDelete(SessionKey)
     /// Deletes a project's pi session file that no record has.
@@ -1894,6 +1913,26 @@ public enum Request: Sendable, Hashable {
             fields["type"] = .string("session.rename")
             session(key)
             fields["title"] = .string(title)
+        case .modelsList(let target):
+            fields["type"] = .string("models.list")
+            switch target {
+            case .session(let key): session(key)
+            case .target(let target): fields["target"] = target.json
+            }
+        case .sessionChoose(let key, let choice):
+            fields["type"] = .string("session.choose")
+            session(key)
+            if case .object(let chosen) = choice.json {
+                for (name, value) in chosen { fields[name] = value }
+            }
+        case .sessionSetModel(let key, let model):
+            fields["type"] = .string("session.set_model")
+            session(key)
+            fields["model"] = .object(["provider": .string(model.provider), "id": .string(model.id)])
+        case .sessionSetThinking(let key, let level):
+            fields["type"] = .string("session.set_thinking")
+            session(key)
+            fields["level"] = .string(level.rawValue)
         case .sessionDelete(let key):
             fields["type"] = .string("session.delete")
             session(key)

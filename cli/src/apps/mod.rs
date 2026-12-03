@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(test)]
 pub use self::settings::{AppliesInfo, CODE_FONT, Location as SettingLocation, TEXT_FONT, ValueType};
 pub use self::{
-    protocol::{DaemonState, ResumeTarget, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
+    protocol::{DaemonState, ModelsFor, ResumeTarget, SendModeWire, TrustDecisionWire, ViewEnvelope, ViewRequest},
     settings::{
         Change as SettingChange, Destination as SettingDestination, SetError as SettingError, SettingInfo,
         Snapshot as SettingsSnapshot, ThemeState, validate as validate_setting, write as write_setting,
@@ -389,6 +389,47 @@ fn handle(
         ViewRequest::SessionRename { session, title } => {
             let daemon = daemon.clone();
             route(async move { daemon.rename_session(session, &title).await })
+        }
+        ViewRequest::ModelsList(ModelsFor::Session { session }) => match daemon.session(session) {
+            // A live session's pi knows its models.
+            Some(handle) => view_command(Ok(handle), watcher, ViewCommand::Models),
+            None => {
+                let daemon = daemon.clone();
+                Handled::Later(
+                    async move {
+                        daemon
+                            .session_models(session)
+                            .await
+                            .map(|list| json!(list))
+                            .map_err(|e| e.to_string())
+                    }
+                    .boxed(),
+                )
+            }
+        },
+        ViewRequest::ModelsList(ModelsFor::Target { target }) => {
+            let daemon = daemon.clone();
+            Handled::Later(
+                async move {
+                    daemon
+                        .target_models(target, crate::daemon::Caller::Apps)
+                        .await
+                        .map(|list| json!(list))
+                        .map_err(|e| e.to_string())
+                }
+                .boxed(),
+            )
+        }
+        ViewRequest::SessionChoose { session, choice } => {
+            let daemon = daemon.clone();
+            route(async move { daemon.choose_model(session, choice).await })
+        }
+        ViewRequest::SessionSetModel { session, model } => {
+            crate::log!("view client {watcher}: session {session} uses {}", model.pattern());
+            view_command(find(session), watcher, ViewCommand::SetModel(model))
+        }
+        ViewRequest::SessionSetThinking { session, level } => {
+            view_command(find(session), watcher, ViewCommand::SetThinking(level))
         }
         ViewRequest::SessionDelete(target) => {
             let daemon = daemon.clone();

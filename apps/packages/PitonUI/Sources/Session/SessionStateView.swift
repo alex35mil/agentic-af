@@ -172,7 +172,7 @@ struct StepsView: View {
                 HStack(spacing: 10) {
                     icon(step)
                         .frame(width: 16)
-                    Text(step.name)
+                    Text(step.progress)
                         .font(typography.content())
                         .foregroundStyle(color(step))
                 }

@@ -72,8 +72,18 @@
     "session_file": "/Users/me/.config/pi/agent/sessions/--app--/s.jsonl",
     "session_name": null,
     "title": "run it",
-    "model": null,
-    "thinking_level": null,
+    "model": {
+      "provider": "anthropic",
+      "id": "claude-sonnet-4",
+      "name": "Claude Sonnet 4",
+      "thinking": [
+        "off",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "thinking_level": "high",
     "queue": {
       "steering": [],
       "follow_up": []

@@ -199,7 +199,7 @@ public actor Connection {
     {
         let key = UUID().uuidString
         let item = SessionItem(id: "test:\(key)", reference: nil, title: title)
-        let target = DraftTarget.newSession(project: project, checkout: .source, mode: mode, item: item)
+        let target = NewSession(project: project, checkout: .source, mode: mode, item: item).target
         _ = try await saveDraft(key: key, target: target, text: prompt, at: UInt64(Date().timeIntervalSince1970 * 1000))
         return try await create(draft: key)
     }
@@ -223,6 +223,24 @@ public actor Connection {
 
     public func rename(_ session: SessionKey, title: String) async throws {
         try await send(.sessionRename(session, title: title))
+    }
+
+    /// The models a session can use, and what it starts with. Before a session runs, the host lists them where its
+    /// sessions run: the first list in a project takes a few seconds.
+    public func models(for target: ModelsFor) async throws -> ModelList {
+        try decode(try await send(.modelsList(target)), as: ModelList.self)
+    }
+
+    public func choose(_ session: SessionKey, _ choice: ModelChoice) async throws {
+        try await send(.sessionChoose(session, choice))
+    }
+
+    public func setModel(_ session: SessionKey, _ model: ModelRef) async throws {
+        try await send(.sessionSetModel(session, model))
+    }
+
+    public func setThinking(_ session: SessionKey, _ level: ThinkingLevel) async throws {
+        try await send(.sessionSetThinking(session, level))
     }
 
     public func delete(_ session: SessionKey) async throws {

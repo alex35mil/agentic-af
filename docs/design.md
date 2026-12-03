@@ -585,7 +585,8 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
   doesn't take is a typed `WrongState` refusal.
 - **Drafts** are the unsent text of every prompt box, each its own record (`session/draft.rs`, `daemon/drafts.rs`,
   the state database's `drafts`): `{key, text, target, updated_at}`, `target` a new session (`{kind: "new_session",
-  project, checkout: source | new_worker | worker {name}, mode, item?}`) or a session (`{kind: "session", session}`:
+  project, checkout: source | new_worker | worker {name}, mode, item?, choice?}`, `choice` the model and thinking
+  level it launches with, see "Models") or a session (`{kind: "session", session}`:
   a live session's composer, a failed first run's prompt). `draft.save {draft, target, text, at}` creates one (the
   key is the client's id for its prompt box, so saves racing the first never make two), saves its text, or, empty,
   deletes it; a save typed (`at`) before the kept one loses, and the reply carries the kept draft. A draft exists only
@@ -595,7 +596,22 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 - **Creating** (`session.create`) takes a saved new-session draft (`{draft}`: the apps' submit) or a target and the
   first prompt (`{target, text, title?}`: `piton start`, and later #427's agents). It checks the project (roots for
   the apps, a checkout, trust: `trust_needed` creates nothing), saves the record at its first step, and the draft
-  becomes the session's: its prompt until it's sent. The title is the request's, else the item's.
+  becomes the session's: its prompt until it's sent. The title is the request's, else the item's. The draft's
+  `choice` goes with the first run (`Run::First`, or a pending worker until it's created) to its launch.
+- **Models** (`pi/models.rs`): a first run's `choice` (`{model?: {provider, id}, thinking?}`, each left out for pi's
+  default) launches pi with `--model provider/id` and `--thinking level`, also on the file a failed first run's pi
+  saved (pi takes `--model` over the file's own); a stopped session's resume passes neither and keeps its file's. A
+  failed first run changes it with `session.choose`, so a model that's gone can be replaced before the retry. A live
+  session changes its pi's with `session.set_model` and `session.set_thinking` (pi's `set_model` and
+  `set_thinking_level`, which record the change in the session's file and never in pi's settings) from its next turn.
+  `models.list` lists what a session can use: a live session's from its pi (`get_available_models`); otherwise
+  `models.mjs` loads the project's extensions through pi's SDK where its sessions run (as the provider lookup does)
+  and answers pi's available models (providers with credentials, extension providers included) and the model and
+  level pi would start with. That answer is cached per pi installation, checkout, mode, trust, and launch
+  environment, until a file that can change it changes: pi's settings, packages, extensions, `models.json`, the
+  project's `.pi/` settings and extensions, and `auth.json` (its modification time; the daemon never reads it). A new
+  worker's models are its project's. Each model carries the levels it supports, as pi's `getSupportedThinkingLevels`
+  decides them.
 - **The steps** run in order, each reported in the session list as it runs: `title` (skipped when the
   session has one; else made from the draft, `pi::title`), `worker` (only for a pending worker: `create_worker` named
   `Naming::Item` from the item, else `Naming::Title`, with the item as the worker's `item_id`; the placement becomes
@@ -791,7 +807,8 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 - **Changes:** `append {item}`, `replace {item}`, `delta {item, index, field: text|thinking, text}` (streaming),
   `state {state}`, `reset` (conversation replaced; a new snapshot follows).
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
-  (name, else the first line of the first user message), model, thinking level, queue (`steering`, `follow_up`),
+  (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
+  supports), `thinking_level`, queue (`steering`, `follow_up`),
   pending dialogs (pi's `extension_ui_request` records), and pending Piton questions (`questions`, typed; today the
   block question for a command, `kind: "command"`, see "The block question").
 - **Window:** the newest `limit` items (default 50, max 200); `session.history` pages back.
@@ -815,7 +832,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `workspace` is absent until a new worker is created. See "Sessions" |
+| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -831,6 +848,10 @@ arrive out of request order.
 | `session.resume {session}` or `{project, file}` | `{session}`; a stopped session, or a pi session file of the project no record has (it becomes a session) |
 | `session.discard {session}` | `{}`; a failed first run; a failed resume goes back to `stopped` |
 | `session.rename {session, title}` | `{}`; any state |
+| `models.list {session}` or `{target}` | `{models: [{provider, id, name, thinking}], default: {model?, thinking}}`: what a session can use and starts with; a live session's from its pi, otherwise its project's (see "Models"). The first list in a project takes seconds |
+| `session.choose {session, model?, thinking?}` | `{}`; a failed first run's model and thinking level, for its retry. Refused in any other state |
+| `session.set_model {session, model: {provider, id}}` | `{}`; a live session's model from its next turn. Refused with pi's message for a model pi doesn't have. The model is an object of its own: its `id` would be the request's |
+| `session.set_thinking {session, level}` | `{}`; a live session's thinking level from its next turn, clamped to the model's |
 | `session.delete {session}` or `{project, file}` | `{}`; a session for good, with pi's file, or an unrecorded file of the project's History. See "Sessions" |
 | `worker.delete_check {path}` | `{worker: {name, path, label?}, sessions: [{key, title?, fate}], leftovers, seen}`: every session in the worker with what deleting does to it (`stops`, `archived`, `removed`), and its uncommitted changes and unpushed commits |
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |

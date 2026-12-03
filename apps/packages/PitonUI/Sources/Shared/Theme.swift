@@ -241,22 +241,13 @@ extension SessionState {
 }
 
 extension SessionStep {
-    /// What the step is doing, for the list and the steps view.
+    /// What the step is doing, for the list and the creation progress. Starting the agent and sending it the first
+    /// prompt read as one.
     var progress: String {
         switch self {
-        case .title: "Naming"
-        case .worker: "Creating the worker"
-        case .launch: "Starting pi"
-        case .prompt: "Sending"
-        }
-    }
-
-    var name: String {
-        switch self {
-        case .title: "Title"
-        case .worker: "Create the worker"
-        case .launch: "Start pi"
-        case .prompt: "Send the prompt"
+        case .title: "Generating title…"
+        case .worker: "Preparing the worker…"
+        case .launch, .prompt: "Starting the agent…"
         }
     }
 }

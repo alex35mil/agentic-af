@@ -71,7 +71,11 @@ export default async function (pi: ExtensionAPI) {
     const relayed = agentSocket ? await relay(agentSocket).catch(() => null) : null;
     const faux = fauxProvider({
         provider: "faux",
-        models: [{ id: "faux-1", name: "Faux 1", contextWindow: 100000, maxTokens: 4096 }],
+        // faux-2 reasons: a session switches to it, and its thinking levels, in the model tests.
+        models: [
+            { id: "faux-1", name: "Faux 1", contextWindow: 100000, maxTokens: 4096 },
+            { id: "faux-2", name: "Faux 2", contextWindow: 100000, maxTokens: 4096, reasoning: true },
+        ],
         tokensPerSecond: Number(process.env.PITON_FAUX_TPS ?? 200),
     });
 

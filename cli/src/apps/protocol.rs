@@ -115,6 +115,31 @@ pub enum ViewRequest {
     /// Discards a draft or a failed first run; cancels a failed resume.
     #[serde(rename = "session.discard")]
     SessionDiscard { session: u64 },
+    /// The models a session can use and what it starts with (`pi::models::ModelList`): a live session's from its pi,
+    /// otherwise a new session's project (`target`, as a draft's) or a failed first run's (`session`), from pi's SDK
+    /// where its sessions run.
+    #[serde(rename = "models.list")]
+    ModelsList(ModelsFor),
+    /// A failed first run's model and thinking level: its retry launches with them.
+    #[serde(rename = "session.choose")]
+    SessionChoose {
+        session: u64,
+        #[serde(flatten)]
+        choice: crate::pi::models::ModelChoice,
+    },
+    /// The model a live session's pi answers with from its next turn. pi records it in the session, never its settings.
+    /// The model is its own object: its `id` would be the request's at the top level.
+    #[serde(rename = "session.set_model")]
+    SessionSetModel {
+        session: u64,
+        model: crate::pi::models::ModelRef,
+    },
+    /// The thinking level a live session's pi uses from its next turn, clamped to what the model supports.
+    #[serde(rename = "session.set_thinking")]
+    SessionSetThinking {
+        session: u64,
+        level: crate::pi::models::ThinkingLevel,
+    },
     /// Renames a session in any state.
     #[serde(rename = "session.rename")]
     SessionRename { session: u64, title: String },
@@ -225,6 +250,15 @@ pub enum ViewRequest {
     CredentialsCancel,
 }
 
+/// What `models.list` lists for: a session (live: its pi; a first run not launched: its project), or a new session's
+/// target.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ModelsFor {
+    Session { session: u64 },
+    Target { target: crate::daemon::DraftTargetRequest },
+}
+
 /// What `session.resume` resumes and `session.delete` deletes: a session by key, or a project's pi session file that
 /// no record has.
 #[derive(Debug, Clone, Deserialize)]
@@ -330,4 +364,50 @@ pub struct DaemonState {
     pub settings_error: Option<String>,
     /// The credential refresh: none, waiting for its sessions to be idle, restarting them, or how the last one ended.
     pub credential_refresh: crate::daemon::CredentialRefresh,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: serde_json::Value) -> ViewRequest {
+        serde_json::from_value::<ViewEnvelope>(json).unwrap().request
+    }
+
+    #[test]
+    fn model_requests_parse() {
+        let request = parse(serde_json::json!({
+            "id": "r1", "type": "session.set_model", "session": 3, "model": {"provider": "faux", "id": "faux-2"}
+        }));
+        assert!(
+            matches!(&request, ViewRequest::SessionSetModel { session: 3, model } if model.pattern() == "faux/faux-2"),
+            "{request:?}"
+        );
+        let request = parse(serde_json::json!({
+            "id": "r2", "type": "session.choose", "session": 3, "model": {"provider": "faux", "id": "faux-2"},
+            "thinking": "xhigh"
+        }));
+        assert!(
+            matches!(&request, ViewRequest::SessionChoose { choice, .. }
+                if choice.thinking == Some(crate::pi::models::ThinkingLevel::Xhigh) && choice.model.is_some()),
+            "{request:?}"
+        );
+        let request = parse(serde_json::json!({"id": "r3", "type": "models.list", "session": 3}));
+        assert!(
+            matches!(request, ViewRequest::ModelsList(ModelsFor::Session { session: 3 })),
+            "{request:?}"
+        );
+        let request = parse(serde_json::json!({
+            "id": "r4", "type": "models.list",
+            "target": {"kind": "new_session", "project": "/p", "checkout": {"kind": "new_worker"}}
+        }));
+        assert!(
+            matches!(request, ViewRequest::ModelsList(ModelsFor::Target { .. })),
+            "{request:?}"
+        );
+        let unknown = serde_json::from_value::<ViewEnvelope>(serde_json::json!({
+            "id": "r5", "type": "session.set_thinking", "session": 3, "level": "extreme"
+        }));
+        assert!(unknown.is_err(), "a level pi doesn't have is refused at the boundary");
+    }
 }

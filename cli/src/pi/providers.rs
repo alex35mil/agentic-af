@@ -126,7 +126,7 @@ pub fn package(command: &str, env: &crate::launch::Env) -> Result<PathBuf, Looku
 
 /// Node for `pi`'s launcher: the one next to it (a bundled one), else `env`'s `PATH`. Never a bare `node`, which the
 /// launch would look up in its own `PATH` and could find something else (a test harness, in a test).
-fn node(command: &str, env: &crate::launch::Env) -> Result<String, LookupError> {
+pub(super) fn node(command: &str, env: &crate::launch::Env) -> Result<String, LookupError> {
     let launcher = crate::launch::resolve_program(command, env);
     let beside = Path::new(&launcher)
         .parent()

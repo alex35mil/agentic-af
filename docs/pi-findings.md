@@ -444,6 +444,30 @@ agent directory):
   registered on a `ModelRuntime`. A bare pattern takes the first match: `haiku` is `amazon-bedrock/…haiku…`, not
   `claude-code/…`.
 
+## Models and thinking levels
+
+Verified with pi 1.5.2 (2026-12-03), by `pi::models` tests and the `models:` suites of `cli/tests/e2e/view.mjs` (the
+faux extension, whose `faux-2` reasons), and in pi's source (`dist/core/agent-session.js`, `dist/modes/rpc/rpc-mode.js`,
+`dist/main.js`):
+
+- RPC `set_model {provider, modelId}` and `set_thinking_level {level}` change the session from its next turn and
+  append `model_change` and `thinking_level_change` entries to its file. They never pass `persist`, so pi's settings
+  aren't written (the e2e suite compares `settings.json` before and after).
+- `set_thinking_level` emits `thinking_level_changed` when the level changes. `set_model` emits no RPC event (only
+  the extensions' `model_select`), and clamps the level to the new model's without one; `get_state` afterwards has
+  both. `set_model` of a model pi doesn't have answers `success: false`, `Model not found: <provider>/<id>`.
+- `get_available_models` answers `{models}`, pi's model objects. A model's levels are `getSupportedThinkingLevels`
+  (pi-ai): `off` alone without `reasoning`; else `off` to `high` minus those its `thinkingLevelMap` sets to `null`,
+  and `xhigh` and `max` only when the map names them.
+- `--model provider/id --thinking level` at launch: the last `--model` wins, so the choice can follow `[pi] args`. On
+  `--session <file>`, `--model` replaces the file's model. An unknown id of a known provider isn't an error: pi warns
+  and runs it as a custom model id. An unknown provider fails the launch (`Unknown provider`, exit 1).
+- `ModelRuntime.registerNativeProvider` starts an availability pass without waiting for it, and only the latest pass
+  may write the snapshot: right after the extensions register, `getAvailableSnapshot()` can miss their providers (seen
+  with a cold faux extension). `await getAvailable()` runs a pass and waits for it. `models.mjs` imports
+  `findInitialModel` from `dist/core/model-resolver.js` (not exported from the package): re-run its test after an
+  upgrade.
+
 ## Not yet verified
 
 - Automatic compaction during a run (between turns) and its interaction with replay.

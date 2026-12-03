@@ -363,8 +363,8 @@ struct DraftRow: View {
     }
 
     private var checkoutLabel: String {
-        guard case .newSession(_, let checkout, _, _) = draft.target else { return "" }
-        switch checkout {
+        guard case .newSession(let session) = draft.target else { return "" }
+        switch session.checkout {
         case .source: return "source"
         case .newWorker: return "new worker"
         case .worker(let name): return name

@@ -297,6 +297,10 @@ mod tests {
                 lifecycle: Lifecycle::Failed {
                     run: Run::First {
                         file: Some(file.clone()),
+                        choice: crate::pi::models::ModelChoice::new(
+                            Some(crate::pi::models::ModelRef::new("faux", "faux-1")),
+                            Some(crate::pi::models::ThinkingLevel::Minimal),
+                        ),
                     },
                     step: Step::Prompt,
                     error: StepError::Prompt { message: "no".into() },
@@ -308,6 +312,7 @@ mod tests {
                         step: Step::Worker,
                         error: StepError::Interrupted { step: Step::Worker },
                     },
+                    choice: Default::default(),
                 },
             },
             Placement::Worker {
@@ -350,6 +355,7 @@ mod tests {
                 checkout: crate::session::NewCheckout::NewWorker,
                 mode: LaunchMode::Sandbox,
                 item: None,
+                choice: Default::default(),
             },
         );
         let session = |key| crate::session::DraftTarget::Session { session: key };

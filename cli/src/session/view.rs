@@ -170,8 +170,9 @@ pub struct ViewState {
     pub session_file: Option<String>,
     pub session_name: Option<String>,
     pub title: Option<String>,
-    pub model: Option<String>,
-    pub thinking_level: Option<String>,
+    /// The model pi answers with, with the thinking levels it supports; none before pi has one.
+    pub model: Option<crate::pi::models::ModelOption>,
+    pub thinking_level: Option<crate::pi::models::ThinkingLevel>,
     pub queue: Queue,
     /// Pending extension dialogs, as pi's `extension_ui_request` records.
     pub dialogs: Vec<Value>,
@@ -222,8 +223,8 @@ pub struct View {
     /// Records received while a `get_entries` is in flight.
     pending_reset: Option<Vec<(String, Map<String, Value>)>>,
     session_name: Option<String>,
-    model: Option<String>,
-    thinking_level: Option<String>,
+    model: Option<crate::pi::models::ModelOption>,
+    thinking_level: Option<crate::pi::models::ThinkingLevel>,
     queue: Queue,
     state: Option<ViewState>,
     /// A notice about how this pi started (secrets fnox couldn't read), not part of pi's conversation: it follows the
@@ -378,7 +379,7 @@ impl View {
             session_name: self.session_name.clone(),
             title: self.title(),
             model: self.model.clone(),
-            thinking_level: self.thinking_level.clone(),
+            thinking_level: self.thinking_level,
             queue: self.queue.clone(),
             dialogs: input.dialogs,
             questions: input.questions,
@@ -393,13 +394,30 @@ impl View {
     /// From a `get_state` response.
     pub fn on_state_data(&mut self, data: &Map<String, Value>) {
         self.session_name = str_field(data, "sessionName");
-        self.thinking_level = str_field(data, "thinkingLevel");
-        self.model = data.get("model").and_then(|m| {
-            m.get("name")
-                .or_else(|| m.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        self.thinking_level =
+            str_field(data, "thinkingLevel").and_then(|l| crate::pi::models::ThinkingLevel::parse(&l));
+        self.model = data.get("model").and_then(crate::pi::models::ModelOption::from_pi);
+    }
+
+    /// pi's `get_available_models` data as the apps take it, with the session's current model and level as what
+    /// it starts with.
+    pub fn model_list(&self, data: &Value) -> Value {
+        use crate::pi::models::{Defaults, ModelList, ModelOption, ModelRef, ThinkingLevel};
+        let models = data
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|models| models.iter().filter_map(ModelOption::from_pi).collect())
+            .unwrap_or_default();
+        json!(ModelList {
+            models,
+            default: Defaults {
+                model: self.model.as_ref().map(|m| ModelRef {
+                    provider: m.provider.clone(),
+                    id: m.id.clone(),
+                }),
+                thinking: self.thinking_level.unwrap_or(ThinkingLevel::Off),
+            },
+        })
     }
 
     /// Sets the startup notice (a warning): changed in place when it's in the list, added at the end otherwise, or
@@ -546,7 +564,8 @@ impl View {
                 Vec::new()
             }
             "thinking_level_changed" => {
-                self.thinking_level = str_field(record, "level");
+                self.thinking_level =
+                    str_field(record, "level").and_then(|l| crate::pi::models::ThinkingLevel::parse(&l));
                 Vec::new()
             }
             "auto_retry_start" => {
@@ -1537,6 +1556,15 @@ mod tests {
         }
         .view();
         let snapshot_before = view.snapshot(50).to_string();
+        // pi's state: a reasoning model (its levels from its capabilities) at `high`.
+        view.on_state_data(
+            json!({"sessionName": null, "thinkingLevel": "high", "model": {
+                "provider": "anthropic", "id": "claude-sonnet-4", "name": "Claude Sonnet 4", "reasoning": true,
+                "thinkingLevelMap": {"minimal": null}
+            }})
+            .as_object()
+            .unwrap(),
+        );
         for record in tool_turn() {
             let (k, m) = rec(record);
             for change in view.apply(&k, &m) {
@@ -1597,7 +1625,10 @@ mod tests {
                 },
             };
             let pending = |status| Placement::Worker {
-                worker: WorkerPlacement::Pending { status },
+                worker: WorkerPlacement::Pending {
+                    status,
+                    choice: Default::default(),
+                },
             };
             let source = |lifecycle| Placement::Source { lifecycle };
             let typed = |key: &str, text: &str| {
@@ -1624,7 +1655,10 @@ mod tests {
                 &record(
                     9,
                     source(Lifecycle::Creating {
-                        run: Run::First { file: None },
+                        run: Run::first(crate::pi::models::ModelChoice::new(
+                            Some(crate::pi::models::ModelRef::new("anthropic", "claude-sonnet-4")),
+                            Some(crate::pi::models::ThinkingLevel::High),
+                        )),
                         step: Step::Launch,
                     }),
                 ),
@@ -1706,6 +1740,7 @@ mod tests {
                             reference: Some("#12".into()),
                             title: "Fix login".into(),
                         }),
+                        choice: Default::default(),
                     },
                     updated_at: 6,
                 }]})

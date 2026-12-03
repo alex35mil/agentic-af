@@ -402,11 +402,13 @@ impl Daemon {
                         checkout,
                         mode,
                         item,
+                        choice,
                     } => super::drafts::TargetRequest::NewSession {
                         project: project.clone(),
                         checkout: checkout.clone(),
                         mode: Some(*mode),
                         item: item.clone(),
+                        choice: choice.clone(),
                     },
                     DraftTarget::Session { .. } => {
                         return Err(RouteError::WrongState {
@@ -437,6 +439,7 @@ impl Daemon {
             checkout,
             mode,
             item,
+            choice,
         } = draft.target.clone()
         else {
             return Err(RouteError::WrongState {
@@ -449,6 +452,7 @@ impl Daemon {
             checkout: checkout.clone(),
             mode: Some(mode),
             item: item.clone(),
+            choice: choice.clone(),
         };
         if let Some(needed) = self.trust_question(&request)? {
             return Ok(Created::TrustNeeded(needed));
@@ -471,7 +475,7 @@ impl Daemon {
             mode,
             title,
             item,
-            placement: Placement::created(&checkout, session::first_step(needs)),
+            placement: Placement::created(&checkout, session::first_step(needs), choice),
             created_at: now,
             updated_at: now,
         };
@@ -535,6 +539,15 @@ impl Daemon {
         self.transition(key, Event::Retry { live })?;
         crate::log!("session {key}: retried");
         self.spawn_steps(key, answers.approve, held);
+        Ok(())
+    }
+
+    /// Changes a failed first run's model and thinking level: its retry launches with them. Refused in any other state
+    /// (a live session changes its pi's with `session.set_model` and `session.set_thinking`).
+    pub async fn choose_model(&self, key: SessionKey, choice: crate::pi::models::ModelChoice) -> Result<()> {
+        let _held = self.records.lock_of(key).lock_owned().await;
+        self.transition(key, Event::Choose(choice))?;
+        crate::log!("session {key}: its first run's model changed");
         Ok(())
     }
 
@@ -718,6 +731,7 @@ impl Daemon {
                     }
                     | WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Creating { .. },
+                        ..
                     },
             } => return Err(refuse(record.placement.name())),
             Placement::Source {
@@ -731,6 +745,7 @@ impl Daemon {
                     }
                     | WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Failed { .. },
+                        ..
                     }
                     | WorkerPlacement::Archived { .. },
             } => {}
@@ -922,6 +937,7 @@ impl Daemon {
                 worker:
                     WorkerPlacement::Pending {
                         status: PendingWorkerStatus::Creating { step },
+                        ..
                     },
             } => Some((*step, true)),
             Placement::Source { .. } | Placement::Worker { .. } => match record.placement.lifecycle() {
@@ -1089,14 +1105,20 @@ impl Daemon {
         let handle = match self.session(record.key) {
             Some(handle) => handle,
             None => {
+                // A first run launches with its choice, also on the file pi saved before it failed; a resume keeps
+                // the file's.
+                let choice = match run {
+                    Run::First { choice, .. } => choice.clone(),
+                    Run::Resume { .. } => crate::pi::models::ModelChoice::default(),
+                };
                 let session = match run.file() {
                     Some(file) => {
                         if let Some(live) = self.live_with_file(&file.to_string_lossy(), record.key) {
                             return Err(StepError::FileInUse { session: live.key });
                         }
-                        SessionArg::Resume(file.clone())
+                        SessionArg::Resume(file.clone(), choice)
                     }
-                    None => SessionArg::New,
+                    None => SessionArg::New(choice),
                 };
                 // pi's session is named with the session's title on every launch, so a rename made while it was
                 // stopped holds.
@@ -1251,7 +1273,7 @@ mod tests {
         assert_eq!(
             at_start(
                 &active(Lifecycle::Creating {
-                    run: Run::First { file: None },
+                    run: Run::first(Default::default()),
                     step: Step::Launch
                 }),
                 true
@@ -1273,6 +1295,7 @@ mod tests {
                     step: Step::Worker,
                     error: StepError::Launch { message: "x".into() },
                 },
+                choice: Default::default(),
             },
         };
         assert_eq!(at_start(&pending, true), Some(pending.clone()));

@@ -286,9 +286,9 @@ struct NewPrompt: Hashable, Identifiable {
 
     /// A saved new-session draft.
     init?(draft: Draft) {
-        guard case .newSession(let project, let checkout, let mode, let item) = draft.target else { return nil }
+        guard case .newSession(let session) = draft.target else { return nil }
         self.id = draft.key
-        self.session = NewSession(project: project, checkout: checkout, mode: mode, item: item)
+        self.session = session
         self.text = draft.text
         self.saved = true
         self.sending = .afterEditing
