@@ -232,7 +232,7 @@ extension SessionState {
     var label: String {
         switch self {
         case .live(let live): live.status.label
-        case .creating(.first, let step): step.progress
+        case .creating(.first, let step): step.status
         case .creating(.resume, _): "Resuming"
         case .failed: "Failed"
         case .stopped: "Stopped"
@@ -248,18 +248,6 @@ extension SessionState {
         case .creating(.resume, _), .failed(.resume, _, _, _): "resume"
         case .stopped: "stopped"
         case .live: "live"
-        }
-    }
-}
-
-extension SessionStep {
-    /// What the step is doing, for the list and the creation progress. Starting the agent and sending it the first
-    /// prompt read as one.
-    var progress: String {
-        switch self {
-        case .title: "Generating title…"
-        case .worker: "Preparing the worker…"
-        case .launch, .prompt: "Starting the agent…"
         }
     }
 }

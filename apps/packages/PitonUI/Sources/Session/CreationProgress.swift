@@ -40,7 +40,7 @@ struct CreationProgress: View {
 
     private func status(_ run: SessionRun, _ step: SessionStep) -> String {
         switch run {
-        case .first: step.progress
+        case .first: step.status
         case .resume: "Resuming\u{2026}"
         }
     }

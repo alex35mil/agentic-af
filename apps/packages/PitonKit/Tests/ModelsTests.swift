@@ -30,6 +30,15 @@ import Testing
     #expect(none.defaults.model == nil && none.defaults.thinking == .medium)
 }
 
+/// The creation screen's status for every step: starting the agent and sending it the prompt read as one.
+@Test func everyStepHasItsStatus() {
+    #expect(
+        SessionStep.allCases.map(\.status) == [
+            "Generating title\u{2026}", "Preparing the worker\u{2026}", "Starting the agent\u{2026}",
+            "Starting the agent\u{2026}",
+        ])
+}
+
 /// What a session launches with: the choice over pi's defaults, the level within what the model supports, as pi clamps
 /// it (up to the nearest supported level, else down).
 @Test func theEffectiveChoiceFollowsTheModel() {

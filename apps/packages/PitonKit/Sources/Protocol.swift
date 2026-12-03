@@ -251,6 +251,16 @@ public enum SessionStep: String, Decodable, Sendable, CaseIterable {
     case worker
     case launch
     case prompt
+
+    /// What the step is doing, as the creation screen and the session list say it. Starting the agent and sending it
+    /// the first prompt read as one.
+    public var status: String {
+        switch self {
+        case .title: "Generating title\u{2026}"
+        case .worker: "Preparing the worker\u{2026}"
+        case .launch, .prompt: "Starting the agent\u{2026}"
+        }
+    }
 }
 
 /// Why a step failed, with what a retry needs to answer.

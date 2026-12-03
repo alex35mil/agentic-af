@@ -48,7 +48,7 @@ struct NewSessionView: View {
             Group {
                 if busy {
                     VStack(spacing: theme.space.m) {
-                        Text(SessionStep.title.progress)
+                        Text(SessionStep.title.status)
                             .font(typography.content())
                             .foregroundStyle(theme.secondary)
                         PitonProgressBar(active: true).frame(maxWidth: 280)

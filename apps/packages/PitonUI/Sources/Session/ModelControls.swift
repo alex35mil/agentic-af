@@ -31,6 +31,8 @@ struct ModelControls: View {
     var current: (model: ModelOption?, thinking: ThinkingLevel?)?
     let choose: (ModelChoice) -> Void
     @State private var list: Load = .idle
+    /// The source `list` is for: a reply for another is dropped.
+    @State private var listed: ModelSource?
     @Environment(\.theme) private var theme
 
     private enum Load: Equatable {
@@ -54,8 +56,10 @@ struct ModelControls: View {
             .disabled(levels.count < 2)
         }
         // A session not running yet shows what it would start with, so its list loads at once; a live session's
-        // state already says.
+        // state already says. Another source (a new session's mode or checkout) has its own list: load it again.
         .task(id: source) {
+            list = .idle
+            listed = source
             switch source {
             case .draft, .firstRun: load()
             case .live: break
@@ -99,12 +103,16 @@ struct ModelControls: View {
         case .idle, .failed: break
         }
         list = .loading
+        let asked = source
         Task {
+            let loaded: Load
             do {
-                list = .loaded(try await store.models(for: source.listFor))
+                loaded = .loaded(try await store.models(for: asked.listFor))
             } catch {
-                list = .failed(String(describing: error))
+                loaded = .failed(String(describing: error))
             }
+            // A reply for a source the box has left behind (the mode changed meanwhile) is dropped.
+            if asked == listed { list = loaded }
         }
     }
 
