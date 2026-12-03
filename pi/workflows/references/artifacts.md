@@ -84,7 +84,6 @@ Use concise lowercase kebab-case, with a soft cap around 48 characters; shorten 
 - An Epic and a standalone Task start from the repository default branch. It's resolved, in order, from `origin/HEAD`, an existing workflow contract, the current attached local branch, or the sole local branch. A remote is optional.
 - A planned Task copies its parent's current [child base](./plan-tasks.md#branch-relation). The Task skill owns its prerequisites and parent relation.
 - Code renders the one configured `branches.format` for every branch. Formats starting with `username` read the username from `.piton/config.local.toml` or the global `config.local.toml`; never infer it. The Linear `tracker` format uses exact issue branch names for a Task (see [Linear tracker](./integrations/tracker/linear.md)). When configuring formats, read [setup](./setup.md#project-configuration).
-- Approved repository operations remain lifecycle gates.
 
 ## Brief and local working state
 
@@ -96,10 +95,10 @@ Entity files sit directly in the entity directory.
   - An unchecked entry is active; checked entries may stay.
   - Independently schedulable or out-of-scope work goes to the queue as separate work.
   - Final review requires zero active entries.
-  - A missing file, for example after a fresh checkout, counts as empty.
-- **`scratch/`:** temporary research, probes, scripts, and data.
+  - A missing file counts as empty.
+- **`scratch/`:** temporary research, probes, scripts, and data. A probe Git repository goes in a new folder under `$TMPDIR` instead: the sandbox blocks writing Git control files in the checkout.
 - **`designs/`:** design sketches and iterations.
-- Initialization creates the entity directory, `brief.md`, `metadata.json`, `notes.md`, `reviews/`, and `scratch/`. A Task also gets `pending.md` and `designs/`. Later gates create the rest.
+- Initialization creates the entity directory, `brief.md`, `metadata.json`, `notes.md`, `reviews/`, and `scratch/`. A Task also gets `pending.md` and `designs/`.
 
 ## Project
 
