@@ -5,8 +5,8 @@ import { isDeepStrictEqual } from "node:util"
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent"
 import { type Static, type TSchema, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
-import { writeTextAtomically } from "../__lib/files.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
+import { writeTextAtomically } from "../../__lib/files.js"
 
 export const RESOURCE_IDS_CACHE_FILE = "resource-ids.json"
 

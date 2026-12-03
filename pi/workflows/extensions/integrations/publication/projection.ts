@@ -1,4 +1,4 @@
-import type { ShippedPart } from "../__lib/parts.js"
+import type { ShippedPart } from "../../__lib/parts.js"
 
 /** How a plan is published: a GitHub issue comment or a Linear document. */
 export type PlanPresentationKind = "github-plan-comment" | "linear-plan-document"

@@ -1,14 +1,14 @@
 import { type Static, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
-import { mcpResponsePayload, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import type { LifecycleState } from "../__lib/domain.js"
-import type { EntityStatus } from "../__lib/entity.js"
-import { lifecycleFromStatus, type TrackerConfig } from "./config.js"
-import { itemFieldEntry } from "./github-project-reads.js"
-import { requirePhase, type NativePhaseFacts } from "./phase.js"
-import { resourceIdsFromRead } from "./resource-id-operations.js"
-import { EvidenceSchema } from "./resource-id-tool.js"
+import { compile } from "../../../../../extensions/__lib/schema.js"
+import { mcpResponsePayload, type McpToolCatalog } from "../../../../../extensions/__lib/mcp.js"
+import type { LifecycleState } from "../../../__lib/domain.js"
+import type { EntityStatus } from "../../../__lib/entity.js"
+import { lifecycleFromStatus, type TrackerConfig } from "../../config.js"
+import { itemFieldEntry } from "../../github/project-reads.js"
+import { requirePhase, type NativePhaseFacts } from "../../phase.js"
+import { resourceIdsFromRead } from "../../resource-ids/operations.js"
+import { EvidenceSchema } from "../../resource-ids/tool.js"
 
 export const GitHubPhaseInputSchema = Type.Object(
     {

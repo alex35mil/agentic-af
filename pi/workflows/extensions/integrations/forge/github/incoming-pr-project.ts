@@ -12,9 +12,9 @@ import {
     requireProjectCall,
     singleSelectField,
     type GitHubProjectScope,
-} from "../../github-project-reads.js"
-import { EvidenceSchema } from "../../resource-id-tool.js"
-import type { ProviderEvidence } from "../../resource-id-operations.js"
+} from "../../github/project-reads.js"
+import { EvidenceSchema } from "../../resource-ids/tool.js"
+import type { ProviderEvidence } from "../../resource-ids/operations.js"
 import { incomingPullRequestContext, incomingRevision } from "./incoming-pr-context.js"
 import { planGitHubMerge } from "./merge.js"
 

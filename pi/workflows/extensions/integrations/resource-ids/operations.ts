@@ -1,10 +1,10 @@
 import * as path from "node:path"
 
-import { isMcpTool, mcpResponsePayload, resolveMcpTool, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import * as project from "../../../extensions/__lib/project.js"
-import { readEntityStatus, requireDelivery, resolveEntityDirectory, type EntityStatus } from "../__lib/entity.js"
-import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
-import { loadIntegrationRoles, requireForge, requireTracker } from "./config.js"
+import { isMcpTool, mcpResponsePayload, resolveMcpTool, type McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import * as project from "../../../../extensions/__lib/project.js"
+import { readEntityStatus, requireDelivery, resolveEntityDirectory, type EntityStatus } from "../../__lib/entity.js"
+import { assertArtifactPersistencePrepared } from "../../__lib/project-config.js"
+import { loadIntegrationRoles, requireForge, requireTracker } from "../config.js"
 import {
     invalidateResourceIds,
     isResourceIdsKind,
@@ -15,10 +15,10 @@ import {
     type ResourceIds,
     type ResourceIdsScope,
 } from "./resource-ids.js"
-import { requireProjectCall } from "./github-project-reads.js"
-import { sameRepository } from "./policy.js"
-import { requireProviderCall } from "./provider-evidence.js"
-import { planGitHubMerge, type GitHubMergeDecision } from "./forge/github/merge.js"
+import { requireProjectCall } from "../github/project-reads.js"
+import { sameRepository } from "../policy.js"
+import { requireProviderCall } from "../provider-evidence.js"
+import { planGitHubMerge, type GitHubMergeDecision } from "../forge/github/merge.js"
 
 export type ResourceKind = ResourceIdsScope["kind"]
 export interface ProviderEvidence {

@@ -3,15 +3,15 @@ import * as path from "node:path"
 
 import { type Static, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
 import {
     getMcpToolName,
     mcpResponsePayload,
     requireMcpTool,
     type McpToolCatalog,
-} from "../../../extensions/__lib/mcp.js"
-import * as project from "../../../extensions/__lib/project.js"
-import { type LifecycleState, PRIORITY_NOT_SET } from "../__lib/domain.js"
+} from "../../../../extensions/__lib/mcp.js"
+import * as project from "../../../../extensions/__lib/project.js"
+import { type LifecycleState, PRIORITY_NOT_SET } from "../../__lib/domain.js"
 import {
     readEntityStatus,
     readPlanTaskDirectories,
@@ -19,11 +19,11 @@ import {
     type TaskIssue,
     TaskIssueSchema,
     writeEntityStatus,
-} from "../__lib/entity.js"
-import { type Parent, type ParentItem, parentItem, readParent, readParentTasks } from "../__lib/parent.js"
-import { assertAcceptedTaskList } from "../__lib/plan-task-acceptance.js"
-import { type PlanTask, planTaskMarker, tagPlanTask } from "../__lib/plan-tasks.js"
-import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
+} from "../../__lib/entity.js"
+import { type Parent, type ParentItem, parentItem, readParent, readParentTasks } from "../../__lib/parent.js"
+import { assertAcceptedTaskList } from "../../__lib/plan-task-acceptance.js"
+import { type PlanTask, planTaskMarker, tagPlanTask } from "../../__lib/plan-tasks.js"
+import { assertArtifactPersistencePrepared } from "../../__lib/project-config.js"
 import {
     assertConfiguredPriority,
     type GitHubTracker,
@@ -32,14 +32,14 @@ import {
     loadIntegrationRoles,
     requireTracker,
     type TrackerConfig,
-} from "./config.js"
-import { registeredCredentialEnvironment } from "./mcp.js"
-import { assertEntityTracker } from "./policy.js"
-import { linearPriorityNumber } from "./records.js"
-import { githubProjectFieldWrite, githubPriorityWrite } from "./tracker-fields.js"
-import { linearClientFor, type LinearClient } from "./tracker/linear.js"
-import { LabelSelectionFailure, selectedLabelNames } from "./label-selection.js"
-import { EvidenceSchema } from "./resource-id-tool.js"
+} from "../config.js"
+import { registeredCredentialEnvironment } from "../mcp.js"
+import { assertEntityTracker } from "../policy.js"
+import { linearPriorityNumber } from "../records.js"
+import { githubProjectFieldWrite, githubPriorityWrite } from "../tracker-fields.js"
+import { linearClientFor, type LinearClient } from "../linear/client.js"
+import { LabelSelectionFailure, selectedLabelNames } from "../labels/selection.js"
+import { EvidenceSchema } from "../resource-ids/tool.js"
 
 const OneLineSchema = Type.String({ minLength: 1, pattern: "^[^\\r\\n]+$" })
 

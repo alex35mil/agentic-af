@@ -9,8 +9,8 @@ import {
     planFingerprint,
     planSourceDiff,
     renderAnnouncement,
-} from "../workflows/extensions/integrations/plan-announcement.ts"
-import { unifiedDiff } from "../workflows/extensions/integrations/plan-diff.ts"
+} from "../workflows/extensions/integrations/publication/plan-announcement.ts"
+import { unifiedDiff } from "../workflows/extensions/integrations/publication/plan-diff.ts"
 import type { DeliverableStatus } from "../workflows/extensions/__lib/entity.ts"
 import type { IntegrationRoles } from "../workflows/extensions/integrations/config.ts"
 import { partComment, renderPartComment } from "../workflows/extensions/integrations/part-comment.ts"
@@ -19,7 +19,7 @@ import {
     publishedPlanParts,
     renderProviderBody,
     restoreProviderSource,
-} from "../workflows/extensions/integrations/projection.ts"
+} from "../workflows/extensions/integrations/publication/projection.ts"
 import type { ShippedPart } from "../workflows/extensions/__lib/parts.ts"
 
 const overview = "## Overview\n\nMake entries easy to scan.\n\n### Plan highlights\n\n- Preserve all details."

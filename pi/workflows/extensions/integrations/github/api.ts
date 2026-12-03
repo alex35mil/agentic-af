@@ -1,4 +1,4 @@
-import { registeredCredentialEnvironment } from "./mcp.js"
+import { registeredCredentialEnvironment } from "../mcp.js"
 
 export interface GitHubApiOptions {
     projectTrusted: boolean

@@ -1,8 +1,8 @@
 import { type TProperties, Type } from "typebox"
 
-import type { ShippedPart } from "../__lib/parts.js"
+import type { ShippedPart } from "../../__lib/parts.js"
 import type { AnnouncementPlan } from "./plan-announcement.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
+import type { ProviderEvidence } from "../resource-ids/operations.js"
 
 export const PublicationTokenSchema = Type.String({
     pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",

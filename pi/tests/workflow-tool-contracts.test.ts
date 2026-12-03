@@ -18,7 +18,7 @@ import { EntityInitializationSchema } from "../workflows/extensions/init/entity.
 import { IntegrationContextSchema } from "../workflows/extensions/integrations/index.ts"
 import { ReviewRequestSchema } from "../workflows/extensions/review/index.ts"
 import { LinearPhaseInputValidator, linearPhaseFacts } from "../workflows/extensions/integrations/phase.ts"
-import { GitHubPhaseInputValidator } from "../workflows/extensions/integrations/github-phase-evidence.ts"
+import { GitHubPhaseInputValidator } from "../workflows/extensions/integrations/tracker/github/phase-evidence.ts"
 import { claudeCodeSchema } from "./claude-code-schema-fixture.ts"
 import { githubPhaseReads } from "./workflow-phase-fixtures.ts"
 import { githubReads } from "./workflow-issue-reads-fixture.ts"

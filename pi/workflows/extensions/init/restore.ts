@@ -22,8 +22,8 @@ import { parsePlanBranching, planAcceptance } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
-import { stripPublicationSignature } from "../integrations/publication.js"
-import { restorePublishedPlan } from "../integrations/published-plan.js"
+import { stripPublicationSignature } from "../integrations/publication/signature.js"
+import { restorePublishedPlan } from "../integrations/publication/published-plan.js"
 import {
     type EpicTrackerItem,
     requireTrackerItem,
@@ -31,8 +31,8 @@ import {
     type TrackerObject,
     type TrackerRecord,
 } from "../integrations/records.js"
-import type { ProviderEvidence } from "../integrations/resource-id-operations.js"
-import { EvidenceSchema } from "../integrations/resource-id-tool.js"
+import type { ProviderEvidence } from "../integrations/resource-ids/operations.js"
+import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import { resolveDefaultBranch } from "./entity.js"
 
 const planPages = Type.Array(EvidenceSchema, {

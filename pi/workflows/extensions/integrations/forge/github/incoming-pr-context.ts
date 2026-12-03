@@ -20,7 +20,7 @@ import {
     type GitHubForge,
     type TrackerConfig,
 } from "../../config.js"
-import type { ProviderEvidence } from "../../resource-id-operations.js"
+import type { ProviderEvidence } from "../../resource-ids/operations.js"
 
 export interface Repository {
     owner: string

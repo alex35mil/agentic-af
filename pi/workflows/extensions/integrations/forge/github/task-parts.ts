@@ -1,9 +1,9 @@
 import type { GitHubForge, TrackerConfig } from "../../config.js"
-import { githubApi, type GitHubApiOptions } from "../../github-api.js"
+import { githubApi, type GitHubApiOptions } from "../../github/api.js"
 import { registeredCredentialEnvironment } from "../../mcp.js"
-import { hasPartOfLine } from "../../projection.js"
+import { hasPartOfLine } from "../../publication/projection.js"
 import type { TrackerRecord } from "../../records.js"
-import { linearClientFor } from "../../tracker/linear.js"
+import { linearClientFor } from "../../linear/client.js"
 import { partOfReference } from "./issue-link.js"
 
 // A Task's parts, from what's shared: the PRs that name the Task's issue as `Part of` it. On GitHub that's a

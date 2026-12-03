@@ -24,7 +24,10 @@ import {
 import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
 import { restoreEpic, restoreEpicPlanSource } from "../workflows/extensions/init/restore.ts"
-import { renderProviderBody, restoreProviderSource } from "../workflows/extensions/integrations/projection.ts"
+import {
+    renderProviderBody,
+    restoreProviderSource,
+} from "../workflows/extensions/integrations/publication/projection.ts"
 import {
     childMoves,
     type PlanTaskIssueStep,
@@ -34,9 +37,9 @@ import {
     planChildOrder,
     reconcilePlanTaskIssues,
     recordPlanTaskIssue,
-} from "../workflows/extensions/integrations/plan-task-issues.ts"
-import { inspectTaskDesign, recordTaskDesign } from "../workflows/extensions/integrations/task-design.ts"
-import { syncPlanTaskBlockers } from "../workflows/extensions/integrations/plan-task-blockers.ts"
+} from "../workflows/extensions/integrations/plan-tasks/issues.ts"
+import { inspectTaskDesign, recordTaskDesign } from "../workflows/extensions/integrations/plan-tasks/task-design.ts"
+import { syncPlanTaskBlockers } from "../workflows/extensions/integrations/plan-tasks/blockers.ts"
 
 const repository = { owner: "example", repo: "app" }
 const statuses = {

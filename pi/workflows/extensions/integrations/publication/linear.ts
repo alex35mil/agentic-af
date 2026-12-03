@@ -4,7 +4,7 @@ import {
     isMcpTool,
     mcpResponsePayload,
     type McpToolCatalog,
-} from "../../../extensions/__lib/mcp.js"
+} from "../../../../extensions/__lib/mcp.js"
 import {
     assertPlanDocumentUrl,
     type PlanDocument,
@@ -26,9 +26,9 @@ import {
     renderProviderBody,
     restoreProviderSource,
 } from "./projection.js"
-import { requireProviderCall } from "./provider-evidence.js"
-import type { LinearTrackerRecord } from "./records.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
+import { requireProviderCall } from "../provider-evidence.js"
+import type { LinearTrackerRecord } from "../records.js"
+import type { ProviderEvidence } from "../resource-ids/operations.js"
 
 type Tracker = LinearTrackerRecord
 const listingFields = ["id", "title", "url", "issue", "project"]

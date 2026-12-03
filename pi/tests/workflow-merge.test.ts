@@ -12,7 +12,7 @@ import { buildIntegrationContext, IntegrationContextValidator } from "../workflo
 import {
     shippingReadDecision,
     type ProviderEvidence,
-} from "../workflows/extensions/integrations/resource-id-operations.ts"
+} from "../workflows/extensions/integrations/resource-ids/operations.ts"
 import { planGitHubMerge, type GitHubMergeSubject } from "../workflows/extensions/integrations/forge/github/merge.ts"
 
 import { minimalTracker } from "./workflow-phase-fixtures.ts"

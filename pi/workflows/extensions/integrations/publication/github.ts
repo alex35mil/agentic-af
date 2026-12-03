@@ -6,8 +6,8 @@ import {
     mcpResponsePayload,
     mcpResponseValue,
     type McpToolCatalog,
-} from "../../../extensions/__lib/mcp.js"
-import { githubApi, type GitHubApiOptions } from "./github-api.js"
+} from "../../../../extensions/__lib/mcp.js"
+import { githubApi, type GitHubApiOptions } from "../github/api.js"
 import { hasAnnouncementToken } from "./plan-announcement.js"
 import {
     assertPlanCommentUrl,
@@ -22,9 +22,9 @@ import {
     type PublicationAdapter,
 } from "./plan-publication.js"
 import { publicationMarkerTokens, publishedPlanParts, renderProviderBody, restoreProviderSource } from "./projection.js"
-import { requireProviderCall } from "./provider-evidence.js"
-import type { GitHubTrackerRecord } from "./records.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
+import { requireProviderCall } from "../provider-evidence.js"
+import type { GitHubTrackerRecord } from "../records.js"
+import type { ProviderEvidence } from "../resource-ids/operations.js"
 
 type Tracker = GitHubTrackerRecord
 

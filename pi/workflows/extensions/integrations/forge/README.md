@@ -1,6 +1,6 @@
 # Forge integration
 
-The agent follows the [GitHub forge procedure](../../../references/integrations/forge/github.md) and calls registered provider tools directly. The named integration context tools read local role configuration; Resource IDs recording/selection uses the existing ignored IDs file. Exact shipping-evidence checks live in `../resource-id-operations.ts`; branch cleanup lives in `../../deliverable/cleanup.ts`.
+The agent follows the [GitHub forge procedure](../../../references/integrations/forge/github.md) and calls registered provider tools directly. The named integration context tools read local role configuration; Resource IDs recording/selection uses the existing ignored IDs file. Exact shipping-evidence checks live in `../resource-ids/operations.ts`; branch cleanup lives in `../../deliverable/cleanup.ts`.
 
 GitHub-specific implementations live in `github/`. `github/merge.ts` owns the single shared repository merge operation used by Deliverable and incoming PR shipping.
 

@@ -26,7 +26,7 @@ import {
     roleContext,
     type TrackerConfig,
 } from "./config.js"
-import { GateSchema, labelItemType, type WorkflowKind } from "./labels.js"
+import { GateSchema, labelItemType, type WorkflowKind } from "./labels/labels.js"
 import {
     LabelFactsSchema,
     LabelSelectionFailure,
@@ -38,7 +38,7 @@ import {
     planGitHubLabelUpdate,
     planLinearLabelUpdate,
     selectedLabelNames,
-} from "./label-selection.js"
+} from "./labels/selection.js"
 import { type LifecycleState, LifecycleStateSchema } from "../__lib/domain.js"
 import {
     type NativePhaseFacts,
@@ -53,7 +53,7 @@ import {
     TargetPhaseSchema,
     targetPhase,
 } from "./phase.js"
-import { GitHubPhaseInputSchema, GitHubPhaseInputValidator, githubPhaseFacts } from "./github-phase-evidence.js"
+import { GitHubPhaseInputSchema, GitHubPhaseInputValidator, githubPhaseFacts } from "./tracker/github/phase-evidence.js"
 import { type McpToolResolver, planLifecycleMutation, planPriorityMutation, trackerItem } from "./tracker-fields.js"
 import { gateOutcome } from "./gate.js"
 import {
@@ -70,15 +70,15 @@ import {
 import * as Git from "../../../extensions/__lib/git.js"
 import { assertEntityForge, assertEntityTracker } from "./policy.js"
 import { pullRequestIssueReference } from "./forge/github/issue-link.js"
-import { renderProviderBody, verifyMarkdownProjection } from "./projection.js"
-import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids.js"
-import { shippingReadDecision, resolveResourceIdsContext } from "./resource-id-operations.js"
+import { renderProviderBody, verifyMarkdownProjection } from "./publication/projection.js"
+import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids/resource-ids.js"
+import { shippingReadDecision, resolveResourceIdsContext } from "./resource-ids/operations.js"
 import type { GitHubMergeDecision } from "./forge/github/merge.js"
-import { EvidenceSchema, registerResourceIds } from "./resource-id-tool.js"
-import { registerWorkflowPublication } from "./publication-mcp.js"
-import { registerTrackerPublication } from "./tracker-publication.js"
+import { EvidenceSchema, registerResourceIds } from "./resource-ids/tool.js"
+import { registerWorkflowPublication } from "./publication/signature-mcp.js"
+import { registerTrackerPublication } from "./publication/tracker-publication.js"
 import { registerWorkflowContext } from "./workflow-context.js"
-import { inspectTaskDesign, recordTaskDesign, TaskDesignSchema, TaskDesignValidator } from "./task-design.js"
+import { inspectTaskDesign, recordTaskDesign, TaskDesignSchema, TaskDesignValidator } from "./plan-tasks/task-design.js"
 import {
     addBlocker,
     blockerStep,
@@ -91,7 +91,7 @@ import {
     ReadBlockersSchema,
     ReadBlockersValidator,
     removeBlocker,
-} from "./blockers.js"
+} from "./blockers/index.js"
 import {
     orderLinearPlanTaskIssues,
     OrderLinearPlanTaskIssuesSchema,
@@ -102,12 +102,12 @@ import {
     recordPlanTaskIssue,
     RecordPlanTaskIssueSchema,
     RecordPlanTaskIssueValidator,
-} from "./plan-task-issues.js"
+} from "./plan-tasks/issues.js"
 import {
     syncPlanTaskBlockers,
     SyncPlanTaskBlockersSchema,
     SyncPlanTaskBlockersValidator,
-} from "./plan-task-blockers.js"
+} from "./plan-tasks/blockers.js"
 import { incomingPullRequestContext } from "./forge/github/incoming-pr-context.js"
 import {
     IncomingMergeContextSchema,

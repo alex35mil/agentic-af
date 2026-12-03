@@ -10,8 +10,8 @@ import { readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
 import { loadIntegrationRoles, requireTracker } from "./config.js"
 import { LinearPhaseInputSchema, linearPhaseFacts, resolveLinearPhaseGroup } from "./phase.js"
 import { requireProviderCall } from "./provider-evidence.js"
-import { isResourceIdsKind, readCachedResourceIds } from "./resource-ids.js"
-import { EvidenceSchema } from "./resource-id-tool.js"
+import { isResourceIdsKind, readCachedResourceIds } from "./resource-ids/resource-ids.js"
+import { EvidenceSchema } from "./resource-ids/tool.js"
 
 // A Linear Task issue whose Project replaced it, when it became an Epic: canceled, without Phase, with a comment
 // that links the Project. GitHub keeps the same issue, so nothing there is retired.

@@ -1,5 +1,5 @@
 import { type Static, Type } from "typebox"
-import { compile } from "../../../extensions/__lib/schema.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
 import { publicationStateSchema } from "./plan-publication.js"
 
 // Linear renders any marker as visible text, so a plan document carries none. A pending creation

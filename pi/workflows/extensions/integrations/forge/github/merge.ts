@@ -1,5 +1,5 @@
 import { mcpResponsePayload, requireMcpTool, type McpToolCatalog } from "../../../../../extensions/__lib/mcp.js"
-import type { ProviderEvidence } from "../../resource-id-operations.js"
+import type { ProviderEvidence } from "../../resource-ids/operations.js"
 
 interface Repository {
     owner: string

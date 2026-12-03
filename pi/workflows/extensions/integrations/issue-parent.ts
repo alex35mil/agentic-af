@@ -5,10 +5,10 @@ import type { LocalParent, ParentIssueReference } from "../__lib/entity.js"
 import { listsParentTasks } from "../__lib/parent.js"
 import type { TrackerConfig } from "./config.js"
 import { requireProviderCall } from "./provider-evidence.js"
-import { publishedPlanLookups, restorePublishedPlan } from "./published-plan.js"
+import { publishedPlanLookups, restorePublishedPlan } from "./publication/published-plan.js"
 import { type ParentTaskItem, type TaskTrackerParent, type TrackerObject, trackerRecordFromObject } from "./records.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
-import { EvidenceSchema } from "./resource-id-tool.js"
+import type { ProviderEvidence } from "./resource-ids/operations.js"
+import { EvidenceSchema } from "./resource-ids/tool.js"
 
 // A Task's parent is a tracker fact. This module turns a Task issue's tracker reads into that fact, the
 // tracker object, and the facts routing and restore need; every caller (route_task, init, resume, restore)

@@ -1,6 +1,6 @@
 import { type Static, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
 
 import {
     isUnknownLabel,

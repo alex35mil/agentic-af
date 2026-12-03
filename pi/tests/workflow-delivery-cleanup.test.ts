@@ -27,7 +27,7 @@ import {
     recordClosedPart,
     startNextPart,
 } from "../workflows/extensions/deliverable/parts.ts"
-import { pullRequestState } from "../workflows/extensions/integrations/resource-id-operations.ts"
+import { pullRequestState } from "../workflows/extensions/integrations/resource-ids/operations.ts"
 import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"

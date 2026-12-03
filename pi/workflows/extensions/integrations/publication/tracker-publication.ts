@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { withFileMutationQueue, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
-import { compile, parse } from "../../../extensions/__lib/schema.js"
-import { workflowTools } from "../__lib/tools.js"
+import { compile, parse } from "../../../../extensions/__lib/schema.js"
+import { workflowTools } from "../../__lib/tools.js"
 
-import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import * as project from "../../../extensions/__lib/project.js"
+import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import * as project from "../../../../extensions/__lib/project.js"
 import {
     ENTITY_METADATA_FILE,
     type EntityStatus,
@@ -14,13 +14,13 @@ import {
     readEntityStatus,
     resolveEntityDirectory,
     writeEntityStatus,
-} from "../__lib/entity.js"
-import { assertAcceptedTaskList } from "../__lib/plan-task-acceptance.js"
+} from "../../__lib/entity.js"
+import { assertAcceptedTaskList } from "../../__lib/plan-task-acceptance.js"
 import { resolveAnnouncementOrigin, withPlanAnnouncement } from "./announcement-state.js"
-import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
-import { loadIntegrationRoles, requireTracker } from "./config.js"
-import type { GitHubApiOptions } from "./github-api.js"
-import { assertEntityTracker } from "./policy.js"
+import { assertArtifactPersistencePrepared } from "../../__lib/project-config.js"
+import { loadIntegrationRoles, requireTracker } from "../config.js"
+import type { GitHubApiOptions } from "../github/api.js"
+import { assertEntityTracker } from "../policy.js"
 import {
     type AnnouncementInput,
     AnnouncementInputSchema,
@@ -32,10 +32,10 @@ import {
 } from "./plan-announcement.js"
 import { renderPlanParts } from "./projection.js"
 import type { PublicationAdapter, PublicationIdentity } from "./plan-publication.js"
-import { requireTrackerItem, type TrackerRecord } from "./records.js"
-import { EvidenceSchema } from "./resource-id-tool.js"
-import { githubPublication, pinPlanComment } from "./tracker-publication-github.js"
-import { linearPublication } from "./tracker-publication-linear.js"
+import { requireTrackerItem, type TrackerRecord } from "../records.js"
+import { EvidenceSchema } from "../resource-ids/tool.js"
+import { githubPublication, pinPlanComment } from "./github.js"
+import { linearPublication } from "./linear.js"
 
 const common = { entityDir: Type.String({ minLength: 1 }) }
 const source = Type.String({ minLength: 1 })

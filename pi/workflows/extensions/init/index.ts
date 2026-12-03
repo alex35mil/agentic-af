@@ -43,7 +43,7 @@ import { restoreTask, RestoreTaskSchema, RestoreTaskValidator } from "./restore-
 import { loadIntegrationRoles } from "../integrations/config.js"
 import { readTaskPartPullRequests } from "../integrations/forge/github/task-parts.js"
 import type { TrackerRecord } from "../integrations/records.js"
-import { recordResourceIds } from "../integrations/resource-ids.js"
+import { recordResourceIds } from "../integrations/resource-ids/resource-ids.js"
 import {
     convertGitHubTask,
     convertLinearIssue,

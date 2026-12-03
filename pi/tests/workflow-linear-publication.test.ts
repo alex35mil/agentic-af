@@ -14,10 +14,13 @@ import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import { acceptTaskList, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { buildIntegrationContext } from "../workflows/extensions/integrations/index.ts"
-import { type AnnouncementInput, planFingerprint } from "../workflows/extensions/integrations/plan-announcement.ts"
-import { PlanDocumentValidator } from "../workflows/extensions/integrations/plan-document.ts"
-import { trackerPublication } from "../workflows/extensions/integrations/tracker-publication.ts"
-import type { ProviderEvidence } from "../workflows/extensions/integrations/resource-id-operations.ts"
+import {
+    type AnnouncementInput,
+    planFingerprint,
+} from "../workflows/extensions/integrations/publication/plan-announcement.ts"
+import { PlanDocumentValidator } from "../workflows/extensions/integrations/publication/plan-document.ts"
+import { trackerPublication } from "../workflows/extensions/integrations/publication/tracker-publication.ts"
+import type { ProviderEvidence } from "../workflows/extensions/integrations/resource-ids/operations.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { linearReads } from "./workflow-issue-reads-fixture.ts"
 import { linearPhases } from "./workflow-phase-fixtures.ts"

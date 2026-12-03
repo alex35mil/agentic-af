@@ -2,7 +2,7 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { mcpResponsePayload } from "../../../extensions/__lib/mcp.js"
-import type { ProviderEvidence } from "../integrations/resource-id-operations.js"
+import type { ProviderEvidence } from "../integrations/resource-ids/operations.js"
 import { githubSshUrl, headBranchRef } from "./git.js"
 import { remoteHead } from "./rebase.js"
 import { historicalRebase, stateFacts, type CheckoutState } from "./state.js"

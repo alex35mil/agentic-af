@@ -1,10 +1,10 @@
-import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import type { TrackerConfig } from "./config.js"
+import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import type { TrackerConfig } from "../config.js"
 import type { RecoveryReads } from "./plan-publication.js"
-import type { TrackerRecord } from "./records.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
-import { githubPublication } from "./tracker-publication-github.js"
-import { linearPublication } from "./tracker-publication-linear.js"
+import type { TrackerRecord } from "../records.js"
+import type { ProviderEvidence } from "../resource-ids/operations.js"
+import { githubPublication } from "./github.js"
+import { linearPublication } from "./linear.js"
 
 // Reads a tracker item's published plan from the same reads publication recovery uses. Restore rebuilds an
 // entity's plan file from it, and routing reads it to tell a parent Task from an ordinary issue.

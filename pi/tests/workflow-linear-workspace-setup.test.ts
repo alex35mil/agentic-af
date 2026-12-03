@@ -7,7 +7,7 @@ import {
     inspectLinearWorkspace,
     LINEAR_STATUS_DEFAULTS,
     proposeStatuses,
-} from "../workflows/extensions/integrations/tracker/linear.ts"
+} from "../workflows/extensions/integrations/tracker/linear/workspace.ts"
 import {
     applyLinearStatusSetup,
     previewLinearStatusSetup,

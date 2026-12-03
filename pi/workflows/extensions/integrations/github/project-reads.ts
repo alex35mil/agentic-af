@@ -1,7 +1,7 @@
-import { mcpResponsePayload, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { matchesGitHubProjectAddress } from "./policy.js"
-import { requireProviderCall } from "./provider-evidence.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
+import { mcpResponsePayload, type McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import { matchesGitHubProjectAddress } from "../policy.js"
+import { requireProviderCall } from "../provider-evidence.js"
+import type { ProviderEvidence } from "../resource-ids/operations.js"
 
 /** The configured GitHub Project that a read must address. */
 export interface GitHubProjectScope {

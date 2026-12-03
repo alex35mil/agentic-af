@@ -1,7 +1,7 @@
 import { type EntityStatus, prDelivery } from "../../../__lib/entity.js"
 import type { EntityTracker } from "../../records.js"
 import { loadIntegrationRoles, type IntegrationRoles } from "../../config.js"
-import { githubApi, type GitHubApiOptions } from "../../github-api.js"
+import { githubApi, type GitHubApiOptions } from "../../github/api.js"
 import { sameRepository } from "../../policy.js"
 
 /** The closing link between a recorded PR and its tracker issue, after a best-effort link. */

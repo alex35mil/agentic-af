@@ -4,9 +4,9 @@ import {
     MCP_TOOL_DECORATORS_EVENT,
     type McpToolDecorator,
     type McpToolDecorators,
-} from "../../../extensions/__lib/mcp.js"
-import { identifyMcpService } from "./mcp.js"
-import { decoratePublicationTool } from "./publication-tool.js"
+} from "../../../../extensions/__lib/mcp.js"
+import { identifyMcpService } from "../mcp.js"
+import { decoratePublicationTool } from "./signature-tool.js"
 
 export const decorateMcpPublication: McpToolDecorator = (native, metadata, transport) =>
     decoratePublicationTool(native, {

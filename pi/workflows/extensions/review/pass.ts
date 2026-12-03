@@ -9,7 +9,7 @@ import {
     type ReviewPhase,
     type ValidReviewRound,
 } from "../__lib/review-rounds.js"
-import { unifiedDiff } from "../integrations/plan-diff.js"
+import { unifiedDiff } from "../integrations/publication/plan-diff.js"
 import {
     renderReviewFindings,
     type ReviewReport,

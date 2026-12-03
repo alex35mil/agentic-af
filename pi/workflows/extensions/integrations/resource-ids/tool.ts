@@ -1,13 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { compile, parse } from "../../../extensions/__lib/schema.js"
-import { workflowTools } from "../__lib/tools.js"
+import { compile, parse } from "../../../../extensions/__lib/schema.js"
+import { workflowTools } from "../../__lib/tools.js"
 
-import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
+import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
 import { isResourceIdsKind, OperationResourceIdsMemo, type ResourceIds } from "./resource-ids.js"
-import { linkPullRequestIssue } from "./forge/github/issue-link.js"
-import { findPullRequest } from "./forge/github/find-pull-request.js"
-import { beginPullRequestCreation, recordPullRequestCreation } from "./creation.js"
+import { linkPullRequestIssue } from "../forge/github/issue-link.js"
+import { findPullRequest } from "../forge/github/find-pull-request.js"
+import { beginPullRequestCreation, recordPullRequestCreation } from "../creation.js"
 import {
     evidenceResourceKind,
     invalidateStaleResourceIds,
@@ -15,7 +15,7 @@ import {
     selectPullRequestResourceIds,
     resolveResourceIdsContext,
     resolveResourceIds,
-} from "./resource-id-operations.js"
+} from "./operations.js"
 
 const ResourceSchema = Type.Enum(["github-project-item", "linear-project", "linear-issue", "github-pull-request"], {
     type: "string",

@@ -10,8 +10,8 @@ import {
     pullRequestState,
     shippingReadDecision,
     resolveResourceIdsContext,
-} from "../integrations/resource-id-operations.js"
-import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids.js"
+} from "../integrations/resource-ids/operations.js"
+import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids/resource-ids.js"
 import { DeliveryCleanupInputSchema, DeliveryCleanupInputValidator, runDeliveryCleanup } from "./cleanup.js"
 import {
     MergeResolutionCommentInputSchema,

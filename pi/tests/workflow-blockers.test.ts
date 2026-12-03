@@ -16,7 +16,7 @@ import {
     readBlockers,
     removeBlocker,
     type ItemProgress,
-} from "../workflows/extensions/integrations/blockers.ts"
+} from "../workflows/extensions/integrations/blockers/index.ts"
 
 const statuses = {
     backlog: "Backlog",

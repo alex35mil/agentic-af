@@ -17,7 +17,7 @@ import {
     readResourceIdsCache,
     recordResourceIds,
     resolveCachedResourceIds,
-} from "../workflows/extensions/integrations/resource-ids.ts"
+} from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
 
 const entity = "7-example"
 const common = { entity, mcpServer: "github" }

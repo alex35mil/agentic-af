@@ -3,7 +3,7 @@ import "./host-runtime.ts"
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-import type { GitHubLabels, LinearLabels } from "../workflows/extensions/integrations/labels.ts"
+import type { GitHubLabels, LinearLabels } from "../workflows/extensions/integrations/labels/labels.ts"
 import {
     type CatalogAction,
     type Decision,

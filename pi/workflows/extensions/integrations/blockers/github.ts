@@ -1,5 +1,5 @@
-import type { GitHubTracker } from "./config.js"
-import { githubApi } from "./github-api.js"
+import type { GitHubTracker } from "../config.js"
+import { githubApi } from "../github/api.js"
 import {
     type BlockerOptions,
     type BlockerProvider,
@@ -7,7 +7,7 @@ import {
     type ItemProgress,
     type RelatedItem,
     type WorkItem,
-} from "./blockers.js"
+} from "./index.js"
 
 interface IssueNode {
     id: string

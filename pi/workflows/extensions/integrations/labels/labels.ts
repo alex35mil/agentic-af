@@ -1,6 +1,6 @@
 import { type Static, Type } from "typebox"
 
-import { type DeliverableKind, DeliverableKindSchema, type EntityType } from "../__lib/domain.js"
+import { type DeliverableKind, DeliverableKindSchema, type EntityType } from "../../__lib/domain.js"
 
 /** Workflow items that carry labels: Epics, and Deliverables (Tasks). */
 export const LabelItemTypeSchema = Type.Enum(["epic", "deliverable"], { type: "string" })

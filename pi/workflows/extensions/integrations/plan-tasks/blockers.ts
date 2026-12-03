@@ -1,9 +1,9 @@
 import { type Static, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
-import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import { type BlockerOptions, blockerProvider, workItem } from "./blockers.js"
-import { parentContext, readPlanTasks } from "./plan-task-issues.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
+import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import { type BlockerOptions, blockerProvider, workItem } from "../blockers/index.js"
+import { parentContext, readPlanTasks } from "./issues.js"
 
 export const SyncPlanTaskBlockersSchema = Type.Object(
     { entityDir: Type.String({ minLength: 1, description: "The parent's directory: an Epic or a parent Task" }) },

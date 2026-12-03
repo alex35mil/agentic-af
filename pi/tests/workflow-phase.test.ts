@@ -11,7 +11,7 @@ import { parse } from "../extensions/__lib/schema.ts"
 import { PhaseValidator, projectedPhase, type LifecycleState } from "../workflows/extensions/__lib/domain.ts"
 import { assertReviewPreconditions } from "../workflows/extensions/review/index.ts"
 import type { GitHubTracker, LinearTracker } from "../workflows/extensions/integrations/config.ts"
-import { githubPhaseFacts } from "../workflows/extensions/integrations/github-phase-evidence.ts"
+import { githubPhaseFacts } from "../workflows/extensions/integrations/tracker/github/phase-evidence.ts"
 import {
     NativePhaseFactsValidator,
     phaseProjectionContract,
@@ -25,9 +25,9 @@ import {
     planPriorityMutation,
     type TrackerItem,
 } from "../workflows/extensions/integrations/tracker-fields.ts"
-import { itemFieldEntry, itemFieldValue } from "../workflows/extensions/integrations/github-project-reads.ts"
+import { itemFieldEntry, itemFieldValue } from "../workflows/extensions/integrations/github/project-reads.ts"
 import { requireProviderCall } from "../workflows/extensions/integrations/provider-evidence.ts"
-import { resourceIdsFromRead } from "../workflows/extensions/integrations/resource-id-operations.ts"
+import { resourceIdsFromRead } from "../workflows/extensions/integrations/resource-ids/operations.ts"
 import type { EntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { githubPhaseReads, kindLabels, linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"

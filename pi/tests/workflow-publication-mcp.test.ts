@@ -17,8 +17,8 @@ import { identifyMcpService } from "../workflows/extensions/integrations/mcp.ts"
 import {
     decorateMcpPublication,
     registerWorkflowPublication,
-} from "../workflows/extensions/integrations/publication-mcp.ts"
-import { AUTHORSHIP_PARAMETER } from "../workflows/extensions/integrations/publication.ts"
+} from "../workflows/extensions/integrations/publication/signature-mcp.ts"
+import { AUTHORSHIP_PARAMETER } from "../workflows/extensions/integrations/publication/signature.ts"
 
 const model = { provider: "openrouter", id: "anthropic/claude-sonnet-4-5" } as ExtensionContext["model"]
 const githubFooter = "<sub>Sent via Pi. Model: openrouter/anthropic/claude-sonnet-4-5.</sub>"

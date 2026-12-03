@@ -1,5 +1,5 @@
 import { type Static, Type } from "typebox"
-import { compile } from "../../../extensions/__lib/schema.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
 import { PublicationTokenSchema, publicationStateSchema } from "./plan-publication.js"
 
 // A GitHub plan comment carries a hidden marker with its token, which GitHub doesn't render.

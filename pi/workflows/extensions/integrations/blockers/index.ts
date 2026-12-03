@@ -1,12 +1,12 @@
 import { type Static, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
-import * as project from "../../../extensions/__lib/project.js"
-import { LINEAR_IDENTIFIER_PATTERN, type LifecycleState } from "../__lib/domain.js"
-import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "./config.js"
-import type { EntityTracker } from "./records.js"
-import { githubBlockers } from "./blockers-github.js"
-import { linearBlockers } from "./blockers-linear.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
+import * as project from "../../../../extensions/__lib/project.js"
+import { LINEAR_IDENTIFIER_PATTERN, type LifecycleState } from "../../__lib/domain.js"
+import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../config.js"
+import type { EntityTracker } from "../records.js"
+import { githubBlockers } from "./github.js"
+import { linearBlockers } from "./linear.js"
 
 const OneLineSchema = Type.String({ minLength: 1, pattern: "^[^\\r\\n]+$" })
 

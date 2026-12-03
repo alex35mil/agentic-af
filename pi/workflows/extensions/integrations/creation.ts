@@ -25,8 +25,8 @@ import { readReviewCycle, unfinishedCycleReason } from "../__lib/review-rounds.j
 import { type IntegrationRoles, loadIntegrationRoles, requireForge } from "./config.js"
 import { trackerItemTitle } from "./issue-read.js"
 import { assertEntityTracker } from "./policy.js"
-import { gitHubResourceNumber, parseResourceIds, recordResourceIds } from "./resource-ids.js"
-import { resolveResourceIdsContext, type ProviderEvidence } from "./resource-id-operations.js"
+import { gitHubResourceNumber, parseResourceIds, recordResourceIds } from "./resource-ids/resource-ids.js"
+import { resolveResourceIdsContext, type ProviderEvidence } from "./resource-ids/operations.js"
 
 const CREATE_OPERATION = "create_pull_request"
 

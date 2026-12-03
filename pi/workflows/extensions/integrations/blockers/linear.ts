@@ -1,6 +1,6 @@
-import type { LinearTracker } from "./config.js"
-import { registeredCredentialEnvironment } from "./mcp.js"
-import { linearClientFor } from "./tracker/linear.js"
+import type { LinearTracker } from "../config.js"
+import { registeredCredentialEnvironment } from "../mcp.js"
+import { linearClientFor } from "../linear/client.js"
 import {
     type BlockerOptions,
     type BlockerProvider,
@@ -9,7 +9,7 @@ import {
     type ItemProgress,
     type RelatedItem,
     type WorkItem,
-} from "./blockers.js"
+} from "./index.js"
 
 interface LinearIssueNode {
     id: string

@@ -3,24 +3,24 @@ import * as path from "node:path"
 
 import { type Static, Type } from "typebox"
 
-import { compile } from "../../../extensions/__lib/schema.js"
-import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
-import * as project from "../../../extensions/__lib/project.js"
+import { compile } from "../../../../extensions/__lib/schema.js"
+import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import * as project from "../../../../extensions/__lib/project.js"
 import {
     type EntityStatus,
     readEntityStatus,
     resolveEntityDirectory,
     taskParent,
     writeEntityStatus,
-} from "../__lib/entity.js"
-import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
-import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "./config.js"
-import { readTrackerIssue, trackerIssueBody } from "./issue-read.js"
-import { assertEntityTracker } from "./policy.js"
-import { stripPublicationSignature } from "./publication.js"
-import { requireTrackerItem } from "./records.js"
-import type { ProviderEvidence } from "./resource-id-operations.js"
-import { EvidenceSchema } from "./resource-id-tool.js"
+} from "../../__lib/entity.js"
+import { assertArtifactPersistencePrepared } from "../../__lib/project-config.js"
+import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../config.js"
+import { readTrackerIssue, trackerIssueBody } from "../issue-read.js"
+import { assertEntityTracker } from "../policy.js"
+import { stripPublicationSignature } from "../publication/signature.js"
+import { requireTrackerItem } from "../records.js"
+import type { ProviderEvidence } from "../resource-ids/operations.js"
+import { EvidenceSchema } from "../resource-ids/tool.js"
 
 // A Task issue's body is the Task's current design. A started Task records a fingerprint of the
 // body it last synced from, so a later design change made elsewhere (an Epic session or a sibling

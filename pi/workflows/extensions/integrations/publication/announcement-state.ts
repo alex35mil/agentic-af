@@ -1,8 +1,8 @@
 import * as path from "node:path"
 
-import { type EntityStatus, readEntityStatus, resolveEntityDirectory, taskMarker } from "../__lib/entity.js"
+import { type EntityStatus, readEntityStatus, resolveEntityDirectory, taskMarker } from "../../__lib/entity.js"
 import type { AnnouncementInput, PlanAnnouncement } from "./plan-announcement.js"
-import type { TrackerRecord } from "./records.js"
+import type { TrackerRecord } from "../records.js"
 
 // The tracker record with its in-flight plan announcement replaced or removed.
 export function withPlanAnnouncement(record: TrackerRecord, state: PlanAnnouncement | undefined): TrackerRecord {

@@ -16,8 +16,8 @@ import {
     OperationResourceIdsMemo,
     readResourceIdsCache,
     recordResourceIds,
-} from "../workflows/extensions/integrations/resource-ids.ts"
-import { ResourceIdsToolValidator } from "../workflows/extensions/integrations/resource-id-tool.ts"
+} from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
+import { ResourceIdsToolValidator } from "../workflows/extensions/integrations/resource-ids/tool.ts"
 import {
     readTrackerIssue,
     trackerIssueBody,
@@ -37,7 +37,7 @@ import {
     resolveResourceIdsContext,
     resolveResourceIds,
     selectPullRequestResourceIds,
-} from "../workflows/extensions/integrations/resource-id-operations.ts"
+} from "../workflows/extensions/integrations/resource-ids/operations.ts"
 
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 

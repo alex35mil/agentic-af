@@ -12,7 +12,7 @@ import {
     publicationWireArguments,
     type PublicationIdentity,
     type PublicationOperation,
-} from "./publication.js"
+} from "./signature.js"
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value)

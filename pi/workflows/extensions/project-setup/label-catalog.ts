@@ -13,7 +13,7 @@ import {
     type LinearLabels,
     type LinearLabelScope,
     type LinearPhaseGroups,
-} from "../integrations/labels.js"
+} from "../integrations/labels/labels.js"
 
 /**
  * Label catalog planning, shared by both trackers. A GitHub repository has one flat catalog. A

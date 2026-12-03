@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox"
 import { mcpResponsePayload, type McpToolCatalog } from "../../../../../extensions/__lib/mcp.js"
-import { EvidenceSchema } from "../../resource-id-tool.js"
+import { EvidenceSchema } from "../../resource-ids/tool.js"
 import { incomingPullRequestContext, incomingRevision, sameIncomingAddress } from "./incoming-pr-context.js"
 import { planGitHubMerge, type GitHubMergeDecision } from "./merge.js"
 

@@ -6,7 +6,7 @@ import { Type, type Static } from "typebox"
 import { compile, parse } from "../../../extensions/__lib/schema.js"
 import { workflowTools } from "../__lib/tools.js"
 
-import { EvidenceSchema } from "../integrations/resource-id-tool.js"
+import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import {
     incomingPullRequestContext,

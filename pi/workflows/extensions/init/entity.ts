@@ -32,8 +32,8 @@ import {
     resolveEntityDirectory,
     writeEntityStatus,
 } from "../__lib/entity.js"
-import type { ResourceIds } from "../integrations/resource-ids.js"
-import { stripPublicationSignature } from "../integrations/publication.js"
+import type { ResourceIds } from "../integrations/resource-ids/resource-ids.js"
+import { stripPublicationSignature } from "../integrations/publication/signature.js"
 import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue } from "./route.js"
 import { type Parent, parentStart, plannedChild, requireParent } from "../__lib/parent.js"
@@ -46,7 +46,7 @@ import {
     type ProjectConfig,
 } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
-import { LabelSelectionFailure, LabelSelectionSchema, selectedLabelNames } from "../integrations/label-selection.js"
+import { LabelSelectionFailure, LabelSelectionSchema, selectedLabelNames } from "../integrations/labels/selection.js"
 import {
     GitHubTrackerObjectSchema,
     GitHubTrackerObjectValidator,
