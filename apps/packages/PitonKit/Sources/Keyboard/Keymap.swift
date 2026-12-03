@@ -317,6 +317,7 @@ public struct Keymap: Sendable, Hashable {
             (KeySequence(KeyChord(.n, [.command])), .action(.newSession)),
             (KeySequence(KeyChord(.n, [.shift, .command])), .action(.newEmptySession)),
             (KeySequence(KeyChord(.n, [.option, .command])), .action(.newSessionFromTracker)),
+            (KeySequence(KeyChord(.n, [.option, .shift, .command])), .action(.newSessionFromRecent)),
             (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),

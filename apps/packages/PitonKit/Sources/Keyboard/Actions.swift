@@ -57,6 +57,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case newEmptySession = "new_empty_session"
     /// The tracker step for the project on screen; with none, the projects first, ↩ going to their tracker.
     case newSessionFromTracker = "new_session_from_tracker"
+    /// The same, opening on the Recent list instead of Priority.
+    case newSessionFromRecent = "new_session_from_recent"
     /// In the new-session flow, a prompt in one of the selected project's existing workers: the project row's action
     /// beyond the three slots (Continue, New Worker, Source), with its own binding.
     case newSessionExistingWorker = "new_session_existing_worker"
@@ -86,6 +88,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSession: "New Session"
         case .newEmptySession: "New Empty Session"
         case .newSessionFromTracker: "New Session from Tracker"
+        case .newSessionFromRecent: "New Session from Recent Items"
         case .newSessionExistingWorker: "In an Existing Worker…"
         case .renameSession: "Rename Session"
         case .stopSession: "Stop Session"
@@ -103,8 +106,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// The context it runs in. It can be bound there or in any context inside it, never outside.
     public var context: KeymapContext {
         switch self {
-        case .newSession, .newEmptySession, .newSessionFromTracker, .renameSession, .stopSession, .refreshCredentials,
-            .commandPalette:
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
+            .refreshCredentials, .commandPalette:
             .app
         case .nextSession, .previousSession: .sessionList
         case .newSessionExistingWorker, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
@@ -115,9 +118,9 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// Where it applies; elsewhere it isn't offered, bound, or shown.
     public var devices: Set<ClientDevice> {
         switch self {
-        case .newSession, .newEmptySession, .newSessionFromTracker, .renameSession, .stopSession, .refreshCredentials,
-            .commandPalette, .nextSession, .previousSession, .newSessionExistingWorker, .selectorSecondary,
-            .selectorTertiary, .selectorActions, .selectorMenu:
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
+            .refreshCredentials, .commandPalette, .nextSession, .previousSession, .newSessionExistingWorker,
+            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             Set(ClientDevice.allCases)
         }
     }

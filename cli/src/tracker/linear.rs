@@ -52,6 +52,11 @@ fn issue_query() -> String {
     format!("query($id: String!) {{ issue(id: $id) {{ {ISSUE_FIELDS} team {{ id key name }} }} }}")
 }
 
+/// A Project by its UUID or slug ID (a link's), with its teams to check it's the configured team's.
+fn project_query() -> String {
+    format!("query($id: String!) {{ project(id: $id) {{ {PROJECT_FIELDS} teams {{ nodes {{ id key name }} }} }} }}")
+}
+
 /// Whether `team` is a Linear ID (a UUID) rather than a key or name.
 fn is_uuid(team: &str) -> bool {
     let groups: Vec<&str> = team.split('-').collect();
@@ -218,6 +223,8 @@ pub fn issues_of(config: &LinearTracker, nodes: &[Value]) -> Vec<(Item, Option<u
                     status,
                     priority: priority.as_ref().map(|(_, name)| name.clone()),
                     created_at: node.get("createdAt")?.as_str()?.to_string(),
+                    worker: None,
+                    board_url: None,
                 },
                 priority.map(|(rank, _)| rank),
             ))
@@ -243,6 +250,8 @@ pub fn projects_of(config: &LinearTracker, nodes: &[Value]) -> Vec<(Item, Option
                     status,
                     priority: priority.as_ref().map(|(_, name)| name.clone()),
                     created_at: node.get("createdAt")?.as_str()?.to_string(),
+                    worker: None,
+                    board_url: None,
                 },
                 priority.map(|(rank, _)| rank),
             ))
@@ -263,9 +272,33 @@ pub fn reference(query: &str) -> Option<String> {
 
 /// Whether the issue's team is the configured one, by ID, key, or name.
 fn ours(issue: &Value, team: &str) -> bool {
-    ["id", "key", "name"]
-        .iter()
-        .any(|field| issue.pointer(&format!("/team/{field}")).and_then(Value::as_str) == Some(team))
+    is_team(issue.get("team"), team)
+}
+
+fn is_team(node: Option<&Value>, team: &str) -> bool {
+    node.is_some_and(|node| {
+        ["id", "key", "name"]
+            .iter()
+            .any(|field| node.get(*field).and_then(Value::as_str) == Some(team))
+    })
+}
+
+/// The Project a link names (by its slug ID), when it's open and one of the configured team's, with or without a worker.
+pub async fn project(client: &Client, config: &LinearTracker, id: &str) -> Result<Vec<Item>, TrackerError> {
+    let project = match data(client, &project_query(), json!({"id": id})).await {
+        Ok(data) => data.get("project").cloned().unwrap_or(Value::Null),
+        // Linear answers an unknown ID with an error: nothing found.
+        Err(TrackerError::Http(HttpError::GraphQl { .. })) => Value::Null,
+        Err(e) => return Err(e),
+    };
+    let teams = project.pointer("/teams/nodes").and_then(Value::as_array);
+    if !teams.is_some_and(|teams| teams.iter().any(|t| is_team(Some(t), config.team.as_str()))) {
+        return Ok(Vec::new());
+    }
+    Ok(projects_of(config, &[project])
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect())
 }
 
 /// The open items `query` finds, without the project's worker items: the issue a reference names, or Projects whose

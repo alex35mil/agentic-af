@@ -1530,10 +1530,15 @@ public struct TrackerItem: Sendable, Hashable, Identifiable, Decodable {
     public let createdAt: String
     /// The first prompt that starts work on it (`/task #12 Title `), as the daemon builds it.
     public let prompt: String
+    /// The project's worker for it, when it has one: only a lookup by reference or link finds such an item.
+    public let worker: String?
+    /// Its page on the GitHub Project board, when it's on the board (read with it: no request to show it).
+    public let boardURL: String?
 
     private enum Keys: String, CodingKey {
-        case id, reference, title, url, kind, status, priority, prompt
+        case id, reference, title, url, kind, status, priority, prompt, worker
         case createdAt = "created_at"
+        case boardURL = "board_url"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1547,6 +1552,8 @@ public struct TrackerItem: Sendable, Hashable, Identifiable, Decodable {
         priority = try c.decodeIfPresent(String.self, forKey: .priority)
         createdAt = try c.decode(String.self, forKey: .createdAt)
         prompt = try c.decode(String.self, forKey: .prompt)
+        worker = try c.decodeIfPresent(String.self, forKey: .worker)
+        boardURL = try c.decodeIfPresent(String.self, forKey: .boardURL)
     }
 
     /// What a session made for it keeps: its id, reference, and title.

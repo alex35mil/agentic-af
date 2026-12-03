@@ -635,7 +635,13 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
         return
     }
     #expect(problems.isEmpty)
-    #expect(items.map(\.reference) == ["#473", "#208", "#9", "#12", "#10", "#77"])
+    #expect(items.map(\.reference) == ["#473", "#208", "#9", "#12", "#10", "#77", "#12"])
+    // Found by a reference while a worker is for it: the worker named; the rest have none.
+    #expect(items[6].worker == "/p/r.workers/12-fix-login")
+    #expect(items.prefix(6).allSatisfy { $0.worker == nil })
+    // On the board: its board page, read with it; elsewhere none.
+    #expect(items[0].boardURL == "https://github.com/users/o/projects/2?pane=issue&itemId=304435234")
+    #expect(items[1].boardURL == nil)
     #expect(items[0].prompt == "/task #473 Tracker issues for creation ")
     #expect(items[3].prompt == "#12 Tracker issues for creation ", "unclassified: the agent decides")
     #expect(items[5].kind == .pullRequest)

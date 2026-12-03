@@ -147,6 +147,7 @@ pub const ACTIONS: &[&str] = &[
     "new_session",
     "new_empty_session",
     "new_session_from_tracker",
+    "new_session_from_recent",
     "new_session_existing_worker",
     "rename_session",
     "stop_session",

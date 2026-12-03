@@ -12,6 +12,7 @@ mod forge;
 mod github;
 mod http;
 mod linear;
+mod query;
 mod rank;
 
 use std::path::PathBuf;
@@ -130,6 +131,27 @@ pub struct Item {
     pub created_at: String,
     /// The first prompt starting work on it begins with (`prompt_for`).
     pub prompt: String,
+    /// The project's worker for it, when it has one: only an exact lookup (a reference, a link) lists such an item;
+    /// the lists and text searches leave it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<PathBuf>,
+    /// Its page on the configured GitHub Project board, when it's on the board: read with the item, so a client shows
+    /// it without asking again. None for a Linear item (its `url` is its only page).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_url: Option<String>,
+}
+
+/// The board page of a GitHub Project item: the Project with the item's pane open.
+pub fn board_url(project: &crate::config::tables::tracker::GitHubProject, item_id: u64) -> String {
+    let owner = match project.owner_type {
+        crate::config::tables::tracker::OwnerType::User => "users",
+        crate::config::tables::tracker::OwnerType::Org => "orgs",
+    };
+    format!(
+        "https://github.com/{owner}/{}/projects/{}?pane=issue&itemId={item_id}",
+        project.owner.as_str(),
+        project.number
+    )
 }
 
 /// What starting the item would make: an Epic, a Task (with its parent), an incoming pull request's review, or, on a
@@ -275,10 +297,11 @@ enum Target {
     Roles(Box<Roles>),
 }
 
-/// The roles that are on, each ready to read or why it can't be.
+/// The roles that are on, each ready to read or why it can't be, and the project's workers' items.
 struct Roles {
     tracker: Option<Result<Connection, TrackerError>>,
     forge: Option<Result<ForgeConnection, TrackerError>>,
+    workers: Vec<crate::project::WorkerItem>,
 }
 
 /// A tracker ready to read, and the item IDs of the project's workers, which no reply lists.
@@ -288,9 +311,11 @@ struct Connection {
     active: Vec<String>,
 }
 
-/// A forge ready to read.
+/// A forge ready to read, and the GitHub Project board its pull requests may be on (a GitHub tracker's): a pull
+/// request on it gets its board page.
 struct ForgeConnection {
     forge: crate::config::tables::forge::GitHubForge,
+    board: Option<crate::config::tables::tracker::GitHubProject>,
     client: http::Client,
 }
 
@@ -336,10 +361,21 @@ async fn target(
         (Role::Off(_), Some(_)) => None,
         (Role::On { config, .. }, _) => Some(config),
     };
+    let board = match &tracker {
+        Some(TrackerProvider::GitHub(github)) => Some(github.project.clone()),
+        Some(TrackerProvider::Linear(_)) | None => None,
+    };
     let servers = match trust.pi_trusts() {
         true => resolved.mcp?,
         false => resolved.mcp_global?,
     };
+    let workers = timed(&mut timings.workers, async {
+        crate::project::worker_items(workspace.source()).map_err(|e| TrackerError::Workers(e.to_string()))
+    })
+    .await?;
+    let mut active: Vec<String> = workers.iter().map(|w| w.item_id.clone()).collect();
+    active.sort();
+    active.dedup();
     let tracker = match tracker {
         None => None,
         Some(tracker) => Some(
@@ -348,11 +384,6 @@ async fn target(
                     TrackerProvider::GitHub(github) => (github::HOST, github.mcp_server.as_str()),
                     TrackerProvider::Linear(linear) => (linear::HOST, linear.mcp_server.as_str()),
                 };
-                let active = timed(&mut timings.workers, async {
-                    crate::project::worker_item_ids(workspace.source())
-                        .map_err(|e| TrackerError::Workers(e.to_string()))
-                })
-                .await?;
                 let secret = timed(
                     &mut timings.credential,
                     credential::resolve(context, &workspace, &trust.filter(), &servers, server, host),
@@ -385,12 +416,16 @@ async fn target(
                 )
                 .await?;
                 let client = http::Client::new(secret, http::Endpoints::default())?;
-                Ok(ForgeConnection { forge, client })
+                Ok(ForgeConnection { forge, board, client })
             }
             .await,
         ),
     };
-    Ok(Target::Roles(Box::new(Roles { tracker, forge })))
+    Ok(Target::Roles(Box::new(Roles {
+        tracker,
+        forge,
+        workers,
+    })))
 }
 
 /// The tracker's part and the forge's part of a reply, each read on its own: a role that fails is a problem next to
@@ -481,7 +516,7 @@ pub async fn list(
                 TrackerProvider::GitHub(config) => github::list(&c.client, config, list, &c.active).await,
                 TrackerProvider::Linear(config) => linear::list(&c.client, config, list, &c.active).await,
             },
-            async |c: &ForgeConnection| forge::recent(&c.client, &c.forge).await,
+            async |c: &ForgeConnection| forge::recent(&c.client, &c.forge, c.board.as_ref()).await,
         )
         .await
     }
@@ -489,8 +524,10 @@ pub async fn list(
     (result, timings)
 }
 
-/// The open items of `workspace`'s tracker and the incoming pull requests of its forge that `query` finds: the item a
-/// reference names, or a text search; with the time each step took.
+/// The open items of `workspace`'s tracker and the incoming pull requests of its forge that `query` finds, with the time
+/// each step took: the item a reference (`#12`, `ENG-12`) or a pasted link names, or a text search. Naming one item
+/// finds it even when a worker is for it (`Item::worker` says which); a text search leaves such items out. A link to
+/// another repository or team than the project's tracker and forge is refused, saying so.
 pub async fn search(
     context: &Context<'_>,
     workspace: &std::path::Path,
@@ -498,26 +535,182 @@ pub async fn search(
 ) -> (Result<Listing, TrackerError>, Timings) {
     let mut timings = Timings::default();
     let result = async {
-        let (tracker, forge) = match target(context, workspace, &mut timings).await? {
+        let roles = match target(context, workspace, &mut timings).await? {
             Target::WorkflowsOff(path) => return Ok(Listing::WorkflowsOff { path }),
             Target::NoTracker(off) => return Ok(Listing::NoTracker(off)),
-            Target::Roles(roles) => (roles.tracker, roles.forge),
+            Target::Roles(roles) => *roles,
         };
-        let query = query.trim();
-        read_roles(
+        let Roles {
             tracker,
             forge,
-            &mut timings,
-            async |c: &Connection| match &c.tracker {
-                TrackerProvider::GitHub(config) => github::search(&c.client, config, query, &c.active).await,
-                TrackerProvider::Linear(config) => linear::search(&c.client, config, query, &c.active).await,
-            },
-            async |c: &ForgeConnection| forge::search(&c.client, &c.forge, query).await,
-        )
-        .await
+            workers,
+        } = roles;
+        let listing = match query::parse(query) {
+            query::Query::Text(text) => {
+                read_roles(
+                    tracker,
+                    forge,
+                    &mut timings,
+                    async |c: &Connection| match &c.tracker {
+                        // A reference names one item: found with or without a worker.
+                        TrackerProvider::GitHub(config) => {
+                            let active = if github::reference(text).is_some() {
+                                &[][..]
+                            } else {
+                                &c.active
+                            };
+                            github::search(&c.client, config, text, active).await
+                        }
+                        TrackerProvider::Linear(config) => {
+                            let active = if linear::reference(text).is_some() {
+                                &[][..]
+                            } else {
+                                &c.active
+                            };
+                            linear::search(&c.client, config, text, active).await
+                        }
+                    },
+                    async |c: &ForgeConnection| forge::search(&c.client, &c.forge, c.board.as_ref(), text).await,
+                )
+                .await?
+            }
+            query::Query::Link(link) => {
+                if !takes(&tracker, &forge, &link) {
+                    return Err(TrackerError::NotFound(format!(
+                        "{} isn't in this project's tracker or forge",
+                        link.describe()
+                    )));
+                }
+                read_roles(
+                    tracker,
+                    forge,
+                    &mut timings,
+                    async |c: &Connection| look_up_tracker(c, &link).await,
+                    async |c: &ForgeConnection| look_up_forge(c, &link).await,
+                )
+                .await?
+            }
+        };
+        Ok(with_workers(listing, &workers))
     }
     .await;
     (result, timings)
+}
+
+/// Whether a role that's on can read `link`: its provider and its repository or team. A role whose connection failed
+/// may: its error is the reply.
+fn takes(
+    tracker: &Option<Result<Connection, TrackerError>>,
+    forge: &Option<Result<ForgeConnection, TrackerError>>,
+    link: &query::Link,
+) -> bool {
+    let tracker_takes = match tracker {
+        None => false,
+        Some(Err(_)) => true,
+        Some(Ok(c)) => tracker_takes(&c.tracker, link),
+    };
+    let forge_takes = match forge {
+        None => false,
+        Some(Err(_)) => true,
+        Some(Ok(c)) => forge_takes(&c.forge, link),
+    };
+    tracker_takes || forge_takes
+}
+
+fn tracker_takes(tracker: &TrackerProvider, link: &query::Link) -> bool {
+    match (tracker, link) {
+        (
+            TrackerProvider::GitHub(config),
+            query::Link::GitHub {
+                repository,
+                kind: query::GitHubKind::Issue | query::GitHubKind::Either,
+                ..
+            },
+        ) => repository.eq_ignore_ascii_case(&github::repository(config)),
+        (TrackerProvider::Linear(_), query::Link::LinearIssue(_) | query::Link::LinearProject(_)) => true,
+        (
+            TrackerProvider::GitHub(_),
+            query::Link::GitHub {
+                kind: query::GitHubKind::PullRequest,
+                ..
+            }
+            | query::Link::LinearIssue(_)
+            | query::Link::LinearProject(_),
+        )
+        | (TrackerProvider::Linear(_), query::Link::GitHub { .. }) => false,
+    }
+}
+
+fn forge_takes(forge: &crate::config::tables::forge::GitHubForge, link: &query::Link) -> bool {
+    match link {
+        query::Link::GitHub {
+            repository,
+            kind: query::GitHubKind::PullRequest | query::GitHubKind::Either,
+            ..
+        } => repository.eq_ignore_ascii_case(&forge::repository(forge)),
+        query::Link::GitHub {
+            kind: query::GitHubKind::Issue,
+            ..
+        }
+        | query::Link::LinearIssue(_)
+        | query::Link::LinearProject(_) => false,
+    }
+}
+
+/// The tracker's item a link names, with or without a worker; none when this tracker doesn't take it.
+async fn look_up_tracker(c: &Connection, link: &query::Link) -> Result<Vec<Item>, TrackerError> {
+    if !tracker_takes(&c.tracker, link) {
+        return Ok(Vec::new());
+    }
+    match (&c.tracker, link) {
+        (TrackerProvider::GitHub(config), query::Link::GitHub { number, .. }) => {
+            github::search(&c.client, config, &format!("#{number}"), &[]).await
+        }
+        (TrackerProvider::Linear(config), query::Link::LinearIssue(identifier)) => {
+            linear::search(&c.client, config, identifier, &[]).await
+        }
+        (TrackerProvider::Linear(config), query::Link::LinearProject(slug)) => {
+            linear::project(&c.client, config, slug).await
+        }
+        (TrackerProvider::GitHub(_), query::Link::LinearIssue(_) | query::Link::LinearProject(_))
+        | (TrackerProvider::Linear(_), query::Link::GitHub { .. }) => Ok(Vec::new()),
+    }
+}
+
+/// The forge's pull request a link names; none when this forge doesn't take it.
+async fn look_up_forge(c: &ForgeConnection, link: &query::Link) -> Result<Vec<Item>, TrackerError> {
+    match link {
+        query::Link::GitHub { number, .. } if forge_takes(&c.forge, link) => {
+            forge::search(&c.client, &c.forge, c.board.as_ref(), &format!("#{number}")).await
+        }
+        query::Link::GitHub { .. } | query::Link::LinearIssue(_) | query::Link::LinearProject(_) => Ok(Vec::new()),
+    }
+}
+
+/// The listing with each item's worker named, when the project has one for it (GitHub's IDs compared ignoring case,
+/// as GitHub names repositories).
+fn with_workers(listing: Listing, workers: &[crate::project::WorkerItem]) -> Listing {
+    match listing {
+        Listing::Ready {
+            provider,
+            items,
+            problems,
+        } => Listing::Ready {
+            provider,
+            items: items
+                .into_iter()
+                .map(|item| Item {
+                    worker: workers
+                        .iter()
+                        .find(|w| w.item_id.eq_ignore_ascii_case(&item.id))
+                        .map(|w| w.worker.clone()),
+                    ..item
+                })
+                .collect(),
+            problems,
+        },
+        Listing::WorkflowsOff { .. } | Listing::NoTracker(_) => listing,
+    }
 }
 
 #[cfg(test)]

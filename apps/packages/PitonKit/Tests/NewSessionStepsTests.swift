@@ -28,7 +28,9 @@ private func trustNeeded(_ path: String) throws -> ProjectOpen {
 
 @MainActor
 private final class Opened {
-    var prompts: [(NewSession, String)] = []
+    var chosen: [ChosenPrompt] = []
+    /// Each prompt as its session and text, the way most checks read it.
+    var prompts: [(NewSession, String)] { chosen.map { ($0.session, $0.text) } }
     var decided: [TrustDecision] = []
 }
 
@@ -39,7 +41,7 @@ private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen
             open: { try answer($0) },
             decideTrust: { _, decision, _ in log.decided.append(decision) },
             workers: { _ in [] }),
-        selected: "/p/app", open: { log.prompts.append(($0, $1)) })
+        selected: "/p/app", open: { log.chosen.append($0) })
 }
 
 @Test @MainActor func continueGoesWhereTheHostSays() async throws {
@@ -109,13 +111,37 @@ private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen
         "status": .object(["state": .string("unset")]), "created_at": .string("t"),
         "prompt": .string("#12 Fix login "),
     ]).decode(TrackerItem.self)
-    flow.chose(item: item)
+    flow.chose(item: item, sending: .now)
     let (session, text) = try #require(log.prompts.last)
     #expect(session.checkout == .newWorker)
     #expect(session.item?.reference == "#12")
     #expect(text == "#12 Fix login ", "the host's prompt, as is")
-    // No item: an empty prompt.
+    #expect(log.chosen.last?.sending == .now, "Start sends it at once")
+    // Edit Prompt: the same prompt, sent when the user submits it.
+    flow.chose(item: item, sending: .afterEditing)
+    #expect(log.chosen.last?.sending == .afterEditing && log.chosen.last?.text == "#12 Fix login ")
+    // An empty prompt is never sent at once: there's nothing to send.
+    flow.emptyPrompt()
+    #expect(log.chosen.last?.sending == .afterEditing)
+}
+
+/// On the tracker step, a new session in an item's worker: an empty prompt in that worker.
+@Test @MainActor func aNewSessionInAnItemsWorker() async throws {
+    let log = Opened()
+    let flow = steps({ try opened($0, next: "tracker") }, log)
     await flow.go(.next)
-    flow.chose(item: nil)
-    #expect(log.prompts.last?.1 == "")
+    flow.newSession(inWorker: "12-fix-login")
+    let (session, text) = try #require(log.prompts.last)
+    #expect(session.checkout == .worker("12-fix-login") && session.item == nil && text == "")
+}
+
+/// On the tracker step, an empty session instead of an item: where New Empty Session puts it (a new worker, since the
+/// project lists a tracker).
+@Test @MainActor func anEmptySessionFromTheTrackerStep() async throws {
+    let log = Opened()
+    let flow = steps({ try opened($0, next: "tracker") }, log)
+    await flow.go(.next)
+    flow.emptyPrompt()
+    let (session, text) = try #require(log.prompts.last)
+    #expect(session.checkout == .newWorker && session.item == nil && text == "")
 }

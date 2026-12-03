@@ -98,9 +98,17 @@ fn github_items_kinds_and_open_filter() {
         json!({"status": {"name": "Todo"}, "content": {"__typename": "PullRequest", "number": 16}}),
         json!({"status": {"name": "Todo"}, "content": {"__typename": "DraftIssue"}}),
     ];
+    let mut nodes = nodes;
+    nodes[0]["databaseId"] = json!(304435234);
     let items = github::items_of(&github_config(true), &nodes);
     let refs: Vec<_> = items.iter().map(|i| i.reference.clone().unwrap()).collect();
     assert_eq!(refs, ["#208", "#473", "#10", "#11", "#17"]);
+    // The board item's ID, read with it: its pane on the configured board; without one, no board page.
+    assert_eq!(
+        items[0].board_url.as_deref(),
+        Some("https://github.com/users/o/projects/2?pane=issue&itemId=304435234")
+    );
+    assert_eq!(items[1].board_url, None);
 
     let item = |n: usize| &items[n];
     assert_eq!(item(4).status, Status::Unset);
@@ -325,6 +333,8 @@ fn item(reference: &str, created: &str) -> Item {
         },
         priority: None,
         created_at: created.into(),
+        worker: None,
+        board_url: None,
         prompt: format!("/epic {reference} {reference} "),
     }
 }
@@ -442,6 +452,8 @@ fn tracker_fixture() {
             },
             priority: priority.map(str::to_string),
             created_at: "2026-11-30T09:50:59Z".into(),
+            worker: None,
+            board_url: None,
         };
     let task = ItemKind::Task {
         parent: Parent::Epic {
@@ -460,12 +472,25 @@ fn tracker_fixture() {
         serde_json::to_value(Listing::Ready {
             provider: Some(Provider::Github),
             items: vec![
-                item(Some("#473"), task, Some(OpenLifecycle::InProgress), Some("High")),
+                Item {
+                    board_url: Some("https://github.com/users/o/projects/2?pane=issue&itemId=304435234".into()),
+                    ..item(Some("#473"), task, Some(OpenLifecycle::InProgress), Some("High"))
+                },
                 item(Some("#208"), ItemKind::Epic, Some(OpenLifecycle::Todo), None),
                 item(Some("#9"), ItemKind::Task { parent: Parent::None }, None, None),
                 item(Some("#12"), ItemKind::Unclassified, Some(OpenLifecycle::Backlog), None),
                 unmapped,
                 item(Some("#77"), ItemKind::PullRequest, None, None),
+                // Found by a reference while a worker is for it.
+                Item {
+                    worker: Some("/p/r.workers/12-fix-login".into()),
+                    ..item(
+                        Some("#12"),
+                        ItemKind::Unclassified,
+                        Some(OpenLifecycle::InProgress),
+                        None,
+                    )
+                },
             ],
             problems: vec![],
         }),
@@ -954,7 +979,9 @@ async fn the_forge_lists_incoming_pull_requests() {
         "provider = \"github\"\nmcp_server = \"github\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
     )
     .unwrap();
-    let recent = forge::recent(&client(&url, "http://unused"), &forge).await.unwrap();
+    let recent = forge::recent(&client(&url, "http://unused"), &forge, None)
+        .await
+        .unwrap();
     assert_eq!(
         recent.iter().map(|i| i.reference.clone().unwrap()).collect::<Vec<_>>(),
         ["#9"]
@@ -967,7 +994,7 @@ async fn the_forge_lists_incoming_pull_requests() {
         .unwrap()
         .to_string();
     assert!(q.starts_with("repo:o/r is:pr is:open"), "{q}");
-    let named = forge::search(&client(&url, "http://unused"), &forge, "#19")
+    let named = forge::search(&client(&url, "http://unused"), &forge, None, "#19")
         .await
         .unwrap();
     assert_eq!(
@@ -990,6 +1017,7 @@ async fn one_role_failing_leaves_the_other() {
     };
     let forge_connection = || ForgeConnection {
         forge: forge.clone(),
+        board: None,
         client: client("http://unused", "http://unused"),
     };
     let failed = || TrackerError::NotFound("gone".into());
@@ -1058,4 +1086,60 @@ async fn one_role_failing_leaves_the_other() {
     .await
     .unwrap();
     assert!(matches!(alone, Listing::Ready { provider: None, ref items, .. } if items.len() == 1));
+}
+
+/// A link goes to the role that reads its provider and repository or team: a GitHub issue to a GitHub tracker of that
+/// repository, a pull request to the forge, a Project item pane to either; anything else to neither.
+#[test]
+fn links_go_to_the_role_that_reads_them() {
+    let forge: crate::config::tables::forge::GitHubForge = toml::from_str(
+        "provider = \"github\"\nmcp_server = \"github\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
+    )
+    .unwrap();
+    let github = crate::config::tables::tracker::TrackerProvider::GitHub(Box::new(github_config(false)));
+    let linear = crate::config::tables::tracker::TrackerProvider::Linear(Box::new(linear_config()));
+    let link = |text: &str| match query::parse(text) {
+        query::Query::Link(link) => link,
+        query::Query::Text(text) => panic!("{text} isn't a link"),
+    };
+    let issue = link("https://github.com/O/R/issues/12");
+    let pull = link("https://github.com/o/r/pull/9");
+    let pane = link("https://github.com/users/o/projects/2/views/1?pane=issue&issue=o%7Cr%7C12");
+    let other = link("https://github.com/o/other/issues/1");
+    let linear_issue = link("https://linear.app/acme/issue/ALE-7/x");
+    assert!(tracker_takes(&github, &issue), "repositories compare ignoring case");
+    assert!(!tracker_takes(&github, &pull) && forge_takes(&forge, &pull));
+    assert!(tracker_takes(&github, &pane) && forge_takes(&forge, &pane));
+    assert!(!tracker_takes(&github, &other) && !forge_takes(&forge, &other));
+    assert!(tracker_takes(&linear, &linear_issue) && !tracker_takes(&github, &linear_issue));
+    assert!(!tracker_takes(&linear, &issue));
+    assert_eq!(other.describe(), "o/other#1");
+}
+
+/// An item found while a worker is for it names that worker; GitHub's IDs compare ignoring case.
+#[test]
+fn found_items_name_their_worker() {
+    let listing = Listing::Ready {
+        provider: Some(Provider::Github),
+        items: vec![
+            Item {
+                id: "github:o/r#12".into(),
+                ..item("#12", "2026-11-30")
+            },
+            item("#13", "2026-11-30"),
+        ],
+        problems: vec![],
+    };
+    let workers = [crate::project::WorkerItem {
+        item_id: "github:O/R#12".into(),
+        worker: "/p/r.workers/12-fix".into(),
+    }];
+    let Listing::Ready { items, .. } = with_workers(listing, &workers) else {
+        panic!("ready")
+    };
+    assert_eq!(
+        items[0].worker.as_deref(),
+        Some(std::path::Path::new("/p/r.workers/12-fix"))
+    );
+    assert_eq!(items[1].worker, None);
 }

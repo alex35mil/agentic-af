@@ -63,14 +63,6 @@ public struct SelectorItem: Identifiable {
     }
 }
 
-/// How tall a selector's list may grow.
-public enum SelectorHeight: Equatable, Sendable {
-    /// Up to the theme's row count (`selector.rows.max`): a short list over the window.
-    case rows
-    /// Up to the theme's share of the window (`selector.tall.height`): a long list worth the room, like a folder tree.
-    case window
-}
-
 /// When a row is listed.
 public enum SelectorVisibility: Equatable, Sendable {
     case always
@@ -129,9 +121,35 @@ public struct SelectorSection: Identifiable {
 public enum SelectorSearch {
     /// The selector ranks its own rows by the query (`FuzzyMatch` over titles and keywords).
     case local
-    /// The rows come from elsewhere (a host search): the query is handed over as it's typed, and the rows shown as
-    /// given.
-    case remote(placeholder: String? = nil, changed: @MainActor (String) -> Void)
+    /// The same ranking, and the query handed over as it's typed (a host search after a pause): what the owner finds
+    /// comes back as `found`, listed under the page's matches. Each row shows once: a found row the ranking already
+    /// lists stays there; one the page has but the query doesn't match by characters (a pasted link) is listed with the
+    /// found ones.
+    case combined(found: SelectorSection?, changed: @MainActor (String) -> Void)
+}
+
+/// One of a page's tabs: two or more views of the same rows (a tracker's Priority and Recent), switched in place.
+public struct SelectorTab: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+
+    public init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
+/// A page's tabs: which there are, the one shown, and what switching does (its owner redraws the page).
+public struct SelectorTabs {
+    public let tabs: [SelectorTab]
+    public let current: String
+    public let switched: @MainActor (String) -> Void
+
+    public init(_ tabs: [SelectorTab], current: String, switched: @escaping @MainActor (String) -> Void) {
+        self.tabs = tabs
+        self.current = current
+        self.switched = switched
+    }
 }
 
 /// What a selector shows in place of rows.
@@ -159,17 +177,18 @@ public struct SelectorPage {
     public var left: (@MainActor () -> Void)?
     /// A tree page's branch opened (true) or closed (false) by id: its owner redraws the page.
     public var toggle: (@MainActor (String, Bool) -> Void)?
-    /// How tall its list may grow.
-    public var height: SelectorHeight
+    /// Views of its rows to switch between (← → with no query), shown next to the field until a query is typed; nil:
+    /// none.
+    public var tabs: SelectorTabs?
 
     public init(
         title: String, placeholder: String = "Search…", sections: [SelectorSection], search: SelectorSearch = .local,
         status: SelectorStatus = .ready, menu: [SelectorAction]? = nil, empty: String = "No matches",
         left: (@MainActor () -> Void)? = nil, toggle: (@MainActor (String, Bool) -> Void)? = nil,
-        height: SelectorHeight = .rows
+        tabs: SelectorTabs? = nil
     ) {
         self.toggle = toggle
-        self.height = height
+        self.tabs = tabs
         self.title = title
         self.placeholder = placeholder
         self.sections = sections
@@ -211,6 +230,17 @@ public final class SelectorModel {
     /// The selected row's id: kept across a page's updates while it's still listed.
     public private(set) var selectedID: String?
     public private(set) var menu: Menu?
+    /// Its owner is waiting on something the page doesn't show (opening a project): the selector shows it's busy, as
+    /// it does while the page is loading.
+    public var working = false
+
+    /// Whether the selector shows it's busy: its owner is working, or the page is loading.
+    public var busy: Bool {
+        switch page.status {
+        case .loading: true
+        case .ready, .failed: working
+        }
+    }
     /// The pages, root first: the top one shows.
     public private(set) var pages: [SelectorPage]
     /// Each pushed page's query and selection, restored when it's popped back to.
@@ -231,9 +261,7 @@ public final class SelectorModel {
     public var shown: [SelectorSection] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         switch page.search {
-        case .remote:
-            return page.sections.filter { !$0.items.isEmpty }
-        case .local where trimmed.isEmpty:
+        case .local where trimmed.isEmpty, .combined where trimmed.isEmpty:
             return page.sections
                 .map { section in
                     SelectorSection(
@@ -247,24 +275,60 @@ public final class SelectorModel {
                 }
                 .filter { !$0.items.isEmpty }
         case .local:
-            // One ranked list: sections stop meaning much once the user narrows by name.
-            // A title match ranks above any keyword match (a project's name above its folder path).
-            let all = page.sections.flatMap(\.items).filter { item in
-                switch item.visibility {
-                case .always, .searching: true
-                case .browsing: false
-                }
-            }
-            let ranked = all.enumerated()
-                .compactMap { offset, item -> (SelectorItem, Int, Int)? in
-                    if let title = FuzzyMatch.score(trimmed, in: item.title) { return (item, 1_000 + title, offset) }
-                    let keywords = item.keywords.compactMap { FuzzyMatch.score(trimmed, in: $0) }
-                    return keywords.max().map { (item, $0, offset) }
-                }
-                .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
-                .map(\.0)
+            let ranked = ranked(trimmed)
             return ranked.isEmpty ? [] : [SelectorSection(nil, items: ranked)]
+        case .combined(let found, _):
+            // The page's rows that match, then what the owner found that they don't already show.
+            let ranked = ranked(trimmed)
+            let matched = Set(ranked.map(\.id))
+            let more = (found?.items ?? []).filter { !matched.contains($0.id) }
+            return [
+                ranked.isEmpty ? nil : SelectorSection(nil, items: ranked),
+                more.isEmpty ? nil : SelectorSection(found?.title, items: more),
+            ].compactMap { $0 }
         }
+    }
+
+    /// The page's rows the query matches, best first, as one list: sections stop meaning much once the user narrows
+    /// by name. A title match ranks above any keyword match (a project's name above its folder path); a row listed in
+    /// two sections shows once, where it's first.
+    private func ranked(_ query: String) -> [SelectorItem] {
+        var seen = Set<String>()
+        let all = page.sections.flatMap(\.items).filter { item in
+            switch item.visibility {
+            case .always, .searching: seen.insert(item.id).inserted
+            case .browsing: false
+            }
+        }
+        return all.enumerated()
+            .compactMap { offset, item -> (SelectorItem, Int, Int)? in
+                if let title = FuzzyMatch.score(query, in: item.title) { return (item, 1_000 + title, offset) }
+                let keywords = item.keywords.compactMap { FuzzyMatch.score(query, in: $0) }
+                return keywords.max().map { (item, $0, offset) }
+            }
+            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
+            .map(\.0)
+    }
+
+    /// The page's tabs as shown: only without a query. A search covers every tab's rows, so they don't apply then.
+    public var tabs: SelectorTabs? {
+        query.trimmingCharacters(in: .whitespaces).isEmpty ? page.tabs : nil
+    }
+
+    /// → (`forward`) and ← with no query: a tree row opens or closes, else the page's next or previous tab shows
+    /// (wrapping). False when the key isn't the page's (with a query, they move the field's caret).
+    @discardableResult
+    public func horizontal(forward: Bool) -> Bool {
+        toggle(open: forward) || cycleTab(forward: forward)
+    }
+
+    private func cycleTab(forward: Bool) -> Bool {
+        guard menu == nil, let tabs, tabs.tabs.count > 1,
+            let index = tabs.tabs.firstIndex(where: { $0.id == tabs.current })
+        else { return false }
+        let count = tabs.tabs.count
+        tabs.switched(tabs.tabs[(index + (forward ? 1 : count - 1)) % count].id)
+        return true
     }
 
     public var items: [SelectorItem] { shown.flatMap(\.items) }
@@ -433,7 +497,7 @@ public final class SelectorModel {
     }
 
     private func queryChanged() {
-        if !quiet, case .remote(_, let changed) = page.search { changed(query) }
+        if !quiet, case .combined(_, let changed) = page.search { changed(query) }
         // A new query ranks rows anew: the best match is selected.
         selectedID = nil
         selectFirstIfNeeded()

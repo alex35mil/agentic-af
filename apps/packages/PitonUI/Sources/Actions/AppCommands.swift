@@ -15,7 +15,8 @@ public struct AppCommands: Commands {
 
     /// The actions with a menu item: their chords are registered by the menus, never twice (iOS).
     static let menuActions: [AppAction] = [
-        .newSession, .newEmptySession, .newSessionFromTracker, .renameSession, .stopSession, .commandPalette,
+        .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
+        .commandPalette,
         .nextSession, .previousSession,
     ]
 
@@ -24,6 +25,7 @@ public struct AppCommands: Commands {
             item(.newSession)
             item(.newEmptySession)
             item(.newSessionFromTracker, title: "New Session from Tracker…")
+            item(.newSessionFromRecent, title: "New Session from Recent Items…")
             item(.renameSession, title: "Rename Session…")
             item(.stopSession)
         }

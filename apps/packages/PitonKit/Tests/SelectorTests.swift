@@ -93,21 +93,60 @@ private func projects(_ ran: Ran) -> SelectorPage {
     #expect(!bare.open(.actions))
 }
 
-/// A remote search hands the query over as it's typed and shows its rows as given; a restored step's query isn't
-/// searched again.
-@MainActor @Test func remoteSearchHandsTheQueryOver() {
+/// A combined search filters the page's rows at once and hands the query over; what the owner finds beyond them is
+/// listed under them, each row once. A restored step's query isn't searched again.
+@MainActor @Test func combinedSearchFiltersAndAddsWhatsFound() {
     let ran = Ran()
     var searched: [String] = []
-    let page = SelectorPage(
-        title: "Issues", sections: [SelectorSection(nil, items: [item("i1", "Zebra", ran: ran)])],
-        search: .remote { searched.append($0) })
+    func page(found: [SelectorItem]) -> SelectorPage {
+        SelectorPage(
+            title: "Issues",
+            sections: [
+                SelectorSection("Priority", items: [item("i1", "Fix login", ran: ran), item("i2", "Zebra", ran: ran)])
+            ],
+            search: .combined(found: SelectorSection("More", items: found)) { searched.append($0) })
+    }
     let model = SelectorModel(projects(ran))
-    model.push(page)
-    model.query = "q"
-    #expect(searched == ["q"])
-    #expect(model.items.map(\.id) == ["i1"], "rows as given, not ranked by the query")
-    model.update(SelectorPage(title: "Issues", sections: [], search: page.search, status: .loading))
-    #expect(model.items.isEmpty && model.page.status == .loading)
+    model.push(page(found: []))
+    model.query = "log"
+    #expect(searched == ["log"])
+    #expect(model.items.map(\.id) == ["i1"], "filtered at once")
+    // The host found i1 again (matched already: once), i3 (new), and i2 (listed, but not matched by characters: a
+    // pasted link), under the page's matches.
+    model.update(
+        page(found: [
+            item("i1", "Fix login", ran: ran), item("i3", "Logout", ran: ran), item("i2", "Zebra", ran: ran),
+        ]))
+    #expect(model.shown.map(\.title) == [nil, "More"])
+    #expect(model.items.map(\.id) == ["i1", "i3", "i2"])
+    _ = model.back()
+    #expect(searched == ["log"], "going back doesn't search")
+}
+
+/// → and ← with no query cycle a page's tabs, wrapping both ways; with a query the tabs are hidden and the keys are the
+/// caret's; a page without tabs leaves them alone.
+@MainActor @Test func tabsCycleBothWays() {
+    var current = "priority"
+    func page() -> SelectorPage {
+        SelectorPage(
+            title: "Issues", sections: [],
+            tabs: SelectorTabs(
+                [SelectorTab(id: "priority", title: "Priority"), SelectorTab(id: "recent", title: "Recent")],
+                current: current, switched: { current = $0 }))
+    }
+    let model = SelectorModel(page())
+    #expect(model.horizontal(forward: true) && current == "recent")
+    model.update(page())
+    #expect(model.horizontal(forward: true) && current == "priority", "wraps")
+    model.update(page())
+    #expect(model.horizontal(forward: false) && current == "recent", "← goes back, wrapping")
+    model.update(page())
+    model.query = "fix"
+    #expect(model.tabs == nil, "a search covers both: no tabs")
+    #expect(!model.horizontal(forward: true) && current == "recent", "the caret's")
+    model.query = ""
+    #expect(model.tabs?.current == "recent", "back as they were")
+    #expect(!SelectorModel(SelectorPage(title: "X", sections: [])).horizontal(forward: true))
 }
 
 /// An update keeps the selection while the selected row is still listed.

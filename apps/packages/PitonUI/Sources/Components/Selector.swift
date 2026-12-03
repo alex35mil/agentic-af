@@ -12,14 +12,14 @@ import SwiftUI
 struct PitonSelector: View {
     @Bindable var model: SelectorModel
     let close: () -> Void
-    /// The height the whole selector may take (a tall page grows into it); nil: only the theme's row count.
-    var room: CGFloat?
+    /// The height the whole selector may take: its list grows with its rows into it, then scrolls.
+    let room: CGFloat
     /// The field's and the footer's heights together, measured: what a tall page's list leaves room for.
     @State private var chrome: CGFloat = 0
     @State private var fieldHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
-    /// Where the pointer last was over a row, in the window: a row that moves under it doesn't count as hovering.
-    @State private var pointer: CGPoint?
+    /// The selector's own height, measured: an open menu fits in it and the space above it.
+    @State private var height: CGFloat = 0
     @State private var id = UUID()
     @FocusState private var focused: Bool
     @Environment(ActionHandler.self) private var handler
@@ -27,33 +27,41 @@ struct PitonSelector: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PitonSearchField(placeholder: model.page.placeholder, text: $model.query, focus: $focused, equals: true)
-                .onSubmit { model.run(.primary) }
-                .onKeyPress(.downArrow) {
-                    model.move(1)
-                    return .handled
+            HStack(spacing: theme.space.m) {
+                PitonSearchField(
+                    placeholder: model.page.placeholder, text: $model.query, focus: $focused, equals: true)
+                // Hidden while a query is typed: the search covers every tab's rows.
+                if let tabs = model.tabs {
+                    SelectorTabsView(tabs: tabs)
                 }
-                .onKeyPress(.upArrow) {
-                    model.move(-1)
-                    return .handled
-                }
-                // A tree row's → and ← open and close it while the query is empty; otherwise they're the caret's.
-                .onKeyPress(.rightArrow) { model.toggle(open: true) ? .handled : .ignored }
-                .onKeyPress(.leftArrow) { model.toggle(open: false) ? .handled : .ignored }
-                // On iOS the focused field sees Esc before the window's hidden shortcuts: it goes through the
-                // selector's own order here (menu, step, close). The Mac's key monitor sees it first already.
-                .onKeyPress(.escape) {
-                    _ = handler.pressInSelector(KeyChord(.escape))
-                    return .handled
-                }
-                .padding(.horizontal, theme.space.l)
-                .padding(.vertical, theme.space.m)
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.size.height
-                } action: {
-                    fieldHeight = $0
-                }
-            PitonDivider()
+            }
+            .onSubmit { model.run(.primary) }
+            .onKeyPress(.downArrow) {
+                model.move(1)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                model.move(-1)
+                return .handled
+            }
+            // → and ← with no query: a tree row opens or closes, else the tabs switch; with one, they're the caret's.
+            .onKeyPress(.rightArrow) { model.horizontal(forward: true) ? .handled : .ignored }
+            .onKeyPress(.leftArrow) { model.horizontal(forward: false) ? .handled : .ignored }
+            // On iOS the focused field sees Esc before the window's hidden shortcuts: it goes through the
+            // selector's own order here (menu, step, close). The Mac's key monitor sees it first already.
+            .onKeyPress(.escape) {
+                _ = handler.pressInSelector(KeyChord(.escape))
+                return .handled
+            }
+            .padding(.horizontal, theme.space.l)
+            .padding(.vertical, theme.space.m)
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                fieldHeight = $0
+            }
+            // The rule under the field is the progress line: it sweeps while the selector waits on the host.
+            PitonProgressBar(active: model.busy)
             content
             PitonDivider()
             footer
@@ -63,8 +71,14 @@ struct PitonSelector: View {
                     footerHeight = $0
                 }
         }
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+        } action: {
+            height = $0
+        }
         .onChange(of: fieldHeight + footerHeight, initial: true) { _, total in
-            chrome = total + 2 * theme.borderWidth
+            // The progress line (at least 2 pt) and the rule above the footer.
+            chrome = total + Swift.max(theme.borderWidth, 2) + theme.borderWidth
         }
         // A click outside an open menu closes it.
         .overlay {
@@ -115,12 +129,9 @@ struct PitonSelector: View {
         let sections = model.shown
         let metrics = RowMetrics(theme: theme)
         let inset = 2 * theme.length("row.inset")
-        let rowsMax = metrics.height(rows: theme.number("selector.rows.max")) + inset
+        let rowsMin = metrics.height(rows: theme.number("selector.rows.min")) + inset
         ScrollViewReader { proxy in
-            FittedScroll(
-                min: metrics.height(rows: theme.number("selector.rows.min")) + inset,
-                max: listMax(rows: rowsMax)
-            ) {
+            FittedScroll(min: rowsMin, max: listMax(min: rowsMin)) {
                 VStack(alignment: .leading, spacing: 0) {
                     if case .failed(let message) = model.page.status {
                         PitonBanner(message, role: .danger)
@@ -150,13 +161,9 @@ struct PitonSelector: View {
         }
     }
 
-    /// The list's maximum: the theme's row count, or for a tall page what the room leaves after the field and footer
-    /// (never less than the row count).
-    private func listMax(rows: CGFloat) -> CGFloat {
-        switch (model.page.height, room) {
-        case (.rows, _), (.window, nil): rows
-        case (.window, let room?): Swift.max(rows, room - chrome)
-        }
+    /// The list's maximum: what the room leaves after the field and the footer, never less than its minimum.
+    private func listMax(min: CGFloat) -> CGFloat {
+        Swift.max(min, room - chrome)
     }
 
     private func row(_ item: SelectorItem) -> some View {
@@ -185,20 +192,6 @@ struct PitonSelector: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        #if os(macOS)
-            // Hovering selects only when the pointer moves: rows that shift under a still pointer (a folder opening
-            // above) don't take the selection from the keys.
-            .onContinuousHover(coordinateSpace: .global) { phase in
-                switch phase {
-                case .active(let location):
-                    guard location != pointer else { return }
-                    pointer = location
-                    model.select(item.id)
-                case .ended:
-                    break
-                }
-            }
-        #endif
     }
 
     @ViewBuilder private func accessory(_ accessory: SelectorAccessory) -> some View {
@@ -215,20 +208,24 @@ struct PitonSelector: View {
     @ViewBuilder private var placeholder: some View {
         switch model.page.status {
         case .loading:
-            ProgressView().controlSize(.small).padding(theme.space.xl)
-        case .ready, .failed:
-            Text(model.page.empty)
+            Text("Loading\u{2026}")
                 .font(theme.typography.content(.footnote))
                 .foregroundStyle(theme.dim)
                 .padding(theme.space.xl)
+        case .ready, .failed:
+            // Centered in the list: a search that found nothing says so; an empty list says why (the page's text).
+            if model.query.trimmingCharacters(in: .whitespaces).isEmpty {
+                PitonEmptyState(model.page.empty, systemImage: "tray", size: .compact)
+            } else {
+                PitonEmptyState("No results", systemImage: "magnifyingglass", size: .compact)
+            }
         }
     }
 
-    /// The characters of `text` the query matched, as the local search's best match found them; none without a query
-    /// or a match.
+    /// The characters of `text` the query matched, as the ranking's best match found them; none without a query or a
+    /// match (a row the host found by its own search may not match by characters at all).
     private func highlight(_ text: String) -> [String.Index] {
-        guard case .local = model.page.search else { return [] }
-        return FuzzyMatch.matched(model.query, in: text) ?? []
+        FuzzyMatch.matched(model.query, in: text) ?? []
     }
 
     // MARK: Footer
@@ -303,6 +300,9 @@ struct PitonSelector: View {
                 },
                 title: open == .actions ? model.selected?.title : model.page.title,
                 search: .always,
+                // Anchored above the footer, it grows up: it may rise past the selector's top into the space over it
+                // (`overlay.offset`, below the window's toolbar), never under the toolbar.
+                room: height + theme.length("overlay.offset") - theme.space.xl - 2 * theme.space.s,
                 close: { model.closeMenu() }
             )
             .frame(maxWidth: 320)
@@ -344,13 +344,49 @@ struct SelectorOverlay: View {
                 case nil: close()
                 }
             } content: {
-                // A tall page takes up to the theme's share of the window, its offset from the top included.
+                // Up to the theme's share of the window, its offset from the top included.
                 PitonSelector(
                     model: model, close: close,
-                    room: window.size.height * theme.number("selector.tall.height")
-                        - theme.length("overlay.offset"))
+                    room: window.size.height * theme.number("selector.height") - theme.length("overlay.offset"))
             }
         }
+    }
+}
+
+/// A page's tabs next to the field: the current one highlighted, a click switches. ← and → cycle them with no query
+/// (`SelectorModel.horizontal`); the keycaps say so.
+private struct SelectorTabsView: View {
+    let tabs: SelectorTabs
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.space.xs) {
+            ForEach(tabs.tabs) { tab in
+                let current = tab.id == tabs.current
+                Button {
+                    if !current { tabs.switched(tab.id) }
+                } label: {
+                    Text(tab.title)
+                        .font(theme.typography.content(.footnote))
+                        .foregroundStyle(current ? theme.text : theme.dim)
+                        .padding(.horizontal, theme.space.s)
+                        .padding(.vertical, theme.space.xs)
+                        .background {
+                            if current {
+                                PitonShape(.s, in: theme).fill(theme.color("row.selected.background"))
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityAddTraits(current ? .isSelected : [])
+            }
+            PitonKeycap(KeySequence(KeyChord(.left)))
+            PitonKeycap(KeySequence(KeyChord(.right)))
+                .help("← and → switch")
+        }
+        .fixedSize()
     }
 }
 

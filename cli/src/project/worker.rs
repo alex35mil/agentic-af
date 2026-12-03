@@ -743,13 +743,25 @@ fn workers_of(source: &Path) -> Result<Vec<WorkerInfo>> {
     Ok(workers)
 }
 
-/// The work items `source`'s workers are for (`agent.itemId`), each once: what's already active in Piton. `source` is
-/// a resolved source checkout (`Workspace::source`), so no Git call is needed to find it.
-pub fn item_ids(source: &Path) -> Result<Vec<String>> {
-    let mut ids: Vec<String> = workers_of(source)?.into_iter().filter_map(|w| w.item_id).collect();
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+/// A work item a worker is for (`agent.itemId`): what's already active in Piton, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerItem {
+    pub item_id: String,
+    pub worker: PathBuf,
+}
+
+/// The work items `source`'s workers are for, each with its worker, in the workers' order. `source` is a resolved
+/// source checkout (`Workspace::source`), so no Git call is needed to find it.
+pub fn items(source: &Path) -> Result<Vec<WorkerItem>> {
+    Ok(workers_of(source)?
+        .into_iter()
+        .filter_map(|w| {
+            Some(WorkerItem {
+                item_id: w.item_id?,
+                worker: w.path,
+            })
+        })
+        .collect())
 }
 
 /// The worker containing `path`: the worker itself, or the worker a folder inside it belongs to. `NotAWorker` when it's

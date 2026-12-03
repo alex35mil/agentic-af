@@ -534,7 +534,9 @@ Where sessions start, for the apps' new-session flow (`daemon/projects.rs`):
   each role read on its own: one that fails is a `problem` next to the other's items. Each item carries its `prompt`,
   the one rule for every client (`tracker::prompt_for`): `/epic <ref> <title> `, `/task <ref> <title> `,
   `/pr <ref> <title> `, or `<ref> <title> ` for an unclassified issue (no Epic Kind label), which the agent classifies
-  (the workflow context tells it to).
+  (the workflow context tells it to). An item on the configured GitHub Project board (an issue, or a pull request
+  added to it) carries `board_url`, its pane on the board, read in the same request (the board item's `databaseId`),
+  so the apps show it without another request.
 
 - `projects.list` → `{favorites, recent}`: the host file's `favorites`, in order, and the 10 projects sessions were
   most recently created in (the state database's `projects`, updated by `session.create`). Each is `{path, name,
@@ -820,7 +822,7 @@ arrive out of request order.
 | `daemon.logging {policy}` | `{state}`; until it expires or the daemon restarts |
 | `workspaces.tree` | `{roots, truncated}`; see "Workspace roots" |
 | `tracker.issues {workspace, list: "priority" \| "recent"}` | `{state: "workflows_off", path}`, `{state: "no_tracker", reason: "absent" \| "disabled", path?}`, or `{state: "ready", provider?, items, problems?}`, items (`id`, `reference?`, `title`, `url`, `kind` (`epic`, `task`, `pull_request`, `unclassified`), `status` (`{state: "set", name, lifecycle?}` or `{state: "unset"}`), `priority?`, `created_at`, `prompt`); see "Tracker issues" and "Projects". `workspace` is checked as for `session.create` |
-| `tracker.search {workspace, query}` | The same reply: the item a reference names, or a text search |
+| `tracker.search {workspace, query}` | The same reply: the item a reference (`#12`, `ENG-12`) or a link names (a GitHub issue or pull request, a GitHub Project item's pane, a Linear issue or Project), each with `worker` when the project has one for it; or a text search, which leaves those out. A link to another repository or team is refused, naming it |
 | `projects.list`, `project.favorite {project, favorite}`, `project.open {project}`, `project.workers {project}`, `project.sessions {project, before?, limit?}` | See "Projects" |
 | `draft.save {draft, target, text, at}` | `{draft?}`: the draft as kept (this one, or a newer one), absent once emptied. See "Sessions" |
 | `draft.retarget {draft, target}` | `{draft}`; a new session's draft only |
@@ -859,17 +861,27 @@ no separate worker headers. Selection changes only the card border to cyan, with
 New Session (⌘N) opens the new-session flow, built for a new worker, as a selector: favorites and recent projects (the
 project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
 its folders closed: → opens a folder and ← closes it, ← on a project selects its folder, a click on a chevron
-toggles it. A project listed above shows in the tree only inside an open folder; the selector grows with the tree up to
-`selector.tall.height` of the window. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
+toggles it. A project listed above shows in the tree only inside an open folder. Every selector grows with its rows up
+to `selector.height` of the window, then scrolls. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
 under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row, ↩
 continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an empty prompt in a
 new worker or the source, ⌥⌘↩ (`new_session_existing_worker`, in the `selector` context) one in an existing worker,
 and ⌘K lists them all. Two more entries skip ahead for the project on screen: New Empty Session (⇧⌘N,
 `new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
-`next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step. With
-no project on screen, both show the projects with ↩ doing that instead of Continue. The tracker step lists Priority (Recent fetched beside it, with incoming pull requests, in the selector's menu),
-searches the host as it's typed, and its first row takes no item. The existing workers are a step too; Esc goes back
-one. Then the session view itself is the prompt: no history, the prompt box at
+`next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step, on
+Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with ↩
+doing that instead of Continue. The tracker step has two tabs next to its field, Priority and Recent (with incoming
+pull requests), both fetched at once: → and ← switch them while the field is empty. Its menu (⇧⌘K) offers New
+Empty Session for the project, and an item's ⌘K its links: open or copy its page, and its board pane when it's on the
+GitHub Project board. Typing hides the tabs and filters both lists' items at once, each once;
+after a pause the
+host's search (`tracker.search`) adds what they don't have, under them (the last results stay while the next search
+runs). An item's ↩ (Start) creates its session at once from the item's `prompt`, in a new worker, as a submit would
+(a failure leaves the text in the box with the error); ⌘↩ (Edit Prompt) opens the prompt to edit first. `#12`,
+`ENG-12`, or a pasted link finds its item even when a worker is for it: that row's ↩ switches to the
+worker's latest session, and its second action opens a new session in that worker. It lists items only: an empty
+prompt is New Empty Session's or a project row's ⌘↩. A line under the selector's field sweeps while it waits on the
+host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no history, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it, and the steps show where the history will be.
 
@@ -1082,7 +1094,9 @@ controls `control.<part or state>.<property>`
   text on fills 4.5:1; a field's resting outline 1.75:1 and focus ring 3:1). A user's theme that falls short is used,
   with a warning in Settings > Appearance.
 - **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
-  list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`).
+  list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`). Only the
+  keys select; a click or tap runs the row. The pointer shows a fainter wash (`row.hover.*`), and only once it moves
+  over a row: a still pointer where rows appear or shift (results arriving, a folder opening) hovers nothing.
 
 Three type voices: small uppercase letter-spaced labels and data in the code font, content in the text font. The text
 font as default and the roomier reading line spacing apply to the session list and conversations, not to Settings.

@@ -20,9 +20,15 @@ struct PitonMenuList: View {
     let entries: [MenuEntry]
     var title: String?
     var search: MenuSearch = .whenLong
+    /// The most height the whole menu may take (its presenter's room); nil: only the theme's row count bounds it. Past
+    /// it, the list scrolls, so the menu never runs out of its presenter (under the window's toolbar).
+    var room: CGFloat?
     let close: () -> Void
     @State private var query = ""
     @State private var selected = 0
+    /// The title's and the search field's heights, measured: what the list leaves room for.
+    @State private var titleHeight: CGFloat = 0
+    @State private var fieldHeight: CGFloat = 0
     /// Where the keys go: the search field when there is one, else the list.
     @FocusState private var focus: MenuFocus?
     @Environment(\.theme) private var theme
@@ -55,13 +61,14 @@ struct PitonMenuList: View {
                     .padding(.horizontal, theme.space.m)
                     .padding(.top, theme.space.s)
                     .padding(.bottom, theme.space.xs)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        titleHeight = $0
+                    }
             }
             ScrollViewReader { proxy in
-                FittedScroll(
-                    min: 0,
-                    max: RowMetrics(theme: theme).height(rows: theme.number("menu.rows.max"))
-                        + 2 * theme.length("row.inset")
-                ) {
+                FittedScroll(min: 0, max: listMax) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
                             // A new group: a rule after the one before it, as far from the rows as their highlight is
@@ -110,6 +117,11 @@ struct PitonMenuList: View {
                     }
                     .padding(.horizontal, theme.space.m)
                     .padding(.vertical, theme.space.s)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        fieldHeight = $0
+                    }
             }
         }
         .frame(minWidth: 240, idealWidth: 300)
@@ -147,6 +159,17 @@ struct PitonMenuList: View {
     }
 
     private static func rowID(_ id: String) -> String { "row:" + id }
+
+    /// The list's maximum: the theme's row count, and within `room` what the title and the field leave (at least two
+    /// rows, so a cramped menu still shows where it scrolls).
+    private var listMax: CGFloat {
+        let metrics = RowMetrics(theme: theme)
+        let inset = 2 * theme.length("row.inset")
+        let rows = metrics.height(rows: theme.number("menu.rows.max")) + inset
+        guard let room else { return rows }
+        let chrome = titleHeight + (searchable ? fieldHeight + theme.borderWidth : 0)
+        return Swift.min(rows, Swift.max(metrics.height(rows: 2) + inset, room - chrome))
+    }
 
     private var shown: [MenuEntry] {
         query.isEmpty ? entries : FuzzyMatch.rank(entries, query: query, title: \.title)

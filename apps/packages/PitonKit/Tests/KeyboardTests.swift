@@ -291,7 +291,8 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func availabilityFollowsThePath() {
     #expect(
         AppAction.available(on: window, device: .mac) == [
-            .newSession, .newEmptySession, .newSessionFromTracker, .renameSession, .stopSession, .refreshCredentials,
+            .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
+            .refreshCredentials,
             .commandPalette,
         ])
     #expect(AppAction.available(on: list, device: .mac).contains(.nextSession))

@@ -85,9 +85,12 @@ public struct RootView: View {
         // The new-session flow, a selector over the window like the palette: it joins the modal stack itself.
         .overlay {
             if let start = actions.picking {
-                NewSessionPicker(store: store, start: start) { session, text in
+                NewSessionPicker(store: store, start: start) { chosen in
                     actions.picking = nil
-                    actions.selected = .newSession(NewPrompt(session: session, text: text))
+                    actions.selected = .newSession(NewPrompt(chosen))
+                } showSession: { key in
+                    actions.picking = nil
+                    actions.select(key)
                 } close: {
                     actions.picking = nil
                 }
@@ -186,12 +189,18 @@ public struct RootView: View {
 
     @ViewBuilder private var sessionDetail: some View {
         if case .newSession(let prompt) = actions.selected {
-            NewSessionView(store: store, prompt: prompt) { key in actions.select(key) }
-                .id(prompt.id)
-                .canvasBars()
-                #if os(iOS)
-                    .toolbar(.hidden, for: .tabBar)
-                #endif
+            NewSessionView(store: store, prompt: prompt) {
+                if case .newSession(let shown) = actions.selected, shown.id == prompt.id {
+                    actions.selected = .newSession(shown.sent)
+                }
+            } created: { key in
+                actions.select(key)
+            }
+            .id(prompt.id)
+            .canvasBars()
+            #if os(iOS)
+                .toolbar(.hidden, for: .tabBar)
+            #endif
         } else if let selection, store.sessions.contains(where: { $0.key == selection }) {
             SessionView(store: store, session: selection)
                 .id(selection)

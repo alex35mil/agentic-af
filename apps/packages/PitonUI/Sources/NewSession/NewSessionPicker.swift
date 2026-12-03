@@ -11,8 +11,12 @@ struct NewSessionPicker: View {
     @State private var flow: NewSessionFlow
     let close: () -> Void
 
-    init(store: Store, start: PickerStart, open: @escaping (NewSession, String) -> Void, close: @escaping () -> Void) {
-        _flow = State(initialValue: NewSessionFlow(store: store, start: start, open: open))
+    init(
+        store: Store, start: PickerStart, open: @escaping (ChosenPrompt) -> Void,
+        showSession: @escaping (SessionKey) -> Void, close: @escaping () -> Void
+    ) {
+        _flow = State(
+            initialValue: NewSessionFlow(store: store, start: start, open: open, showSession: showSession))
         self.close = close
     }
 
@@ -21,6 +25,8 @@ struct NewSessionPicker: View {
             .opacity(flow.skipping ? 0 : 1)
             .allowsHitTesting(!flow.skipping)
             .task { await flow.start() }
+            // Closed (Esc, ⌘W, a click outside, a pick): replies still in flight land nowhere.
+            .onDisappear { flow.closing() }
             .sheet(item: trustBinding) { pending in
                 TrustQuestion(needed: pending.needed) { decision in
                     Task { await flow.answered(decision) }

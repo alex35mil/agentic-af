@@ -24,7 +24,8 @@ struct PitonRow<Trailing: View>: View {
     /// Where it sits in a tree (`tree(_:toggle:)`); nil for a flat list.
     private var tree: SelectorTreePlace?
     private var toggle: (() -> Void)?
-    @State private var hovering = false
+    /// The pointer over the row, as hovering shows it (`RowHover`).
+    @State private var hover = RowHover.outside
     @Environment(\.theme) private var theme
 
     init(
@@ -95,15 +96,24 @@ struct PitonRow<Trailing: View>: View {
         .padding(.horizontal, theme.length("row.inset"))
         .contentShape(Rectangle())
         #if os(macOS)
-            .onHover { hovering = $0 }
+            // In the window's space: a row that moves under a still pointer sees the same location, so it doesn't
+            // count as hovered.
+            .onContinuousHover(coordinateSpace: .global) { phase in
+                switch phase {
+                case .active(let location): hover = hover.pointer(at: location)
+                case .ended: hover = .outside
+                }
+            }
         #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var layers: StateLayers {
         if selected { return .read("row.selected", from: theme, indicator: true, text: true) }
-        if hovering { return .read("row.hover", from: theme) }
-        return StateLayers()
+        switch hover {
+        case .moving: return .read("row.hover", from: theme)
+        case .outside, .resting: return StateLayers()
+        }
     }
 
     /// `string` with the characters at `indices` in the accent.
@@ -125,6 +135,25 @@ struct PitonRow<Trailing: View>: View {
             PitonBadge(text, role: role)
         case .symbol(let name):
             Image(systemName: name).foregroundStyle(theme.dim)
+        }
+    }
+}
+
+/// The pointer over a row: hovering shows only while the pointer moves over it. A pointer that rests where rows appear
+/// or shift (results arriving, a folder opening) hovers nothing until it moves.
+enum RowHover: Equatable {
+    case outside
+    /// Over the row, but it hasn't moved since it got there: where it entered, for the first move.
+    case resting(at: CGPoint)
+    /// Over the row, and it moved there.
+    case moving
+
+    /// The pointer seen at `location` over the row.
+    func pointer(at location: CGPoint) -> RowHover {
+        switch self {
+        case .outside: .resting(at: location)
+        case .resting(let entered): location == entered ? self : .moving
+        case .moving: .moving
         }
     }
 }

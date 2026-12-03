@@ -14,11 +14,17 @@ struct NewSessionView: View {
     @State private var busy = false
     @State private var error: String?
     let created: (SessionKey) -> Void
+    /// The prompt was sent as it opened: its owner marks it sent, so it isn't sent again.
+    let sent: () -> Void
     @Environment(\.typography) private var typography
 
-    init(store: Store, prompt: NewPrompt, created: @escaping (SessionKey) -> Void) {
+    init(
+        store: Store, prompt: NewPrompt, sent: @escaping () -> Void = {},
+        created: @escaping (SessionKey) -> Void
+    ) {
         self.store = store
         self.created = created
+        self.sent = sent
         _prompt = State(initialValue: prompt)
         let box = PromptDraft(
             store: store, target: prompt.session.target, key: prompt.id,
@@ -63,6 +69,17 @@ struct NewSessionView: View {
         }
         .navigationTitle("New session")
         .task { workers = (try? await store.projectWorkers(project)) ?? [] }
+        // Sent as it opens (a tracker item's Start): the same submit the user would make, so a failure leaves the text
+        // in the box with the error, to send again. Once only: `prompt` keeps its id across retargets.
+        .task(id: prompt.id) {
+            switch prompt.sending {
+            case .now:
+                sent()
+                await submit(prompt.text)
+            case .afterEditing:
+                break
+            }
+        }
         // The host's copy of this prompt: submitted elsewhere, it's that session now; deleted or emptied elsewhere, the
         // box empties and keeps its project and choices.
         .onChange(of: hostState) { _, state in follow(state) }

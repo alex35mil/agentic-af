@@ -85,7 +85,8 @@ public final class ActionHandler {
     func canRun(_ action: AppAction, on path: [KeymapContext]) -> Bool {
         guard action.devices.contains(store.device), path.contains(action.context) else { return false }
         switch action {
-        case .newSession, .newEmptySession, .newSessionFromTracker: return store.link == .connected
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent:
+            return store.link == .connected
         case .renameSession: return store.link == .connected && selectedSession != nil
         case .stopSession: return activeSession != nil
         case .refreshCredentials: return store.link == .connected
@@ -105,7 +106,8 @@ public final class ActionHandler {
         switch action {
         case .newSession: picking = PickerStart(entry: .steps, project: shownProject)
         case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
-        case .newSessionFromTracker: picking = PickerStart(entry: .tracker, project: shownProject)
+        case .newSessionFromTracker: picking = PickerStart(entry: .tracker(.priority), project: shownProject)
+        case .newSessionFromRecent: picking = PickerStart(entry: .tracker(.recent), project: shownProject)
         case .newSessionExistingWorker: activeSelector?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
@@ -196,10 +198,10 @@ public final class ActionHandler {
             }
             return true
         }
-        // A tree row's → and ←, while the query is empty: here, before the search field's editor takes them for the
-        // caret. With a query they're the caret's.
+        // → and ← while the query is empty: a tree row opens or closes, else the page's tabs switch. Here, before the
+        // search field's editor takes them for the caret; with a query they're the caret's.
         if chord == KeyChord(.right) || chord == KeyChord(.left) {
-            return selector.model.toggle(open: chord == KeyChord(.right))
+            return selector.model.horizontal(forward: chord == KeyChord(.right))
         }
         let path = KeymapContext.selector.path
         switch keymap.resolve(KeySequence(chord), on: path) {
@@ -258,12 +260,28 @@ struct NewPrompt: Hashable, Identifiable {
     /// Whether the host has it as a draft already (opened from the sidebar), or it's new (its text, like an item's
     /// prompt, is saved once the user types or submits).
     let saved: Bool
+    /// Sent as it opens (a tracker item's Start), or when the user submits it. Once sent, it's `afterEditing`
+    /// (`sent`): a view built again for it (a failed send, the screen rebuilt) doesn't send it twice.
+    private(set) var sending: ChosenPrompt.Sending
 
-    init(session: NewSession, text: String = "") {
+    /// The same prompt, sent already: from here on, the user's submit sends it again.
+    var sent: NewPrompt {
+        var prompt = self
+        prompt.sending = .afterEditing
+        return prompt
+    }
+
+    init(session: NewSession, text: String = "", sending: ChosenPrompt.Sending = .afterEditing) {
         self.id = UUID().uuidString
         self.session = session
         self.text = text
         self.saved = false
+        self.sending = sending
+    }
+
+    /// A prompt the new-session flow chose.
+    init(_ chosen: ChosenPrompt) {
+        self.init(session: chosen.session, text: chosen.text, sending: chosen.sending)
     }
 
     /// A saved new-session draft.
@@ -273,6 +291,7 @@ struct NewPrompt: Hashable, Identifiable {
         self.session = NewSession(project: project, checkout: checkout, mode: mode, item: item)
         self.text = draft.text
         self.saved = true
+        self.sending = .afterEditing
     }
 }
 
@@ -290,8 +309,8 @@ enum NewSessionEntry: Hashable {
     case steps
     /// An empty prompt for the project on screen, without the selector; with none, the projects, ↩ opening one.
     case emptySession
-    /// The tracker step for the project on screen; with none, the projects, ↩ going to their tracker.
-    case tracker
+    /// The tracker step for the project on screen, on `list`; with none, the projects, ↩ going to their tracker.
+    case tracker(TrackerList)
 }
 
 extension View {
