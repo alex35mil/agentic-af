@@ -22,10 +22,31 @@ pub enum Link {
         number: u64,
         kind: GitHubKind,
     },
+    /// A GitHub Project item's pane by the board item's ID (`…/projects/<n>/…?pane=issue&itemId=<id>`, as the board's
+    /// own links have it): which issue or pull request it is takes a read of the board.
+    GitHubBoardItem(BoardItem),
     /// `linear.app/<workspace>/issue/<ENG-12>/<slug>`: the identifier, uppercase.
     LinearIssue(String),
     /// `linear.app/<workspace>/project/<slug>-<slug id>`: the slug ID, which Linear's `project(id:)` accepts.
     LinearProject(String),
+}
+
+/// A board item named by its board (`users` or `orgs`, the owner's login, the Project's number) and its numeric ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardItem {
+    pub owner_type: crate::config::tables::tracker::OwnerType,
+    pub owner: String,
+    pub project: u64,
+    pub item_id: u64,
+}
+
+impl BoardItem {
+    /// Whether it's on the configured board (owners compare ignoring case, as GitHub's logins do).
+    pub fn on(&self, board: &crate::config::tables::tracker::GitHubProject) -> bool {
+        self.owner_type == board.owner_type
+            && self.owner.eq_ignore_ascii_case(board.owner.as_str())
+            && self.project == board.number.get()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +62,9 @@ impl Link {
     pub fn describe(&self) -> String {
         match self {
             Link::GitHub { repository, number, .. } => format!("{repository}#{number}"),
+            Link::GitHubBoardItem(item) => {
+                format!("item {} on {}'s Project {}", item.item_id, item.owner, item.project)
+            }
             Link::LinearIssue(identifier) => identifier.clone(),
             Link::LinearProject(slug) => format!("Linear Project {slug}"),
         }
@@ -76,9 +100,23 @@ fn link(text: &str) -> Option<Link> {
 
 fn github(parts: &[&str], query: Option<&str>) -> Option<Link> {
     match parts {
-        // A Project view with an item's pane open: the item rides in `issue=`.
-        ["orgs" | "users", _, "projects", ..] => {
-            let value = query?.split('&').find_map(|pair| pair.strip_prefix("issue="))?;
+        // A Project view with an item's pane open: the item rides in `issue=` (its repository and number) or
+        // `itemId=` (the board item, as the board's own links have it).
+        [owners @ ("orgs" | "users"), owner, "projects", project, ..] => {
+            // `issue=` names the item outright, so it wins when both are there.
+            let pairs: Vec<&str> = query?.split('&').collect();
+            let Some(value) = pairs.iter().find_map(|pair| pair.strip_prefix("issue=")) else {
+                let id = pairs.iter().find_map(|pair| pair.strip_prefix("itemId="))?;
+                return Some(Link::GitHubBoardItem(BoardItem {
+                    owner_type: match *owners {
+                        "orgs" => crate::config::tables::tracker::OwnerType::Org,
+                        _ => crate::config::tables::tracker::OwnerType::User,
+                    },
+                    owner: (*owner).to_string(),
+                    project: project.parse().ok()?,
+                    item_id: id.parse().ok()?,
+                }));
+            };
             let decoded = value.replace("%7C", "|").replace("%7c", "|");
             let mut fields = decoded.split('|');
             let (owner, repo, number) = (fields.next()?, fields.next()?, fields.next()?);
@@ -139,6 +177,16 @@ mod tests {
                 "https://github.com/users/alex35mil/projects/2/views/1?pane=issue&itemId=9&issue=alex35mil%7CPiton%7C497"
             ),
             gh("alex35mil/Piton", 497, GitHubKind::Either)
+        );
+        // The board's own link: the item's ID only.
+        assert_eq!(
+            parse("https://github.com/users/alex35mil/projects/2/views/1?pane=issue&itemId=327373390"),
+            Query::Link(Link::GitHubBoardItem(BoardItem {
+                owner_type: crate::config::tables::tracker::OwnerType::User,
+                owner: "alex35mil".into(),
+                project: 2,
+                item_id: 327373390,
+            }))
         );
         // A Project view without an item open, and other pages, are words.
         assert_eq!(

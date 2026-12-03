@@ -702,7 +702,11 @@ async fn graphql_server(
                         })
                         .unwrap_or("")
                         .to_string();
-                    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    // A REST read has no body: the handler sees its request line (`GET /users/…`) as `{"get": path}`.
+                    let body: Value = match head.lines().next().and_then(|l| l.strip_prefix("GET ")) {
+                        Some(rest) => json!({"get": rest.split(' ').next().unwrap_or("")}),
+                        None => serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    };
                     let (status, reply) = answer(&authorization, &body);
                     seen.lock().unwrap().push((authorization, body));
                     let reply = reply.to_string();
@@ -723,6 +727,8 @@ fn client(github: &str, linear: &str) -> http::Client {
         credential::Secret::for_tests("lin_api_x"),
         http::Endpoints {
             github: github.into(),
+            // The test server answers every path; a REST read goes to its root.
+            github_rest: github.trim_end_matches("/graphql").into(),
             linear: linear.into(),
         },
     )
@@ -1142,4 +1148,46 @@ fn found_items_name_their_worker() {
         Some(std::path::Path::new("/p/r.workers/12-fix"))
     );
     assert_eq!(items[1].worker, None);
+}
+
+/// A board item's link (the board's own, by the item's ID) reads the item through GitHub's REST API and becomes a link
+/// to the issue it is; one the board doesn't have, or a draft, is none.
+#[tokio::test]
+async fn a_board_items_link_reads_its_issue() {
+    let (url, seen) = graphql_server(|_, body| match body["get"].as_str() {
+        Some("/users/o/projectsV2/2/items/77") => (
+            200,
+            json!({"id": 77, "content_type": "Issue", "content": {"number": 12, "html_url": "https://github.com/o/r/issues/12"}}),
+        ),
+        Some("/users/o/projectsV2/2/items/78") => (200, json!({"id": 78, "content_type": "DraftIssue", "content": {}})),
+        Some(_) | None => (404, json!({"message": "Not Found"})),
+    })
+    .await;
+    let client = client(&url, "http://unused");
+    let item = |id: u64| query::BoardItem {
+        owner_type: crate::config::tables::tracker::OwnerType::User,
+        owner: "o".into(),
+        project: 2,
+        item_id: id,
+    };
+    assert_eq!(
+        github::board_item(&client, &item(77)).await.unwrap(),
+        Some(query::Link::GitHub {
+            repository: "o/r".into(),
+            number: 12,
+            kind: query::GitHubKind::Issue,
+        })
+    );
+    assert_eq!(github::board_item(&client, &item(78)).await.unwrap(), None, "a draft");
+    assert_eq!(
+        github::board_item(&client, &item(79)).await.unwrap(),
+        None,
+        "not on the board"
+    );
+    assert!(seen.lock().unwrap()[0].0.starts_with("Bearer "));
+    // Only the configured board's items are read: another owner's or number isn't.
+    let board: crate::config::tables::tracker::GitHubProject =
+        toml::from_str("owner = \"O\"\nowner_type = \"user\"\nnumber = 2\n").unwrap();
+    assert!(item(77).on(&board));
+    assert!(!query::BoardItem { project: 3, ..item(77) }.on(&board));
 }

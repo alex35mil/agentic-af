@@ -575,6 +575,19 @@ pub async fn search(
                 .await?
             }
             query::Query::Link(link) => {
+                // A board item's link names the item only: the board says which issue or pull request it is.
+                let link = match link {
+                    query::Link::GitHubBoardItem(item) => {
+                        let resolved = timed(&mut timings.tracker, resolve_board_item(&tracker, &forge, &item)).await?;
+                        resolved.ok_or_else(|| {
+                            TrackerError::NotFound(format!(
+                                "{} isn't an issue or pull request on this project's board",
+                                query::Link::GitHubBoardItem(item.clone()).describe()
+                            ))
+                        })?
+                    }
+                    query::Link::GitHub { .. } | query::Link::LinearIssue(_) | query::Link::LinearProject(_) => link,
+                };
                 if !takes(&tracker, &forge, &link) {
                     return Err(TrackerError::NotFound(format!(
                         "{} isn't in this project's tracker or forge",
@@ -595,6 +608,35 @@ pub async fn search(
     }
     .await;
     (result, timings)
+}
+
+/// The issue or pull request a board item is, read with the role whose board it's on: the GitHub tracker's Project, or
+/// the forge's (a GitHub tracker's board). None when neither has that board, or the board has no such item.
+async fn resolve_board_item(
+    tracker: &Option<Result<Connection, TrackerError>>,
+    forge: &Option<Result<ForgeConnection, TrackerError>>,
+    item: &query::BoardItem,
+) -> Result<Option<query::Link>, TrackerError> {
+    let tracker_client = match tracker {
+        Some(Ok(Connection {
+            tracker: TrackerProvider::GitHub(config),
+            client,
+            ..
+        })) if item.on(&config.project) => Some(client),
+        Some(Ok(_)) | Some(Err(_)) | None => None,
+    };
+    let forge_client = match forge {
+        Some(Ok(ForgeConnection {
+            board: Some(board),
+            client,
+            ..
+        })) if item.on(board) => Some(client),
+        Some(Ok(_)) | Some(Err(_)) | None => None,
+    };
+    match tracker_client.or(forge_client) {
+        Some(client) => github::board_item(client, item).await,
+        None => Ok(None),
+    }
 }
 
 /// Whether a role that's on can read `link`: its provider and its repository or team. A role whose connection failed
@@ -637,7 +679,9 @@ fn tracker_takes(tracker: &TrackerProvider, link: &query::Link) -> bool {
             | query::Link::LinearIssue(_)
             | query::Link::LinearProject(_),
         )
-        | (TrackerProvider::Linear(_), query::Link::GitHub { .. }) => false,
+        | (TrackerProvider::Linear(_), query::Link::GitHub { .. })
+        // Resolved to its issue or pull request before this asks.
+        | (_, query::Link::GitHubBoardItem(_)) => false,
     }
 }
 
@@ -652,6 +696,7 @@ fn forge_takes(forge: &crate::config::tables::forge::GitHubForge, link: &query::
             kind: query::GitHubKind::Issue,
             ..
         }
+        | query::Link::GitHubBoardItem(_)
         | query::Link::LinearIssue(_)
         | query::Link::LinearProject(_) => false,
     }
@@ -673,7 +718,8 @@ async fn look_up_tracker(c: &Connection, link: &query::Link) -> Result<Vec<Item>
             linear::project(&c.client, config, slug).await
         }
         (TrackerProvider::GitHub(_), query::Link::LinearIssue(_) | query::Link::LinearProject(_))
-        | (TrackerProvider::Linear(_), query::Link::GitHub { .. }) => Ok(Vec::new()),
+        | (TrackerProvider::Linear(_), query::Link::GitHub { .. })
+        | (_, query::Link::GitHubBoardItem(_)) => Ok(Vec::new()),
     }
 }
 
@@ -683,7 +729,10 @@ async fn look_up_forge(c: &ForgeConnection, link: &query::Link) -> Result<Vec<It
         query::Link::GitHub { number, .. } if forge_takes(&c.forge, link) => {
             forge::search(&c.client, &c.forge, c.board.as_ref(), &format!("#{number}")).await
         }
-        query::Link::GitHub { .. } | query::Link::LinearIssue(_) | query::Link::LinearProject(_) => Ok(Vec::new()),
+        query::Link::GitHub { .. }
+        | query::Link::GitHubBoardItem(_)
+        | query::Link::LinearIssue(_)
+        | query::Link::LinearProject(_) => Ok(Vec::new()),
     }
 }
 

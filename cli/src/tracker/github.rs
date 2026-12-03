@@ -374,6 +374,35 @@ fn kind(issue: &Value, epic_label: Option<&str>) -> ItemKind {
     }
 }
 
+/// The issue or pull request a board item is, as a link to it: GitHub's REST read of the item (GraphQL can't look an item
+/// up by its numeric ID). None when the board has no such item, or it's a draft (no issue behind it).
+pub async fn board_item(
+    client: &Client,
+    item: &super::query::BoardItem,
+) -> Result<Option<super::query::Link>, TrackerError> {
+    let owners = match item.owner_type {
+        OwnerType::User => "users",
+        OwnerType::Org => "orgs",
+    };
+    let path = format!(
+        "/{owners}/{}/projectsV2/{}/items/{}",
+        item.owner, item.project, item.item_id
+    );
+    let Some(read) = client.github_get(&path).await? else {
+        return Ok(None);
+    };
+    let url = read.pointer("/content/html_url").and_then(Value::as_str).unwrap_or("");
+    Ok(match super::query::parse(url) {
+        super::query::Query::Link(link @ super::query::Link::GitHub { .. }) => Some(link),
+        super::query::Query::Link(
+            super::query::Link::GitHubBoardItem(_)
+            | super::query::Link::LinearIssue(_)
+            | super::query::Link::LinearProject(_),
+        )
+        | super::query::Query::Text(_) => None,
+    })
+}
+
 /// `#473`: the issue number a reference names.
 pub fn reference(query: &str) -> Option<u64> {
     let number = query.strip_prefix('#')?;
