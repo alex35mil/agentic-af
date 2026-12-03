@@ -65,8 +65,8 @@ Mapped tools also carry `REVIEW_GUIDANCE` in their description, ahead of the aut
 Publication policy belongs to `publication/signature.ts`; the reusable Pi wrapper and runtime identity reader live in `publication/signature-tool.ts`; MCP attachment lives in `publication/signature-mcp.ts`. These modules prepare attribution, not the generic transport or agent-written prose. Provider recognition is shared with workflow MCP setup inspection.
 
 
-- [publication.ts](publication.ts): transport-independent operation/identity types, mappings, authorship, schema/guidance preparation, formatting, and wire cleanup. It has no MCP or Pi execution dependency.
-- [publication-tool.ts](publication-tool.ts): Pi tool-definition wrapping and lazy runtime identity. It delegates once, preserves native execution arguments/context/results and unrelated definition fields, and knows no custom MCP naming, configuration, catalog, or events.
-- [publication-mcp.ts](publication-mcp.ts): current bridge metadata conversion and registration only, using the generic [tool-decoration contract](../../../extensions/mcp/README.md#tool-decorators). Official-provider recognition is shared with workflow MCP setup inspection.
+- [publication/signature.ts](publication/signature.ts): transport-independent operation/identity types, mappings, authorship, schema/guidance preparation, formatting, and wire cleanup. It has no MCP or Pi execution dependency.
+- [publication/signature-tool.ts](publication/signature-tool.ts): Pi tool-definition wrapping and lazy runtime identity. It delegates once, preserves native execution arguments/context/results and unrelated definition fields, and knows no custom MCP naming, configuration, catalog, or events.
+- [publication/signature-mcp.ts](publication/signature-mcp.ts): current bridge metadata conversion and registration only, using the generic [tool-decoration contract](../../../extensions/mcp/README.md#tool-decorators). Official-provider recognition is shared with workflow MCP setup inspection.
 
 Backend-specific registration and original operation identity belong in the binding. Changing the MCP backend leaves publication policy and the reusable Pi wrapper independent of its configuration, catalog, events, and generated tool names.
