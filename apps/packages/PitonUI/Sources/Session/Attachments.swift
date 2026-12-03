@@ -2,6 +2,10 @@ import PitonKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(iOS)
+    import PhotosUI
+#endif
+
 #if canImport(UIKit)
     import UIKit
 #else
@@ -102,22 +106,63 @@ struct AttachmentsRow: View {
 
 /// The + button: the system's file picker for images, several at once. `opening` changes when a key asks for it
 /// (`attach_images`).
+///
+/// On iOS + asks where from first, in a Piton menu: the photo library (the system's photo picker, which needs no access
+/// to the library: it hands over only what's picked) or Files. The Mac opens the file picker at once.
 struct AttachButton: View {
     let images: DraftImages
     var opening = 0
     @State private var picking = false
+    #if os(iOS)
+        @State private var choosingPhotos = false
+        @State private var photos: [PhotosPickerItem] = []
+        @State private var frame: CGRect = .zero
+        @Environment(ActionHandler.self) private var actions
+    #endif
 
     var body: some View {
-        Button("Attach images", systemImage: "plus") { picking = true }
+        Button("Attach images", systemImage: "plus") { start() }
             .buttonStyle(PromptControl(kind: .icon))
             .help("Attach images")
-            .onChange(of: opening) { picking = true }
+            .onChange(of: opening) { start() }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) {
                 result in
                 guard case .success(let urls) = result else { return }
                 let files = urls.compactMap(AttachableImages.read(url:))
                 Task { await images.add(files) }
             }
+            #if os(iOS)
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .global)
+                } action: {
+                    frame = $0
+                }
+                .photosPicker(
+                    isPresented: $choosingPhotos, selection: $photos,
+                    maxSelectionCount: max(AttachableImage.maxPerDraft - images.count, 1), matching: .images,
+                    preferredItemEncoding: .compatible
+                )
+                .onChange(of: photos) { _, picked in
+                    guard !picked.isEmpty else { return }
+                    photos = []
+                    Task { await images.add(await AttachableImages.read(photos: picked)) }
+                }
+            #endif
+    }
+
+    private func start() {
+        #if os(iOS)
+            let menu = PitonMenuList(
+                entries: [
+                    MenuEntry(id: "photos", title: "Photo Library", systemImage: "photo.on.rectangle") {
+                        choosingPhotos = true
+                    },
+                    MenuEntry(id: "files", title: "Files", systemImage: "folder") { picking = true },
+                ], title: "Attach images", close: { actions.menu = nil })
+            actions.menu = WindowMenu(anchor: frame, content: AnyView(menu))
+        #else
+            picking = true
+        #endif
     }
 }
 
@@ -139,6 +184,20 @@ enum AttachableImages {
         guard let image = PlatformImage(data: data), let png = image.png else { return nil }
         return ("image/png", png)
     }
+
+    #if os(iOS)
+        /// Photos picked in the photo picker, in order, each in a type the host takes; one that can't be loaded is left
+        /// out.
+        static func read(photos: [PhotosPickerItem]) async -> [(mimeType: String, data: Data)] {
+            var read: [(mimeType: String, data: Data)] = []
+            for item in photos {
+                guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                let type = item.supportedContentTypes.first { $0.conforms(to: .image) }
+                if let image = taken(data, type: type) { read.append(image) }
+            }
+            return read
+        }
+    #endif
 
     /// The images on the pasteboard: files first, else image data; none when it holds text only.
     @MainActor static func pasted() -> [(mimeType: String, data: Data)] {
