@@ -523,6 +523,24 @@ const tests = {
         assert.ok(second.content.some((b) => b.type === "image"), JSON.stringify(second));
         for (let i = 0; i < 100 && existsSync(join(ctx.dir, "attachments", "img-3")); i++) await sleep(50);
         assert.ok(!existsSync(join(ctx.dir, "attachments", "img-3")), "sent: the box's images are gone");
+
+        // A session has one draft: another device's image under its own key replaces the text draft, files and all.
+        await c.req("draft.attach", { draft: "img-4", target: box, mime_type: "image/png", data: png, at: 8 });
+        await c.req("draft.attach", { draft: "img-5", target: box, mime_type: "image/png", data: png, at: 9 });
+        const entry = (await c.req("sessions.list")).sessions.find((s) => s.key === session.key);
+        assert.equal(entry.draft.key, "img-5");
+        assert.ok(!existsSync(join(ctx.dir, "attachments", "img-4")), "the replaced draft's images are gone");
+
+        // A new session's draft made by an image takes later choices: retargeted, it's created with them.
+        await c.req("draft.attach", { draft: "img-6", target, mime_type: "image/png", data: png, at: 10 });
+        await c.req("draft.retarget", { draft: "img-6", target: { ...target, choice: { model: { provider: "faux", id: "faux-2" } } } });
+        const { session: retargeted } = await c.req("session.create", { draft: "img-6" });
+        await waitLive(c, retargeted.key);
+        await c.req("session.watch", { session: retargeted.key });
+        const model = () => c.model(retargeted.key).state?.model?.id;
+        for (let i = 0; i < 200 && model() !== "faux-2"; i++) await sleep(50);
+        assert.equal(model(), "faux-2");
+        assert.equal((await c.req("sessions.list")).sessions.find((s) => s.key === retargeted.key).title, "Images");
         c.close();
     },
 

@@ -26,6 +26,8 @@ public final class DraftImages {
 
     private let attach: @MainActor (String, DraftTarget, String, Data) async throws -> Draft
     private let detach: @MainActor (String, String) async throws -> Draft?
+    /// The host has the draft now (an attach made it): its text box is told, so it retargets and saves into it.
+    public var onCreated: @MainActor () -> Void = {}
 
     public init(
         key: String, target: DraftTarget, attached: [DraftImage] = [],
@@ -47,6 +49,7 @@ public final class DraftImages {
                 try await store.attachImage(key: key, target: target, mimeType: mimeType, data: data)
             },
             detach: { key, image in try await store.detachImage(key: key, image: image) })
+        onCreated = { [weak draft] in draft?.created() }
     }
 
     /// How many the box holds, uploading included: what the per-draft limit counts.
@@ -71,6 +74,7 @@ public final class DraftImages {
             do {
                 let draft = try await attach(key, target, mimeType, data)
                 attached = draft.images
+                onCreated()
             } catch {
                 self.error = String(describing: error)
             }

@@ -157,6 +157,16 @@ public final class PromptDraft {
         }
     }
 
+    /// The draft exists on the host now, made by another change than a text save (an image attached): a retarget is
+    /// sent from now on, and the text saves into it.
+    public func created() {
+        switch state {
+        case .synced: state = .synced(onHost: true)
+        case .edited: state = .edited(onHost: true)
+        case .saving(_, let again): state = .saving(onHost: true, again: again)
+        }
+    }
+
     /// Changes what a new session's draft is for; `send` tells the host when a draft exists there.
     public func retarget(_ target: DraftTarget, send: (String, DraftTarget) async -> Bool) async {
         self.target = target

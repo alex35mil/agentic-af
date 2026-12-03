@@ -136,6 +136,58 @@ enum AttachableImages {
     }
 }
 
+#if os(macOS)
+    /// ⌘V in the window while `active` (the prompt box has focus): when the pasteboard has images, `paste` gets them and
+    /// the key goes no further; otherwise the key goes on to the menu's Paste (text into the field). A local key
+    /// monitor, as the window's keymap uses (`KeyDispatcher`): it sees the key before the menu's key equivalent.
+    struct ImagePasteMonitor: NSViewRepresentable {
+        let active: Bool
+        let paste: ([(mimeType: String, data: Data)]) -> Void
+
+        func makeNSView(context: Context) -> MonitorView {
+            let view = MonitorView()
+            update(view)
+            return view
+        }
+
+        func updateNSView(_ view: MonitorView, context: Context) { update(view) }
+
+        private func update(_ view: MonitorView) {
+            view.active = active
+            view.paste = paste
+        }
+
+        final class MonitorView: NSView {
+            var active = false
+            var paste: ([(mimeType: String, data: Data)]) -> Void = { _ in }
+            private var monitor: Any?
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                guard let window else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+                    guard let self, self.active, event.window === window,
+                        event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                        event.charactersIgnoringModifiers?.lowercased() == "v"
+                    else { return event }
+                    let pasted = MainActor.assumeIsolated { AttachableImages.pasted() }
+                    guard !pasted.isEmpty else { return event }
+                    self.paste(pasted)
+                    return nil
+                }
+            }
+
+            override func removeFromSuperview() {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                super.removeFromSuperview()
+            }
+        }
+    }
+#endif
+
 extension PlatformImage {
     /// The image as PNG data.
     var png: Data? {

@@ -99,14 +99,23 @@ struct PromptBox<Leading: View>: View {
             .onKeyPress(keys: [.return]) { press in
                 press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
             }
-            // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual.
-            .onKeyPress(keys: ["v"]) { press in
-                guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
-                let pasted = AttachableImages.pasted()
-                guard !pasted.isEmpty else { return .ignored }
-                Task { await images.add(pasted) }
-                return .handled
-            }
+            // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual. On the Mac ⌘V is the
+            // Edit menu's key equivalent, which never reaches a key handler: a window key monitor sees it first
+            // (`ImagePasteMonitor`), while the box has focus.
+            #if os(macOS)
+                .background(
+                    ImagePasteMonitor(active: focused && state == .enabled) { pasted in
+                        Task { await images.add(pasted) }
+                    })
+            #else
+                .onKeyPress(keys: ["v"]) { press in
+                    guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
+                    let pasted = AttachableImages.pasted()
+                    guard !pasted.isEmpty else { return .ignored }
+                    Task { await images.add(pasted) }
+                    return .handled
+                }
+            #endif
             .padding(.horizontal, theme.space.xs)
             .padding(.top, theme.space.xs)
     }

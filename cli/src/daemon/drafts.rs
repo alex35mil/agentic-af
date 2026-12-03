@@ -202,20 +202,25 @@ impl Daemon {
             return Ok(Saved { draft: None });
         }
         lock(&self.state).put_draft(&draft)?;
-        // A session has one draft: another key for it replaces the first, images and all.
+        self.keep(&mut drafts, draft.clone());
+        drop(drafts);
+        let _ = self.list_changed.send(());
+        Ok(Saved { draft: Some(draft) })
+    }
+
+    /// Keeps a saved draft in memory. A session has one draft: another key for it replaces the first, images and all
+    /// (`put_draft` has replaced its row already).
+    fn keep(&self, drafts: &mut BTreeMap<DraftKey, Draft>, draft: Draft) {
         if let Some(session) = draft.target.session() {
             drafts.retain(|k, d| {
-                let replaced = k != &key && d.target.session() == Some(session);
+                let replaced = k != &draft.key && d.target.session() == Some(session);
                 if replaced {
                     self.attachments.remove_all(k);
                 }
                 !replaced
             });
         }
-        drafts.insert(key, draft.clone());
-        drop(drafts);
-        let _ = self.list_changed.send(());
-        Ok(Saved { draft: Some(draft) })
+        drafts.insert(draft.key.clone(), draft);
     }
 
     /// Changes what a new-session draft is for: where it runs, sandbox or host, its item. Checked as a new draft is.
@@ -308,7 +313,7 @@ impl Daemon {
             self.attachments.remove(&key, &image.id);
             return Err(e.into());
         }
-        drafts.insert(key, draft.clone());
+        self.keep(&mut drafts, draft.clone());
         drop(drafts);
         let _ = self.list_changed.send(());
         Ok(draft)

@@ -962,7 +962,7 @@ of one pi is still answering waits for that answer, a repeat of an accepted one 
 pi again, and a refused one is forgotten so a retry tries again. Abort and dialog answers need no id: aborting twice
 is harmless and a second answer is already refused.
 
-A view client counts as a session client (writer rule). Not yet: devices/presence, images in `send`.
+A view client counts as a session client (writer rule). Not yet: devices/presence.
 An app opens the sessions it creates from its own reply; asking the apps to open a session something else created
 (an agent, the CLI) is #427's.
 
@@ -1447,7 +1447,9 @@ SQLite (`rusqlite`, bundled), WAL, owned by the daemon alone, in its `0700` stat
 work that needs it: `host` (`host_id`); `trust` (per canonical source checkout: `trusted` or `declined`, the grants it
 was given for, when; see "Repository trust"); `sessions` (Piton's sessions: key, project, checkout, mode, title, tracker
 item, placement and state as a JSON sum type, times; see "Sessions"); `drafts` (every prompt box's unsent text, at
-most 256 KiB, its target as a JSON sum type, at most one per session); `projects` (canonical source path, last used, for the recent list); later `draft_attachments` (#199). Rows
+most 256 KiB, its images' listing as JSON (`images`, migration 4; the files are in the state folder's `attachments/`),
+its target as a JSON sum type, at most one per session); `projects` (canonical source path, last used, for the recent
+list). Rows
 decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 
 - `PRAGMA user_version` is the schema version; ordered migrations run at start in one transaction, after a
