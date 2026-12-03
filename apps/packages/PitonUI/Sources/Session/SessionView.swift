@@ -52,12 +52,6 @@ struct ConversationView: View {
     @State private var draft: PromptDraft
     /// The prompt box's images, kept with its draft.
     @State private var attachments: DraftImages
-    /// The history's scroll position, moved by as much as the prompt box resizes.
-    @State private var position = ScrollPosition()
-    /// How far the history is scrolled, and how far it can go.
-    @State private var scrolled = ScrollSpot(offset: 0, bottom: 0)
-    /// The prompt box's height (and its questions and dialogs above it): what covers the history's bottom.
-    @State private var boxHeight: CGFloat = 0
     /// The history's width and its content's: what a scroll bar takes between them.
     @State private var scrollWidth: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
@@ -80,6 +74,22 @@ struct ConversationView: View {
     private var live: LiveSession? { store.sessions.first { $0.key == session }?.live }
 
     var body: some View {
+        // The history above the box, not under it: the box's growth shrinks the history's frame, and the history keeps
+        // its bottom edge where it was (`.defaultScrollAnchor(.bottom, for: .sizeChanges)`), wherever it's scrolled, so
+        // what was just above the box stays just above it.
+        VStack(spacing: 0) {
+            history
+            box
+        }
+        // Its bindings while focus is in it.
+        .keymapContext(.conversation)
+        .onChange(of: hostDraft?.text) { _, text in draft.follow(text) }
+        .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
+        // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
+        // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
+    }
+
+    private var history: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -113,88 +123,49 @@ struct ConversationView: View {
             } action: {
                 scrollWidth = $0
             }
-            // How far the history is scrolled, and how far it can go: the prompt box's growth moves it by as much.
-            .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
-                ScrollSpot(
-                    offset: geometry.contentOffset.y,
-                    bottom: geometry.contentSize.height + geometry.contentInsets.bottom
-                        - geometry.containerSize.height)
-            } action: { _, spot in
-                scrolled = spot
-            }
-            .scrollPosition($position)
-            // The prompt box grows or shrinks over the history's bottom edge (by its measured height, whatever the
-            // scroll view makes of the inset): the history moves by as much, wherever it's scrolled, so what was just
-            // above the box stays there and the box never covers the lines being read. At the bottom it stays at the
-            // bottom.
-            .onChange(of: boxHeight) { old, new in
-                let delta = new - old
-                guard delta != 0, old > 0 else { return }
-                let atBottom = scrolled.bottom - scrolled.offset <= 2
-                if atBottom {
-                    // Once the layout took the new inset in.
-                    Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) }
-                } else {
-                    position.scrollTo(y: max(scrolled.offset + delta, 0))
-                }
-            }
+            // Its frame shrinks or grows with the box below it: the bottom edge's content stays put.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             .onChange(of: model?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
             .onChange(of: store.outbox(for: session).count) { proxy.scrollTo("bottom", anchor: .bottom) }
             .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
         }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                ForEach(model?.state?.questions ?? []) { question in
-                    switch question.kind {
-                    case .command:
-                        CommandQuestionCard(question: question) { decision in
-                            Task { await store.decide(session, question: question.id, decision) }
-                        }
-                    }
-                }
-                ForEach(model?.state?.dialogs ?? []) { dialog in
-                    DialogCard(dialog: dialog) { answer in
-                        Task { await store.answer(session, dialog: dialog.id, with: answer) }
-                    }
-                }
-                PromptBox(
-                    store: store, draft: draft, images: attachments,
-                    placeholder: isWorking ? "Steer or follow up…" : "Message",
-                    send: .live(
-                        working: isWorking, send: { mode, text in send(mode, text) },
-                        abort: { Task { await store.abort(session) } })
-                ) {
-                    ModelControls(
-                        store: store, source: .live(session), choice: .defaults,
-                        current: (model?.state?.model, model?.state?.thinkingLevel)
-                    ) { choice in change(choice) }
-                }
-            }
-            .padding(.horizontal)
-            // Lined up with the history's cards: a scroll bar that takes room (the Mac's, with a mouse) narrows them.
-            .padding(.trailing, scroller)
-            .padding(.vertical, theme.space.s)
-            .background(theme.base.opacity(0.94))
-            .onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                boxHeight = $0
-            }
-        }
-        // Its bindings while focus is in it.
-        .keymapContext(.conversation)
-        .onChange(of: hostDraft?.text) { _, text in draft.follow(text) }
-        .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
-        // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
-        // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
 
-    /// How far the history is scrolled from its top, and the furthest it can go.
-    private struct ScrollSpot: Equatable {
-        let offset: CGFloat
-        let bottom: CGFloat
+    private var box: some View {
+        VStack(spacing: 8) {
+            ForEach(model?.state?.questions ?? []) { question in
+                switch question.kind {
+                case .command:
+                    CommandQuestionCard(question: question) { decision in
+                        Task { await store.decide(session, question: question.id, decision) }
+                    }
+                }
+            }
+            ForEach(model?.state?.dialogs ?? []) { dialog in
+                DialogCard(dialog: dialog) { answer in
+                    Task { await store.answer(session, dialog: dialog.id, with: answer) }
+                }
+            }
+            PromptBox(
+                store: store, draft: draft, images: attachments,
+                placeholder: isWorking ? "Steer or follow up…" : "Message",
+                send: .live(
+                    working: isWorking, send: { mode, text in send(mode, text) },
+                    abort: { Task { await store.abort(session) } })
+            ) {
+                ModelControls(
+                    store: store, source: .live(session), choice: .defaults,
+                    current: (model?.state?.model, model?.state?.thinkingLevel)
+                ) { choice in change(choice) }
+            }
+        }
+        .padding(.horizontal)
+        // Lined up with the history's cards: a scroll bar that takes room (the Mac's, with a mouse) narrows them.
+        .padding(.trailing, scroller)
+        .padding(.vertical, theme.space.s)
+        .background(theme.base.opacity(0.94))
     }
 
     /// The width a scroll bar takes beside the history (none when it floats over it).

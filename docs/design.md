@@ -929,8 +929,9 @@ its focus. Esc, any other key, removing the last image, a click in the box, a me
 focus ends the selection, and the keys are the text's (or whatever has them) again. The
 keys are logged (`prompt` category) when app logging is on.
 
-As the box grows or shrinks (its measured height), the conversation moves by as much: at its bottom it stays there,
-and scrolled up, what was just above the box stays just above it.
+The conversation sits above the box, not under it: as the box grows or shrinks, the history's frame shrinks or grows,
+and the history keeps its bottom edge's content where it was (a bottom scroll anchor for size changes), wherever it's
+scrolled, so what was just above the box stays just above it.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
 each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
 disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
