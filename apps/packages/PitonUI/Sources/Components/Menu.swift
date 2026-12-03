@@ -145,8 +145,11 @@ struct PitonMenuList: View {
         .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
         // Without a field the list itself takes the keys. With one, the list stays out of focus: `.focusable(false)`
         // here would also keep the field inside from taking it.
-        .modifier(ListFocus(enabled: !searchable, focus: $focus))
+        .modifier(ListFocus(enabled: !searchable && takesKeys, focus: $focus))
         .task {
+            // On touch with no hardware keyboard nothing types into the menu: taking focus would only drop the
+            // keyboard of the field behind it (the prompt box jumping down and back up).
+            guard takesKeys else { return }
             // The field joins the window a moment after the menu appears, and setting the same value again is no
             // change: ask after it's in, and once more from no focus in case the first ask came too early.
             let target: MenuFocus = searchable ? .field : .list
@@ -176,6 +179,16 @@ struct PitonMenuList: View {
     }
 
     private static func rowID(_ id: String) -> String { "row:" + id }
+
+    /// Whether the menu takes keyboard focus: always on the Mac; on iOS only with a search field (it's typed into), so a
+    /// short menu leaves the on-screen keyboard where it is.
+    private var takesKeys: Bool {
+        #if os(macOS)
+            true
+        #else
+            searchable
+        #endif
+    }
 
     /// The list's maximum: the theme's row count, and within `room` what the title and the field leave (at least two
     /// rows, so a cramped menu still shows where it scrolls).

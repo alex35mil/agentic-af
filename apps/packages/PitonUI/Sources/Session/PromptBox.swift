@@ -100,7 +100,11 @@ struct PromptBox<Leading: View>: View {
         .simultaneousGesture(
             TapGesture().onEnded {
                 endImageSelection("click")
-                if state == .enabled { focused = true }
+                // On the Mac the text always has focus anyway. On touch a tap on a control (+, a picker) isn't a tap on
+                // the text: raising the keyboard there would push the box up while the control's menu opens.
+                #if os(macOS)
+                    if state == .enabled { focused = true }
+                #endif
             }
         )
         // Image files dropped on the box are attached.

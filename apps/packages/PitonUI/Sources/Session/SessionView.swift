@@ -55,6 +55,8 @@ struct ConversationView: View {
     /// The history's width and its content's: what a scroll bar takes between them.
     @State private var scrollWidth: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
+    /// The history's scroll position: moved as the box resizes, so its bottom edge stays put.
+    @State private var position = ScrollPosition()
     @Environment(ActionHandler.self) private var actions
     /// The session's images, fetched once while the conversation is open.
     @State private var images: ImageLibrary
@@ -75,8 +77,8 @@ struct ConversationView: View {
 
     var body: some View {
         // The history above the box, not under it: the box's growth shrinks the history's frame, and the history keeps
-        // its bottom edge where it was (`.defaultScrollAnchor(.bottom, for: .sizeChanges)`), wherever it's scrolled, so
-        // what was just above the box stays just above it.
+        // its bottom edge where it was (scrolled by as much as its height changed), wherever it's scrolled, so what was just
+        // above the box stays just above it.
         VStack(spacing: 0) {
             history
             box
@@ -124,7 +126,19 @@ struct ConversationView: View {
                 scrollWidth = $0
             }
             // Its frame shrinks or grows with the box below it: the bottom edge's content stays put.
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // `.defaultScrollAnchor(.bottom, for: .sizeChanges)` doesn't keep the bottom edge when the frame itself
+            // shrinks (checked in an AppKit probe: the visible area loses its bottom rows); scrolling by the height's
+            // change does, at the bottom and scrolled up, growing and shrinking.
+            .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
+                ScrollSpot(
+                    offset: geometry.contentOffset.y, visible: geometry.containerSize.height,
+                    content: geometry.contentSize.height)
+            } action: { old, new in
+                guard old.visible != new.visible, old.visible > 0 else { return }
+                let furthest = max(new.content - new.visible, 0)
+                position.scrollTo(y: min(max(old.offset + old.visible - new.visible, 0), furthest))
+            }
+            .scrollPosition($position)
             .scrollContentBackground(.hidden)
             .background(GridBackground())
             .onChange(of: model?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -166,6 +180,13 @@ struct ConversationView: View {
         .padding(.trailing, scroller)
         .padding(.vertical, theme.space.s)
         .background(theme.base.opacity(0.94))
+    }
+
+    /// Where the history is scrolled, how tall its visible part is, and how tall its content.
+    private struct ScrollSpot: Equatable {
+        let offset: CGFloat
+        let visible: CGFloat
+        let content: CGFloat
     }
 
     /// The width a scroll bar takes beside the history (none when it floats over it).

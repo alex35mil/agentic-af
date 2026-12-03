@@ -933,8 +933,10 @@ focus ends the selection, and the keys are the text's (or whatever has them) aga
 keys are logged (`prompt` category) when app logging is on.
 
 The conversation sits above the box, not under it: as the box grows or shrinks, the history's frame shrinks or grows,
-and the history keeps its bottom edge's content where it was (a bottom scroll anchor for size changes), wherever it's
-scrolled, so what was just above the box stays just above it.
+and the history scrolls by as much, so its bottom edge's content stays where it was, wherever it's scrolled. (A bottom
+scroll anchor for size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) On touch, a
+tap on the box's controls doesn't raise the keyboard, and a short menu (+, a picker) doesn't take focus, so the
+keyboard stays as it was while it's open.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
 each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
 disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
