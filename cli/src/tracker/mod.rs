@@ -712,7 +712,7 @@ async fn look_up_tracker(c: &Connection, link: &query::Link) -> Result<Vec<Item>
             github::search(&c.client, config, &format!("#{number}"), &[]).await
         }
         (TrackerProvider::Linear(config), query::Link::LinearIssue(identifier)) => {
-            linear::search(&c.client, config, identifier, &[]).await
+            linear::issue(&c.client, config, identifier).await
         }
         (TrackerProvider::Linear(config), query::Link::LinearProject(slug)) => {
             linear::project(&c.client, config, slug).await

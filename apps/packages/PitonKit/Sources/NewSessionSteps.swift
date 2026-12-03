@@ -93,13 +93,23 @@ public final class NewSessionSteps {
     public private(set) var error: String?
     private var pendingGoal = Goal.next
     private let host: Host
-    /// Opens the chosen prompt.
-    private let open: (ChosenPrompt) -> Void
+    /// Opens the chosen prompt, while the flow is open (`closed` drops it).
+    private let opener: (ChosenPrompt) -> Void
+    /// The flow closed (Esc, ⌘W, a click outside): what's still in flight (an opening's reply) opens nothing.
+    public private(set) var closed = false
 
     public init(host: Host, selected: String?, open: @escaping (ChosenPrompt) -> Void) {
         self.host = host
         self.selected = selected
-        self.open = open
+        self.opener = open
+    }
+
+    /// The flow is closing: no prompt opens after this, whatever finishes late.
+    public func close() { closed = true }
+
+    private func open(_ prompt: ChosenPrompt) {
+        guard !closed else { return }
+        opener(prompt)
     }
 
     /// Opens the selected project (its trust question first, when it needs one), then goes where `goal` says.
@@ -109,7 +119,10 @@ public final class NewSessionSteps {
         defer { opening = false }
         error = nil
         do {
-            switch try await host.open(project) {
+            let opened = try await host.open(project)
+            // Closed while the host answered: nothing to ask or open.
+            guard !closed else { return }
+            switch opened {
             case .trustNeeded(let needed):
                 pendingGoal = goal
                 step = .trust(project: project, needed: needed)

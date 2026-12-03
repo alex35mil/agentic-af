@@ -325,7 +325,13 @@ final class NewSessionFlow {
     func closing() {
         search?.cancel()
         for generation in [searches, trackerLoads, projectLoads, openings] { generation.end() }
+        // An opening still in flight opens no prompt (its reply reaches the steps, not the selector).
+        steps.close()
+        closed = true
     }
+
+    /// The flow closed: an action that would switch to a session does nothing.
+    private var closed = false
 
     /// The flow's step as the selector's page: the tracker or the workers pushed over the projects; back on the
     /// projects (a failure shown there) otherwise.
@@ -527,7 +533,8 @@ final class NewSessionFlow {
             .max { $0.updatedAt < $1.updatedAt }
         guard let latest else { return [newSession] }
         let show = SelectorAction("Switch to Its Session", systemImage: "arrow.right.circle") { [weak self] in
-            self?.showSession(latest.key)
+            guard let self, !closed else { return }
+            showSession(latest.key)
         }
         return [show, newSession]
     }

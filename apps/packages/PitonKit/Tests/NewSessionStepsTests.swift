@@ -145,3 +145,33 @@ private func steps(_ answer: @escaping @MainActor (String) throws -> ProjectOpen
     let (session, text) = try #require(log.prompts.last)
     #expect(session.checkout == .newWorker && session.item == nil && text == "")
 }
+
+/// The flow closed (Esc) while the host was still answering an opening: nothing opens, and no question is asked.
+@Test @MainActor func closingWhileAnOpeningIsInFlightOpensNothing() async throws {
+    let log = Opened()
+    var flow: NewSessionSteps!
+    flow = NewSessionSteps(
+        host: .init(
+            open: { path in
+                // The user closes the flow while the host is answering.
+                flow.close()
+                return try opened(path, next: "prompt", checkout: "source")
+            },
+            decideTrust: { _, _, _ in }, workers: { _ in [] }),
+        selected: "/p/app", open: { log.chosen.append($0) })
+    await flow.go(.next)
+    #expect(log.chosen.isEmpty, "no prompt after the close")
+    #expect(flow.step == .project)
+    // A trust question arriving late isn't asked either.
+    var asking: NewSessionSteps!
+    asking = NewSessionSteps(
+        host: .init(
+            open: { path in
+                asking.close()
+                return try trustNeeded(path)
+            },
+            decideTrust: { _, _, _ in }, workers: { _ in [] }),
+        selected: "/p/app", open: { log.chosen.append($0) })
+    await asking.go(.next)
+    #expect(asking.step == .project)
+}

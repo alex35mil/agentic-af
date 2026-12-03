@@ -1191,3 +1191,43 @@ async fn a_board_items_link_reads_its_issue() {
     assert!(item(77).on(&board));
     assert!(!query::BoardItem { project: 3, ..item(77) }.on(&board));
 }
+
+/// A pasted Linear link to another team's issue or Project is refused, naming the team; the configured team's is
+/// found; an unknown one is none. A typed reference of another team stays a quiet miss (it may be ordinary text).
+#[tokio::test]
+async fn linear_links_to_another_team_are_refused() {
+    let (url, _) = graphql_server(|_, body| {
+        let id = body.pointer("/variables/id").and_then(Value::as_str).unwrap_or("");
+        let query = body["query"].as_str().unwrap_or("");
+        let team = |key: &str| json!({"id": format!("t-{key}"), "key": key, "name": key});
+        if query.contains("issue(id:") {
+            let mut issue = linear_issue(id, ("Todo", "unstarted"), 2, 0.0, "2026-01-01T00:00:00Z", Value::Null);
+            issue["team"] = match id {
+                "ALE-1" => team("ALE"),
+                "ENG-2" => team("ENG"),
+                _ => return (200, json!({"errors": [{"message": "Entity not found"}]})),
+            };
+            return (200, json!({"data": {"issue": issue}}));
+        }
+        let mut project = linear_project(id, 2, "2026-01-01T00:00:00Z");
+        project["teams"] = json!({"nodes": [team(if id == "ours" { "ALE" } else { "ENG" })]});
+        (200, json!({"data": {"project": project}}))
+    })
+    .await;
+    let client = client("http://unused", &url);
+    let config = linear_config();
+    assert_eq!(linear::issue(&client, &config, "ALE-1").await.unwrap().len(), 1);
+    let other = linear::issue(&client, &config, "ENG-2").await.unwrap_err().to_string();
+    assert!(other.contains("ENG-2 is ENG's") && other.contains("(ALE)"), "{other}");
+    assert!(linear::issue(&client, &config, "ALE-9").await.unwrap().is_empty());
+    assert!(
+        linear::search(&client, &config, "ENG-2", &[]).await.unwrap().is_empty(),
+        "typed: a quiet miss"
+    );
+    assert_eq!(linear::project(&client, &config, "ours").await.unwrap().len(), 1);
+    let theirs = linear::project(&client, &config, "theirs")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(theirs.contains("ENG's") && theirs.contains("(ALE)"), "{theirs}");
+}
