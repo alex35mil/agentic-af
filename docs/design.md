@@ -923,8 +923,9 @@ scrolls. The draft's images show as thumbnails above the text, each with a remov
 added with + (on the Mac the system file picker, several at once; on iOS a menu first: Photo Library, the system's
 photo picker, which needs no access to the library, or Files), by ⌘V with an image on the pasteboard, or by dropping image
 files on the box. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are,
-another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. Send takes images
-without text.
+another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. An image over the
+host's 20 MB limit (a large camera photo once converted) is scaled down until it fits; one within it goes at full size,
+and pi resizes it as its settings say. Send takes images without text.
 By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
 selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
 its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
@@ -994,7 +995,10 @@ An app opens the sessions it creates from its own reply; asking the apps to open
 ### Remote access (tailnet WebSocket)
 
 The `view` protocol also runs over WebSocket on this Mac's tailnet addresses (`[integrations.tailscale] port`, default 7357), one
-text frame per message, plain `ws://` (Tailscale encrypts the traffic). `cli/src/apps/tailnet.rs`,
+text frame per message, plain `ws://` (Tailscale encrypts the traffic). A message or frame may be up to twice the
+image limit (40 MB): a 20 MB image's base64 fits, and one somewhat over reaches the daemon, which refuses it with the
+reason; the library's default (16 MiB) dropped the connection on a photo of about 12 MB. A read error is logged with the
+client's name. `cli/src/apps/tailnet.rs`,
 `cli/src/apps/websocket.rs`.
 
 - **Client transport:** the apps use the system proxy settings, as any app does (diagnostics log which proxy iOS

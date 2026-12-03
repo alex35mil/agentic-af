@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 
-import { liveSession, pitonArgs, testEnv, writeConfig } from "./config.mjs";
+import { liveSession, newSession, pitonArgs, testEnv, writeConfig } from "./config.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
@@ -129,6 +129,28 @@ const tests = {
         const log = readFileSync(ctx.log, "utf8");
         assert.match(log, /view client connected over the tailnet: iphone \(Iphone; iphone\.tail\.ts\.net, me@example\.com\)/);
         assert.match(log, /view client disconnected from the tailnet: iphone\.tail\.ts\.net/);
+    },
+
+    async "a large image: kept when it's within the draft limit, refused with a reason over it, the connection kept"(ctx) {
+        // A PNG's bytes padded past 16 MiB, the WebSocket library's default frame limit: the host keeps it by its type
+        // and size, not by decoding it.
+        const header = Buffer.from("89504e470d0a1a0a", "hex");
+        const large = Buffer.concat([header, Buffer.alloc(17 * 1024 * 1024)]).toString("base64");
+        const c = wsClient(ctx, "photos", "iphone");
+        assert.equal(await c.opened, true);
+        const target = newSession(ctx.ws);
+        const { draft } = await c.req("draft.attach", { draft: "big", target, mime_type: "image/png", data: large, at: 1 });
+        assert.equal(draft.images.length, 1);
+        assert.ok(draft.images[0].size > 17 * 1024 * 1024);
+        // Over the draft limit (20 MiB): refused with the reason, and the connection stays.
+        const over = Buffer.concat([header, Buffer.alloc(21 * 1024 * 1024)]).toString("base64");
+        const refused = await c.reqRaw("draft.attach", { draft: "big", target, mime_type: "image/png", data: over, at: 2 });
+        assert.equal(refused.ok, false);
+        assert.match(refused.error, /the limit is/);
+        assert.equal(c.closed, false);
+        await c.req("sessions.list");
+        c.close();
+        await c.closedP;
     },
 
     async "logging policy changes at runtime without replacing sessions"(ctx) {

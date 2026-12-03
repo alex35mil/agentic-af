@@ -153,23 +153,32 @@ import UniformTypeIdentifiers
 
 /// An image's bytes decide its type: a JPEG listed as HEIC goes as JPEG, untouched; another format converts, an opaque
 /// one to JPEG and one with transparency to PNG; what isn't an image is refused.
-@Test func imagesConvertByTheirBytes() throws {
-    func encoded(_ type: UTType, alpha: Bool) throws -> Data {
-        let context = try #require(
-            CGContext(
-                data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: alpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
-            ))
-        context.setFillColor(red: 1, green: 0, blue: 0, alpha: alpha ? 0.5 : 1)
-        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        let image = try #require(context.makeImage())
-        let out = NSMutableData()
-        let destination = try #require(CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil)
-        #expect(CGImageDestinationFinalize(destination))
-        return out as Data
+private func encoded(_ type: UTType, alpha: Bool, side: Int = 4, noise: Bool = false) throws -> Data {
+    let context = try #require(
+        CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: alpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+    context.setFillColor(red: 1, green: 0, blue: 0, alpha: alpha ? 0.5 : 1)
+    context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+    if noise, let pixels = context.data?.assumingMemoryBound(to: UInt8.self) {
+        // Noise doesn't compress: the encoded image stays about as large as its pixels.
+        var seed: UInt32 = 1
+        for i in 0..<(context.bytesPerRow * side) {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            pixels[i] = UInt8(truncatingIfNeeded: seed >> 24)
+        }
     }
+    let image = try #require(context.makeImage())
+    let out = NSMutableData()
+    let destination = try #require(CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    #expect(CGImageDestinationFinalize(destination))
+    return out as Data
+}
+
+@Test func imagesConvertByTheirBytes() throws {
     let jpeg = try encoded(.jpeg, alpha: false)
     let kept = try #require(AttachableImage.convert(jpeg, type: .heic))
     #expect(kept.mimeType == "image/jpeg" && kept.data == jpeg, "the bytes win over the listed type")
@@ -178,4 +187,20 @@ import UniformTypeIdentifiers
     let clear = try encoded(.tiff, alpha: true)
     #expect(AttachableImage.convert(clear)?.mimeType == "image/png", "transparency converts to PNG")
     #expect(AttachableImage.convert(Data("not an image".utf8)) == nil)
+}
+
+/// An image over the host's limit is scaled down until it fits, in its own type when the host takes it; one within the
+/// limit is kept as it is.
+@Test func imagesOverTheLimitAreScaledDown() throws {
+    let png = try encoded(.png, alpha: false, side: 512, noise: true)
+    let limit = png.count / 3
+    let kept = try #require(AttachableImage.convert(png, limit: png.count))
+    #expect(kept.data == png, "within the limit: untouched")
+    let scaled = try #require(AttachableImage.convert(png, limit: limit))
+    #expect(scaled.data.count <= limit)
+    #expect(scaled.mimeType == "image/jpeg", "an opaque image goes as JPEG")
+    let source = try #require(CGImageSourceCreateWithData(scaled.data as CFData, nil))
+    let size = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    #expect((size[kCGImagePropertyPixelWidth] as? Int ?? 0) > 0)
+    #expect(AttachableImage.convert(png, limit: 10) == nil, "one that can't fit is refused")
 }
