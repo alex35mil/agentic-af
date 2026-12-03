@@ -122,7 +122,16 @@ struct PromptBox<Leading: View>: View {
         .onDisappear { saveNow() }
         #if os(macOS)
             // The caret while the text has focus: what's put back when it returns. (Losing focus clears `selection`.)
-            .onChange(of: selection) { _, now in if focused, let now { kept = now } }
+            // Kept once the field still has focus a moment later: as it loses focus to a click elsewhere, AppKit first
+            // reports a caret at the start while the field still counts as focused (checked in a probe), and keeping
+            // that put the caret at the start when focus came back.
+            .onChange(of: selection) { _, now in
+                guard focused, let now else { return }
+                Task {
+                    await Task.yield()
+                    if focused { kept = now }
+                }
+            }
             .onAppear { takeFocus() }
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
