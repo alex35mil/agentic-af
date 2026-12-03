@@ -23,7 +23,8 @@
     "selector_menu",
     "change_model",
     "change_thinking",
-    "attach_images"
+    "attach_images",
+    "focus_images"
   ],
   "modifiers": [
     "control",

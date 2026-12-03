@@ -105,7 +105,7 @@ public final class ActionHandler {
         case .newSessionExistingWorker:
             return activeSelector?.model.action(for: action) != nil
         // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
-        case .changeModel, .changeThinking, .attachImages: return modals.isEmpty
+        case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
         }
     }
 
@@ -130,6 +130,7 @@ public final class ActionHandler {
         case .changeModel: promptRequests.model += 1
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
+        case .focusImages: promptRequests.focusImages += 1
         }
     }
 
@@ -311,6 +312,7 @@ struct PromptRequests: Equatable {
     var model = 0
     var thinking = 0
     var images = 0
+    var focusImages = 0
 }
 
 /// The new-session flow opening: how it was entered, and the project on screen, if any.

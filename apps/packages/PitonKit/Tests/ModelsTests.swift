@@ -90,3 +90,45 @@ import Testing
     #expect(list.effective(ModelChoice(thinking: .max)).thinking == .high, "else down")
     #expect(list.effective(ModelChoice(model: ModelRef(provider: "gone", id: "x"))).model == nil)
 }
+
+/// The images row's selection by keyboard: ← → move it, ⇧← ⇧→ extend it, ⌘A takes all, and removing what's selected
+/// leaves the image now in its place, or none.
+@Test func imageSelectionMovesExtendsAndRemoves() throws {
+    #expect(ImageSelection(count: 0) == nil)
+    let first = try #require(ImageSelection(count: 4))
+    #expect(first.range == 0...0)
+    #expect(first.moved(by: -1, count: 4).range == 0...0, "stays inside")
+    let second = first.moved(by: 1, count: 4)
+    #expect(second.range == 1...1)
+    let extended = second.extended(by: 1, count: 4).extended(by: 1, count: 4)
+    #expect(extended.range == 1...3)
+    #expect(extended.extended(by: -3, count: 4).range == 0...1, "back past the anchor")
+    #expect(extended.moved(by: -1, count: 4).range == 1...1, "← collapses it onto its start, as in text")
+    #expect(extended.moved(by: 1, count: 4).range == 3...3, "→ onto its end")
+    // Removing 1...3 of 4 leaves image 0; removing 1...1 leaves the one now at 1.
+    #expect(extended.afterRemoving(count: 4)?.range == 0...0)
+    #expect(second.afterRemoving(count: 4)?.range == 1...1)
+    #expect(try #require(ImageSelection.all(count: 4)).afterRemoving(count: 4) == nil, "none left: back to the text")
+    #expect(extended.clamped(count: 2)?.range == 1...1)
+    #expect(extended.clamped(count: 0) == nil)
+}
+
+@MainActor @Test func removingSeveralImages() async {
+    var hosted = ["a", "b", "c"].map { DraftImage(id: $0, mimeType: "image/png", size: 1) }
+    let images = DraftImages(
+        key: "d1", target: .session(7), attached: hosted,
+        attach: { _, _, _, _ in throw Connection.RequestError.refused("no") },
+        detach: { _, image in
+            hosted.removeAll { $0.id == image }
+            return try JSON.object([
+                "key": .string("d1"), "text": .string("t"), "updated_at": .integer(1),
+                "target": .object(["kind": .string("session"), "session": .integer(7)]),
+                "images": .array(
+                    hosted.map {
+                        .object(["id": .string($0.id), "mime_type": .string($0.mimeType), "size": .integer(1)])
+                    }),
+            ]).decode(Draft.self)
+        })
+    await images.remove(Array(images.attached.prefix(2)))
+    #expect(images.attached.map(\.id) == ["c"])
+}

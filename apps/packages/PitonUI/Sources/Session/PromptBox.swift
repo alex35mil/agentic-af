@@ -45,13 +45,19 @@ struct PromptBox<Leading: View>: View {
     /// so a field taking focus again doesn't select all its text.
     @State private var selection: TextSelection?
     @State private var kept: TextSelection?
+    /// The images selected by keyboard while the images row has focus (`focus_images`).
+    @State private var imageSelection: ImageSelection?
     @Environment(\.theme) private var theme
     @Environment(ActionHandler.self) private var actions
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
             if !images.isEmpty {
-                AttachmentsRow(store: store, images: images, enabled: state == .enabled)
+                AttachmentsRow(
+                    store: store, images: images, enabled: state == .enabled, selection: $imageSelection
+                ) {
+                    focused = true
+                }
             }
             text
             HStack(spacing: theme.space.xs) {
@@ -67,8 +73,13 @@ struct PromptBox<Leading: View>: View {
         // A neutral outline, focused or not.
         .pitonShape(.m, fill: theme.raised, border: theme.color("prompt.border.color"))
         .contentShape(Rectangle())
-        // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A by default) while focus is in it.
+        // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A, ⇧⌘I by default) while focus is in it.
         .keymapContext(.prompt)
+        // ⇧⌘I: the images row takes focus, its first image selected.
+        .onChange(of: actions.promptRequests.focusImages) {
+            guard state == .enabled else { return }
+            imageSelection = ImageSelection(count: images.attached.count)
+        }
         // A click anywhere on the box (between its controls too) puts the caret in the text.
         .onTapGesture { if state == .enabled { focused = true } }
         // Image files dropped on the box are attached.

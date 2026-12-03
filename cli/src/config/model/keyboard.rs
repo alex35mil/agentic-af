@@ -162,6 +162,7 @@ pub const ACTIONS: &[&str] = &[
     "change_model",
     "change_thinking",
     "attach_images",
+    "focus_images",
 ];
 
 /// One chord: a set of modifiers and one key.

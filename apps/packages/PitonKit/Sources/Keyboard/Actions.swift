@@ -95,6 +95,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case changeThinking = "change_thinking"
     /// The prompt box's file picker for images.
     case attachImages = "attach_images"
+    /// The prompt box's images, by keyboard: the first one selected, to move over and delete.
+    case focusImages = "focus_images"
 
     public var id: Self { self }
 
@@ -118,6 +120,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .changeModel: "Change Model…"
         case .changeThinking: "Change Thinking Level…"
         case .attachImages: "Attach Images…"
+        case .focusImages: "Select Images"
         }
     }
 
@@ -130,7 +133,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .nextSession, .previousSession: .sessionList
         case .newSessionExistingWorker, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             .selector
-        case .changeModel, .changeThinking, .attachImages: .prompt
+        case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt
         }
     }
 
@@ -140,7 +143,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
             .refreshCredentials, .commandPalette, .nextSession, .previousSession, .newSessionExistingWorker,
             .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel, .changeThinking,
-            .attachImages:
+            .attachImages, .focusImages:
             Set(ClientDevice.allCases)
         }
     }

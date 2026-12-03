@@ -95,6 +95,14 @@ public final class DraftImages {
         }
     }
 
+    /// Removes several attached images, in order; one refused stops there (the box says why).
+    public func remove(_ images: [DraftImage]) async {
+        for image in images {
+            await remove(image)
+            if error != nil { return }
+        }
+    }
+
     /// The host's list changed (another device, or the draft was sent or deleted): the box shows it.
     public func follow(_ images: [DraftImage]?) {
         attached = images ?? []

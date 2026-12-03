@@ -334,6 +334,7 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.m, [.shift, .command])), .action(.changeModel)),
                 (KeySequence(KeyChord(.t, [.shift, .command])), .action(.changeThinking)),
                 (KeySequence(KeyChord(.a, [.shift, .command])), .action(.attachImages)),
+                (KeySequence(KeyChord(.i, [.shift, .command])), .action(.focusImages)),
             ]),
         // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
