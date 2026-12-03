@@ -129,14 +129,19 @@ struct ConversationView: View {
             // `.defaultScrollAnchor(.bottom, for: .sizeChanges)` doesn't keep the bottom edge when the frame itself
             // shrinks (checked in an AppKit probe: the visible area loses its bottom rows); scrolling by the height's
             // change does, at the bottom and scrolled up, growing and shrinking.
+            // `contentOffset` counts the window toolbar's top inset (it's negative at the very top) while
+            // `scrollTo(y:)` is in content space: the inset is added back, or every correction lands that much short
+            // (the toolbar's height; a probe without a toolbar missed it).
             .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
                 ScrollSpot(
                     offset: geometry.contentOffset.y, visible: geometry.containerSize.height,
-                    content: geometry.contentSize.height)
+                    content: geometry.contentSize.height, insetTop: geometry.contentInsets.top,
+                    insetBottom: geometry.contentInsets.bottom)
             } action: { old, new in
                 guard old.visible != new.visible, old.visible > 0 else { return }
-                let furthest = max(new.content - new.visible, 0)
-                position.scrollTo(y: min(max(old.offset + old.visible - new.visible, 0), furthest))
+                let target = old.offset + old.insetTop + old.visible - new.visible
+                let furthest = max(new.content - (new.visible - new.insetTop - new.insetBottom), 0)
+                position.scrollTo(y: min(max(target, 0), furthest))
             }
             .scrollPosition($position)
             .scrollContentBackground(.hidden)
@@ -187,6 +192,8 @@ struct ConversationView: View {
         let offset: CGFloat
         let visible: CGFloat
         let content: CGFloat
+        let insetTop: CGFloat
+        let insetBottom: CGFloat
     }
 
     /// The width a scroll bar takes beside the history (none when it floats over it).
