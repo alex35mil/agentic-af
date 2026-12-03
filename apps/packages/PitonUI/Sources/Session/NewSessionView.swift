@@ -157,10 +157,10 @@ struct NewSessionView: View {
             selection: Binding(get: { prompt.session.checkout }, set: { retarget($0) }),
             options: [(CheckoutChoice.newWorker, "New worker"), (.source, "Source")]
                 + workers.map { (CheckoutChoice.worker($0.name), $0.name) },
-            systemImage: "arrow.triangle.branch", role: .quiet)
+            systemImage: "arrow.triangle.branch")
     }
 
-    /// Sandbox or host; host in the warning color.
+    /// Sandbox or host; host in the warning color, the one control that isn't neutral: it's a choice to notice.
     private var mode: some View {
         PitonPicker(
             selection: Binding(
@@ -172,7 +172,7 @@ struct NewSessionView: View {
                 }),
             options: [(LaunchMode.sandbox, "Sandbox"), (.host, "Host")],
             systemImage: prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield",
-            role: prompt.session.mode == .sandbox ? .quiet : .warning)
+            role: prompt.session.mode == .sandbox ? nil : .warning)
     }
 
     private func retarget(_ checkout: CheckoutChoice) {

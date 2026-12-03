@@ -50,8 +50,8 @@ struct PromptBox<Leading: View>: View {
                 AttachmentsRow(store: store, images: images, enabled: state == .enabled)
             }
             text
-            HStack(spacing: theme.space.s) {
-                AttachButton(images: images)
+            HStack(spacing: theme.space.xs) {
+                AttachButton(images: images, opening: actions.promptRequests.images)
                 leading()
                 Spacer(minLength: theme.space.s)
                 status
@@ -60,12 +60,11 @@ struct PromptBox<Leading: View>: View {
             .disabled(state == .disabled)
         }
         .padding(theme.space.s)
-        .pitonShape(
-            .m, fill: theme.raised,
-            border: focused ? theme.color("field.focused.border.color") : theme.color("field.border.color"),
-            borderWidth: focused ? theme.length("field.focused.border.width") : nil
-        )
+        // A neutral outline, focused or not.
+        .pitonShape(.m, fill: theme.raised, border: theme.color("prompt.border.color"))
         .contentShape(Rectangle())
+        // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A by default) while focus is in it.
+        .keymapContext(.prompt)
         // A click anywhere on the box (between its controls too) puts the caret in the text.
         .onTapGesture { if state == .enabled { focused = true } }
         // Image files dropped on the box are attached.
@@ -142,16 +141,17 @@ struct PromptBox<Leading: View>: View {
         switch send {
         case .first:
             Button("Send", systemImage: "arrow.up") { submit(.prompt) }
-                .buttonStyle(PitonButton(.icon))
+                .buttonStyle(PromptControl(kind: .icon, primary: true))
                 .disabled(empty)
         case .live(let working, _, let abort):
             if working {
-                SteerButton(disabled: empty) { mode in submit(mode) }
                 Button("Abort", systemImage: "stop.fill", action: abort)
-                    .buttonStyle(PitonButton(.icon, role: .danger))
+                    .buttonStyle(PromptControl(kind: .icon, role: .danger))
+                    .help("Abort")
+                SteerButton(disabled: empty) { mode in submit(mode) }
             } else {
                 Button("Send", systemImage: "arrow.up") { submit(.prompt) }
-                    .buttonStyle(PitonButton(.icon))
+                    .buttonStyle(PromptControl(kind: .icon, primary: true))
                     .disabled(empty)
             }
         }
@@ -219,34 +219,52 @@ struct PromptBox<Leading: View>: View {
     }
 }
 
-/// Steer, with Follow up in the menu next to it: what Send is while the agent works.
+/// Steer, with Follow up in its menu: one solid button with two sides, the symbol on the left (steers now) and a caret on
+/// the right (the menu: Steer now, Follow up after), a rule between them. What Send is while the agent works.
 private struct SteerButton: View {
     let disabled: Bool
     let send: (SendMode) -> Void
-    @State private var open = false
+    @State private var frame: CGRect = .zero
     @Environment(\.theme) private var theme
+    @Environment(ActionHandler.self) private var actions
 
     var body: some View {
-        HStack(spacing: theme.space.xs) {
+        let height = theme.length("prompt.control.height")
+        HStack(spacing: 0) {
             Button("Steer", systemImage: "arrow.turn.up.right") { send(.steer) }
-                .buttonStyle(PitonButton(.icon))
-                .help("Steer now")
-            Button("More", systemImage: "chevron.up") { open = true }
-                .buttonStyle(PitonButton(.ghost, size: .s))
                 .labelStyle(.iconOnly)
+                .frame(width: height, height: height)
+                .contentShape(Rectangle())
+                .help("Steer now")
+            Rectangle()
+                .fill(theme.accent.onFill.opacity(0.35))
+                .frame(width: theme.borderWidth, height: height * 0.55)
+            Button("More", systemImage: "chevron.down") { openMenu() }
+                .labelStyle(.iconOnly)
+                .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .semibold))
+                .frame(width: height * 0.75, height: height)
+                .contentShape(Rectangle())
                 .help("Steer or follow up")
         }
+        .buttonStyle(.plain)
+        .font(theme.typography.content(.footnote))
+        .foregroundStyle(theme.accent.onFill)
+        .background(theme.accent.fill, in: PitonShape(.s, in: theme))
+        .opacity(disabled ? theme.control.disabled : 1)
         .disabled(disabled)
-        .popover(isPresented: $open, arrowEdge: .top) {
-            PitonMenuList(
-                entries: [
-                    MenuEntry(id: "steer", title: "Steer now", systemImage: "arrow.turn.up.right") { send(.steer) },
-                    MenuEntry(id: "follow", title: "Follow up after", systemImage: "text.append") {
-                        send(.followUp)
-                    },
-                ], close: { open = false }
-            )
-            .presentationCompactAdaptation(.popover)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: {
+            frame = $0
         }
+    }
+
+    private func openMenu() {
+        let list = PitonMenuList(
+            entries: [
+                MenuEntry(id: "steer", title: "Steer now", systemImage: "arrow.turn.up.right") { send(.steer) },
+                MenuEntry(id: "follow", title: "Follow up after", systemImage: "text.append") { send(.followUp) },
+            ], close: { actions.menu = nil })
+        actions.menu = WindowMenu(anchor: frame, content: AnyView(list))
     }
 }

@@ -922,11 +922,16 @@ control, the text above a buttons row. The text grows with its lines up to the t
 scrolls. The draft's images show as thumbnails above the text, each with a remove button (`AttachmentsRow`); they're
 added with + (the system file picker, several at once), by ⌘V with an image on the pasteboard, or by dropping image
 files on the box, and a type pi doesn't take (HEIC, TIFF) is converted to PNG first. Send takes images without text.
-On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list, each model with
-`provider/id` under its name; the thinking picker offers the levels the model supports, and is disabled for a model
-that doesn't reason), and for a new session where it runs and sandbox or host (host in the warning color), all
-`PitonPicker`s. On the right is Send, or while the agent works Steer (Follow up in the menu beside it) and Abort.
-Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
+On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
+each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
+disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
+`PitonPicker`s. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
+symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
+the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
+(`prompt.control.background`, `.text`); only Send and Steer are filled with the accent, Abort is in the danger color,
+and Host in the warning color. The box's outline is neutral (`prompt.border.color`), focused or not. A picker opens
+the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control (`WindowMenu`), and
+its key (⇧⌘M, ⇧⌘T) opens it centered. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
 when the last modal (the palette, a selector, a sheet, a dialog) closes; on iOS the keyboard comes up on a tap. Scrolled
@@ -1173,7 +1178,8 @@ decision about one is an exhaustive switch, so a new action needs all of them be
 an action: the keymap binds them. The model follows Zed's (and Kiddo's planned keymap).
 
 - **Contexts follow focus.** `app` is the window; views inside it add theirs while keyboard focus is inside them:
-  `session_list`, `conversation`. The tree is fixed in code; a diff view or picker adds a case under the context it
+  `session_list`, `conversation`, and `prompt` (a prompt box, under `conversation`: Change Model ⇧⌘M, Change Thinking
+  Level ⇧⌘T, Attach Images ⇧⌘A open its pickers and file picker as a click does). The tree is fixed in code; a diff view or picker adds a case under the context it
   lives in. An action can be bound in its context or any context inside it (Stop Session on `x` in the list).
 - **The keymap is blocks.** `Keymap.defaults` is one list of blocks in Swift; the user's `[[keyboard.shortcuts]]`
   blocks in `config.client.toml` (all devices', sent in `daemon.state`, cached for offline start) follow it. A block

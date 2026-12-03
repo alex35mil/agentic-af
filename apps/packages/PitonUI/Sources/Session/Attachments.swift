@@ -71,16 +71,18 @@ struct AttachmentsRow: View {
     }
 }
 
-/// The + button: the system's file picker for images, several at once.
+/// The + button: the system's file picker for images, several at once. `opening` changes when a key asks for it
+/// (`attach_images`).
 struct AttachButton: View {
     let images: DraftImages
+    var opening = 0
     @State private var picking = false
 
     var body: some View {
         Button("Attach images", systemImage: "plus") { picking = true }
-            .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
-            .labelStyle(.iconOnly)
+            .buttonStyle(PromptControl(kind: .icon))
             .help("Attach images")
+            .onChange(of: opening) { picking = true }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) {
                 result in
                 guard case .success(let urls) = result else { return }

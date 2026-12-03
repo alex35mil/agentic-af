@@ -2,7 +2,8 @@
   "contexts": [
     "session_list",
     "conversation",
-    "selector"
+    "selector",
+    "prompt"
   ],
   "actions": [
     "new_session",
@@ -19,7 +20,10 @@
     "selector_secondary",
     "selector_tertiary",
     "selector_actions",
-    "selector_menu"
+    "selector_menu",
+    "change_model",
+    "change_thinking",
+    "attach_images"
   ],
   "modifiers": [
     "control",

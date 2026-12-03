@@ -328,6 +328,13 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.down)), .action(.nextSession)),
                 (KeySequence(KeyChord(.up)), .action(.previousSession)),
             ]),
+        KeymapBlock(
+            context: [.prompt],
+            bindings: [
+                (KeySequence(KeyChord(.m, [.shift, .command])), .action(.changeModel)),
+                (KeySequence(KeyChord(.t, [.shift, .command])), .action(.changeThinking)),
+                (KeySequence(KeyChord(.a, [.shift, .command])), .action(.attachImages)),
+            ]),
         // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
         KeymapBlock(

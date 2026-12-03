@@ -56,6 +56,20 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(Key(usCharacter: "{") == .leftBracket)
 }
 
+/// The prompt box's keys run inside a box, a live session's (in its conversation) as a new session's, and nowhere else.
+@Test func thePromptBoxKeysRunInABox() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let inBox: [KeymapContext] = [.app, .conversation, .prompt]
+    let resolve = { (path: [KeymapContext], sequence: String) in
+        keymap.resolve(try seq(sequence), on: path)
+    }
+    #expect(try resolve(inBox, "shift+command+m") == .action(.changeModel))
+    #expect(try resolve(inBox, "shift+command+t") == .action(.changeThinking))
+    #expect(try resolve(inBox, "shift+command+a") == .action(.attachImages))
+    #expect(try resolve(conversation, "shift+command+m") != .action(.changeModel), "not outside the box")
+    #expect(KeymapContext.prompt.path == inBox)
+}
+
 @Test func theDaemonsBlocksDecode() throws {
     let url = try #require(Bundle.module.url(forResource: "daemon.json", withExtension: nil, subdirectory: "Fixtures"))
     let message = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))
@@ -75,7 +89,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func theDefaultsAreValid() {
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
-        for path in [window, list, conversation] {
+        for path in [window, list, conversation, KeymapContext.prompt.path] {
             let clean = keymap.resolved(on: path).allSatisfy { $0.issues.isEmpty }
             #expect(clean, "\(device) \(path)")
         }

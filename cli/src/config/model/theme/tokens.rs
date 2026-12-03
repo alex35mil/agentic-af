@@ -696,6 +696,30 @@ pub static TOKENS: &[Token] = &[
         "A prompt box's text grows with its lines up to this many; past it, it scrolls.",
     ),
     token(
+        "prompt.border.color",
+        Color,
+        "\"{color.ink} @ 0.18\"",
+        "A prompt box's outline, focused or not: neutral, so the box doesn't compete with what's selected.",
+    ),
+    token(
+        "prompt.control.height",
+        Length,
+        "28",
+        "The height of every control in a prompt box's buttons row: its pickers and its buttons alike.",
+    ),
+    token(
+        "prompt.control.background",
+        Color,
+        "\"{color.ink} @ 0.06\"",
+        "A prompt box's controls' background: neutral and muted.",
+    ),
+    token(
+        "prompt.control.text",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A prompt box's controls' text and symbols.",
+    ),
+    token(
         "overlay.offset",
         Length,
         "\"{space.xxl} * 2.5\"",

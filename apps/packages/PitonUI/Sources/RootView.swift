@@ -121,6 +121,8 @@ public struct RootView: View {
                 CommandPalette(handler: actions, path: path)
             }
         }
+        // A picker's menu (the prompt box's model, thinking, where it runs), over everything.
+        .windowMenu(actions.menu) { actions.menu = nil }
         // A question over everything (the trust question, a new worker's protected files): over the sidebar and any
         // selector too.
         .windowDialog(actions.dialog)

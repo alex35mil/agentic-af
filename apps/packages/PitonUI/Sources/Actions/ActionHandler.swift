@@ -23,8 +23,12 @@ public final class ActionHandler {
     var deletingWorker: WorkerToDelete?
     /// The Refresh Credentials sheet is open.
     var refreshingCredentials = false
-    /// The dialog over the whole window, while one is open (`.pitonDialog` presents it here).
+    /// The dialog over the whole window, while one is open (`.windowDialog` draws it).
     var dialog: WindowDialog?
+    /// A picker's open menu, over the whole window (`.windowMenu` draws it).
+    var menu: WindowMenu?
+    /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
+    private(set) var promptRequests = PromptRequests()
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
     var palette: [KeymapContext]?
     /// The innermost context keyboard focus is in (`app` when it's in none).
@@ -100,6 +104,8 @@ public final class ActionHandler {
         // A selector row's own action (the new-session project's existing worker), when the selected row has it.
         case .newSessionExistingWorker:
             return activeSelector?.model.action(for: action) != nil
+        // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
+        case .changeModel, .changeThinking, .attachImages: return modals.isEmpty
         }
     }
 
@@ -121,6 +127,9 @@ public final class ActionHandler {
         case .selectorTertiary: activeSelector?.model.run(.tertiary)
         case .selectorActions: activeSelector?.model.open(.actions)
         case .selectorMenu: activeSelector?.model.open(.selector)
+        case .changeModel: promptRequests.model += 1
+        case .changeThinking: promptRequests.thinking += 1
+        case .attachImages: promptRequests.images += 1
         }
     }
 
@@ -295,6 +304,13 @@ struct NewPrompt: Hashable, Identifiable {
         self.saved = true
         self.sending = .afterEditing
     }
+}
+
+/// Requests from the keys for the prompt box on screen: each count's change opens that control.
+struct PromptRequests: Equatable {
+    var model = 0
+    var thinking = 0
+    var images = 0
 }
 
 /// The new-session flow opening: how it was entered, and the project on screen, if any.

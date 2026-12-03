@@ -17,25 +17,39 @@ enum PickerOptions<Value: Hashable> {
     case failed(String)
 }
 
-/// Choose one of several values from a button showing the chosen one: Piton's picker, the options in a `PitonMenuList`
-/// popover (searchable when it's long). `label` is what the button shows (the chosen option's title, or a default's),
-/// with an optional leading symbol; `open` runs when the popover opens, to load the options. Disabled
-/// (`.disabled(true)`), it shows its value and doesn't open.
+/// An open picker's menu, as the window draws it (`ActionHandler.menu`, `.windowMenu`): the same `PitonMenuList` the
+/// selector's ⌘K opens, over everything, anchored above the control that opened it (`anchor`, in the window's space), or
+/// centered over the window when a key opened it.
+@MainActor
+struct WindowMenu: Identifiable {
+    let id = UUID()
+    let anchor: CGRect?
+    let content: AnyView
+}
+
+/// Choose one of several values from a control showing the chosen one: Piton's picker. Its options open in a
+/// `PitonMenuList` over everything (`WindowMenu`), the one the selector's ⌘K opens: searchable when long, ↑↓ and ↩, Esc
+/// closes. `label` is what the control shows (the chosen option's title, or a default's), with an optional leading
+/// symbol; `open` runs when it opens, to load the options. `opening` changes when a key asks to open it (the picker's
+/// keymap action). Disabled (`.disabled(true)`), it shows its value and doesn't open.
 struct PitonPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: PickerOptions<Value>
     let label: String
     var systemImage: String?
-    var role: Role = .accent
+    var role: Role?
     var title: String?
     var open: () -> Void = {}
-    @State private var shown = false
+    /// A key's request to open it: each new value opens it.
+    var opening: Int = 0
+    @State private var frame: CGRect = .zero
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(ActionHandler.self) private var actions
 
     init(
         selection: Binding<Value>, options: PickerOptions<Value>, label: String, systemImage: String? = nil,
-        role: Role = .accent, title: String? = nil, open: @escaping () -> Void = {}
+        role: Role? = nil, title: String? = nil, opening: Int = 0, open: @escaping () -> Void = {}
     ) {
         _selection = selection
         self.options = options
@@ -43,11 +57,12 @@ struct PitonPicker<Value: Hashable>: View {
         self.systemImage = systemImage
         self.role = role
         self.title = title
+        self.opening = opening
         self.open = open
     }
 
     /// A picker over fixed options, showing the chosen one's title.
-    init(selection: Binding<Value>, options: [(Value, String)], systemImage: String? = nil, role: Role = .accent) {
+    init(selection: Binding<Value>, options: [(Value, String)], systemImage: String? = nil, role: Role? = nil) {
         let given = options.map { PickerOption(value: $0.0, title: $0.1) }
         self.init(
             selection: selection, options: .given(given),
@@ -57,38 +72,58 @@ struct PitonPicker<Value: Hashable>: View {
 
     var body: some View {
         Button {
-            shown = true
-            open()
+            show(anchored: true)
         } label: {
             HStack(spacing: theme.space.xs) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: theme.length("font.caption.size")))
-                        .foregroundStyle(role.colors(theme).fg)
-                }
+                if let systemImage { Image(systemName: systemImage) }
                 Text(label)
-                    .font(theme.typography.content(.footnote))
-                    .foregroundStyle(role.colors(theme).fg)
-                    .lineLimit(1)
                 if isEnabled {
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .semibold))
-                        .foregroundStyle(theme.secondary)
+                        .opacity(0.7)
                 }
             }
-            .padding(.horizontal, theme.space.s)
-            .padding(.vertical, theme.space.xs)
-            .contentShape(PitonShape(.s, in: theme))
-            .opacity(isEnabled ? 1 : theme.control.disabled)
         }
-        .buttonStyle(PickerButton())
+        .buttonStyle(PromptControl(role: role))
         .help(title ?? label)
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
-            menu.presentationCompactAdaptation(.popover)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: {
+            frame = $0
+        }
+        // The menu follows the options as they load.
+        .onChange(of: optionsID) { if isShown { show(anchored: shownAnchored) } }
+        .onChange(of: opening) { if isEnabled { show(anchored: false) } }
+    }
+
+    @State private var shownID: UUID?
+    @State private var shownAnchored = true
+
+    private var isShown: Bool { shownID != nil && actions.menu?.id == shownID }
+
+    /// What the options are now, to follow a load.
+    private var optionsID: String {
+        switch options {
+        case .given(let options): options.map(\.id).joined(separator: "\u{1}")
+        case .loading: "loading"
+        case .failed(let message): "failed:" + message
         }
     }
 
-    @ViewBuilder private var menu: some View {
+    private func show(anchored: Bool) {
+        if !isShown { open() }
+        let menu = WindowMenu(anchor: anchored ? frame : nil, content: AnyView(list))
+        shownID = menu.id
+        shownAnchored = anchored
+        actions.menu = menu
+    }
+
+    private func close() {
+        if isShown { actions.menu = nil }
+        shownID = nil
+    }
+
+    @ViewBuilder private var list: some View {
         switch options {
         case .given(let options):
             PitonMenuList(
@@ -98,7 +133,7 @@ struct PitonPicker<Value: Hashable>: View {
                         systemImage: option.value == selection ? "checkmark" : nil,
                         run: { selection = option.value })
                 },
-                title: title, close: { shown = false })
+                title: title, close: { close() })
         case .loading:
             VStack(alignment: .leading, spacing: theme.space.s) {
                 if let title {
@@ -120,28 +155,54 @@ struct PitonPicker<Value: Hashable>: View {
     }
 }
 
-/// The picker's button: the hover layer of a quiet control while the pointer is over it.
-private struct PickerButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Hovered(configuration: configuration)
+/// The open menu over the window: above its control's frame (`anchor`), its leading edges lined up, or centered.
+private struct WindowMenuLayer: View {
+    let menu: WindowMenu
+    /// The window's frame, in the same space as the anchor.
+    let window: CGRect
+    let close: () -> Void
+    @State private var size: CGSize = .zero
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear.contentShape(Rectangle()).onTapGesture(perform: close)
+            menu.content
+                .fixedSize()
+                .onGeometryChange(for: CGSize.self) {
+                    $0.size
+                } action: {
+                    size = $0
+                }
+                .offset(x: origin.x, y: origin.y)
+        }
+        .frame(width: window.width, height: window.height, alignment: .topLeading)
     }
 
-    private struct Hovered: View {
-        let configuration: Configuration
-        @State private var hovering = false
-        @Environment(\.theme) private var theme
-        @Environment(\.isEnabled) private var isEnabled
-
-        var body: some View {
-            configuration.label
-                .stateLayers(
-                    hovering && isEnabled ? .read("row.hover", from: theme) : StateLayers(),
-                    radius: theme.length("row.radius")
-                )
-                .opacity(configuration.isPressed ? theme.control.pressed : 1)
-                #if os(macOS)
-                    .onHover { hovering = $0 }
-                #endif
+    /// Where the menu's top-leading corner goes, in the window.
+    private var origin: CGPoint {
+        guard let anchor = menu.anchor else {
+            return CGPoint(x: (window.width - size.width) / 2, y: (window.height - size.height) / 2)
         }
+        // Above the control with a small gap, kept inside the window.
+        let x = min(max(anchor.minX - window.minX, 8), max(window.width - size.width - 8, 8))
+        let y = max(anchor.minY - window.minY - size.height - 6, 8)
+        return CGPoint(x: x, y: y)
+    }
+}
+
+extension View {
+    /// Draws the window's open menu over this view (the window's root): above the control that opened it, or centered
+    /// when a key did. A click outside closes it; so do Esc and ⌘W (the modal stack).
+    func windowMenu(_ menu: WindowMenu?, close: @escaping () -> Void) -> some View {
+        overlay {
+            if let menu {
+                GeometryReader { window in
+                    WindowMenuLayer(
+                        menu: menu, window: window.frame(in: .global), close: close)
+                }
+                .id(menu.id)
+            }
+        }
+        .modalDismissal(isPresented: menu != nil, close: close)
     }
 }
