@@ -29,6 +29,8 @@ public final class ActionHandler {
     var menu: WindowMenu?
     /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
     private(set) var promptRequests = PromptRequests()
+    /// Projects whose stopped sessions the session list shows: the rows ⌥↓ and ⌥↑ move through follow it.
+    private(set) var unfoldedProjects: Set<String> = []
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
     var palette: [KeymapContext]?
     /// The innermost context keyboard focus is in (`app` when it's in none).
@@ -242,17 +244,61 @@ public final class ActionHandler {
         matcher.cancel()
     }
 
-    /// The sessions in list order.
-    private var sessionOrder: [SessionKey] {
-        store.projects.flatMap(\.checkouts).flatMap(\.sessions).map(\.key)
+    /// The rows the session list shows, in its order: each project's drafts, then its sessions, its stopped ones only
+    /// while it's unfolded.
+    private var sessionOrder: [SessionListRow] {
+        store.projects.flatMap { project in
+            let drafts = project.drafts.compactMap { draft in NewPrompt(draft: draft).map(SessionListRow.draft) }
+            let sessions = project.checkouts.flatMap { shownSessions($0, in: project) }.map {
+                SessionListRow.session($0.key)
+            }
+            return drafts + sessions
+        }
     }
 
+    /// A checkout's sessions the list shows: its stopped ones only while their project is unfolded.
+    func shownSessions(_ checkout: ProjectGroup.CheckoutGroup, in project: ProjectGroup) -> [SessionEntry] {
+        let unfolded = unfoldedProjects.contains(project.path)
+        return checkout.sessions.filter { !$0.isStopped || unfolded }
+    }
+
+    /// Shows or hides a project's stopped sessions in the list.
+    func toggleStopped(in project: String) {
+        if unfoldedProjects.contains(project) {
+            unfoldedProjects.remove(project)
+        } else {
+            unfoldedProjects.insert(project)
+        }
+    }
+
+    /// The next or previous row the list shows, stopping at the ends; the first when the selection isn't shown.
     private func moveSelection(by offset: Int) {
-        let keys = sessionOrder
-        guard !keys.isEmpty else { return }
-        let index = selection.flatMap { keys.firstIndex(of: $0) }
-        let next = index.map { min(max($0 + offset, 0), keys.count - 1) } ?? 0
-        selected = .session(keys[next])
+        let rows = sessionOrder
+        guard !rows.isEmpty else { return }
+        let index = rows.firstIndex { $0.matches(selected) }
+        let next = index.map { min(max($0 + offset, 0), rows.count - 1) } ?? 0
+        switch rows[next] {
+        case .session(let key): selected = .session(key)
+        case .draft(let prompt):
+            // The open draft keeps its unsaved state.
+            guard !rows[next].matches(selected) else { return }
+            selected = .newSession(prompt)
+        }
+    }
+}
+
+/// A row the session list shows: a session, or a draft (a session not created yet).
+enum SessionListRow {
+    case session(SessionKey)
+    case draft(NewPrompt)
+
+    /// Whether it's what the detail shows.
+    func matches(_ selected: Selected?) -> Bool {
+        switch (self, selected) {
+        case (.session(let key), .session(let shown)?): key == shown
+        case (.draft(let prompt), .newSession(let shown)?): prompt.id == shown.id
+        case (.session, .newSession?), (.session, nil), (.draft, .session?), (.draft, nil): false
+        }
     }
 }
 

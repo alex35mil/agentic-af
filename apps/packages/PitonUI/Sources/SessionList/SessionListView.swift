@@ -13,8 +13,6 @@ struct SessionListView: View {
     @Binding var selected: Selected?
     @Environment(ActionHandler.self) private var actions
     @Environment(\.theme) private var theme
-    /// Projects whose stopped sessions are shown.
-    @State private var unfolded: Set<String> = []
     /// The project whose history is open.
     @State private var history: ProjectGroup?
 
@@ -48,18 +46,13 @@ struct SessionListView: View {
                     ForEach(project.drafts) { draft in draftRow(draft) }
                     let stopped = project.checkouts.flatMap(\.sessions).filter(\.isStopped)
                     ForEach(project.checkouts) { checkout in
-                        ForEach(checkout.sessions.filter { !$0.isStopped || unfolded.contains(project.path) }) {
-                            session in
-                            row(session)
-                        }
+                        ForEach(actions.shownSessions(checkout, in: project)) { session in row(session) }
                     }
                     if !stopped.isEmpty {
-                        StoppedToggle(count: stopped.count, unfolded: unfolded.contains(project.path)) {
-                            if unfolded.contains(project.path) {
-                                unfolded.remove(project.path)
-                            } else {
-                                unfolded.insert(project.path)
-                            }
+                        StoppedToggle(
+                            count: stopped.count, unfolded: actions.unfoldedProjects.contains(project.path)
+                        ) {
+                            actions.toggleStopped(in: project.path)
                         }
                         .listRowStyle()
                         .selectionDisabled()
