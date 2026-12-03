@@ -126,6 +126,14 @@ struct PromptBox<Leading: View>: View {
             .onAppear { takeFocus() }
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
+            // A click on the sidebar's empty area makes the list itself the focused view (a click on a row doesn't):
+            // the box takes focus back. Questions' fields and menus elsewhere keep theirs.
+            .onChange(of: actions.focused) { _, context in
+                switch context {
+                case .sessionList: takeFocus()
+                case .app, .conversation, .prompt, .selector: break
+                }
+            }
         #endif
     }
 
