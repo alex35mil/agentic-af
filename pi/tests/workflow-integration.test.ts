@@ -25,6 +25,8 @@ import {
     loadIntegrationRoles,
     requireTracker,
     RoleUnavailableError,
+    trackerAddress,
+    type TrackerConfig,
 } from "../workflows/extensions/integrations/config.ts"
 import { prepareArtifactPersistence, setInstallationForTests } from "../workflows/extensions/__lib/project-config.ts"
 import registerIntegrations, {
@@ -98,12 +100,6 @@ function forgeConfig() {
         mcpServer: "github",
         repository: { owner: "alex", repo: "example" },
     }
-}
-
-/** A tracker config as every context but `inspect` returns it: without the label catalog. */
-function withoutLabels<T extends object>(tracker: T): Omit<T, "labels"> {
-    const { labels: _labels, ...board } = tracker as T & { labels?: unknown }
-    return board
 }
 
 const queueSelection = {
@@ -292,23 +288,17 @@ describe("workflow-source queue context", () => {
                 const before = fileSnapshot(f.root)
                 const inspected = buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools)
                 const intake = buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools)
-                for (const [context, config] of [
-                    [inspected, tracker],
-                    [intake, withoutLabels(tracker)],
-                ] as const) {
+                for (const context of [inspected, intake]) {
                     assert.equal(context.target, "workflow")
                     assert.equal(context.projectRoot, f.source)
-                    assert.deepEqual(context.roles.tracker, { state: "enabled", provider, config })
                 }
+                assert.deepEqual(inspected.roles.tracker, { state: "enabled", provider, config: tracker })
+                assert.deepEqual(intake.tracker, trackerAddress(tracker as TrackerConfig))
                 assert.deepEqual(fileSnapshot(f.root), before, "context must not modify either project or settings")
                 if (consumingSetup === "different") {
                     prepareArtifactPersistence(f.consumer)
                     const current = buildIntegrationContext(f.ctx, { ...queueSelection, target: "current" }, mcpTools)
-                    assert.deepEqual(current.roles.tracker, {
-                        state: "enabled",
-                        provider: "github",
-                        config: withoutLabels(config()),
-                    })
+                    assert.deepEqual(current.tracker, trackerAddress(config() as TrackerConfig))
                 }
                 const updated =
                     provider === "github"
@@ -319,7 +309,7 @@ describe("workflow-source queue context", () => {
                         : { ...tracker, team: "New Workflow Team" }
                 writeProjectConfig(f.source, { tracker: updated })
                 const reread = buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools)
-                assert.deepEqual(reread.roles.tracker?.config, withoutLabels(updated))
+                assert.deepEqual(reread.tracker, trackerAddress(updated as TrackerConfig))
             })
         }
     }
@@ -362,7 +352,7 @@ describe("workflow-source queue context", () => {
         ]) {
             const context = buildIntegrationContext(ctx, input, mcpTools)
             assert.equal(context.projectRoot, f.source)
-            assert.equal(context.roles.tracker?.provider, "github")
+            assert.equal("roles" in context ? context.roles.tracker.provider : context.tracker.provider, "github")
         }
         assert.deepEqual(fileSnapshot(f.source), before)
         assert.equal(buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools).state, "enabled")
@@ -869,39 +859,58 @@ describe("workflow integration configuration", () => {
             ]
             const parts = Object.fromEntries(
                 inputs.map((input) => {
-                    const context = buildIntegrationContext(ctx, input, mcpTools) as Record<string, unknown> & {
-                        roles?: { tracker?: { config?: object }; forge?: object }
-                    }
-                    const roles = [
-                        ...(context.roles?.tracker
-                            ? [
-                                  context.roles.tracker.config && "labels" in context.roles.tracker.config
-                                      ? "tracker+labels"
-                                      : "tracker",
-                              ]
-                            : []),
-                        ...(context.roles?.forge ? ["forge"] : []),
-                    ]
+                    const context = buildIntegrationContext(ctx, input, mcpTools) as Record<string, unknown>
                     const rest = Object.keys(context).filter(
-                        (key) => !["state", "operation", "roles", "target", "projectRoot"].includes(key),
+                        (key) => !["state", "operation", "target", "projectRoot"].includes(key),
                     )
-                    return [input.operation, [...roles, ...rest].sort()]
+                    return [input.operation, rest.sort()]
                 }),
             )
             assert.deepEqual(parts, {
-                inspect: ["forge", "tracker+labels"],
+                // Only inspection carries the full configuration, label catalog included.
+                inspect: ["roles"],
                 queueIntake: ["labels", "tracker"],
                 adopt: ["labelGroups", "tracker"],
-                initialize: ["blockers", "entity", "forge", "phaseProjection", "tracker"],
-                resume: ["blockers", "entity", "forge", "phaseProjection", "tracker"],
-                artifactProjection: ["projection", "tracker"],
-                pullRequest: ["entity", "forge"],
-                shippingRead: ["afterDone", "entity", "forge"],
+                initialize: ["blockers", "forge", "phase", "tracker"],
+                resume: ["blockers", "forge", "phase", "tracker"],
+                artifactProjection: ["publication"],
+                pullRequest: ["delivery", "forge"],
+                shippingRead: ["afterDone", "delivery", "forge"],
                 // Field writes return only the call: a whole Task's Done report comes from shipping.
                 lifecycleMutation: ["mutation"],
                 priorityMutation: ["mutation"],
-                labelMutation: ["entity", "labelMutation", "tracker"],
+                labelMutation: ["labelMutation"],
             })
+            const inspected = buildIntegrationContext(ctx, { operation: "inspect", target: "current" }, mcpTools)
+            assert.ok(inspected.roles.tracker.state === "enabled" && "labels" in inspected.roles.tracker.config)
+
+            // Compact replies keep where the agent's own provider calls go, never the value maps.
+            const resumed = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
+            assert.ok(resumed.tracker.state === "enabled" && resumed.tracker.provider === "github")
+            assert.deepEqual(
+                [resumed.tracker.mcpServer, resumed.tracker.project, resumed.tracker.fields],
+                [
+                    tracker.mcpServer,
+                    tracker.project,
+                    {
+                        status: "Status",
+                        priority: { scope: tracker.fields.priority.scope, field: "Priority" },
+                        phase: "Phase",
+                    },
+                ],
+            )
+            assert.deepEqual(resumed.phase, { state: "configured", provider: "github", field: "Phase" })
+            const adopted = buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools)
+            assert.ok(adopted.tracker.provider === "github")
+            assert.deepEqual(
+                [adopted.tracker.queue, adopted.tracker.priorities],
+                [{ backlog: "Backlog", todo: "Todo" }, tracker.fields.priority.values],
+            )
+            const shipping = buildIntegrationContext(ctx, { operation: "shippingRead", entityDir }, mcpTools)
+            assert.deepEqual(
+                [shipping.forge.state === "enabled" && shipping.forge.repository, shipping.delivery.kind],
+                [forgeConfig().repository, "task"],
+            )
 
             // The tool the agent already calls at each point names the blocker step and the item.
             const step = (input: Parameters<typeof buildIntegrationContext>[1], key: string) =>
@@ -1154,6 +1163,40 @@ describe("workflow integration configuration", () => {
         }
     })
 
+    it("keeps every reply on a Task's path under 1.5 KB", async () => {
+        const LIMIT = 1536
+        for (const provider of ["github", "linear"] as const) {
+            const cwd = temporaryProject()
+            try {
+                const tracker =
+                    provider === "github"
+                        ? config()
+                        : { ...linearConfig(), labels: { groups: { kind: linearKindGroup() } } }
+                prepareWorkflowProject(cwd, tracker)
+                prepareArtifactPersistence(cwd)
+                const entityDir = provider === "github" ? writeGitHubTaskEntity(cwd) : writeLinearTaskEntity(cwd)
+                const ctx = { cwd } as ExtensionContext
+                const inputs: Parameters<typeof buildIntegrationContext>[1][] = [
+                    { operation: "adopt", entity: "task" },
+                    { operation: "initialize", entityDir },
+                    { operation: "resume", entityDir },
+                    { operation: "artifactProjection", entityDir },
+                    { operation: "pullRequest", entityDir },
+                    { operation: "shippingRead", entityDir },
+                    { operation: "lifecycleMutation", entityDir, lifecycle: "inReview" },
+                    { operation: "priorityMutation", entityDir, priority: "High" },
+                ]
+                for (const input of inputs) {
+                    // Tools send their replies as compact JSON.
+                    const bytes = Buffer.byteLength(JSON.stringify(buildIntegrationContext(ctx, input, mcpTools)))
+                    assert.ok(bytes <= LIMIT, `${provider} ${input.operation} replies ${bytes} bytes`)
+                }
+            } finally {
+                fs.rmSync(cwd, { recursive: true, force: true })
+            }
+        }
+    })
+
     it("keeps Linear tracker and GitHub forge contexts independent", async () => {
         const cwd = temporaryProject()
         try {
@@ -1163,14 +1206,28 @@ describe("workflow integration configuration", () => {
             const ctx = { cwd } as ExtensionContext
 
             const trackerSide = buildIntegrationContext(ctx, queueSelection, mcpTools)
-            assert.equal(trackerSide.roles.tracker?.state, "enabled")
-            assert.equal(trackerSide.roles.forge, undefined)
+            assert.equal(trackerSide.tracker.provider, "linear")
+            assert.ok(!("forge" in trackerSide))
             const resumeSide = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
-            assert.equal(resumeSide.roles.tracker?.state, "enabled")
-            assert.equal(resumeSide.roles.forge?.state, "enabled")
+            assert.equal(resumeSide.tracker.state, "enabled")
+            assert.equal(resumeSide.forge.state, "enabled")
             const forgeSide = buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)
-            assert.equal(forgeSide.roles.tracker, undefined)
-            assert.equal(forgeSide.roles.forge?.state, "enabled")
+            assert.ok(!("tracker" in forgeSide))
+            assert.equal(forgeSide.forge.state, "enabled")
+
+            // A Linear Epic is a Project: adoption checks it against the Project states, not the issue Statuses.
+            const linear = linearConfig()
+            writeProjectConfig(cwd, {
+                tracker: {
+                    ...linear,
+                    statuses: { ...linear.statuses, projects: { ...linear.statuses.projects, todo: "Planned" } },
+                },
+            })
+            const queue = (entity: "epic" | "task") => {
+                const adopted = buildIntegrationContext(ctx, { operation: "adopt", entity }, mcpTools)
+                return "queue" in adopted.tracker ? adopted.tracker.queue.todo : undefined
+            }
+            assert.deepEqual([queue("epic"), queue("task")], ["Planned", "Todo"])
             assert.equal(
                 renderEntityProviderBody(ctx, {
                     entityDir,
@@ -1195,9 +1252,10 @@ describe("workflow integration configuration", () => {
 
             writeProjectConfig(cwd, { tracker: { provider: "none" } })
             const forgeSide = buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)
-            assert.equal(forgeSide.roles.forge?.state, "enabled")
+            assert.equal(forgeSide.forge.state, "enabled")
             const resumed = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
-            assert.equal(resumed.roles.tracker?.state, "disabled")
+            assert.equal(resumed.tracker.state, "disabled")
+            assert.match(resumed.tracker.state === "disabled" ? resumed.tracker.reason : "", /turned off/)
             assert.throws(
                 () => buildIntegrationContext(ctx, { operation: "artifactProjection", entityDir }, mcpTools),
                 /needs the tracker, which is turned off/,
@@ -1220,8 +1278,7 @@ describe("workflow integration configuration", () => {
 
             writeProjectConfig(cwd, { tracker: config(), forge: { provider: "none" } })
             assert.equal(
-                buildIntegrationContext(ctx, { operation: "artifactProjection", entityDir }, mcpTools).roles.tracker
-                    ?.state,
+                buildIntegrationContext(ctx, { operation: "artifactProjection", entityDir }, mcpTools).state,
                 "enabled",
             )
             assert.throws(
@@ -1244,10 +1301,13 @@ describe("workflow integration configuration", () => {
                 { cwd, now: new Date("2026-03-04T00:00:00Z") },
             )
             const resumed = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
-            assert.equal(resumed.roles.tracker?.state, "disabled")
-            assert.equal(resumed.phaseProjection, undefined)
+            assert.deepEqual(resumed.tracker, {
+                state: "disabled",
+                reason: "This Task is local: it has no tracker item.",
+            })
+            assert.ok(!("phase" in resumed))
             assert.equal(
-                buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools).roles.forge?.state,
+                buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools).forge.state,
                 "enabled",
             )
             for (const input of [
@@ -1323,7 +1383,7 @@ describe("workflow integration configuration", () => {
         }
     })
 
-    it("returns the lossless projection contract with the saved plan publication state", async () => {
+    it("returns the saved plan publication state and the call that publishes it", async () => {
         const cwd = temporaryProject()
         try {
             prepareWorkflowProject(cwd, linearConfig())
@@ -1334,16 +1394,10 @@ describe("workflow integration configuration", () => {
                 { operation: "artifactProjection", entityDir },
                 mcpTools,
             )
-            assert.ok(projection.projection)
-            assert.match(projection.projection.contentPolicy, /lossless.*never summarize or condense/)
-            assert.match(projection.projection.rendering, /tracker_publication.*exact registered document mutation/)
-            assert.equal(projection.projection.authority, "local artifact")
-            assert.ok("planDocument" in projection.projection)
-            assert.deepEqual(projection.projection.planDocument, {
-                state: "unpublished",
-            })
-            assert.equal(projection.roles.tracker?.state, "enabled")
-            assert.equal(projection.roles.forge, undefined)
+            assert.ok("planDocument" in projection.publication)
+            assert.deepEqual(projection.publication.planDocument, { state: "unpublished" })
+            assert.match(projection.publication.next, /prepare_tracker_publication/)
+            assert.deepEqual(Object.keys(projection).sort(), ["operation", "publication", "state"])
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }

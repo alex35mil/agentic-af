@@ -501,13 +501,9 @@ describe("managed GitHub plan comments", () => {
                         tools,
                     )
                     assert.equal(context.state, "enabled")
-                    assert.ok(context.projection)
-                    assert.match(
-                        context.projection.rendering,
-                        /prepare_tracker_publication.*Preserve issue title\/description/,
-                    )
-                    assert.ok("planComment" in context.projection)
-                    assert.deepEqual(context.projection.planComment, identity)
+                    assert.ok("planComment" in context.publication)
+                    // The reply links the published plan, never the token code matches on.
+                    assert.deepEqual(context.publication.planComment, { state: "published", url: identity.url })
                     assert.equal(
                         cp.execFileSync("git", ["check-ignore", f.file], { cwd: f.root, encoding: "utf8" }).trim(),
                         f.file,

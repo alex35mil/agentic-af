@@ -14,7 +14,7 @@ import type { GitHubTracker, LinearTracker } from "../workflows/extensions/integ
 import { githubPhaseFacts } from "../workflows/extensions/integrations/tracker/github/phase-evidence.ts"
 import {
     NativePhaseFactsValidator,
-    phaseProjectionContract,
+    phaseSummary,
     planPhaseMutation as planForItem,
     resolveLinearPhaseGroup,
     trackerPhase,
@@ -287,13 +287,15 @@ describe("shared workflow Phase", () => {
         )
     })
 
-    it("returns only how the tracker shows Phase, with no local Phase", () => {
-        for (const tracker of [github, linear]) {
-            const contract = phaseProjectionContract(tracker, "task")
-            if (contract.state !== "configured") assert.fail("expected configured Phase")
-            assert.deepEqual(Object.keys(contract).sort(), ["authority", "representation", "state"])
-            assert.equal(contract.representation.provider, tracker.provider)
-        }
+    it("says only where the tracker shows Phase, with no local Phase or values", () => {
+        assert.deepEqual(phaseSummary(github, "task"), {
+            state: "configured",
+            provider: "github",
+            field: github.provider === "github" ? github.fields.phase?.field : undefined,
+        })
+        const summary = phaseSummary(linear, "task")
+        if (summary.state !== "configured" || summary.provider !== "linear") assert.fail("expected Linear Phase")
+        assert.equal(summary.labelGroup, linear.provider === "linear" ? linear.phase?.issues.group.name : undefined)
     })
 
     it("tracks no Phase when the tracker doesn't configure it", () => {
@@ -306,7 +308,7 @@ describe("shared workflow Phase", () => {
             [linearWithout, linearFacts()],
         ] as const) {
             assert.equal(trackerPhase(tracker).state, "notConfigured")
-            assert.equal(phaseProjectionContract(tracker, "task").state, "notConfigured")
+            assert.equal(phaseSummary(tracker, "task").state, "notConfigured")
             assert.throws(
                 () => planPhaseMutation(tracker, "standalone", "execution", "inProgress", facts),
                 /isn't configured/,

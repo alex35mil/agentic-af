@@ -8,7 +8,7 @@ Phase is for visibility: it shows team members and observers where the work is. 
 
 Phase is optional: a GitHub Project field, or Linear label groups, chosen at [setup](#setup).
 
-- When `inspect_integrations` shows no Phase, or an entity context returns `phaseProjection` with `state: notConfigured`, skip every Phase step in every workflow: setting, clearing, reading, and labeling.
+- When `inspect_integrations` shows no Phase, or an entity context returns `phase` with `state: notConfigured`, skip every Phase step in every workflow: setting, clearing, reading, and labeling.
 - The Phase tools then refuse.
 
 ## Transitions

@@ -193,7 +193,7 @@ export function registerIncomingCheckout(pi: ExtensionAPI, tools: McpToolCatalog
                             `${error instanceof Error ? error.message : String(error)}\nCheckout preserved. Recorded phase: ${saved?.phase ?? "none"}. Publication facts: ${JSON.stringify(saved ? currentPublication(saved) : null)}. Inspect with ${INCOMING_CHECKOUT_TOOLS.inspect}; do not retry using Bash.`,
                         )
                     }
-                    const output = truncateHead(JSON.stringify(result, null, 2))
+                    const output = truncateHead(JSON.stringify(result))
                     return {
                         content: [
                             {

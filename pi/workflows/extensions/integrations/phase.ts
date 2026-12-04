@@ -143,8 +143,11 @@ export function requirePhase(tracker: TrackerConfig): PhaseRepresentation {
     }
 }
 
-/** How the tracker shows the entity's Phase, when it does. The Phase itself lives only on the tracker. */
-export function phaseProjectionContract(tracker: TrackerConfig, entity: EntityType) {
+/**
+ * Whether the entity shows a Phase, and where: the GitHub Project field, or the Linear label group for its label
+ * kind. The Phase itself lives only on the tracker, and the Phase tools resolve its values.
+ */
+export function phaseSummary(tracker: TrackerConfig, entity: EntityType) {
     const configured = trackerPhase(tracker)
     switch (configured.state) {
         case "notConfigured":
@@ -153,15 +156,15 @@ export function phaseProjectionContract(tracker: TrackerConfig, entity: EntityTy
             break
     }
     const native = configured.representation
-    const representation =
-        native.provider === "github"
-            ? { provider: native.provider, field: native.field }
-            : { provider: native.provider, labels: linearGroup(native.groups, entity) }
-    return {
-        state: "configured" as const,
-        representation,
-        authority:
-            "native Phase shows only In Progress work; read fresh native lifecycle and Phase, never cached facts",
+    switch (native.provider) {
+        case "github":
+            return { state: "configured" as const, provider: native.provider, field: native.field.field }
+        case "linear":
+            return {
+                state: "configured" as const,
+                provider: native.provider,
+                labelGroup: linearGroup(native.groups, entity).group.name,
+            }
     }
 }
 

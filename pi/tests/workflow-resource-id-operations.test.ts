@@ -520,7 +520,7 @@ describe("resource ID operations", () => {
                 mcpTools,
             )
             if (context.state !== "enabled") assert.fail("enabled shipping expected")
-            assert.deepEqual(context.roles.forge?.shipping, decision)
+            assert.deepEqual(context.shipping, decision)
             const merged = { ...actual, merged: true, merged_at: "2026-10-01T08:10:44Z" }
             assert.equal(shippingReadDecision(prScope, { ...read, response: merged }, sha, 7, mcpTools).state, "merged")
             for (const response of [
@@ -551,7 +551,7 @@ describe("resource ID operations", () => {
                 mcpTools,
             )
             if (mismatch.state !== "enabled") assert.fail("enabled shipping expected")
-            assert.equal(mismatch.roles.forge?.shipping?.state, "blocked")
+            assert.equal(mismatch.shipping.state, "blocked")
         } finally {
             f.cleanup()
         }
@@ -925,7 +925,7 @@ describe("resource ID operations", () => {
                 mcpTools,
             )
             if (context.state !== "enabled") assert.fail("enabled shipping expected")
-            assert.deepEqual(context.roles.forge?.shipping, {
+            assert.deepEqual(context.shipping, {
                 state: "merge-needed",
                 arguments: { ...repo, pullNumber: 12, merge_method: "squash", expectedHeadSha: sha },
             })

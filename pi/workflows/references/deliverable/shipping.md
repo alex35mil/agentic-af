@@ -20,10 +20,10 @@ commit the work → push the stored branch → create or update the PR → merge
 Follow the [repository merge contract](../integrations/forge/merge.md).
 
 1. Call `prepare_integration_shipping`, then read the PR once with `pull_request_read` `get`. Reuse a matching read already made in this operation.
-2. Call `prepare_integration_merge` with that read as `evidence`. Branch on the returned `roles.forge.shipping.state`:
-   - `merge-needed`: prepare `commit_title` with the `commit` skill's message rules, using `metadata.title` as the summary. Call `merge_pull_request` with `roles.forge.shipping.arguments` unchanged plus that `commit_title`. Keep the PR title unchanged. When the tool reports failed checks, stop.
-   - `merged`: reuse `roles.forge.shipping.merge` as delivery proof.
-   - `blocked`: report `roles.forge.shipping.reason` and stop.
+2. Call `prepare_integration_merge` with that read as `evidence`. Branch on the returned `shipping.state`:
+   - `merge-needed`: prepare `commit_title` with the `commit` skill's message rules, using `metadata.title` as the summary. Call `merge_pull_request` with `shipping.arguments` unchanged plus that `commit_title`. Keep the PR title unchanged. When the tool reports failed checks, stop.
+   - `merged`: reuse `shipping.merge` as delivery proof.
+   - `blocked`: report `shipping.reason` and stop.
 3. Before setting Done, confirm with a fresh PR get that the PR is merged, with the expected repository, head, base, head SHA, and `merged_at`. After a new merge, read only the missing facts.
 4. When the Deliverable has a tracker item, set native Status to Done with `prepare_lifecycle_mutation`. When Phase is configured ([Phase](../phase.md#when-phase-isnt-configured)), clear native Phase from an item read taken after the Status write ([fresh native facts](../phase.md#fresh-native-facts)). The lifecycle update never creates a commit.
 5. Run the `afterDone` step that `prepare_integration_shipping` returned: list the items the Task [unblocked](../integrations/shared.md#blocked-by-relations). A failed read is reported in one line and doesn't undo shipping.
