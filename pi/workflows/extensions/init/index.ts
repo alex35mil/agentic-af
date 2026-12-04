@@ -157,7 +157,7 @@ export default function (pi: ExtensionAPI): void {
             name: "start_task",
             label: "start_task",
             description:
-                "Start a Task from its tracker issue. Pass the issue read (GitHub issue_read get, Linear get_issue) as reads.issue; it returns the other reads to run (readRequired), the facts to clean the title and Request from (intakeRequired), a stop or a handoff to another tool, or, called with intake, the started Task and `next`: the board calls and blocker check to run in order, in one script. Calls no provider.",
+                "Start a Task from its tracker issue read (GitHub issue_read get, Linear get_issue) as reads.issue; with intake, it initializes the Task.",
             parameters: StartTaskSchema,
             async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
                 const result = await startTask(ctx.cwd, parseStartTask(parse(StartTaskValidator, params)), mcpTools)

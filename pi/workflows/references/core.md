@@ -14,8 +14,8 @@ These rules apply to every workflow.
 - **Discovery.** Before the first call to a deferred workflow tool, call `describeTool()` for its input schema; a tool the `codemode` description lists needs none. When a call fails validation, correct the input from the error.
 - **Evidence.** Tools that consume provider results take `evidence: { tool, arguments, response }`: the registered tool name, the exact arguments, and the actual response, unmodified.
 - **Proportional checks.** Run cheap local checks freely, and batch independent ones in Codemode. Once scope and approval are settled, call remote operations directly and let them validate. Add a costly preflight only when it prevents concrete harm that handling the operation's error cannot, such as a wrong target, unauthorized side effects, or irreversible loss.
-- **Ordering.** A step that writes workflow metadata or an artifact finishes before the next step that depends on it. For example, `begin_resource_creation` finishes before the PR create that depends on it, and a final review starts only after its `result.md` write finishes.
-- **Prepare-then-run tools.** Some prepare tools save state before returning a mutation, notably the first `prepare_tracker_publication` call. Run the returned mutation in the same step, and never call such a tool again just to look at its output.
+- **Step tools.** Run a `ready` reply's `next` in order in one script, each `record` right after its call, stopping at the first failure. On `readRequired`, call again with each read and its response under its `as` key (an array when keys repeat), plus what `also` names. Never call a step again just to see its output: some save state first.
+- **Ordering.** A step that writes workflow metadata or an artifact finishes before the next step that depends on it. For example, a final review starts only after its `result.md` write finishes.
 
 ## MCP boundary
 

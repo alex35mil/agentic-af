@@ -31,14 +31,15 @@ import {
     LinearPhaseInputSchema,
     linearPhaseFacts,
     linearPhaseGroup,
-    planPhaseMutation,
+    planActivityWrites,
     validateGitHubPhaseField,
 } from "../integrations/phase.js"
 import { recordTaskDesign } from "../integrations/plan-tasks/task-design.js"
 import { requireProviderCall } from "../integrations/provider-evidence.js"
 import type { EntityTracker } from "../integrations/records.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
-import { planLifecycleMutation, type ProviderMutation } from "../integrations/tracker-fields.js"
+import type { Read as StepRead, ReadRequired, Stop } from "../__lib/steps.js"
+import type { ProviderMutation } from "../integrations/tracker-fields.js"
 import { initializeEntity } from "./entity.js"
 import { seedInitializedEntityResourceIds } from "./resource-ids.js"
 import { localParent } from "../__lib/entity.js"
@@ -123,24 +124,16 @@ export function parseStartTask(input: Static<typeof StartTaskSchema>): StartTask
     }
 }
 
-/** A call to run: a provider call through its registered MCP tool, or a workflow tool. */
-export interface Call {
-    tool: string
-    arguments: Record<string, unknown>
-}
-
-/** A read to run, and the key of `reads` its evidence goes under; `comments` and `parentPlan` collect every page. */
-export interface Read extends Call {
-    as: "hierarchy" | "parent" | "parentPlan" | "projectItem" | "comments" | "me"
-}
+/** The key of `reads` a read's evidence goes under; `comments` and `parentPlan` collect every page. */
+type Read = StepRead<"hierarchy" | "parent" | "parentPlan" | "projectItem" | "comments" | "me">
 
 export type StartTask =
     /** Reads to run, all independent of each other, then call start_task again with them added. */
-    | { state: "readRequired"; reads: Read[]; also?: string[] }
+    | ReadRequired<Read["as"]>
     /** A route this step doesn't start: run the named tool or tell the user, as `next` says. */
     | { state: "handoff"; route: string; next: string; detail?: string }
     /** Stop and ask or tell the user. */
-    | { state: "stop"; reason: string }
+    | Stop
     /** Everything checks out: clean the title and Request and call again with `intake`. */
     | { state: "intakeRequired"; facts: StartFacts; ask?: string }
     | {
@@ -148,7 +141,7 @@ export type StartTask =
           directory: string
           branch: { name: string; start: string; target: string }
           facts: StartFacts
-          next: Call[]
+          next: ProviderMutation[]
           then: string
           skipped?: string[]
       }
@@ -203,7 +196,12 @@ function missingOperations(tracker: TrackerConfig, tools: McpToolCatalog): strin
     return needed.filter((operation) => resolveMcpTool(tracker.mcpServer, operation, tools).state === "unavailable")
 }
 
-const call = (server: string, operation: string, args: Record<string, unknown>, tools: McpToolCatalog): Call => {
+const call = (
+    server: string,
+    operation: string,
+    args: Record<string, unknown>,
+    tools: McpToolCatalog,
+): ProviderMutation => {
     const address = resolveMcpTool(server, operation, tools)
     if (address.state === "unavailable") throw new Error(address.reason)
     return { tool: address.tool, arguments: args }
@@ -440,19 +438,8 @@ async function startGitHub(
     if (record.provider !== "github") throw new Error("unreachable: a GitHub start records a GitHub issue")
     const resolveTool = (s: string, operation: string) => call(s, operation, {}, tools).tool
     const entity = { entity: "task" as const, tracker: record }
-    const next: Call[] = [planLifecycleMutation(tracker, entity, "inProgress", resolveTool)]
-    if (tracker.fields.phase) {
-        // Status and Phase are set together, so the read taken before the Status write gives the current Phase.
-        const phase = planPhaseMutation(
-            tracker,
-            entity,
-            "planning",
-            "inProgress",
-            { provider: "github", field: item.phaseField!, current: item.phase ?? null },
-            resolveTool,
-        )
-        if (phase.nativeChanged) next.push(phase.mutation)
-    }
+    // In Progress and Planning, written together as absolute values; the item read checked the Phase field already.
+    const next: ProviderMutation[] = planActivityWrites(tracker, entity, "inProgress", "planning", resolveTool)
     const skipped: string[] = []
     const update: Record<string, unknown> = {}
     const login = meLogin(server, input.reads.me, tools)
@@ -476,8 +463,6 @@ type ProjectItem =
           itemId: number
           status: string
           priority?: string
-          phase?: string | null
-          phaseField?: { name: string; dataType: string }
       }
 
 /** The issue's item in the configured Project, from a filtered `list_project_items` read. */
@@ -538,9 +523,6 @@ function projectItem(
         itemId: id,
         status: status.value,
         ...(priority.state === "present" && priority.value !== null ? { priority: priority.value } : {}),
-        ...(phase.state === "present"
-            ? { phase: phase.value, phaseField: { name: tracker.fields.phase!.field, dataType: phase.dataType } }
-            : {}),
     }
 }
 
@@ -592,22 +574,20 @@ async function startLinear(
     const record = initialized.status.tracker
     if (record.provider !== "linear" || record.resource !== "issue")
         throw new Error("unreachable: a Linear start records a Linear issue")
-    // One save: In Progress, the authenticated user as assignee, and the labels with Planning.
-    const fields: Record<string, unknown> = { state: tracker.statuses.issues.inProgress, assignee: "me" }
-    if (input.labels) {
-        const native = linearPhaseFacts(input.labels)
-        let applied = native.provider === "linear" ? native.applied : []
-        if (tracker.phase) {
-            const phase = planPhaseMutation(
-                tracker,
-                { entity: "task", tracker: record },
-                "planning",
-                "inProgress",
-                native,
-                (s, operation) => call(s, operation, {}, tools).tool,
-            )
-            if (phase.assignment.provider === "linear") applied = phase.assignment.labels
-        }
+    // One save: In Progress with Planning (one write with the item's labels), the assignee, and the derived labels.
+    const native = input.labels ? linearPhaseFacts(input.labels) : undefined
+    const labelFacts = native?.provider === "linear" ? native : undefined
+    const [activity] = planActivityWrites(
+        tracker,
+        { entity: "task", tracker: record },
+        "inProgress",
+        "planning",
+        (s, operation) => call(s, operation, {}, tools).tool,
+        labelFacts,
+    )
+    const fields: Record<string, unknown> = { ...activity.arguments, assignee: "me" }
+    if (labelFacts && (tracker.labels || tracker.phase)) {
+        const applied = Array.isArray(fields.labels) ? (fields.labels as string[]) : labelFacts.applied
         const labels = labelUpdate(() =>
             planLinearLabelUpdate(
                 tracker.labels,
@@ -616,16 +596,13 @@ async function startLinear(
                 "deliverable",
                 kind.kind,
                 input.intake?.labels,
-                { catalog: native.provider === "linear" ? native.catalog : [], applied },
+                { catalog: labelFacts.catalog, applied },
             ),
         )
         if ("reason" in labels) return { state: "stop", reason: labels.reason }
         fields.labels = labels.labels
     }
-    const next: Call[] = [
-        call(server, "save_issue", { id: record.external.issueId, ...fields }, tools),
-        blockerCheck(record),
-    ]
+    const next: ProviderMutation[] = [{ tool: activity.tool, arguments: fields }, blockerCheck(record)]
     return started(root, initialized, facts, next, [])
 }
 
@@ -662,7 +639,7 @@ function labelUpdate<T>(plan: () => { labels: T[]; changed: boolean }) {
     }
 }
 
-function blockerCheck(record: EntityTracker): Call {
+function blockerCheck(record: EntityTracker): ProviderMutation {
     const item = entityWorkItem(record)
     if (!item) throw new Error("unreachable: a started Task has a tracker item")
     return { tool: "read_blockers", arguments: { item } }
@@ -672,7 +649,7 @@ function started(
     root: string,
     initialized: Awaited<ReturnType<typeof initializeEntity>>,
     facts: StartFacts,
-    next: Call[],
+    next: ProviderMutation[],
     skipped: string[],
 ): StartTask {
     const status = initialized.status

@@ -8,6 +8,7 @@ import type { LinearPhaseGroup, LinearPhaseGroups } from "./labels/labels.js"
 import {
     githubProjectFieldWrite,
     type McpToolResolver,
+    planLifecycleMutation,
     type ProviderMutation,
     type TrackerItem,
 } from "./tracker-fields.js"
@@ -296,4 +297,50 @@ export function planPhaseMutation(
         })
     }
     throw new Error("native Phase facts do not match the configured tracker provider")
+}
+
+/**
+ * The absolute writes that set an item's Status and Phase together: the Status for `lifecycle`, and the Phase for
+ * `activity` while In Progress, cleared otherwise. Writing both at once needs no read of the current Phase on GitHub,
+ * since each field is set to its value outright. Linear keeps Phase as a label among the item's labels, so it needs
+ * the item's label facts (`labels`) and writes Status and labels in one save. With Phase not configured, only Status.
+ */
+export function planActivityWrites(
+    tracker: TrackerConfig,
+    item: TrackerItem,
+    lifecycle: LifecycleState,
+    activity: Phase | null,
+    resolveTool: McpToolResolver,
+    labels?: Extract<NativePhaseFacts, { provider: "linear" }>,
+): ProviderMutation[] {
+    const status = planLifecycleMutation(tracker, item, lifecycle, resolveTool)
+    const configured = trackerPhase(tracker)
+    if (configured.state === "notConfigured") return [status]
+    const phase = projectedPhase(lifecycle, lifecycle === "inProgress" ? activity : null)
+    switch (tracker.provider) {
+        case "github": {
+            if (item.tracker.provider !== "github" || configured.representation.provider !== "github")
+                throw new Error("the entity's tracker item doesn't match the configured tracker provider")
+            const field = configured.representation.field
+            return [
+                status,
+                githubProjectFieldWrite(
+                    tracker,
+                    { repository: item.tracker.repository, issueNumber: item.tracker.external.issueNumber },
+                    field.field,
+                    phase === null ? null : field.values[phase],
+                    resolveTool,
+                ),
+            ]
+        }
+        case "linear": {
+            if (!labels) throw new Error("Linear Phase needs the item's label facts: its label catalog and applied IDs")
+            const group = resolveLinearPhaseGroup(tracker, item.entity, labels.catalog)
+            const managed = new Set(group.childIds)
+            const applied = labels.applied.filter((id) => !managed.has(id))
+            if (phase !== null) applied.push(group.values[phase])
+            // One save: the Status write's fields plus the full label set.
+            return [{ tool: status.tool, arguments: { ...status.arguments, labels: applied } }]
+        }
+    }
 }

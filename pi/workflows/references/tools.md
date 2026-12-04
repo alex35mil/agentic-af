@@ -18,6 +18,10 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 - Each tool takes only its own operation's fields; no `action`, `operation`, entity, or provider selector.
 - Optional fact fields may be omitted only when they were read and found empty. GitHub Phase takes the provider reads as evidence instead ([Phase](./phase.md#fresh-native-facts)).
 
+## Step tools
+
+A Task's main path runs through five step tools, listed in the `codemode` description so they need no lookup: `start_task`, `publish_plan`, `set_activity` (In Progress with the planning, execution, or selfReview Phase), `submit_task`, and `ship_task`. Each returns `readRequired` (reads to run, each under its `as` key, and inputs to supply in `also`), `stop` (the user decides, or something blocks), or `ready` with `next`: calls to run in order in one script. A `next` call with `record` is followed by its record call with `evidence: { tool, arguments, response }`; a `retry` call is retried on the named error.
+
 ## Initialization
 
 | Work | Before creating the tracker object | Initialize |

@@ -15,7 +15,7 @@ A Task in parts ships several PRs from one issue, one after another. The issue s
 - **Branch:** the first part works on the Task's branch. `start_next_task_part` names each later one from the Task's prefix and a slug that says what the part does.
 - **Scope:** every part serves the Task's goal. A change to what the Task delivers updates `plan.md` with a plan-update note; work beyond the issue becomes a new Task.
 - **Review and result:** write the part's own `result.md` and run its own final review; both cover only the part's branch against the Task's base.
-- **Submit:** follow [submission](./submission.md), with one difference: pass `begin_resource_creation` the part's PR title as `partTitle`, saying what this part does, and no tracker read. The rendered body ends in `Part of` the issue, never `Closes`.
+- **Submit:** follow [submission](./submission.md), with one difference: pass `submit_task` the part's PR title as `partTitle`, saying what this part does, and no tracker read. The rendered body ends in `Part of` the issue, never `Closes`.
 - **Conflicts and user review:** as for any Task, on the part's branch.
 
 ## States
@@ -27,12 +27,11 @@ A Task in parts ships several PRs from one issue, one after another. The issue s
 
 ### After a part merges
 
-[Shipping](./shipping.md) runs as for a Task through the merge proof (steps 1 to 3), with one difference: the squash `commit_title` summarizes the part's PR title, not `metadata.title`. Then `prepare_integration_shipping` returns `afterMerge` instead of `afterDone`:
+[Shipping](./shipping.md) runs as for a Task through the merge, with one difference: the squash `commitTitle` summarizes the part's PR title. With the merged read, `ship_task` returns `record_task_part` and In Progress with Execution instead of Done and cleanup:
 
-1. Call `record_task_part` with the merged PR read. It archives the part's `result.md` and review rounds under `parts/`, returns to the updated base, and deletes the local part branch. Never call `cleanup_delivery_branch` for a part.
-2. [Show the part on the issue](#show-parts-on-the-issue).
-3. Set native Status to In Progress with `prepare_lifecycle_mutation` and, when Phase is configured, Phase to Execution. When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.
-4. Ask the user: another part, or is the Task done? "Ship it and finish" already answered done; the user can also answer later.
+1. `record_task_part` archives the part's `result.md` and review rounds under `parts/`, returns to the updated base, and deletes the local part branch. Never call `cleanup_delivery_branch` for a part.
+2. [Show the part on the issue](#show-parts-on-the-issue). When the fresh read showed Done, a tracker integration closed the issue on merge: report it in one line.
+3. Ask the user: another part, or is the Task done? "Ship it and finish" already answered done; the user can also answer later.
 
 ### More
 

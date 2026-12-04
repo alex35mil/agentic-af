@@ -32,8 +32,12 @@ import { prepareArtifactPersistence, setInstallationForTests } from "../workflow
 import registerIntegrations, {
     buildIntegrationContext,
     IntegrationContextValidator,
-    renderEntityProviderBody,
 } from "../workflows/extensions/integrations/index.ts"
+import { renderEntityProviderBody as renderBody } from "../workflows/extensions/integrations/publication/provider-body.ts"
+
+/** The PR or plan body for a session's working directory, as `render_provider_body` renders it. */
+const renderEntityProviderBody = (ctx: { cwd: string }, input: Parameters<typeof renderBody>[1]) =>
+    renderBody(ctx.cwd, input)
 
 import { verifyMarkdownProjection } from "../workflows/extensions/integrations/publication/projection.ts"
 import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"

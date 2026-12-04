@@ -76,6 +76,9 @@ import * as Git from "../../../extensions/__lib/git.js"
 import { assertEntityForge, assertEntityTracker } from "./policy.js"
 import { pullRequestIssueReference } from "./forge/github/issue-link.js"
 import { renderProviderBody, verifyMarkdownProjection } from "./publication/projection.js"
+import { renderEntityProviderBody } from "./publication/provider-body.js"
+import { publishPlan, PublishPlanSchema, PublishPlanValidator } from "./publication/publish-plan.js"
+import { setActivity, SetActivitySchema, SetActivityValidator } from "./activity.js"
 import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids/resource-ids.js"
 import { shippingReadDecision, resolveResourceIdsContext } from "./resource-ids/operations.js"
 import type { GitHubMergeDecision } from "./forge/github/merge.js"
@@ -278,6 +281,38 @@ export default function (pi: ExtensionAPI): void {
     registerWorkflowContext(pi)
     pi.on("session_shutdown", async () => resourceIdsMemo.reset())
 
+    // Step tools, listed in the codemode description: each returns the calls to run in one script.
+    toolsApi.registerTool(
+        {
+            name: "publish_plan",
+            label: "publish_plan",
+            description:
+                "Publish the entity's current plan.md or epic.md; an update to a published plan takes summary, its one-line note.",
+            parameters: PublishPlanSchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = await publishPlan(ctx.cwd, parse(PublishPlanValidator, params), tools, {
+                    projectTrusted: ctx.isProjectTrusted(),
+                })
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+    toolsApi.registerTool(
+        {
+            name: "set_activity",
+            label: "set_activity",
+            description:
+                "Show the current activity on the board: In Progress with the planning, execution, or selfReview Phase.",
+            parameters: SetActivitySchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = setActivity(ctx.cwd, parse(SetActivityValidator, params), tools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+
     for (const queue of [
         {
             command: "backlog",
@@ -478,7 +513,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: RenderProviderBodySchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(RenderProviderBodyValidator, params)
-            const markdown = renderEntityProviderBody(ctx, input)
+            const markdown = renderEntityProviderBody(ctx.cwd, input)
             return { content: [{ type: "text" as const, text: markdown }], details: { markdown } }
         },
     })
@@ -1225,44 +1260,6 @@ function planLabelMutation(
         linearLabelFacts(current),
     )
     return { provider: "linear" as const, ...update }
-}
-
-/**
- * Renders a provider body. A tracker body is an entity's plan, so it needs the entity and the tracker. A PR body needs
- * only the forge; with an entity, it's checked against the entity and ends in its issue line: `Closes #N` for the
- * entity's same-repository issue, or `Part of <issue>` for a part of a Task that ships in parts.
- */
-export function renderEntityProviderBody(
-    ctx: ExtensionContext,
-    input: { entityDir?: string; destination: "tracker" | "pullRequest"; source: string },
-): string {
-    const roles = loadIntegrationRoles(ctx.cwd)
-    if (input.entityDir === undefined) {
-        if (input.destination === "tracker") throw new Error("a tracker body is an entity's plan: pass its entityDir")
-        requireForge(roles, "PR body rendering")
-        return renderProviderBody(input.source, { kind: "github-pull-request" })
-    }
-    assertArtifactPersistencePrepared(ctx.cwd)
-    const entity = readWorkflowEntity(ctx.cwd, input.entityDir)
-
-    if (input.destination === "tracker") {
-        const configured = requireTracker(roles, "tracker body rendering")
-        assertEntityTracker(entity.status, configured)
-        return renderProviderBody(input.source, {
-            kind: configured.provider === "github" ? "github-plan-comment" : "linear-plan-document",
-            parts: planParts(entity.status),
-        })
-    }
-    const forge = requireForge(roles, "PR body rendering")
-    assertEntityForge(entity.status, forge)
-    const reference = pullRequestIssueReference(roles, entity.status)
-    switch (reference.kind) {
-        case "none":
-            return renderProviderBody(input.source, { kind: "github-pull-request" })
-        case "closes":
-        case "partOf":
-            return renderProviderBody(input.source, { kind: "github-pull-request", issueReference: reference })
-    }
 }
 
 function readWorkflowEntity(cwd: string, raw: string) {

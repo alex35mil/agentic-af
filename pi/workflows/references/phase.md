@@ -22,6 +22,7 @@ Phase is optional: a GitHub Project field, or Linear label groups, chosen at [se
 | PR created, or revisions published, for external human review | In Review | absent |
 | Corrections after Self-Review, submitted or not | In Progress | Execution |
 | Final review of those corrections | In Progress | Self-Review |
+| Planning and reviewing a merge-conflict resolution | In Progress | Self-Review |
 | Confirmed completion or cancellation | Done, Canceled | absent |
 
 - A direct-path Deliverable goes from Planning straight to Execution once it chose the path.
@@ -45,6 +46,8 @@ During In Progress, Phase shows the current activity. Outside In Progress, clear
 - **Linear:** the configured label group, a Project-label group for Epics and an issue-label group for Tasks. The groups are mutually exclusive; apply only their children and keep every unrelated label.
 
 ## Reconciling
+
+A Task changes Phase through its steps: `set_activity` writes In Progress with the activity's Phase, and `submit_task` and `ship_task` clear it with In Review or Done. Their writes are absolute, so they need no item read. The steps below cover the rest: an Epic, a parent, and reconciling on resume.
 
 1. **Lifecycle first.** For a required lifecycle change, call `prepare_lifecycle_mutation` and run its `mutation`. Never cache lifecycle or Phase locally.
 2. **Prepare.** Call `prepare_github_phase_mutation` or `prepare_linear_phase_mutation` with `entityDir`, the target `phase`, and fresh `native` facts (below); Linear also takes fresh `lifecycle`. Reuse reads from this operation, except that a GitHub item read must come after any Status change.
