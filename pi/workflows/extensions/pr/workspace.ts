@@ -13,6 +13,8 @@ export interface Checkout {
     gitDir: string
     git: Git
     result: GitWithResult
+    /** A blob's exact bytes. */
+    blob: (object: string) => Promise<Buffer>
 }
 
 export async function openCheckout(root: string, signal?: AbortSignal): Promise<Checkout> {
@@ -331,10 +333,8 @@ export async function settle(c: Checkout, to: Target): Promise<string[]> {
 }
 
 /** Where a recorded move ends, for any state that records one. */
-export function recordedTarget(state: CheckoutState, startTree: string): Target | null {
+export function recordedTarget(state: CheckoutState, startTree: string): Target {
     switch (state.phase) {
-        case "prepared":
-            return null
         case "restored":
             return {
                 head: state.location.start.head,

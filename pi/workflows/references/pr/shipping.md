@@ -62,7 +62,7 @@ The Project stays In Review through all feedback, drafts, rebase, fix publicatio
 
 **What blocks cleanup:**
 
-- A pristine prepared, review, or fixes checkout restores; known staged contributor code isn't treated as our draft.
+- A pristine review or fixes checkout restores; known staged contributor code isn't treated as our draft.
 - Maintainer edits, staging, untracked files, pending commits, or an active rebase block it; they're preserved.
 - No review in this checkout is a no-op, never a reason to create one.
 

@@ -114,7 +114,6 @@ const core = {
 }
 const materialized = { ...core, workspace }
 export const CheckoutStateSchema = Type.Union([
-    Type.Object({ ...core, phase: Type.Literal("prepared") }, { additionalProperties: false }),
     Type.Object({ ...materialized, phase: Type.Literal("contributorReview") }, { additionalProperties: false }),
     Type.Object(
         { ...materialized, phase: Type.Literal("fixes"), publishedRebase: published },

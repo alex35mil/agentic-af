@@ -30,6 +30,8 @@ export interface FixtureOptions {
     kind?: Kind
     /** Files the contributor changes in its first commit, besides the fixture's own. */
     contribution?: Record<string, string>
+    /** More of the contributor's first commit, in its source repository before the commit: deletions, binaries, gitlinks. */
+    shape?: (source: string, git: (...args: string[]) => string) => void
     /** Files in the common base. */
     base?: Record<string, string>
 }
@@ -89,6 +91,7 @@ export function fixture(options: FixtureOptions = {}) {
 
     write(source, { "file.txt": "contributor first\n", ...options.contribution })
     if (kind === "literalPath") write(source, { "*": "contributor literal\n" })
+    options.shape?.(source, (...args) => git(source, ...args))
     git(source, "add", "-A")
     git(source, "commit", "-m", "contributor first")
     const first = git(source, "rev-parse", "HEAD")

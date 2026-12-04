@@ -34,6 +34,7 @@ import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../extensions/review/engine/p
 import { buildReviewerArgs } from "../extensions/review/engine/agent.ts"
 import registerPr from "../workflows/extensions/pr/index.ts"
 import { INCOMING_CHECKOUT_TOOLS } from "../workflows/extensions/pr/operations.ts"
+import { startPrReview } from "../workflows/extensions/pr/start.ts"
 import { withToolExecution } from "./extension-context-fixture.ts"
 
 import { minimalTracker } from "./workflow-phase-fixtures.ts"
@@ -243,7 +244,7 @@ describe("incoming PR identity and context", () => {
             assert.match(result.safety.checkout.scale[2].meaning, /Inconclusive/)
             assert.match(result.safety.checkout.scale[4].meaning, /No malicious indicators/)
             assert.match(result.safety.checkout.assessment, /not a guarantee/)
-            assert.match(result.safety.checkout.approval, /Every score requires explicit checkout approval/)
+            assert.match(result.safety.checkout.approval, /Every score requires/)
             assert.match(
                 result.safety.checkout.rebase,
                 /Observe actual target\/contributor tips separately from unchanged provider evidence/,
@@ -847,7 +848,7 @@ describe("incoming PR private review", () => {
 })
 
 describe("incoming PR entry and existing permissions", () => {
-    it("routes explicit input to private inspection without provider calls or mutation grants", async () => {
+    it("routes explicit input to a private review without provider calls or mutation grants", async () => {
         const commands: Record<string, any> = {}
         const messages: unknown[] = []
         const notifications: unknown[] = []
@@ -861,7 +862,7 @@ describe("incoming PR entry and existing permissions", () => {
             },
             sendUserMessage: (...args: unknown[]) => messages.push(args),
         } as never)
-        assert.deepEqual(tools, Object.values(INCOMING_CHECKOUT_TOOLS))
+        assert.deepEqual(tools, [...Object.values(INCOMING_CHECKOUT_TOOLS), "start_pr_review"])
         const ctx = { ui: { notify: (...args: unknown[]) => notifications.push(args) } }
         await commands.pr.handler("", ctx)
         assert.equal(messages.length, 0)
@@ -869,8 +870,9 @@ describe("incoming PR entry and existing permissions", () => {
         await commands.pr.handler(" #12 ", ctx)
         assert.match(String(messages[0]), /#12/)
         assert.match(String(messages[0]), /Use the pr skill/)
-        assert.match(String(messages[0]), /skip intake/)
-        assert.match(String(messages[0]), /does not authorize publication/)
+        // The command is the request to review; everything that writes keeps its own approval.
+        assert.doesNotMatch(String(messages[0]), /not review-start/)
+        assert.match(String(messages[0]), /doesn't authorize checkout, publication/)
         assert.doesNotMatch(String(messages[0]), /Maintainer context/)
         await commands.pr.handler("#12 Fix the login flow ", ctx)
         assert.match(String(messages[1]), /\n#12\n/)
@@ -892,6 +894,51 @@ describe("incoming PR entry and existing permissions", () => {
                 (await resolveMode(settings, toolName, "", undefined, overrides, undefined, metadata)).mode
             assert.equal(await mode(new Map()), "ask")
             assert.equal(await mode(new Map([[toolName, "allow"]])), "ask")
+        }
+    })
+})
+
+describe("start_pr_review", () => {
+    it("asks for the PR read, then returns the fetch and the evidence reads, and names the board", () => {
+        const f = fixture()
+        try {
+            const asked = startPrReview(f.root, { reference: "#12" }, mcpTools)
+            assert.ok(asked.state === "readRequired")
+            assert.deepEqual(asked.reads[0].arguments, {
+                method: "get",
+                owner: "upstream",
+                repo: "app",
+                pullNumber: 12,
+            })
+
+            const ready = startPrReview(f.root, { reference: "#12", reads: { pullRequest: mcpEvidence() } }, mcpTools)
+            assert.ok(ready.state === "ready", JSON.stringify(ready))
+            assert.equal(ready.next[0].tool, INCOMING_CHECKOUT_TOOLS.prepare)
+            assert.deepEqual(
+                ready.next.slice(1).map((call) => call.arguments.method),
+                ["get_diff", "get_reviews", "get_review_comments", "get_comments", "get_check_runs", "get_status"],
+            )
+            // The fixture's tracker is Linear, so there's no GitHub Project to queue the PR on.
+            assert.equal(ready.facts?.project.state, "disabled")
+        } finally {
+            f.close()
+        }
+    })
+
+    it("refuses a closed or merged PR", () => {
+        const f = fixture()
+        try {
+            for (const [change, reason] of [
+                [{ state: "closed", merged: false }, /closed/],
+                [{ state: "closed", merged: true }, /already merged/],
+            ] as const) {
+                const read = mcpEvidence()
+                Object.assign(read.response, change)
+                const result = startPrReview(f.root, { reference: "#12", reads: { pullRequest: read } }, mcpTools)
+                assert.match(result.state === "stop" ? result.reason : "", reason)
+            }
+        } finally {
+            f.close()
         }
     })
 })

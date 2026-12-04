@@ -1,6 +1,6 @@
 # Review
 
-How to run and handle every Epic and Task review. The standalone `review` tool, for work outside a workflow entity, carries its own guidance. Incoming PR reviews use the same severities ([incoming PRs](./pr/incoming.md#adjudicating)).
+How to run and handle every Epic and Task review. The standalone `review` tool, for work outside a workflow entity, carries its own guidance. Incoming PR reviews use the same severities ([incoming PRs](./pr/incoming.md#the-review)).
 
 ## What blocks
 

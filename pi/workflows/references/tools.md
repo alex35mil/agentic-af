@@ -3,7 +3,7 @@
 Workflow operations are native deferred tools, grouped under `workflows_<group>` namespaces such as `workflows_initialization`. In Codemode, find one with `searchTools()` and read its schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Discovering a tool grants no approval. The permissions-decorated Codemode is required: when an explicit tool allowlist excludes it, use `--tools +codemode`.
 
 - Each tool takes only its own operation's fields; optional fact fields may be omitted only when they were read and found empty.
-- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `start_epic`, `process_plan_tasks`, `publish_plan`, `set_activity`, `submit_task`, and `ship_task`. How to run their replies is in [core tool calls](./core.md#tool-calls).
+- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `start_epic`, `process_plan_tasks`, `publish_plan`, `set_activity`, `submit_task`, `ship_task`, and `start_pr_review`. How to run their replies is in [core tool calls](./core.md#tool-calls).
 
 ## Initialization
 
@@ -80,6 +80,7 @@ None of these turn identity, lifecycle, or merge facts into cache. They call pro
 
 ## Incoming PRs
 
+- **Start:** `start_pr_review` returns the review's fetch and evidence reads from the PR read.
 - **Context and merge:** `inspect_incoming_pr_context`, `plan_incoming_pr_merge`.
 - **Board:** `plan_incoming_pr_intake`, `plan_incoming_pr_review`, `plan_incoming_pr_shipping`, `plan_incoming_pr_cancellation`. They return scoped native calls without running them.
 - **Review:** `review_pull_request`, `record_pull_request_review_response`.

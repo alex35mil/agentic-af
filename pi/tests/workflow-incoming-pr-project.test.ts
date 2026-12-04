@@ -10,6 +10,7 @@ import { describe, it } from "node:test"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { buildIntegrationContext, IntegrationContextValidator } from "../workflows/extensions/integrations/index.ts"
 import type { IncomingProjectContextInput } from "../workflows/extensions/integrations/forge/github/incoming-pr-project.ts"
+import { startPrReview } from "../workflows/extensions/pr/start.ts"
 
 import { kindLabels, minimalTracker } from "./workflow-phase-fixtures.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
@@ -574,6 +575,27 @@ describe("maintainer-controlled incoming PR Project", () => {
             if (context.project.state !== "disabled") assert.fail("Expected no Project with a Linear tracker")
             assert.match(context.project.reason, /Skip Project intake/)
             assert.equal(context.roles.forge.config.mcpServer, "forge")
+        } finally {
+            f.close()
+        }
+    })
+})
+
+describe("start_pr_review with a configured Project", () => {
+    it("names the board to handle first, with its membership lookup", () => {
+        const f = fixture()
+        try {
+            const result = startPrReview(f.root, { reference: "#12", reads: { pullRequest: read() } }, mcpTools)
+            assert.ok(result.state === "ready", JSON.stringify(result))
+            const board = result.facts?.project
+            assert.ok(board?.state === "enabled")
+            assert.equal(board.lookup.tool, "mcp__board__projects_list")
+            assert.deepEqual(board.lookup.arguments, {
+                method: "list_project_items",
+                ...address,
+                query: "repo:upstream/app is:pr",
+                field_names: ["Status"],
+            })
         } finally {
             f.close()
         }

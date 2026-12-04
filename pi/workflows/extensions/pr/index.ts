@@ -1,7 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
 import { registerIncomingCheckout } from "./checkout.js"
+import { startPrReview, StartPrReviewSchema, StartPrReviewValidator } from "./start.js"
 import { observeMcpTools } from "../../../extensions/__lib/mcp.js"
+import { parse } from "../../../extensions/__lib/schema.js"
+import { workflowTools } from "../__lib/tools.js"
 
 /**
  * `/pr <reference> [context]`: the first word is the PR (`#NN` or its URL); anything after it, such as the title the
@@ -15,9 +18,24 @@ export function parsePrArguments(args: string): { reference: string; context: st
 }
 
 export default function (pi: ExtensionAPI): void {
-    registerIncomingCheckout(pi, observeMcpTools(pi))
+    const mcpTools = observeMcpTools(pi)
+    registerIncomingCheckout(pi, mcpTools)
+    // Listed in the Codemode description, so a review needs no schema lookup to start.
+    workflowTools(pi, "pull_requests").registerTool(
+        {
+            name: "start_pr_review",
+            label: "start_pr_review",
+            description: "Start an incoming PR's private review: returns the fetch and the evidence reads.",
+            parameters: StartPrReviewSchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = startPrReview(ctx.cwd, parse(StartPrReviewValidator, params), mcpTools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
     pi.registerCommand("pr", {
-        description: "Select an incoming GitHub PR for Project intake and private review",
+        description: "Review an incoming GitHub PR privately",
         handler: async (args, ctx) => {
             const parsed = parsePrArguments(args)
             if (!parsed) {
@@ -31,7 +49,7 @@ export default function (pi: ExtensionAPI): void {
                     parsed.reference,
                     ...(parsed.context ? ["", `Maintainer context: ${parsed.context}`] : []),
                     "",
-                    "Use the pr skill. Select the PR. When its context has a Project, inspect membership and ask for a missing intake choice; when the Project is disabled, skip intake without asking about a Project. A reference alone is not review-start or shipping approval; this does not authorize publication, fixes, pushing, closing, or merging.",
+                    "Use the pr skill: review this PR privately. This doesn't authorize checkout, publication, fixes, pushing, closing, or merging.",
                 ].join("\n"),
                 { deliverAs: "followUp" },
             )

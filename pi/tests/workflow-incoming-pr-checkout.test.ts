@@ -18,20 +18,28 @@ const config = {
 }
 
 describe("incoming PR review in the current checkout", () => {
-    it("prepares, stages the contribution over the merge base, and keeps tool configuration at the start", async () => {
+    it("fetches without a record, then stages the contribution over the merge base, keeping tool configuration", async () => {
         const f = fixture(config)
         try {
             const start = f.snapshot()
-            const prepared = await f.call("prepare")
-            assert.equal(prepared.phase, "prepared")
-            assert.equal(prepared.reviewBaseSha, f.common)
-            assert.deepEqual(prepared.location.start, { kind: "branch", name: "main", head: f.target })
-            assert.deepEqual(f.snapshot(), start, "Preparation fetches objects only")
+            const fetched = await f.call("prepare")
+            assert.equal(fetched.phase, "fetched")
+            assert.equal(fetched.reviewBaseSha, f.common)
+            assert.deepEqual(f.snapshot(), start, "The fetch changes nothing in the checkout")
+            assert.equal(fs.existsSync(path.join(f.local, "checkout.json")), false, "The fetch claims no checkout")
             assert.equal(f.git(f.root, "cat-file", "-t", f.head), "commit")
-            assert.equal((await f.call("prepare")).phase, "prepared")
+            // The head's changed files are saved for the reviewer, as they are at the head.
+            assert.ok(fetched.sources.saved.includes(".piton/.local/pull-requests/12/source/file.txt"))
+            assert.equal(
+                fs.readFileSync(path.join(f.local, "source/file.txt"), "utf-8"),
+                f.git(f.root, "show", `${f.head}:file.txt`) + "\n",
+            )
+            assert.match(fs.readFileSync(path.join(f.root, fetched.contributionDiff), "utf-8"), /contributor second/)
+            assert.equal((await f.call("prepare")).phase, "fetched")
 
             const review = await f.call("checkout")
             assert.equal(review.phase, "contributorReview")
+            assert.deepEqual(review.location.start, { kind: "branch", name: "main", head: f.target })
             assert.equal(review.phaseValid, true)
             assert.equal(f.git(f.root, "rev-parse", "HEAD"), f.common)
             assert.equal(review.git.detached, true)
@@ -74,7 +82,7 @@ describe("incoming PR review in the current checkout", () => {
     })
 
     for (const work of ["staged", "unstaged", "untracked", "ignored-overwrite", "operation"] as const)
-        it(`refuses ${work} work without stashing or changing anything`, async () => {
+        it(`fetches over ${work} work, and refuses its checkout without stashing or changing anything`, async () => {
             const f = fixture()
             try {
                 if (work === "staged" || work === "unstaged") {
@@ -85,18 +93,72 @@ describe("incoming PR review in the current checkout", () => {
                 if (work === "ignored-overwrite") f.write(f.root, { "ignored/added.txt": "my local build output\n" })
                 if (work === "operation") fs.writeFileSync(path.join(f.root, ".git/MERGE_HEAD"), f.common + "\n")
                 const before = f.snapshot()
-                if (work === "ignored-overwrite") {
-                    await f.call("prepare")
+                assert.equal((await f.call("prepare")).phase, "fetched")
+                assert.deepEqual(f.snapshot(), before, "The fetch leaves the work as it is")
+                if (work === "ignored-overwrite")
                     await assert.rejects(f.call("checkout"), /can't be switched|overwritten/)
-                    assert.equal(f.record().phase, "prepared")
-                    assert.equal(f.record().moving, null)
-                } else await assert.rejects(f.call("prepare"), /work a review would mix with or overwrite/)
+                else await assert.rejects(f.call("checkout"), /work a review would mix with or overwrite/)
+                assert.equal(
+                    fs.existsSync(path.join(f.local, "checkout.json")),
+                    false,
+                    "A refused checkout records nothing",
+                )
                 assert.deepEqual(f.snapshot(), before)
                 assert.equal(f.git(f.root, "stash", "list"), "")
             } finally {
                 f.close()
             }
         })
+
+    it("lists binary, oversized, deleted, and submodule changes instead of saving them", async () => {
+        const f = fixture({
+            base: { "gone.txt": "removed by the PR\n" },
+            shape: (source, git) => {
+                fs.rmSync(path.join(source, "gone.txt"))
+                fs.writeFileSync(path.join(source, "image.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]))
+                fs.writeFileSync(path.join(source, "large.txt"), "x".repeat(256 * 1024 + 1))
+                // A submodule pointer: a gitlink to a commit the fetch never downloads. Its (empty) directory keeps
+                // `git add -A` from dropping the entry.
+                fs.mkdirSync(path.join(source, "vendor/lib"), { recursive: true })
+                git("update-index", "--add", "--cacheinfo", `160000,${"c".repeat(40)},vendor/lib`)
+            },
+        })
+        try {
+            const fetched = await f.call("prepare")
+            const reasons = Object.fromEntries(
+                fetched.sources.skipped.map((entry: { path: string; reason: string }) => [entry.path, entry.reason]),
+            )
+            assert.deepEqual(reasons, {
+                "gone.txt": "deleted",
+                "image.png": "binary",
+                "large.txt": "tooLarge",
+                "vendor/lib": "submodule",
+            })
+            for (const file of ["gone.txt", "image.png", "large.txt", "vendor/lib"])
+                assert.equal(fs.existsSync(path.join(f.local, "source", file)), false, `${file} isn't saved`)
+            assert.ok(fetched.sources.saved.includes(".piton/.local/pull-requests/12/source/file.txt"))
+        } finally {
+            f.close()
+        }
+    })
+
+    it("checks out from the checkout as it is after the fetch, even when HEAD moved since", async () => {
+        const f = fixture()
+        try {
+            await f.call("prepare")
+            f.write(f.root, { "later.txt": "committed after the fetch\n" })
+            f.git(f.root, "add", "later.txt")
+            f.git(f.root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "later")
+            const moved = f.git(f.root, "rev-parse", "HEAD")
+            const review = await f.call("checkout")
+            assert.equal(review.phase, "contributorReview")
+            assert.equal(review.location.start.head, moved)
+            assert.equal((await f.call("restore")).phase, "restored")
+            assert.equal(f.git(f.root, "rev-parse", "HEAD"), moved)
+        } finally {
+            f.close()
+        }
+    })
 
     it("binds to the exact revision and refuses a changed head or base", async () => {
         const f = fixture()
@@ -105,38 +167,47 @@ describe("incoming PR review in the current checkout", () => {
             await assert.rejects(f.call("prepare"), /Checkout preserved/)
             assert.equal(fs.existsSync(path.join(f.local, "checkout.json")), false)
             f.evidence.response.head.sha = f.head
-            await f.call("prepare")
+            await f.call("checkout")
             const changed = f.contributorUpdate()
             const before = f.snapshot()
             f.evidence.response.head.sha = changed
-            await assert.rejects(f.call("checkout"), /head\/revision changed/)
+            await assert.rejects(f.call("beginFixes"), /head\/revision changed/)
             f.evidence.response.head.sha = f.head
             f.evidence.response.base.sha = f.target
-            await assert.rejects(f.call("checkout"), /base revision changed/)
+            await assert.rejects(f.call("beginFixes"), /base revision changed/)
             assert.deepEqual(f.snapshot(), before)
         } finally {
             f.close()
         }
     })
 
-    for (const from of ["prepared", "contributorReview", "fixes"] as const)
+    for (const from of ["contributorReview", "fixes"] as const)
         it(`restores a pristine ${from} review to the starting branch`, async () => {
             const f = fixture(config)
             try {
                 const start = f.snapshot()
-                await f.call("prepare")
-                if (from !== "prepared") await f.call("checkout")
+                await f.call("checkout")
                 if (from === "fixes") await f.call("beginFixes")
                 const restored = await f.call("restore")
                 assert.equal(restored.phase, "restored")
                 assert.deepEqual(f.snapshot(), start)
                 assert.equal(f.git(f.root, "symbolic-ref", "HEAD"), "refs/heads/main")
                 // A restored review can start again.
-                assert.equal((await f.call("prepare")).phase, "prepared")
+                assert.equal((await f.call("checkout")).phase, "contributorReview")
             } finally {
                 f.close()
             }
         })
+
+    it("has nothing to restore after a fetch alone", async () => {
+        const f = fixture()
+        try {
+            await f.call("prepare")
+            await assert.rejects(f.call("restore"), /No review in this checkout/)
+        } finally {
+            f.close()
+        }
+    })
 
     it("refuses restore over review edits and keeps them", async () => {
         const f = fixture(config)
@@ -234,20 +305,21 @@ describe("incoming PR review in the current checkout", () => {
             const a = f.worker("a")
             const b = f.worker("b")
             const bStart = f.snapshot(b)
-            await f.callIn(a, "prepare")
+            // A fetch in one checkout claims nothing: another can check the PR out.
+            await f.callIn(b, "prepare")
             await f.callIn(a, "checkout")
             fs.mkdirSync(path.join(f.local, "reviews"), { recursive: true })
             fs.writeFileSync(path.join(f.local, "reviews/evidence.md"), "kept\n")
-            await assert.rejects(f.callIn(b, "prepare"), /under review in .*app\.workers\/a/)
+            await assert.rejects(f.callIn(b, "checkout"), /under review in .*app\.workers\/a/)
             await assert.rejects(f.callIn(b, "inspect"), /under review in .*app\.workers\/a/)
             assert.deepEqual(f.snapshot(b), bStart)
             fs.rmSync(a, { recursive: true, force: true })
             await assert.rejects(f.callIn(b, "inspect"), /no longer exists/)
-            const taken = await f.callIn(b, "prepare")
-            assert.equal(taken.phase, "prepared")
+            const taken = await f.callIn(b, "checkout")
+            assert.equal(taken.phase, "contributorReview")
             assert.equal(taken.location.root, b)
             assert.equal(fs.readFileSync(path.join(f.local, "reviews/evidence.md"), "utf-8"), "kept\n")
-            assert.equal((await f.callIn(b, "checkout")).phaseValid, true)
+            assert.equal(taken.phaseValid, true)
         } finally {
             f.close()
         }
