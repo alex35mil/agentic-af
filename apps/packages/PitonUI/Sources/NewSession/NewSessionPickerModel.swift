@@ -2,12 +2,13 @@ import PitonKit
 import SwiftUI
 
 /// The new-session flow as a selector: its pages built from the flow's steps (`NewSessionFlow`, which decides where
-/// things go) and what the host lists. Projects are the root page: favorites, recent projects, and every project under
-/// the roots as a folder tree (→ and ← open and close a folder; a search finds any project by name, then by path). A
-/// project row's actions: its entry's first (↩: Continue, or an empty prompt, or its tracker), New Worker (⌘↩), Source
-/// (⌥↩), a tracker issue, and an existing worker (⌥⌘↩). The tracker step lists the project's items, Priority or
-/// Recent from the menu, and searches the host as it's typed. The existing workers are a step too; Esc goes back one.
-/// The trust question stays a sheet (`trust`).
+/// things go) and what the host lists. The projects page (`ProjectsPage`) is the root when the flow starts there (New
+/// Session, the project on screen preselected, or any entry with none on screen); otherwise the flow opens the project
+/// on screen and its first step is the root. A project row's actions: its entry's first (↩: Continue, or an empty prompt, or its tracker), New Worker (⌘↩),
+/// Source (⌥↩), a tracker issue, and an existing worker (⌥⌘↩). The tracker step lists the project's items, Priority or
+/// Recent from the tabs, and searches the host as it's typed. The existing workers are a step too. Esc goes back one
+/// step the user took; on the root it closes. Change Project (⌘O, or the menu) shows the projects over any step. The
+/// trust question is a dialog over the selector (`trust`).
 @MainActor
 @Observable
 final class NewSessionPickerModel {
@@ -15,22 +16,10 @@ final class NewSessionPickerModel {
     let steps: NewSessionFlow
     let model: SelectorModel
     let entry: NewSessionEntry
-    /// The projects offered: favorites, then recent (only those sessions can start in).
-    private var favorites: [ProjectEntry] = []
-    private var recent: [ProjectEntry] = []
-    /// The project on screen when the flow opened, when it isn't among them: listed first.
-    private var shown: ProjectEntry?
-    private var loadError: String?
-    /// Every project under the roots, as it loads; the folders open in it.
-    private var tree: TreeLoad = .loading
-    private var openFolders: Set<String> = []
-
-    /// The roots' tree, as it loads.
-    enum TreeLoad {
-        case loading
-        case loaded(WorkspaceTree)
-        case failed(String)
-    }
+    /// The projects page, for the root or a Change Project step.
+    private let projects: ProjectsPage
+    /// The project on screen the flow skips ahead to (New Empty Session, the tracker entries), when it does.
+    private let skippedTo: ProjectEntry?
     /// The tracker step's lists, fetched together; the tab shown; the host search's results.
     private var lists: [TrackerList: TrackerLoad] = [:]
     private var list = TrackerList.priority
@@ -40,15 +29,16 @@ final class NewSessionPickerModel {
     /// The last search's results: shown while the next search runs.
     private var lastResults: [TrackerItem] = []
     private var search: Task<Void, Never>?
-    /// Which reply may land: a search's, the tracker step's lists' (a step left and opened again starts anew), the
-    /// projects list's (a favorite change after the first load), and an opening's (a second pick, or Esc, while one is in
-    /// flight). A late reply to an older request is dropped, never shown.
+    /// Which reply may land: a search's, the tracker step's lists' (a step left and opened again starts anew), and an
+    /// opening's (a second pick, or Esc, while one is in flight). A late reply to an older request is dropped, never
+    /// shown.
     private let searches = Generation()
     private let trackerLoads = Generation()
-    private let projectLoads = Generation()
     private let openings = Generation()
     /// Shows a session that exists already (an item's worker's), closing the flow.
     private let showSession: (SessionKey) -> Void
+    /// Closes the flow: its root step left (a trust question cancelled on the project it skipped to).
+    private let close: () -> Void
 
     /// A tracker list or search, as it loads.
     enum TrackerLoad: Equatable {
@@ -59,198 +49,93 @@ final class NewSessionPickerModel {
 
     init(
         store: Store, start: PickerStart, open: @escaping (ChosenPrompt) -> Void,
-        showSession: @escaping (SessionKey) -> Void
+        showSession: @escaping (SessionKey) -> Void, close: @escaping () -> Void
     ) {
         self.store = store
         self.showSession = showSession
+        self.close = close
         entry = start.entry
-        let steps = NewSessionFlow(host: .of(store), selected: start.project, open: open)
+        skippedTo = start.startsOnProjects ? nil : start.project.map(Self.entry)
+        let steps = NewSessionFlow(
+            host: .of(store), selected: start.project, startsOnProjects: start.startsOnProjects, open: open)
         self.steps = steps
+        projects = ProjectsPage(store: store, shown: start.project)
         model = SelectorModel(SelectorPage(title: "New Session", sections: [], status: .loading))
-        if let project = start.project {
-            shown = ProjectEntry(path: project, name: URL(fileURLWithPath: project).lastPathComponent)
-        }
-        model.update(projectsPage)
-        if let project = start.project { model.select(project) }
-        switch (start.entry, start.project) {
-        case (.emptySession, .some), (.tracker, .some): skipping = true
-        case (.steps, _), (.emptySession, nil), (.tracker, nil): skipping = false
+        projects.actions = { [weak self] project in self?.projectActions(project) ?? [] }
+        projects.changed = { [weak self] in self?.refreshProjects() }
+        if start.startsOnProjects {
+            model.update(projectsPage(depth: 0))
+            if let project = start.project { model.select(project) }
         }
     }
 
-    /// What the flow does first: on a project on screen, an empty session or the tracker goes straight there (the
-    /// selector shows only if the project needs its trust question or fails to open); otherwise the projects load.
+    private static func entry(_ path: String) -> ProjectEntry {
+        ProjectEntry(path: path, name: URL(fileURLWithPath: path).lastPathComponent)
+    }
+
+    /// What the flow does first: an entry that skips ahead opens the project on screen straight where it goes (the
+    /// selector shows once there's a step to show: the tracker, the workers, the trust question); otherwise the
+    /// projects load.
     func start() async {
-        async let projects: Void = loadProjects()
-        async let tree: Void = loadTree()
-        switch (entry, shown) {
-        case (.emptySession, let project?):
-            await open(project, .emptyPrompt)
-        case (.tracker, let project?):
-            await open(project, .tracker)
-        case (.steps, _), (.emptySession, nil), (.tracker, nil):
-            break
+        async let loading: Void = projects.load()
+        if let skippedTo {
+            let goal: NewSessionFlow.Goal =
+                switch entry {
+                case .steps: .next
+                case .emptySession: .emptyPrompt
+                case .tracker: .tracker
+                }
+            await open(skippedTo, goal)
         }
-        skipping = false
-        _ = await (projects, tree)
+        _ = await loading
     }
 
-    /// The flow is opening the project on screen before showing anything (an entry that skips the projects): the
-    /// selector stays hidden meanwhile, so it doesn't flash before the prompt.
-    private(set) var skipping = false
+    /// The flow has no page to show yet: it's opening the project on screen, or asking its trust question first (a
+    /// dialog of its own). The selector stays hidden meanwhile, so it doesn't flash before the prompt.
+    var skipping: Bool {
+        !steps.steps.contains { step in
+            switch step {
+            case .project, .tracker, .workers: true
+            case .trust: false
+            }
+        }
+    }
 
-    /// The trust question the flow is asking, for its sheet.
+    /// The trust question the flow is asking, for its dialog.
     var trust: TrustNeeded? {
-        if case .trust(_, let needed) = steps.step { needed } else { nil }
+        if case .trust(_, let needed)? = steps.step { needed } else { nil }
     }
 
     // MARK: Projects
 
-    private func loadProjects() async {
-        let ticket = projectLoads.begin()
-        let result: Result<Projects, Error>
-        do {
-            result = .success(try await store.projectsList())
-        } catch {
-            result = .failure(error)
-        }
-        // A favorite change since asked has the newer list.
-        guard projectLoads.isCurrent(ticket) else { return }
-        switch result {
-        case .success(let all): apply(all)
-        case .failure(let error): loadError = String(describing: error)
-        }
-        refreshProjects()
+    /// Where the projects page sits in the selector's pages: the root, or a Change Project step over another step. The
+    /// pages are the steps (trust isn't a page: it's a dialog over the step below, and always the top step).
+    private var projectsDepth: Int? {
+        steps.steps.lastIndex(of: .project)
     }
 
-    private func apply(_ all: Projects) {
-        favorites = all.favorites.filter { $0.unavailable == nil }
-        recent = all.recent.filter { $0.unavailable == nil }
-        if let project = shown, (favorites + recent).contains(where: { $0.path == project.path }) { shown = nil }
-    }
-
-    /// Adds a project to the host's favorites or removes it, then lists the projects as the host has them. The
-    /// selection stays on the row it was on.
-    private func setFavorite(_ project: ProjectEntry, _ favorite: Bool) {
-        let ticket = projectLoads.begin()
-        Task {
-            let result: Result<Projects, Error>
-            do {
-                result = .success(try await store.setFavorite(project.path, favorite))
-            } catch {
-                result = .failure(error)
-            }
-            // Changes made one after another: only the last one's list shows.
-            guard projectLoads.isCurrent(ticket) else { return }
-            switch result {
-            case .success(let all):
-                apply(all)
-                loadError = nil
-            case .failure(let error):
-                loadError = String(describing: error)
-            }
-            refreshProjects()
-        }
-    }
-
-    private func loadTree() async {
-        do {
-            tree = .loaded(try await store.workspaceTree())
-        } catch {
-            tree = .failed(String(describing: error))
-        }
-        refreshProjects()
-    }
-
-    /// Redraws the projects, keeping the selection.
+    /// Redraws the projects where they are, keeping the selection.
     private func refreshProjects() {
+        guard let depth = projectsDepth else { return }
         let selected = model.selectedID
-        model.update(projectsPage, depth: 0)
-        if let selected, model.pages.count == 1 { model.select(selected) }
+        model.update(projectsPage(depth: depth), depth: depth)
+        if let selected, model.pages.count == depth + 1 { model.select(selected) }
     }
 
-    private var projectsPage: SelectorPage {
-        let listed = [shown].compactMap { $0 } + favorites + recent
-        let listedPaths = Set(listed.map(\.path))
-        var sections = [
-            SelectorSection(nil, items: [shown].compactMap { $0 }.map { projectItem($0) }),
-            SelectorSection("Favorites", items: favorites.map { projectItem($0) }),
-            SelectorSection("Recent", items: recent.map { projectItem($0) }),
-        ]
-        var failure = steps.error ?? loadError
-        var loading = false
-        switch tree {
-        case .loading:
-            loading = listed.isEmpty && loadError == nil
-        case .failed(let message):
-            failure = failure ?? message
-        case .loaded(let tree):
-            let rows = ProjectTree.rows(tree, open: openFolders).compactMap { treeItem($0, listed: listedPaths) }
-            sections.append(SelectorSection(tree.truncated ? "On Disk (partly read)" : "On Disk", items: rows))
+    /// The projects page; over another step (Change Project), leaving it goes back to that step.
+    private func projectsPage(depth: Int) -> SelectorPage {
+        let left: (@MainActor () -> Void)?
+        if depth == 0 {
+            left = nil
+        } else {
+            left = { [weak self] in _ = self?.steps.back() }
         }
-        return SelectorPage(
-            title: "New Session", placeholder: "Search projects", sections: sections,
-            status: failure.map(SelectorStatus.failed) ?? (loading ? .loading : .ready),
-            empty: "No projects under the roots",
-            toggle: { [weak self] id, open in
-                guard let self, let path = Self.treePath(id) else { return }
-                if open { openFolders.insert(path) } else { openFolders.remove(path) }
-                refreshProjects()
-            })
+        return projects.page(
+            title: depth == 0 ? "New Session" : "Change Project", failure: steps.error, left: left)
     }
 
-    /// A folder or project of the tree. A project listed above (a favorite, a recent one) is in the tree too, for
-    /// browsing, but a search lists it once, above.
-    private func treeItem(_ row: ProjectTreeRow, listed: Set<String>) -> SelectorItem? {
-        let place = SelectorTreePlace(
-            depth: row.depth, parent: row.parent.map(Self.treeID),
-            kind: {
-                switch row.kind {
-                case .folder(let open): .branch(open: open)
-                case .project: .leaf
-                }
-            }())
-        switch row.kind {
-        case .folder(let open):
-            return SelectorItem(
-                id: Self.treeID(row.path), title: row.name, systemImage: open ? "folder.fill" : "folder",
-                actions: [
-                    SelectorAction(open ? "Close" : "Open") { [weak self] in
-                        guard let self else { return }
-                        if open { openFolders.remove(row.path) } else { openFolders.insert(row.path) }
-                        refreshProjects()
-                    }
-                ] + Self.copyActions(row.path),
-                tree: place, visibility: .browsing)
-        case .project:
-            let project = ProjectEntry(path: row.path, name: row.name)
-            // In an open folder it's browsed; under a closed one only a search finds it, and a project listed above is
-            // found there instead.
-            let visibility: SelectorVisibility
-            switch (row.shown, listed.contains(row.path)) {
-            case (true, true): visibility = .browsing
-            case (true, false): visibility = .always
-            case (false, false): visibility = .searching
-            case (false, true): return nil
-            }
-            return projectItem(project, id: Self.treeID(row.path), tree: place, visibility: visibility)
-        }
-    }
-
-    /// A tree row's id: apart from the same project's row above it, so selecting one doesn't select the other.
-    private static func treeID(_ path: String) -> String { treePrefix + path }
-
-    /// The path a tree row's id stands for; nil for another row.
-    private static func treePath(_ id: String) -> String? {
-        id.hasPrefix(treePrefix) ? String(id.dropFirst(treePrefix.count)) : nil
-    }
-
-    private static let treePrefix = "tree:"
-
-    private func projectItem(
-        _ project: ProjectEntry, id: String? = nil, tree: SelectorTreePlace? = nil,
-        visibility: SelectorVisibility = .always
-    ) -> SelectorItem {
+    /// A project row's own actions: the entry's first (↩), then the other ways to start there.
+    private func projectActions(_ project: ProjectEntry) -> [SelectorAction] {
         // ↩ is the entry's: Continue, or straight to what the entry was for.
         let first: SelectorAction =
             switch entry {
@@ -288,17 +173,22 @@ final class NewSessionPickerModel {
                 "In an Existing Worker\u{2026}", systemImage: "arrow.triangle.branch",
                 keymapAction: .newSessionExistingWorker
             ) { [weak self] in self?.go(project, .existingWorker) })
-        let favorite = favorites.contains { $0.path == project.path }
-        rest.append(
-            SelectorAction(
-                favorite ? "Remove from Favorites" : "Add to Favorites", id: "favorite",
-                systemImage: favorite ? "star.slash" : "star", group: "Project"
-            ) { [weak self] in self?.setFavorite(project, !favorite) })
-        rest += Self.copyActions(project.path)
-        return SelectorItem(
-            id: id ?? project.path, title: project.name, subtitle: Self.abbreviated(project.path),
-            systemImage: "shippingbox", keywords: [Self.relative(project.path)], actions: [first] + rest, tree: tree,
-            visibility: visibility)
+        return [first] + rest
+    }
+
+    /// The flow's own menu entry on a step past the projects: the projects over it (its keymap action is ⌘O's).
+    private var changeProject: SelectorAction {
+        SelectorAction(
+            "Change Project\u{2026}", id: "change-project", systemImage: "shippingbox", keymapAction: .changeProject
+        ) { [weak self] in self?.showProjects() }
+    }
+
+    /// Change Project: the projects pushed over the current step.
+    func showProjects() {
+        guard steps.step != .project else { return }
+        steps.changeProject()
+        model.push(projectsPage(depth: model.pages.count))
+        if let selected = steps.selected { model.select(selected) }
     }
 
     /// Opens `project` (its trust question first, when it needs one) and goes where `goal` says.
@@ -312,19 +202,21 @@ final class NewSessionPickerModel {
         guard !steps.opening else { return }
         let ticket = openings.begin()
         steps.selected = project.path
+        let before = steps.steps.count
         // Opening asks the host (trust, workflows, the tracker): the selector shows it's working meanwhile.
         model.working = true
         await steps.go(goal)
         // Esc closed the flow meanwhile: nothing to show.
         guard openings.isCurrent(ticket) else { return }
         model.working = false
-        show()
+        show(from: before)
     }
 
     /// The flow is closing: replies in flight land nowhere.
     func closing() {
         search?.cancel()
-        for generation in [searches, trackerLoads, projectLoads, openings] { generation.end() }
+        for generation in [searches, trackerLoads, openings] { generation.end() }
+        projects.end()
         // An opening still in flight opens no prompt (its reply reaches the steps, not the selector).
         steps.close()
         closed = true
@@ -333,10 +225,23 @@ final class NewSessionPickerModel {
     /// The flow closed: an action that would switch to a session does nothing.
     private var closed = false
 
-    /// The flow's step as the selector's page: the tracker or the workers pushed over the projects; back on the
-    /// projects (a failure shown there) otherwise.
-    private func show() {
-        switch steps.step {
+    /// The flow's steps as the selector's pages, after an opening that started with `before` steps: a new step is
+    /// pushed (the tracker, the workers); the trust question is a dialog over the step below; a failure shows on the
+    /// projects.
+    private func show(from before: Int) {
+        let now = steps.steps
+        if now.count == before {
+            // No new step: an opening failed (on the projects), or a prompt opened (the flow closes).
+            refreshProjects()
+            return
+        }
+        // A flow that skipped the projects and failed: the projects are its root now.
+        if before == 0, now == [.project] {
+            model.update(projectsPage(depth: 0))
+            return
+        }
+        guard let step = now.last else { return }
+        switch step {
         case .tracker(let opened):
             lists = [:]
             found = nil
@@ -349,19 +254,35 @@ final class NewSessionPickerModel {
             }
             searches.end()
             let ticket = trackerLoads.begin()
-            model.push(trackerPage(opened))
+            place(trackerPage(opened))
             Task { await loadTracker(opened, ticket) }
         case .workers(_, let workers):
-            model.push(workersPage(workers))
-        case .project, .trust:
-            model.update(projectsPage, depth: 0)
+            place(workersPage(workers))
+        case .trust, .project:
+            break
         }
     }
 
-    /// The trust question's answer: decided, the flow goes on where it was going; cancelled, back to the projects.
+    /// A step's page: the flow's first step replaces the empty placeholder it opened with; any other is pushed over the
+    /// page below.
+    private func place(_ page: SelectorPage) {
+        if steps.steps.count == 1 {
+            model.update(page)
+        } else {
+            model.push(page)
+        }
+    }
+
+    /// The trust question's answer: decided, the flow goes on where it was going; cancelled, back to the step before it,
+    /// or closed when the question was the flow's first step (on the project it skipped to).
     func answered(_ decision: TrustDecision?) async {
+        let before = steps.steps.count - 1
         await steps.answered(decision)
-        show()
+        if steps.steps.isEmpty {
+            close()
+            return
+        }
+        show(from: before)
     }
 
     // MARK: Tracker
@@ -427,11 +348,13 @@ final class NewSessionPickerModel {
                 [weak self] query in self?.searchTracker(opened, query)
             },
             status: status,
-            // What the step offers besides an item: an empty session for the project (the tabs switch with ← →).
+            // What the step offers besides an item: an empty session for the project, another project (the tabs switch
+            // with ← →).
             menu: [
                 SelectorAction("New Empty Session", id: "empty", systemImage: "square.and.pencil") { [weak self] in
                     self?.steps.emptyPrompt()
-                }
+                },
+                changeProject,
             ],
             empty: "No open items",
             left: { [weak self] in
@@ -602,7 +525,9 @@ final class NewSessionPickerModel {
 
     /// Redraws the tracker page while it's the one shown.
     private func refreshTracker(_ opened: OpenedProject) {
-        guard case .tracker(let current) = steps.step, current.path == opened.path, model.pages.count == 2 else {
+        guard case .tracker(let current)? = steps.step, current.path == opened.path,
+            model.pages.count == steps.steps.count
+        else {
             return
         }
         model.update(trackerPage(opened))
@@ -632,37 +557,8 @@ final class NewSessionPickerModel {
                             ])
                     })
             ],
+            menu: [changeProject],
             empty: "No workers",
             left: { [weak self] in _ = self?.steps.back() })
-    }
-
-    // MARK: Helpers
-
-    /// A path's Copy actions, grouped in ⌘K: the absolute path, the path from the home folder (`~/…`), the folder's
-    /// name.
-    private static func copyActions(_ path: String) -> [SelectorAction] {
-        [
-            SelectorAction("Copy Absolute Path", id: "copy.path", systemImage: "doc.on.doc", group: "Copy") {
-                Pasteboard.copy(path)
-            },
-            SelectorAction("Copy Home Path", id: "copy.home", systemImage: "house", group: "Copy") {
-                Pasteboard.copy(abbreviated(path))
-            },
-            SelectorAction("Copy Name", id: "copy.name", systemImage: "textformat", group: "Copy") {
-                Pasteboard.copy(URL(fileURLWithPath: path).lastPathComponent)
-            },
-        ]
-    }
-
-    /// `~/…` for a path in the home folder.
-    private static func abbreviated(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
-    }
-
-    /// The path a search matches after the name: under the home folder, without it (every project shares it).
-    private static func relative(_ path: String) -> String {
-        let home = NSHomeDirectory() + "/"
-        return path.hasPrefix(home) ? String(path.dropFirst(home.count)) : path
     }
 }

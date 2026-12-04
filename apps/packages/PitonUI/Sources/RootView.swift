@@ -121,6 +121,12 @@ public struct RootView: View {
                 CommandPalette(handler: actions, path: path)
             }
         }
+        .overlay {
+            // The session picker (⌘T), a selector like the palette: it joins the modal stack itself.
+            if actions.switchingSession {
+                SessionPicker(handler: actions)
+            }
+        }
         // A picker's menu (the prompt box's model, thinking, where it runs), over everything.
         .windowMenu(actions.menu) { actions.menu = nil }
         // A question over everything (the trust question, a new worker's protected files): over the sidebar and any

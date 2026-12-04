@@ -1,8 +1,8 @@
 import PitonKit
 import SwiftUI
 
-/// A session that isn't live: its project at the top, its state in the middle where the history will be
-/// (`CreationProgress`), and a first run's prompt box at the bottom. While a first run's steps run, its prompt stays in
+/// A session that isn't live: its project, checkout, and state centered where the history will be (`CreationProgress`,
+/// `SessionHeader` above its status), and a first run's prompt box at the bottom. While a first run's steps run, its prompt stays in
 /// the box, disabled; when they fail, it's enabled again with the text, and sending it retries, answering the failure's
 /// question (approving a new worker's protected files, trusting the project) in a dialog first. Once the session is live,
 /// its conversation takes over (`ConversationView`), with the same box in the same place.
@@ -34,10 +34,6 @@ struct SessionStateView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SessionHeader(
-                project: session.project, checkout: session.checkout.label, mode: session.mode, item: session.item
-            )
-            .padding()
             CreationProgress(store: store, session: session) { retry() }
             if let error = store.lastError {
                 Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).padding(.horizontal)
@@ -140,8 +136,8 @@ struct ProtectedFilesQuestion: View {
     }
 }
 
-/// The project a session (or a new one) is in, where it runs, sandbox or host, and the item it's for: the top of a
-/// session screen before its history.
+/// The project a session (or a new one) is in, where it runs, sandbox or host, and the item it's for, centered: what a
+/// session screen shows above its status before its history (the window's title has the item's title).
 struct SessionHeader: View {
     let project: String
     let checkout: String
@@ -150,15 +146,17 @@ struct SessionHeader: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.space.xs) {
+        VStack(spacing: theme.space.xs) {
             SectionLabel(
                 "\(URL(fileURLWithPath: project).lastPathComponent) \u{00b7} \(checkout) \u{00b7} "
-                    + (mode == .host ? "host" : "sandbox"), color: theme.secondary)
-            if let item {
-                Text([item.reference, item.title].compactMap { $0 }.joined(separator: " "))
-                    .font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
+                    + (mode == .host ? "host" : "sandbox"), color: theme.secondary
+            )
+            .truncationMode(.middle)
+            if let reference = item?.reference {
+                Text(reference).font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
     }
 }

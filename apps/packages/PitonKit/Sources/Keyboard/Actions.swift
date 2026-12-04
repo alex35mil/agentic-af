@@ -71,6 +71,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// In the new-session flow, a prompt in one of the selected project's existing workers: the project row's action
     /// beyond the three slots (Continue, New Worker, Source), with its own binding.
     case newSessionExistingWorker = "new_session_existing_worker"
+    /// In the new-session flow, the projects over the current step: another project, then on as the flow was going.
+    case changeProject = "change_project"
     /// Renames the active session.
     case renameSession = "rename_session"
     /// Stops the active session: the one selected and shown.
@@ -79,6 +81,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// the sessions that use them, once they're idle.
     case refreshCredentials = "refresh_credentials"
     case commandPalette = "command_palette"
+    /// The session picker: the live sessions, the ones needing input first, then working, then idle.
+    case switchSession = "switch_session"
     case nextSession = "next_session"
     case previousSession = "previous_session"
     /// A selector's selected row: its second action (the first is ↩).
@@ -107,10 +111,12 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionFromTracker: "New Session from Tracker"
         case .newSessionFromRecent: "New Session from Recent Items"
         case .newSessionExistingWorker: "In an Existing Worker…"
+        case .changeProject: "Change Project…"
         case .renameSession: "Rename Session"
         case .stopSession: "Stop Session"
         case .refreshCredentials: "Refresh Credentials…"
         case .commandPalette: "Command Palette"
+        case .switchSession: "Switch Session…"
         case .nextSession: "Next Session"
         case .previousSession: "Previous Session"
         case .selectorSecondary: "Second Action"
@@ -128,9 +134,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var context: KeymapContext {
         switch self {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
-            .refreshCredentials, .commandPalette, .nextSession, .previousSession:
+            .refreshCredentials, .commandPalette, .switchSession, .nextSession, .previousSession:
             .app
-        case .newSessionExistingWorker, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
+        case .newSessionExistingWorker, .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions,
+            .selectorMenu:
             .selector
         case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt
         }
@@ -140,8 +147,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var devices: Set<ClientDevice> {
         switch self {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
-            .refreshCredentials, .commandPalette, .nextSession, .previousSession, .newSessionExistingWorker,
-            .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel, .changeThinking,
+            .refreshCredentials, .commandPalette, .switchSession, .nextSession, .previousSession,
+            .newSessionExistingWorker,
+            .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
+            .changeThinking,
             .attachImages, .focusImages:
             Set(ClientDevice.allCases)
         }

@@ -33,6 +33,8 @@ public final class ActionHandler {
     private(set) var unfoldedProjects: Set<String> = []
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
     var palette: [KeymapContext]?
+    /// The session picker (⌘T) is open.
+    var switchingSession = false
     /// The innermost context keyboard focus is in (`app` when it's in none).
     var focused: KeymapContext = .app {
         didSet { if focused != oldValue { matcher.cancel() } }
@@ -99,12 +101,14 @@ public final class ActionHandler {
         case .stopSession: return activeSession != nil
         case .refreshCredentials: return store.link == .connected
         case .commandPalette: return palette == nil
+        case .switchSession: return !switchingSession && !store.switchable.isEmpty
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
         // The open selector's: it runs them while it's the topmost modal.
         case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             return activeSelector != nil
-        // A selector row's own action (the new-session project's existing worker), when the selected row has it.
-        case .newSessionExistingWorker:
+        // A selector row's own action (the new-session project's existing worker), when the selected row has it; a
+        // page's own (the new-session flow's Change Project), when the page has it.
+        case .newSessionExistingWorker, .changeProject:
             return activeSelector?.model.action(for: action) != nil
         // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
@@ -118,11 +122,12 @@ public final class ActionHandler {
         case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
         case .newSessionFromTracker: picking = PickerStart(entry: .tracker(.priority), project: shownProject)
         case .newSessionFromRecent: picking = PickerStart(entry: .tracker(.recent), project: shownProject)
-        case .newSessionExistingWorker: activeSelector?.model.run(action)
+        case .newSessionExistingWorker, .changeProject: activeSelector?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
         case .refreshCredentials: refreshingCredentials = true
         case .commandPalette: palette = path
+        case .switchSession: switchingSession = true
         case .nextSession: moveSelection(by: 1)
         case .previousSession: moveSelection(by: -1)
         case .selectorSecondary: activeSelector?.model.run(.secondary)
@@ -366,6 +371,15 @@ struct PickerStart: Identifiable, Hashable {
     let entry: NewSessionEntry
     var project: String?
     let id = UUID()
+
+    /// Whether the flow starts on the projects: New Session does (the project on screen preselected), and so does any
+    /// entry with no project on screen; New Empty Session and the tracker entries skip ahead to the project on screen.
+    var startsOnProjects: Bool {
+        switch (entry, project) {
+        case (.steps, _), (.emptySession, nil), (.tracker, nil): true
+        case (.emptySession, .some), (.tracker, .some): false
+        }
+    }
 }
 
 /// How the new-session flow was entered (its keymap action): what it does with the project on screen, and what ↩ does on

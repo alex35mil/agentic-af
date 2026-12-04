@@ -840,7 +840,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
+| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -884,11 +884,23 @@ arrive out of request order.
 A session's `project` is its source checkout, and its `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (not createdyet), or `{kind: "worker", name}` for a worker `<repo>.workers/<name>`. The daemon decides it the way it does for the
 sandbox (the worker's `agent.source` git config, accepted only for the `<repo>.workers/<name>` layout next to
 `<repo>`), so clients never parse folder names: a repository whose own name ends in `.workers` stays a project. The
-apps group the session list by project: projects ordered by their most urgent session (needs input and failed first),
-the project's own checkout first, then new workers, then its workers by name; a project's drafts (sessions not created
-yet) come first under it, its stopped sessions fold under one row, and its menu has New Session and its history. Cards
+apps group the session list by project, in an order that never follows state, so a row moves only when sessions are
+added or removed: projects by name; under each, its drafts (sessions not created yet), then the project's own
+checkout, then new workers, then its workers by name; within each, sessions newest first by creation (session keys
+increase with creation time). Its stopped sessions fold under one row. Since the order doesn't show what needs the
+user, each project's header has a danger badge with its sessions needing input or failed, then its session count and
+its menu (New Session, History) under a `…` whose hit area is an icon button's, past the symbol. Cards
 share one alignment and spacing, with `source` or the worker's name at top left and the state at top right; there are
 no separate worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
+
+Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a selector over the live sessions
+and the drafts of sessions not created yet, where the order does follow state: needing input first, then drafts, then
+working, then idle; within each, the latest activity first (a live session's `active_at`, a draft's last edit)
+(`Store.switchable`). Stopping, creating, failed, and stopped sessions aren't offered. Each row is the session's title
+(a draft's first line) over its project and, when it's for a tracker item, the item's reference (`app · #12`), with
+its status (or Draft) on the right in the status's color; a search matches the title, then the project, the checkout,
+and the reference. ↩ shows the session or opens the draft. The list is taken as the picker opens, so rows don't move
+while choosing.
 
 New Session (⌘N) opens the new-session flow, built for a new worker, as a selector: favorites and recent projects (the
 project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
@@ -902,7 +914,11 @@ and ⌘K lists them all. Two more entries skip ahead for the project on screen: 
 `new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
 `next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step, on
 Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with ↩
-doing that instead of Continue. The tracker step has two tabs next to its field, Priority and Recent (with incoming
+doing that instead of Continue. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
+step the user took, and on the root closes the flow, so a flow that skipped ahead never shows the projects on Esc
+(cancelling the trust question there closes it too). Change Project (⌘O in the `selector` context, `change_project`,
+also in a step's ⇧⌘K menu) shows the projects over the current step; choosing one goes on as the entry does, and Esc
+returns to the step below. The tracker step has two tabs next to its field, Priority and Recent (with incoming
 pull requests), both fetched at once: → and ← switch them while the field is empty. Its menu (⇧⌘K) offers New
 Empty Session for the project, and an item's ⌘K its links: open or copy its page, and its board pane when it's on the
 GitHub Project board. Typing hides the tabs and filters both lists' items at once, each once;
@@ -948,7 +964,9 @@ One state decides who moves the history (`HistoryScroll`), and the view applies 
   themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly scrolls there
   on opening or on switching back. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames
   short of the end on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at
-  most 1 s after its snapshot, following its end. Until the snapshot arrives, a spinner shows over the hidden history.
+  most 1 s after its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the
+  split view cancels the detail's view tasks while it stays on screen, which left the history hidden for good. Until
+  the snapshot arrives, a spinner shows over the hidden history.
   A change of mode is logged (`scroll` category, debug).
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
@@ -990,8 +1008,10 @@ takes it as its screen appears (switching to a session, a new session with or wi
 when the last modal (the palette, a selector, a sheet, a dialog) closes, and when a click on the session list's empty
 area moves focus to the list; on iOS the keyboard comes up on a tap.
 
-Creating a session keeps one layout from the submit until the session is live: its project at the top, what's
-happening centered where the history will be, the prompt box at the bottom (`CreationProgress`, `SessionStateView`).
+Creating a session keeps one layout from the submit until the session is live: centered where the history will be,
+its project, checkout, sandbox or host, and its item's reference (`SessionHeader`; the window's title has the title),
+then what's happening under them, and the prompt box at the bottom (`CreationProgress`, `SessionStateView`). A new
+session's prompt shows the same header centered alone, so submitting only adds the status under it.
 Submitting disables the box, keeping its text, and shows the progress at once, before the host answers: an
 indeterminate `PitonProgressBar` under the running step's status, "Generating title…", "Preparing the worker…", then
 "Starting the agent…" for both launching it and sending it the prompt (a step the session doesn't need isn't run, so
@@ -1255,7 +1275,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   specific device (`ipad` over `mobile` over none), then the later block (the file's after the defaults).
   One resolution (`Keymap.resolve`) decides every key.
 - **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
-  one selected and shown, after a confirmation), Command Palette ⌘P, in the window (Refresh Credentials has none: it
+  one selected and shown, after a confirmation), Command Palette ⌘P, Switch Session ⌘T, in the window; Change Project ⌘O in the
+  new-session flow (Refresh Credentials has none: it
   clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
   the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
   sessions, a project's stopped sessions only while they're unfolded. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
