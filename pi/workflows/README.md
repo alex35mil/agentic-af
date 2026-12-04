@@ -57,7 +57,7 @@ Run `/project-setup`, invoke `/skill:project-setup`, or ask the agent to help se
 - a read-only check of GitHub's automatic head-branch deletion, with manual steps to turn it on (setup never changes it);
 - optional Project Policies.
 
-See the [configuration reference](references/setup.md) for exact schemas, examples, credential handling, and manual setup. The [artifact reference](references/artifacts.md) owns directory layout, identity, persistence, and authority.
+See the [configuration reference](references/setup.md) for exact schemas, examples, credential handling, and manual setup. The [artifact reference](references/artifacts.md) owns directory layout, persistence, and authority.
 
 ## Report a workflow problem
 
@@ -143,7 +143,7 @@ GitHub folds use `<details>`; Linear uses native `>>>` sections, so a Linear pla
 - Published text never points at files under `.piton/.local/`, since readers can't open them.
 - Local tests check the generated Markdown, not live Linear rendering.
 
- See the [document shape](references/artifacts.md#reviewed-document-shape) and [provider-body contract](references/integrations/shared.md#provider-bodies).
+ See the [document shape](references/planning.md#document-shape) and [provider-body contract](references/integrations/shared.md#provider-bodies).
 
 ## Contract ownership
 
@@ -152,13 +152,14 @@ Skills own entry routing, workflow sequence, and entity-specific decisions. Refe
 | Contract                                                      | Canonical guidance                                                                                                                                                                |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Shared rules: tools, MCP boundary, recovery, approvals       | [Core](references/core.md)                                                                                                                                                        |
-| Artifacts, intake, persistence, authority, policy precedence  | [Artifacts](references/artifacts.md)                                                                                                                                              |
+| Intake values and Request cleanup                             | [Intake](references/intake.md)                                                                                                                                                    |
+| Artifacts, persistence, authority, policy precedence          | [Artifacts](references/artifacts.md)                                                                                                                                              |
 | Workflow activity and native Phase projection                 | [Phase](references/phase.md)                                                                                                                                                      |
 | Configuration files and permissions                           | [Setup](references/setup.md)                                                                                                                                                      |
 | Inquiry, direct path, and plans                               | [Planning](references/planning.md)                                                                                                                                                |
 | Review passes and finding adjudication                        | [Review](references/review.md)                                                                                                                                                    |
-| Task execution, delivery, cleanup                         | [Deliverable](references/deliverable.md), [submission](references/deliverable/submission.md), [shipping](references/deliverable/shipping.md)                                      |
+| Task execution, delivery, cleanup                         | [Deliverable](references/deliverable.md), [submission](references/deliverable/submission.md), [shipping](references/deliverable/shipping.md), [planned Tasks](references/deliverable/planned-task.md) |
 | Backlog and Todo                                              | [Queue](references/queue.md)                                                                                                                                                      |
 | Provider-body and integration rules                           | [Integration roles](references/integrations/shared.md)                                                                                                                            |
-| Provider operations                                           | [GitHub tracker](references/integrations/tracker/github.md), [Linear tracker](references/integrations/tracker/linear.md), [GitHub forge](references/integrations/forge/github.md) |
+| Provider operations                                           | [GitHub tracker](references/integrations/tracker/github.md), [Linear tracker](references/integrations/tracker/linear.md), [Epic adoption](references/integrations/tracker/epic-adoption.md), [GitHub forge](references/integrations/forge/github.md) |
 | Human-facing prose                                            | [Communication](references/communication.md)                                                                                                                                      |

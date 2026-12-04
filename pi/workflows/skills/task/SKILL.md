@@ -80,38 +80,26 @@ allowed-tools:
 
 # Task
 
-A Task is a Deliverable whose parent is an Epic, a parent Task, or nothing. A planned Task is an Epic's Task or a subtask. When a plan lists `## Subtasks`, or a parent Task resumes, read [parent Tasks](../../references/deliverable/parent-task.md).
+A Task is a Deliverable whose parent is an Epic, a parent Task, or nothing; the tracker decides which. When the Task is planned (an Epic's Task or a subtask), read [planned Tasks](../../references/deliverable/planned-task.md). When a plan lists `## Subtasks`, or a parent Task resumes, read [parent Tasks](../../references/deliverable/parent-task.md).
 
 ## Read first
 
 - [Core rules](../../references/core.md)
 - [Deliverable lifecycle](../../references/deliverable.md)
-- [Artifacts](../../references/artifacts.md)
 
 ## Resume
 
-Follow the Deliverable resume steps. The tracker decides the parent; the Task recorded it at start.
-
-- **Parent check:** with a tracker item, call `check_task_parent` with the issue's fresh reads. On `changed`, stop and tell the user what moved; never move the Task.
-
-For a planned Task, also:
-
-1. **Read the parent:** its `brief.md`, `metadata.json`, `notes.md` when present, and its plan (`epic.md` or `plan.md`). The Task's stored start and target never change.
-2. **Design:** read the Task's issue fresh and follow [a started Task follows its issue](../../references/plan-tasks.md#task-designs).
-
-Then continue through the Deliverable lifecycle.
+Follow the Deliverable resume steps. With a tracker item, first call `check_task_parent` with the issue's fresh reads; on `changed`, stop and tell the user what moved, and never move the Task.
 
 ## Initialize
 
-**From a tracker issue:** read the issue (GitHub `issue_read` `get`, Linear `get_issue`) and call `start_task` with it as `reads.issue`. It decides the route and the parent; never infer them yourself. Handle each result:
+**From a tracker issue:** read the issue (GitHub `issue_read` `get`, Linear `get_issue`) and call `start_task` with it as `reads.issue`. It decides the route and the parent; never infer them yourself.
 
-| Result | Do |
-| --- | --- |
-| `readRequired` | Run every read in one script, put each response under its `as` key (`comments` and `parentPlan` collect pages), and call again. On Linear, also pass what `also` names |
-| `intakeRequired` | Read `facts`: discussion comments are proposals; resolve material requirements with the maintainer first. Clean the title and Request ([intake](../../references/artifacts.md#intake-values)), derive the label groups from Project Policies, settle `ask` when present, and call again with `intake` |
-| `started` | Run `next` in order in one script, then follow `then`. Report `skipped` in one line |
-| `stop` | Tell the user the reason and wait |
-| `handoff` | Follow the route below |
+- `readRequired`: run the reads and call again ([step tools](../../references/core.md#tool-calls)).
+- `intakeRequired`: read [intake](../../references/intake.md) and `facts`, settle the values and `ask` when present, and call again with `intake`.
+- `started`: run `next` in one script and follow `then`; report `skipped` in one line.
+- `stop`: tell the user the reason and wait.
+- `handoff`: follow its route below.
 
 | Handoff | Start |
 | --- | --- |
@@ -125,35 +113,14 @@ Then continue through the Deliverable lifecycle.
 
 ### Standalone Task
 
-New work, with no issue yet. Follow the intake in [artifacts](../../references/artifacts.md#initialization-inputs), then [initialize from the tracker object](../../references/integrations/shared.md#initialize-from-the-tracker-object):
+New work, with no issue yet. Settle the [intake](../../references/intake.md), then:
 
-1. **Create:** call `preflight_task`, then create the issue as the tracker reference describes.
+1. **Create:** call `preflight_task`, then create the issue as the [GitHub](../../references/integrations/tracker/github.md#new-work) or [Linear](../../references/integrations/tracker/linear.md#new-work) tracker reference describes.
 2. **Initialize:** read the created issue and call `init_task` with the intake values and its reads.
-3. **Before planning,** finish board setup.
+3. **Before planning,** finish board setup and the blocker check as that section describes.
 
 #### Local Task
 
-With the tracker off, or to keep a Task off it, call `init_local_task` instead. Every tracker step is skipped ([when a role is off](../../references/integrations/shared.md#when-a-role-is-off)); submission and shipping still use the forge.
-
-### Planned Task
-
-It starts from the queued issue its parent's [Task issue processing](../../references/plan-tasks.md#task-issue-processing) created or linked, never a new one. `start_task` checks the plan Task and its start ([branch relation](../../references/plan-tasks.md#branch-relation)), takes the plan's Kind, syncs an umbrella branch, and records the issue body as the design the Task follows.
-
-## Parent synchronization
-
-Only a planned Task has this step. Its [parent](../../references/plan-tasks.md)'s plan is the current state of the parent's work, so its Task keeps it true. Stay on the Task's stored branch; parent files live outside Git.
-
-| Situation | Action |
-| --- | --- |
-| The parent's plan is still accurate | Keep implementation detail in Task artifacts. Progress comes from the Task's lifecycle. |
-| A Task decision makes part of the parent's plan wrong, and the user decided it or it follows from their decision | Rewrite that text in place, then republish the parent's plan with a [plan-update note](../../references/integrations/shared.md#plan-update-notes) that names this Task as its `origin`. Don't ask. |
-| A Task decision changes a Task's design (this Task's or a sibling's), and the user decided it or it follows from their decision | Rewrite that Task's issue body as [Task designs](../../references/plan-tasks.md#task-designs) describes, never the parent's section. Don't ask. |
-| A mismatch the user hasn't decided on | Explain it and ask before touching the parent's plan. |
-| The change adds, removes, cancels, retitles, or reorders a Task, or changes its blockers | Ask. It needs the parent's [Task list acceptance](../../references/plan-tasks.md#accepted-task-list). |
-
-- Name each parent plan edit and each Task issue body rewrite in the Task's result message, in one line, so the user can object.
-- A change to the Task's own published `plan.md` posts its note on the Task's issue, with no origin.
-- Keep every Task marker (`[#N]` or `[ENG-N]`) through parent plan edits.
-- Follow the shared delivery and cleanup. The Task's `done` lifecycle completes its plan Task without another commit.
+With the tracker off, or to keep a Task off it, call `init_local_task` instead. Tracker steps refuse and are skipped; submission and shipping still use the forge.
 
 A Task never changes its parent: a standalone Task never joins one, and a planned Task never leaves it. When the user asks to turn an unimplemented standalone Task into an Epic, read [Epic conversion](../../references/deliverable/epic-conversion.md).

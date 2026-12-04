@@ -1,26 +1,9 @@
 # Workflow tool catalog
 
-Workflow operations are native deferred tools. In Codemode, find one with `searchTools()` and read its input schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Tools are grouped under `workflows_<group>` namespaces, for example `workflows_initialization` and `workflows_pull_requests`.
+Workflow operations are native deferred tools, grouped under `workflows_<group>` namespaces such as `workflows_initialization`. In Codemode, find one with `searchTools()` and read its schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Discovering a tool grants no approval. The permissions-decorated Codemode is required: when an explicit tool allowlist excludes it, use `--tools +codemode`.
 
-**Discovery:**
-
-- Discovering a tool grants no approval. Calls still go through validation, permission hooks, scoped rules, editor review, and cancellation.
-- Coding tools stay directly available. Transitions, reload, and resume keep discovery on demand rather than loading the whole catalog.
-
-**Codemode and permissions:**
-
-- The permissions-decorated Codemode is required. An explicit tool allowlist or Codemode exclusion still wins; use `--tools +codemode` or a suitable allowlist when workflows are wanted.
-- The package never rewrites user settings or exposes all workflows as a fallback.
-- Reviewer subprocesses keep their own read-only tool set.
-
-**Input conventions:**
-
-- Each tool takes only its own operation's fields; no `action`, `operation`, entity, or provider selector.
-- Optional fact fields may be omitted only when they were read and found empty. GitHub Phase takes the provider reads as evidence instead ([Phase](./phase.md#fresh-native-facts)).
-
-## Step tools
-
-A Task's main path runs through five step tools, listed in the `codemode` description so they need no lookup: `start_task`, `publish_plan`, `set_activity` (In Progress with the planning, execution, or selfReview Phase), `submit_task`, and `ship_task`. Each returns `readRequired` (reads to run, each under its `as` key, and inputs to supply in `also`), `stop` (the user decides, or something blocks), or `ready` with `next`: calls to run in order in one script. A `next` call with `record` is followed by its record call with `evidence: { tool, arguments, response }`; a `retry` call is retried on the named error.
+- Each tool takes only its own operation's fields; optional fact fields may be omitted only when they were read and found empty.
+- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `publish_plan`, `set_activity`, `submit_task`, and `ship_task`. How to run their replies is in [core tool calls](./core.md#tool-calls).
 
 ## Initialization
 
@@ -29,7 +12,7 @@ A Task's main path runs through five step tools, listed in the `codemode` descri
 | Epic | `preflight_epic` | `init_github_epic` or `init_linear_epic`, with the tracker object |
 | Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `start_task`, with the issue's tracker reads |
 
-- `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run. It's listed in the `codemode` description, so it needs no lookup.
+- `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run.
 - The tracker decides a Task's parent. `start_task`, `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
 - `route_task` decides how a `/task` request starts, from a Task path, an issue's reads and Status, or new work.
 - `check_task_parent` runs on every Task resume and stops a Task whose tracker parent changed.
@@ -71,7 +54,7 @@ Context tools return configuration, addressing, evidence requirements, or native
 - **Resource IDs:** `resolve_resource_ids`, `record_resource_ids`, `invalidate_resource_ids`, and `select_pull_request_resource` for an approved choice of existing PR. `find_pull_request` finds a PR whose IDs are missing ([recovery](./integrations/recovery.md#uncertain-pr-operations)).
 - **Plans:**
   - `prepare_tracker_publication`, and `prepare_tracker_publication_update` when it returns `reads-required`: always for a published plan, any entity and provider;
-  - `record_tracker_publication` for a first creation, a plan update, and its note ([plan-update notes](./integrations/shared.md#plan-update-notes));
+  - `record_tracker_publication` for a first creation, a plan update, and its note ([plan-update notes](./planning.md#plan-update-notes));
   - `recover_tracker_publication` for pending or uncertain identity, or a pending note ([recovery](./integrations/recovery.md)).
 - **Bodies:** `render_provider_body`, `verify_artifact_projection`.
 

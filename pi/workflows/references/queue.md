@@ -16,7 +16,7 @@ Both hold work that hasn't started. Adding work creates no `.piton` entity, arti
 ## Add work
 
 1. **Read configuration.** Call `inspect_integrations` with the `target`. Stop and report a missing or invalid tracker.
-2. **Read the guides.** Read [communication](./communication.md) and the provider guide: [GitHub tracker](./integrations/tracker/github.md) or [Linear tracker](./integrations/tracker/linear.md). When it refers to shared rules, read [integration roles](./integrations/shared.md).
+2. **Read** [communication](./communication.md).
 3. **Draft the intake:** the title, the description, the tracker destination, Backlog or Todo, and a configured Priority or `not set`.
 4. **Entity type.** Require `epic` or `task` (standalone) before checking mutation capability.
    - Never queue an Epic's Task. Change the Epic's Task list; acceptance creates its issue ([replanning](./plan-tasks.md#progress-and-replanning)).
@@ -29,16 +29,12 @@ Both hold work that hasn't started. Adding work creates no `.piton` entity, arti
    - Use only its selected registered tools, under normal permissions. Let native mutations validate their own inputs; don't preflight labels, options, workspaces, or statuses.
    - Never load the source project's credentials or run its MCP settings.
 
-**Attribution:** publication code signs AI-assisted text, cross-project reports included ([attribution](./integrations/shared.md#attribution)).
-
 **Creating:**
 
-- Intake is a direct create. Don't check for duplicates first; look up existing work only for an adoption or an uncertain create.
-- **GitHub:** create an ordinary issue; the returned `url` ends in its number. Add it to the Project, then set Status and Priority with named writes addressed by issue. When an item ID is needed, follow the [Project item ID rule](./integrations/tracker/github.md#project-item-ids).
-- **Linear:** create only the selected Project or projectless issue, with team, state, Priority, and labels together.
-- Reuse returned identities and outcome proof; read only missing required facts. No cache or recovery state is kept.
+- **GitHub:** create the issue with the returned `labels` and no Phase. Take its number from the end of the returned URL, then add it to the Project and set the selected Status and Priority by that number ([Project item IDs](./integrations/tracker/github.md#project-item-ids)).
+- **Linear:** an Epic is one `save_project` in the selected Project Backlog or Todo state; a standalone Task is one `save_issue` in the selected issue status with no Project. Both take the team, Priority, and the returned `labels`.
 
-Apart from those labels, adding work assigns no native issue Type, native Phase, assignee, branch, artifact, or pending record. Starting the work assigns it.
+Intake is a direct create: don't check for duplicates first. Code signs AI-assisted text, cross-project reports included. Adding work assigns no Phase, assignee, branch, or artifact; starting the work does.
 
 ## Report a workflow problem
 
@@ -86,11 +82,4 @@ Distinguish observed friction, or an unconfirmed cause, from a verified defect.
 
 Follow [core outcome rules](./core.md#outcomes-and-recovery). Keep a known object's identity and retry only incomplete updates. Don't add candidate confirmation, temporary identifiers, or another recovery mechanism. Always report the object's URL and any incomplete update.
 
-## Start the work
-
-When the user starts a Backlog or Todo object through `/epic` or `/task`:
-
-- Reuse that object and its Priority, create the workflow entity and branch contract, and move straight to In Progress, with Planning when Phase is configured. Todo is never required between Backlog and In Progress.
-- Both providers keep the request's title or name and description.
-- The first plan publishes as one managed GitHub comment or one Linear document attached to the issue or Project, and later updates reuse it. This is the same for workflow-created and externally submitted items; no ownership question is needed. Queue intake itself publishes no plan.
-- **Phase** ([Phase](./phase.md)), when configured: GitHub uses the Project Phase field, Linear the configured label group. Other system metadata stays private.
+Starting a queued item later goes through `/task` or `/epic`, which adopt it.

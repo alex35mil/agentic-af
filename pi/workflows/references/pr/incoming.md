@@ -9,7 +9,7 @@ Evaluate an existing contribution privately before the maintainer decides what t
 Related files, read when the step is reached:
 
 - When writing human-facing text, read [communication](../communication.md).
-- When adjudicating review findings, read [incoming-PR adjudication](../review.md#incoming-pr-adjudication). Attribution follows [provider attribution](../integrations/shared.md#attribution).
+- When adjudicating review findings, read [what blocks](../review.md#what-blocks) for the severities. Attribution follows [provider attribution](../integrations/shared.md#attribution).
 - When changing board state, read [Project handling](./project.md); for fork-only setup, read [automation](./automation.md).
 - When using a checkout operation, read the [checkout contract](./checkout.md).
 - When moving to fixes, rebasing, fixing, committing, or pushing, read [rebase and fixes](./fixes.md).
@@ -156,7 +156,9 @@ Create `inspection.md` in the PR directory with these nonempty level-two section
 
 ### Adjudicating
 
+- Validate each finding against the exact revision, requirements, source, and causal evidence, then classify it as accepted, rejected with evidence, or needing a maintainer decision.
 - Adjudicate every finding with `record_pull_request_review_response`, using the round's original PR-get evidence and returned round number. Show the returned Markdown unchanged; each heading has the finding's ID and severity.
+- Never run or apply contributor changes just to resolve a finding.
 - Separately identify the reviewed revision, inspected coverage and CI evidence, and checks not run.
 - Rejected findings need repository evidence; product and domain questions go back to the maintainer.
 - A local approved signoff isn't a GitHub review verdict, passing tests, or merge readiness. Don't invent a finding just because execution was unavailable.
