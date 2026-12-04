@@ -111,6 +111,7 @@ describe("workflow model-facing contracts", () => {
                 "start_task",
                 "start_epic",
                 "process_plan_tasks",
+                "start_pr_review",
                 "publish_plan",
                 "set_activity",
                 "submit_task",

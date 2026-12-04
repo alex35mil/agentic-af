@@ -272,17 +272,51 @@ async function operate(env: Environment, input: IncomingCheckoutInput) {
                 `PR #${env.revision.number} is under review in ${owner.root}. Restore or finish it there, or delete that worker, before reviewing it here`,
             )
         case "orphaned":
-            if (input.operation !== "prepare")
-                throw new Error(
-                    `PR #${env.revision.number}'s review was in ${owner.root}, which no longer exists. Prepare it again here to take the review over`,
-                )
-            await takeOver(env)
-            return prepare(env, input)
+            switch (input.operation) {
+                case "prepare":
+                    return prepare(env)
+                case "checkout":
+                    await takeOver(env)
+                    return startReview(env, input)
+                case "inspect":
+                case "beginFixes":
+                case "releaseConfiguration":
+                case "holdConfiguration":
+                case "observeTarget":
+                case "publishRebase":
+                case "publishFixes":
+                case "rebase":
+                case "continueRebase":
+                case "commitFixes":
+                case "restore":
+                case "cleanup":
+                    throw new Error(
+                        `PR #${env.revision.number}'s review was in ${owner.root}, which no longer exists. Check it out here to take the review over`,
+                    )
+            }
+            break
         case "none":
-            if (input.operation === "cleanup") return cleanupWithoutReview(env, input)
-            if (input.operation !== "prepare")
-                throw new Error("No review in this checkout: use approved preparation first")
-            return prepare(env, input)
+            switch (input.operation) {
+                case "prepare":
+                    return prepare(env)
+                case "checkout":
+                    return startReview(env, input)
+                case "cleanup":
+                    return cleanupWithoutReview(env, input)
+                case "inspect":
+                case "beginFixes":
+                case "releaseConfiguration":
+                case "holdConfiguration":
+                case "observeTarget":
+                case "publishRebase":
+                case "publishFixes":
+                case "rebase":
+                case "continueRebase":
+                case "commitFixes":
+                case "restore":
+                    throw new Error("No review in this checkout: check it out first")
+            }
+            break
         case "here":
             return continueHere(env, owner.state, input)
     }
@@ -295,38 +329,102 @@ async function takeOver(env: Environment): Promise<void> {
     await fs.promises.rm(env.stateFile)
 }
 
-async function prepare(env: Environment, input: IncomingCheckoutInput) {
+/** Fetches the PR's base and head commits into `.git` and returns their merge base; nothing else changes. */
+async function fetchRevision(env: Environment): Promise<string> {
     const { c, revision } = env
     if (!revision.head.repository)
         throw new Error("Missing head repository identity; cannot fetch the contributor head")
-    const { start, status } = await observeStart(c)
-    if (status.length)
-        throw new Error(
-            `The checkout has work a review would mix with or overwrite. Commit, move, or finish it first; nothing was stashed or changed:\n${status.slice(0, 20).join("\n")}`,
-        )
     for (const side of [revision.base, revision.head]) {
-        await c.git(["fetch", "--no-tags", "--no-recurse-submodules", githubSshUrl(side.repository!), side.sha])
+        const present = (await c.result(["cat-file", "-t", side.sha])).stdout.trim() === "commit"
+        if (!present)
+            await c.git(["fetch", "--no-tags", "--no-recurse-submodules", githubSshUrl(side.repository!), side.sha])
         if ((await c.git(["cat-file", "-t", side.sha])).trim() !== "commit")
             throw new Error("Fetched PR revision is not a commit")
     }
     const reviewBaseSha = (await c.git(["merge-base", revision.base.sha, revision.head.sha])).trim()
     if (!/^[a-f0-9]{40,64}$/.test(reviewBaseSha)) throw new Error("Cannot establish contributor review merge-base")
-    const state: CheckoutState = {
-        revision,
-        evidence: input.evidence,
-        location: { root: env.root, start },
+    return reviewBaseSha
+}
+
+/**
+ * The fetch a review starts with: the PR's commits into `.git`, and the head's changed files saved for the reviewer. It
+ * changes nothing tracked or in the working tree, records no review, and so claims no checkout: it runs without
+ * approval, whatever work is in progress, and a later checkout here or elsewhere needs nothing restored first.
+ */
+async function prepare(env: Environment) {
+    const reviewBaseSha = await fetchRevision(env)
+    const sources = await saveHeadSources(env, reviewBaseSha)
+    const diff = await env.c.git([
+        "diff",
+        "--binary",
+        "--no-ext-diff",
+        "--no-textconv",
         reviewBaseSha,
-        baselineSha: revision.head.sha,
-        trustedSha: start.head,
-        configuration: "held",
-        moving: null,
-        providerRevision: revision,
-        observation: null,
-        messages: [],
-        phase: "prepared",
+        env.revision.head.sha,
+        "--",
+    ])
+    const contributionDiff = env.local("checkout-contribution.diff")
+    await save(contributionDiff, diff)
+    return {
+        phase: "fetched",
+        revision: env.revision,
+        reviewBaseSha,
+        contributionDiff: path.relative(env.root, contributionDiff),
+        heldConfiguration: { changedByPr: await heldChanges(env.c, reviewBaseSha, env.revision.head.sha) },
+        sources,
     }
-    await persist(env, state)
-    return inspect(env, state)
+}
+
+/** The largest changed file saved for the reviewer; larger ones are listed as a coverage limitation. */
+const SOURCE_LIMIT = 256 * 1024
+
+/**
+ * Saves each file the PR adds or changes, as it is at the head, under the PR's private `source/` directory, for
+ * `review_pull_request`'s `sourcePaths`. Binary, oversized, and deleted files are listed instead: the reviewer gets
+ * the limitation, never the API. Contributor content is data here: written, never run or opened by a tool.
+ */
+async function saveHeadSources(env: Environment, reviewBaseSha: string) {
+    const { c, revision } = env
+    const directory = env.local("source")
+    await fs.promises.rm(directory, { recursive: true, force: true })
+    // `--raw -z`: each entry is `:<old mode> <new mode> <old sha> <new sha> <status>` then the path, NUL-separated.
+    const fields = (
+        await c.git(["diff", "--raw", "-z", "--no-renames", "--no-abbrev", reviewBaseSha, revision.head.sha, "--"])
+    ).split("\0")
+    const saved: string[] = []
+    const skipped: { path: string; reason: "deleted" | "binary" | "tooLarge" | "submodule" }[] = []
+    for (let index = 0; index + 1 < fields.length; index += 2) {
+        const [meta, file] = [fields[index], fields[index + 1]]
+        if (!file || !meta.startsWith(":")) continue
+        const [, newMode, , , status] = meta.slice(1).split(" ")
+        if (status === "D") {
+            skipped.push({ path: file, reason: "deleted" })
+            continue
+        }
+        // A gitlink points at a commit in another repository, which the fetch never downloads.
+        if (newMode === "160000") {
+            skipped.push({ path: file, reason: "submodule" })
+            continue
+        }
+        const object = `${revision.head.sha}:${file}`
+        const size = Number((await c.git(["cat-file", "-s", object])).trim())
+        if (size > SOURCE_LIMIT) {
+            skipped.push({ path: file, reason: "tooLarge" })
+            continue
+        }
+        const content = await c.blob(object)
+        if (content.includes(0)) {
+            skipped.push({ path: file, reason: "binary" })
+            continue
+        }
+        const target = path.join(directory, file)
+        if (!target.startsWith(directory + path.sep))
+            throw new Error(`Refusing a path outside the source directory: ${file}`)
+        await fs.promises.mkdir(path.dirname(target), { recursive: true })
+        await fs.promises.writeFile(target, content)
+        saved.push(path.relative(env.root, target))
+    }
+    return { saved, skipped }
 }
 
 /** Finishes or rolls back a recorded move that an interruption left behind, before anything else. */
@@ -334,7 +432,6 @@ async function recover(env: Environment, state: CheckoutState): Promise<Checkout
     if (!state.moving) return state
     const startTree = await treeOf(env.c, state.location.start.head)
     const target = recordedTarget(state, startTree)
-    if (!target) return { ...state, moving: null }
     const observed = await observe(env.c, target.diskCommit)
     const onDisk = !observed.changed.length && !observed.untracked.length && !observed.unmerged.length
     if (onDisk) {
@@ -369,8 +466,8 @@ async function continueHere(env: Environment, saved: CheckoutState, input: Incom
             await save(state)
             return inspect(env, state)
         case "prepare":
-            // Repeated preparation never resets a review in progress.
-            return inspect(env, state)
+            // A fetch during a review in progress refreshes the saved sources and changes nothing else.
+            return prepare(env)
         case "cleanup":
             requireCompletion(env.root, env.revision, state, input.evidence, input.completion, env.tools)
             return restore(env, state, "cleanup")
@@ -390,7 +487,18 @@ async function continueHere(env: Environment, saved: CheckoutState, input: Incom
     requireProviderRevision(state, env.revision)
     switch (input.operation) {
         case "checkout":
-            return startReview(env, state)
+            switch (state.phase) {
+                case "contributorReview":
+                    return inspect(env, state)
+                case "fixes":
+                case "rebasing":
+                case "rebased":
+                case "committingFixes":
+                case "committedFixes":
+                case "restored":
+                    throw new Error("Cannot return to contributor review over a fix draft or rebase")
+            }
+            break
         case "beginFixes":
             return beginFixes(env, state)
         case "releaseConfiguration":
@@ -439,7 +547,8 @@ async function transition(
     from: string,
     next: CheckoutState,
     target: Target,
-    current: { state: CheckoutState; target: Target },
+    /** The state to go back to when Git refuses the move; `null` when the move starts the review (no record before it). */
+    current: { state: CheckoutState | null; target: Target },
 ): Promise<CheckoutState> {
     const pending = { ...next, moving: from } as CheckoutState
     await persist(env, pending)
@@ -449,7 +558,8 @@ async function transition(
     } catch (error) {
         if ((error as { refused?: boolean }).refused) {
             await settle(env.c, current.target)
-            await persist(env, current.state)
+            if (current.state) await persist(env, current.state)
+            else await fs.promises.rm(env.stateFile, { force: true })
         }
         throw error
     }
@@ -458,39 +568,46 @@ async function transition(
     return done
 }
 
-async function startReview(env: Environment, state: CheckoutState) {
-    switch (state.phase) {
-        case "contributorReview":
-            return inspect(env, state)
-        case "prepared":
-            break
-        case "fixes":
-        case "rebasing":
-        case "rebased":
-        case "committingFixes":
-        case "committedFixes":
-        case "restored":
-            throw new Error("Cannot return to contributor review over a fix draft or rebase")
-    }
-    const start = await observeStart(env.c)
-    if (start.status.length || start.start.head !== state.location.start.head)
+/**
+ * Starts contributor review in this checkout: records the review, with the checkout as it is now as its start, and
+ * stages the contribution over its merge base. Fetches again only when the commits are missing.
+ */
+async function startReview(env: Environment, input: IncomingCheckoutInput) {
+    const { start, status } = await observeStart(env.c)
+    if (status.length)
         throw new Error(
-            `The checkout changed since preparation; restore it to ${state.location.start.head} with no work in progress, then prepare again:\n${start.status.slice(0, 20).join("\n")}`,
+            `The checkout has work a review would mix with or overwrite. Commit, move, or finish it first; nothing was stashed or changed:\n${status.slice(0, 20).join("\n")}`,
         )
+    const reviewBaseSha = await fetchRevision(env)
+    const facts = {
+        revision: env.revision,
+        evidence: input.evidence,
+        location: { root: env.root, start },
+        reviewBaseSha,
+        baselineSha: env.revision.head.sha,
+        trustedSha: start.head,
+        configuration: "held" as const,
+        moving: null,
+        providerRevision: env.revision,
+        observation: null,
+        messages: [],
+    }
     const workspace = await workspaceFor(
         env.c,
-        state.reviewBaseSha,
-        state.revision.head.sha,
-        state.trustedSha,
-        state.configuration,
+        reviewBaseSha,
+        env.revision.head.sha,
+        facts.trustedSha,
+        facts.configuration,
     )
-    const next: CheckoutState = { ...stateFacts(state), workspace, phase: "contributorReview" }
+    const next: CheckoutState = { ...facts, workspace, phase: "contributorReview" }
     // The move detaches HEAD first, so the starting branch stays where it is whatever the switch does.
-    const back = startTarget(state, await treeOf(env.c, state.location.start.head))
-    return inspect(
-        env,
-        await transition(env, state.location.start.head, next, targetOf(workspace), { state, target: back }),
-    )
+    const back: Target = {
+        head: start.head,
+        indexTree: await treeOf(env.c, start.head),
+        diskCommit: start.head,
+        branch: start.kind === "branch" ? start.name : null,
+    }
+    return inspect(env, await transition(env, start.head, next, targetOf(workspace), { state: null, target: back }))
 }
 
 function startTarget(state: CheckoutState, startTree: string): Target {
@@ -509,8 +626,6 @@ async function beginFixes(env: Environment, state: CheckoutState) {
             return inspect(env, state)
         case "contributorReview":
             break
-        case "prepared":
-            throw new Error("Contributor review must finish before beginning fixes")
         case "rebasing":
         case "rebased":
         case "committingFixes":
@@ -532,7 +647,6 @@ async function configure(env: Environment, state: CheckoutState, configuration: 
         case "contributorReview":
         case "fixes":
             break
-        case "prepared":
         case "rebasing":
         case "rebased":
         case "committingFixes":
@@ -577,14 +691,6 @@ async function restore(env: Environment, state: CheckoutState, reason: "restore"
     const start = state.location.start
     const restoredState: CheckoutState = { ...stateFacts(state), phase: "restored" }
     switch (state.phase) {
-        case "prepared": {
-            // Nothing moved yet: the checkout is still at its start.
-            await persist(env, {
-                ...restoredState,
-                messages: [...state.messages, `Review ended by ${reason} before checkout; nothing to restore.`],
-            })
-            return inspect(env, restoredState)
-        }
         case "rebasing":
             throw new Error("A rebase is in progress; finish or resolve it before restoring")
         case "rebased":
@@ -651,7 +757,6 @@ async function inspect(env: Environment, state: CheckoutState) {
     let rebaseObservation: Awaited<ReturnType<typeof observeScratch>> | null = null
     const historical = historicalRebase(state)
     switch (state.phase) {
-        case "prepared":
         case "restored":
             break
         case "contributorReview":

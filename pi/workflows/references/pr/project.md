@@ -33,7 +33,7 @@ Track the selected PR itself on the configured GitHub Project.
 | --- | --- |
 | Missing intake | Ask Backlog or Todo; that choice approves only adding this PR and setting its initial Status. |
 | Existing intake or resume | Keep membership and progress; no re-add or requeue. Ask about missing or conflicting state rather than picking a default. |
-| Explicit review start or continuation | Set In Review, or skip an already-applied assignment. Never reopen terminal work implicitly. |
+| Review start (`/pr`, or a request to review) or continuation | Set In Review, or skip an already-applied assignment. Never reopen terminal work implicitly. |
 | Feedback, contributor updates, draft changes, rebase, fixes, or tests | Stay In Review. Never infer contributor activity or set In Progress or Phase. |
 | Confirmed merge | Done. CI, approval, a commit, or a push alone isn't Done. |
 | Explicit cancellation | Close the exact PR, confirm closed and unmerged, then Canceled. An already-merged PR is Done instead. |

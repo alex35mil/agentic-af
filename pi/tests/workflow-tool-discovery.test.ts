@@ -122,6 +122,7 @@ describe("workflow tool discovery", () => {
             "set_activity",
             "ship_task",
             "start_epic",
+            "start_pr_review",
             "start_task",
             "submit_task",
         ])

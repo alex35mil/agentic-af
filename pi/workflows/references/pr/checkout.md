@@ -4,7 +4,7 @@ Selection, safety assessment, contributor access, and approvals are in [incoming
 
 The named checkout tools, registered by the PR extension, work in the **current checkout**: the repository the session runs in, normally the PR's worker. They own:
 
-- preparation and fetch;
+- the fetch a review starts with;
 - review setup and validated transitions;
 - held configuration, its release, and its hold;
 - target observation;
@@ -37,8 +37,8 @@ The named checkout tools, registered by the PR extension, work in the **current 
 
 | Operation | Required state and scope | Result |
 | --- | --- | --- |
-| `prepare_incoming_pr_checkout` | Explicit fetch approval, and a checkout with no staged, unstaged, or untracked work and no Git operation in progress. | Records the starting branch or revision, fetches and verifies the provider base and head commits, and computes their merge base. Returns `prepared`; nothing on disk changes. |
-| `checkout_incoming_pr` | An evidence-backed **Checkout safety: N/5 (label)**, exact checkout approval at every score, fresh matching provider evidence, and an unchanged start. | Detaches HEAD at the merge base with the PR head in the index, so the contribution is a staged diff. Files on disk are the PR head, except held configuration. Refuses to overwrite ignored files. Returns `contributorReview`. |
+| `prepare_incoming_pr_checkout` | None: the review's fetch, with any work in progress. | Fetches and verifies the provider base and head commits, computes their merge base, and saves the head's changed files under `source/` and the contribution diff for the reviewer. Changes nothing tracked or in the working tree, and records no review, so it claims no checkout. Returns `fetched`, with `sources.saved` and `sources.skipped`. |
+| `checkout_incoming_pr` | The maintainer's yes to "review it locally?" after an evidence-backed **Checkout safety: N/5 (label)**, fresh matching provider evidence, and a checkout with no staged, unstaged, or untracked work and no Git operation in progress. | Records the review with the checkout as it is as its start, fetching again only when the commits are missing. Detaches HEAD at the merge base with the PR head in the index, so the contribution is a staged diff. Files on disk are the PR head, except held configuration. Refuses to overwrite ignored files, and records nothing when refused. Returns `contributorReview`. |
 | `begin_incoming_pr_fixes` | Finished contributor review, approved corrections, and no unsaved buffers (Git can't see unsaved editor buffers). | Validates that the checkout is exactly as the review left it, then moves HEAD to the PR head. Returns `fixes`: begin approved static edits, or request the separate rebase-and-update set first. |
 | `release_incoming_pr_configuration` | Explicit approval to activate the PR's configuration in this checkout, during review or fixes, with no edits to held files. | Puts the PR's versions of held files on disk. Fix-draft edits elsewhere stay. |
 | `hold_incoming_pr_configuration` | Released configuration, with no edits to held files. | Puts the trusted versions back on disk. |
@@ -48,21 +48,21 @@ The named checkout tools, registered by the PR extension, work in the **current 
 | `publish_incoming_pr_rebase` | A completed but unpublished `rebased` state; explicit approval to recover only the recorded result and lease. | Reads the remote first. Already at the result: confirmed, no push. Still at the original lease: the approved retry. Any other or missing head: rejected. Never refreshes the lease or rebases again. |
 | `commit_incoming_pr_fixes` | An accepted final draft, the exact approved `paths` and `message`, fresh open-PR evidence, and consent and access. | Stages only the complete literal approved fix set and creates one additive commit on detached HEAD, without pushing. Records `committingFixes` intent and the `committedFixes` result; exact-intent recovery never duplicates a completed commit. A fix to held configuration needs its release first. |
 | `publish_incoming_pr_fixes` | Explicit approval of the recorded additive result and exact contributor destination. | Observes first, then pushes that result normally, without force, only from the recorded source head. Confirms an already-present result without another push; unexpected or missing heads stop. Advances the confirmed baseline. |
-| `restore_incoming_pr_checkout` | A prepared, review, or fixes checkout exactly as the tool left it, with no unpublished commit or active rebase. | Returns the checkout to its starting branch and revision, clean, and records `restored`. Edits, staging, and untracked files are refused and preserved. |
+| `restore_incoming_pr_checkout` | A review or fixes checkout exactly as the tool left it, with no unpublished commit or active rebase. | Returns the checkout to its starting branch and revision, clean, and records `restored`. Edits, staging, and untracked files are refused and preserved. |
 | `cleanup_incoming_pr_checkout` | The exact shipping and merge scope, a matching merged PR, head, and timestamp, applicable Project Done proof, and no unpublished work. | Restores the checkout as `restore_incoming_pr_checkout` does. Never deletes a checkout, a worker, or the main repository. Keeps contributor branches and private evidence. No review is a no-op. |
 | `inspect_incoming_pr_checkout` | A review in this checkout, and actual provider evidence. | Returns recorded and observed revisions, start, trusted revision, held configuration the PR changes, baseline, target, lease, phase, and Git, native-progress, and conflict state, even for inspectable mismatches. Finishes an interrupted recorded move; never changes anything else. |
 
 **Repeated calls and mismatches:**
 
-- Repeated valid prepare, review, or fixes calls don't reset drafts or re-fetch over work.
+- A repeated fetch refreshes the saved sources and changes nothing else. Repeated review or fixes calls don't reset drafts.
 - Mismatches, unexpected changes, and incomplete operations stop. They never reset, stash, abort, skip, force a checkout, adopt work automatically, or delete branches. Inspect and agree on recovery instead of bypassing the tool.
 - Each checkout move is recorded before it starts. An interrupted move is finished or retried by the next call, never guessed.
 
 **Ownership:** a worker shares `.piton/.local` with its source, so one PR's record is shared too. The record belongs to the checkout it names.
 
 - Another live checkout's review refuses every operation here, naming that checkout.
-- A review whose checkout no longer exists (a deleted worker) is taken over by preparing again; its evidence stays.
-- A restored review lets any checkout prepare afresh.
+- A review whose checkout no longer exists (a deleted worker) is taken over by checking out again; its evidence stays.
+- A restored review, or a fetch alone, lets any checkout check the PR out.
 
 **During contributor review**, detached HEAD is the merge base while the index holds the PR head. **Don't edit, stage, unstage, commit, or push in this phase.** Move to the clean contributor HEAD with `begin_incoming_pr_fixes` before a rebase or static edits.
 
@@ -145,7 +145,7 @@ The named checkout tools, registered by the PR extension, work in the **current 
 - `restore_incoming_pr_checkout` ends the review in this checkout and returns it to the recorded start: the same branch at the same revision, or the same detached revision. When that branch moved or was deleted meanwhile, the checkout stays detached at the starting revision and says so.
 - It refuses while there are edits, untracked files, an unpublished fix commit, or an active rebase; resolve those through the tools first.
 - Confirm unsaved buffers are safe before restoring.
-- Deleting a worker whose review is untouched needs no restore: `piton worker delete` treats it as clean, and the next preparation of the PR takes the record over.
+- Deleting a worker whose review is untouched needs no restore: `piton worker delete` treats it as clean, and the next checkout of the PR takes the record over.
 
 **Cleanup:**
 
@@ -176,7 +176,8 @@ Keep these files at `.piton/.local/pull-requests/<number>/`, not inside review r
 | --- | --- |
 | `checkout.json` | original evidence and identity, the checkout's location and start, the state the tool left it in, observed tips, validated progress, working baseline, and completed publication facts; never approval or workflow lifecycle |
 | `checkout-inspection.json` | the latest complete observations and phase validation |
-| `checkout-contribution.diff` | the original merge-base-to-PR contribution |
+| `checkout-contribution.diff` | the original merge-base-to-PR contribution, written by the fetch |
+| `source/` | the head's changed files, written by the fetch, for the reviewer's `sourcePaths` |
 | `checkout-rebase.diff` | the original source head to the current rebased or intermediate result; upstream integration isn't labeled as a later fix |
 | `checkout-conflicts.diff` | the current combined conflict comparison in the scratch worktree |
 | `checkout-fixes.diff` | the tool's disk state to the local draft; empty outside fixes |

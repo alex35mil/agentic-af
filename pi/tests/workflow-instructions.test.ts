@@ -213,7 +213,6 @@ describe("workflow guidance structure", () => {
 
     it("keeps each skill's up-front load within its limit", () => {
         // Every skill under 20 KB up front (#448), except:
-        // - pr: its call sequences move into step tools in Incoming PRs on step tools (#537), which lowers it to 20 KB;
         // - project-setup: it runs about once per repository, and its decisions are its content; reaching 20 KB needs
         //   a setup redesign (user decision, #534), which Load project setup in stages (#547) does.
         const limits: Record<string, number> = {
@@ -221,7 +220,7 @@ describe("workflow guidance structure", () => {
             todo: 20 * KB,
             task: 20 * KB,
             epic: 20 * KB,
-            pr: 29 * KB,
+            pr: 20 * KB,
             "project-setup": 44 * KB,
         }
         assert.deepEqual(Object.keys(limits).sort(), fs.readdirSync("workflows/skills").sort())
@@ -251,6 +250,23 @@ describe("workflow guidance structure", () => {
                 assert.ok(graph.has(file), `the Task's ${step} step loads ${file}, which it can't reach`)
         const whole = bytes([...new Set(Object.values(steps).flat())])
         assert.ok(whole <= 40 * KB, `a whole Task reads ${whole} bytes; its limit is ${40 * KB}`)
+    })
+
+    it("keeps an incoming PR's review within its limit", () => {
+        // `/pr` through the review, a GitHub Project, and publishing the verdict: the #537 path, measured plus about 10%.
+        const skill = "workflows/skills/pr/SKILL.md"
+        const files = [
+            skill,
+            ...readFirst(skill),
+            reference("review.md"),
+            reference("communication.md"),
+            reference("pr/project.md"),
+            reference("pr/publishing.md"),
+        ]
+        const graph = guidanceGraph(skill)
+        for (const file of files) assert.ok(graph.has(file), `the PR review loads ${file}, which it can't reach`)
+        const loaded = bytes([...new Set(files)])
+        assert.ok(loaded <= 35 * KB, `a PR review reads ${loaded} bytes; its limit is ${35 * KB}`)
     })
 
     it("keeps each step off a GitHub Task's usual path within its limit", () => {
