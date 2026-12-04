@@ -27,6 +27,7 @@ import {
     restoreProviderSource,
 } from "./projection.js"
 import { requireProviderCall } from "../provider-evidence.js"
+import { completeComments, linearComments, LINEAR_COMMENT_PAGE_SIZE } from "../discussion.js"
 import type { LinearTrackerRecord } from "../records.js"
 import type { ProviderEvidence } from "../resource-ids/operations.js"
 
@@ -193,7 +194,7 @@ export function linearPublication(
     }
     // Announcements are comments on the plan's own parent: the Epic's Project, or the Task issue.
     const commentParent = parent.kind === "project" ? { projectId: parent.id } : { issueId: parent.id }
-    const commentListing = { ...commentParent, limit: 250 }
+    const commentListing = { ...commentParent, limit: LINEAR_COMMENT_PAGE_SIZE }
     const announcements = (): AnnouncementAdapter => {
         return {
             create: (body) => call("save_comment", { ...commentParent, body }),
@@ -209,31 +210,10 @@ export function linearPublication(
                     throw new Error("comment response lacks a native ID; recover through comment reads")
             },
             matching(pages, token) {
-                const bodies: string[] = []
-                let cursor: string | undefined
-                const seen = new Set<string>()
-                for (const [index, page] of pages.entries()) {
-                    requireCall(page, "list_comments", { ...commentListing, cursor })
-                    const response = mcpResponsePayload(page.response)
-                    if (
-                        !Array.isArray(response.comments) ||
-                        !response.comments.every(isMcpRecord) ||
-                        typeof response.hasNextPage !== "boolean"
-                    )
-                        throw new Error("comment reads require native comment pages and explicit completion facts")
-                    for (const comment of response.comments)
-                        if (hasAnnouncementToken("linear", comment.body, token)) bodies.push(comment.body)
-                    const last = index === pages.length - 1
-                    if (response.hasNextPage === last)
-                        throw new Error("comment reads must follow cursors until hasNextPage is false, and stop there")
-                    if (response.hasNextPage) {
-                        if (typeof response.cursor !== "string" || !response.cursor || seen.has(response.cursor))
-                            throw new Error("comment reads require an advancing native cursor")
-                        cursor = response.cursor
-                        seen.add(cursor)
-                    }
-                }
-                return bodies
+                // Every comment on the plan's parent, from complete cursor pages (`discussion.ts`).
+                return completeComments(linearComments(server, commentParent, pages, tools)).flatMap((comment) =>
+                    hasAnnouncementToken("linear", comment.body, token) ? [comment.body as string] : [],
+                )
             },
         }
     }

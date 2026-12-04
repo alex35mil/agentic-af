@@ -77,12 +77,13 @@ describe("workflow tool discovery", () => {
             events: createEventBus(),
             registerTool: (tool: (typeof tools)[number]) => tools.push(tool),
         } as never)
-        assert.equal(tools.length, 16)
+        assert.equal(tools.length, 17)
         assert.ok(!tools.some((tool) => tool.name === "init" || tool.name.endsWith("_gig")))
         for (const tool of tools) {
             assert.ok(Type.IsObject(tool.parameters))
             assert.ok(!("anyOf" in tool.parameters))
-            assert.equal(tool.exposure, "deferred")
+            // Only the start step is listed; every other operation stays deferred.
+            assert.equal(tool.exposure, tool.name === "start_task" ? "codemode" : "deferred")
             assert.equal(tool.namespace?.name, "workflows_initialization")
         }
         const input = { title: "Example", slug: "example", request: "Do the work.", kind: "refactor" }
@@ -110,6 +111,22 @@ describe("workflow tool discovery", () => {
         assert.ok(!accepts(local, { ...input, parent: { kind: "none" } }))
     })
 
+    it("keeps the listed workflow declarations well under Codemode's inline budget", () => {
+        // pi lists codemode tools within a shared 3000-token budget (characters / 4) and silently drops the rest.
+        const tools: Parameters<ExtensionAPI["registerTool"]>[0][] = []
+        initialize({
+            on() {},
+            events: createEventBus(),
+            registerTool: (tool: (typeof tools)[number]) => tools.push(tool),
+        } as never)
+        const listed = tools.filter((tool) => tool.exposure === "codemode")
+        const characters = listed.reduce(
+            (sum, tool) => sum + tool.description.length + JSON.stringify(tool.parameters).length,
+            0,
+        )
+        assert.ok(characters / 4 <= 1500, `listed workflow tools take ~${Math.round(characters / 4)} tokens`)
+    })
+
     it("discovers initialization through native Codemode without declaring or inlining the catalog", async () => {
         const h = await nativeSessionFixture({
             extensions: [permissions, initialize],
@@ -129,7 +146,10 @@ describe("workflow tool discovery", () => {
             for (const request of h.requests) {
                 const tools = getCurrentTools(request.messages)
                 assert.ok(!tools.some((tool) => tool.name === "init_task"))
-                assert.ok(!tools.find((tool) => tool.name === "codemode")!.description.includes("tools.init_task"))
+                const codemode = tools.find((tool) => tool.name === "codemode")!.description
+                assert.ok(!codemode.includes("tools.init_task"))
+                // The start step is declared inline, so the agent calls it without a lookup.
+                assert.ok(codemode.includes("start_task("), "start_task is listed in the codemode description")
             }
             const result = h.manager.buildSessionProjection().messages.find((message) => message.role === "toolResult")
             assert.match(JSON.stringify(result), /init_task/)

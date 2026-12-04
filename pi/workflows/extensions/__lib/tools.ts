@@ -26,7 +26,12 @@ export function activateWorkflowDiscovery(pi: ExtensionAPI, argv = process.argv.
     return pi.getActiveTools().includes("codemode") ? undefined : DISCOVERY_ERROR
 }
 
-/** Register native deferred tools; schemas and execution stay with their operation owners. */
+/**
+ * Register workflow tools; schemas and execution stay with their operation owners. A tool is deferred (found with
+ * `searchTools()` and `describeTool()`) unless registered `listed`: then the Codemode description lists its
+ * declaration, so the agent calls it without a lookup. Listed declarations share Codemode's inline budget with other
+ * extensions; `pi/tests/workflow-tool-discovery.test.ts` keeps them small.
+ */
 export function workflowTools(pi: ExtensionAPI, namespace: WorkflowNamespace) {
     if (!installed.has(pi)) {
         installed.add(pi)
@@ -36,19 +41,22 @@ export function workflowTools(pi: ExtensionAPI, namespace: WorkflowNamespace) {
         })
     }
     return {
-        registerTool<TParams extends TObject, TDetails>(definition: ToolDefinition<TParams, TDetails>) {
+        registerTool<TParams extends TObject, TDetails>(
+            definition: ToolDefinition<TParams, TDetails>,
+            options: { listed?: boolean } = {},
+        ) {
             if (definition.parameters.type !== "object" || !/^[A-Za-z0-9_-]{1,50}$/.test(definition.name))
                 throw new Error(
                     `Workflow tool ${definition.name} requires an object schema and a unique ASCII name of at most 50 characters`,
                 )
             pi.registerTool({
                 ...definition,
-                exposure: "deferred",
+                exposure: options.listed ? "codemode" : "deferred",
                 namespace: {
                     name: `workflows_${namespace}`,
                     description: `Discover ${namespace.replaceAll("_", " ")} workflow operations on demand.`,
                     instructions:
-                        "Use searchTools() to find the required operation and describeTool() for its exact input contract. Call it through tools.<name>(). Every operation retains normal validation, permission checks, and user approval gates; discovery grants no approval.",
+                        "Listed operations are declared in the codemode description: call them directly. For the others, use searchTools() to find the operation and describeTool() for its exact input contract. Call it through tools.<name>(). Every operation retains normal validation, permission checks, and user approval gates; discovery grants no approval.",
                 },
             })
         },

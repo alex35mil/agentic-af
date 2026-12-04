@@ -23,9 +23,10 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 | Work | Before creating the tracker object | Initialize |
 | --- | --- | --- |
 | Epic | `preflight_epic` | `init_github_epic` or `init_linear_epic`, with the tracker object |
-| Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `init_task`, with the issue's tracker reads |
+| Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `start_task`, with the issue's tracker reads |
 
-- The tracker decides a Task's parent. `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
+- `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run. It's listed in the `codemode` description, so it needs no lookup.
+- The tracker decides a Task's parent. `start_task`, `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
 - `route_task` decides how a `/task` request starts, from a Task path, an issue's reads and Status, or new work.
 - `check_task_parent` runs on every Task resume and stops a Task whose tracker parent changed.
 - `restore_task` recreates a Task started in another clone from its reads, its published plan, and its pushed branch.

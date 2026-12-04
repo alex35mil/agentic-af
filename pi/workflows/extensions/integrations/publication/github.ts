@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto"
 
 import {
     getMcpToolName,
-    isMcpRecord,
     mcpResponsePayload,
     mcpResponseValue,
     type McpToolCatalog,
@@ -23,6 +22,7 @@ import {
 } from "./plan-publication.js"
 import { publicationMarkerTokens, publishedPlanParts, renderProviderBody, restoreProviderSource } from "./projection.js"
 import { requireProviderCall } from "../provider-evidence.js"
+import { completeComments, GITHUB_COMMENT_PAGE_SIZE, githubComments } from "../discussion.js"
 import type { GitHubTrackerRecord } from "../records.js"
 import type { ProviderEvidence } from "../resource-ids/operations.js"
 
@@ -82,29 +82,11 @@ export function githubPublication(
         const id = typeof response.id === "string" && /^\d+$/.test(response.id) ? Number(response.id) : response.id
         return { id, url: "html_url" in response ? response.html_url : response.url }
     }
-    const commentPages = () => [call("issue_read", { method: "get_comments", ...address, page: 1, perPage: 100 })]
-    // Every comment on the issue, from complete numbered pages. GitHub serves page 1 when `page` is left out,
-    // so only the first read may omit it. Errors point at the returned reads.
-    const readsHint = `run the returned lookups as given (${JSON.stringify(commentPages()[0].arguments)}), then the next page until a short or empty one`
-    const comments = (pages: ProviderEvidence[]) => {
-        const perPage = pages[0].arguments.perPage
-        if (typeof perPage !== "number" || !Number.isInteger(perPage) || perPage < 1 || perPage > 100)
-            throw new Error(`comment reads require explicit perPage between 1 and 100; ${readsHint}`)
-        const all: Record<string, unknown>[] = []
-        for (const [index, evidence] of pages.entries()) {
-            const page = index === 0 && evidence.arguments.page === undefined ? {} : { page: index + 1 }
-            requireCall(evidence, "issue_read", { method: "get_comments", ...address, ...page, perPage })
-            const response = mcpResponseValue(evidence.response)
-            if (!Array.isArray(response) || response.length > perPage || !response.every(isMcpRecord))
-                throw new Error("comment reads require native comment-array pages")
-            if (index < pages.length - 1 ? response.length !== perPage : response.length === perPage)
-                throw new Error(
-                    `comment pagination is incomplete or inconsistent; include a terminal short or empty page; ${readsHint}`,
-                )
-            all.push(...response)
-        }
-        return all
-    }
+    const commentPages = () => [
+        call("issue_read", { method: "get_comments", ...address, page: 1, perPage: GITHUB_COMMENT_PAGE_SIZE }),
+    ]
+    // Every comment on the issue, from complete numbered pages (`discussion.ts`).
+    const comments = (pages: ProviderEvidence[]) => completeComments(githubComments(server, address, pages, tools))
     // Without a token (Epic restore), matches any single plan publication marker.
     const marked = (pages: ProviderEvidence[], token?: string) =>
         comments(pages)

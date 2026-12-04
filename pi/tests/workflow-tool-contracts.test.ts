@@ -79,7 +79,7 @@ function git(root: string, ...args: string[]) {
 }
 
 describe("workflow model-facing contracts", () => {
-    it("registers exactly the reviewed operation inventory, with native deferred object contracts", () => {
+    it("registers exactly the reviewed operation inventory, with native object contracts, deferred but for start_task", () => {
         const tools = registeredWorkflowTools()
         assert.deepEqual(tools.map((t) => t.name).sort(), [...expectedWorkflowTools].sort())
         assert.equal(new Set(tools.map((t) => t.name)).size, tools.length)
@@ -99,7 +99,8 @@ describe("workflow model-facing contracts", () => {
                 for (const [key, child] of Object.entries(value)) checkChoices(child, `${location}.${key}`)
             }
             checkChoices(json(tool.parameters), tool.name)
-            assert.equal(tool.exposure, "deferred")
+            // The start step is listed in the codemode description; every other operation stays deferred.
+            assert.equal(tool.exposure, tool.name === "start_task" ? "codemode" : "deferred")
             assert.match(tool.namespace!.name, /^workflows_/)
             assert.deepEqual(
                 claudeCodeSchema(json(tool.parameters)),

@@ -4,7 +4,7 @@ This procedure extends [integration roles](../shared.md). Read configuration thr
 
 ## Adopt selected queued work
 
-Adoption applies only to an explicitly selected existing issue, before initialization.
+Adoption applies only to an explicitly selected existing issue, before initialization. A Task adopts through `start_task`, which runs every check below in code ([Task skill](../../../skills/task/SKILL.md#initialize)); the steps here are the Epic's.
 
 1. Call `inspect_adoption` with the selected `entity`.
 2. Read the configured repository and issue number to get:
@@ -24,7 +24,7 @@ Adoption applies only to an explicitly selected existing issue, before initializ
    - Status is Backlog or Todo;
    - Priority is a configured value, or `not set` when empty.
 5. Under the explicit-selection approval in [artifacts](../../artifacts.md#initialization-inputs), reuse the title, description, copied Priority, and any configured Kind without another confirmation. A Task's Kind comes from its plan section. Ask only for missing or conflicting information.
-6. For an Epic, call `init_github_epic` with the issue number, URL, and Project-item ID as `object`. A GitHub issue is its repository and number; no numeric issue ID is needed. For a Task, call `init_task` with the issue's `get` and `get_parent` reads (plus the parent's reads when `route_task` asked for them) and the Project-item ID.
+6. Call `init_github_epic` with the issue number, URL, and Project-item ID as `object`. A GitHub issue is its repository and number; no numeric issue ID is needed.
 
 **Stops adoption:** the wrong repository, Project, or parent, a non-queue Status, ambiguity, denied access, or an unconfigured Priority.
 
@@ -40,12 +40,12 @@ Follow [initialize from the tracker object](../shared.md#initialize-from-the-tra
 - One registered `issue_write` create with the intake title and Request, the labels preflight returned, issue-scoped Priority, and that login as the only assignee. Task issues come only from [Task issue processing](../../plan-tasks.md#task-issue-processing), with no assignee.
 - No duplicate, label, or option preflight. The create returns the issue's URL, which ends in its number. For an Epic, pass that number and URL to `init_github_epic` as `object`. For a Task, read the new issue with `get` and `get_parent`, and pass them to `init_task`. A minimal URL-only success isn't automatically uncertain.
 
-**Board setup** (after initialization, for new and adopted work):
+**Board setup** (after initialization, for new work and an adopted Epic; an adopted Task's comes from `start_task`):
 
 1. Add a new issue to the configured Project, and record the add evidence with `record_resource_ids`. Follow the [Project item ID rule](#project-item-ids). Skip this for adopted work: its item is already in the Project, and initialization recorded its ID.
 2. Set In Progress with `prepare_lifecycle_mutation`, Priority with `prepare_priority_mutation`, and, when Phase is configured, Planning with `prepare_github_phase_mutation`. Run each returned `mutation` unchanged.
-3. For adopted work and a started Task, call registered `get_me` once, then run one `issue_write` update that sets its login as the only assignee. A new issue already has it.
-4. Reuse labels proven at creation. For adopted work and a started Task, read the issue's labels and call `prepare_label_mutation` with only the groups whose values you derived ([labels](../shared.md#labels)).
+3. For adopted work, call registered `get_me` once, then run one `issue_write` update that sets its login as the only assignee. A new issue already has it.
+4. Reuse labels proven at creation. For adopted work, read the issue's labels and call `prepare_label_mutation` with only the groups whose values you derived ([labels](../shared.md#labels)).
 
 **When `get_me` is unavailable or fails:** start the work without an assignee. Report that assignment was skipped and that the GitHub registration needs the `context` toolset.
 
