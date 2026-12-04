@@ -18,6 +18,12 @@ import { BIN_ENV, clearSettingsCache } from "../extensions/__lib/settings.ts"
 import registerIntegrations from "../workflows/extensions/integrations/index.ts"
 import { PROJECT_POLICY_PRECEDENCE } from "../workflows/extensions/__lib/project-config.ts"
 import { WORKFLOW_CONTEXT } from "../workflows/extensions/integrations/workflow-context.ts"
+import registerPitonContext from "../extensions/piton-context/index.ts"
+
+/** The `<piton>` section's text, or empty when the request has none. */
+function pitonSection(text: string): string {
+    return text.match(/<piton>\n([\s\S]*?)\n<\/piton>/)?.[1] ?? ""
+}
 import { answer, call, failure, nativeSessionFixture, requestText } from "./native-session-fixture.ts"
 
 const body = "Scoped fixture rule: name the contract before replacing its implementation."
@@ -183,9 +189,9 @@ describe("native rules model delivery", () => {
     })
 
     for (const workflows of ["on", "off", "unreadable"] as const)
-        it(`sends rules with the workflows section ${workflows === "off" ? "left out when workflows are off" : `when workflows are ${workflows}`}`, async () => {
+        it(`sends rules with the workflows part ${workflows === "off" ? "left out when workflows are off" : `when workflows are ${workflows}`}`, async () => {
             const h = await nativeSessionFixture({
-                extensions: [...extensions, registerIntegrations],
+                extensions: [...extensions, registerPitonContext, registerIntegrations],
                 setup(root) {
                     setup(root)
                     // On needs no [tracker] or [forge]: the switch alone decides.
@@ -211,17 +217,19 @@ describe("native rules model delivery", () => {
                         /<project_rules>\n[\s\S]*Always-on fixture instruction\.[\s\S]*\n<\/project_rules>/,
                     )
                     assert.match(text, /<rules>\n/)
+                    // The workflow rule is the workflows' part of Piton's one section.
+                    assert.doesNotMatch(text, /<workflows>/)
                     switch (workflows) {
                         case "on":
-                            assert.ok(text.includes(`<workflows>\n${WORKFLOW_CONTEXT}\n</workflows>`))
+                            assert.ok(pitonSection(text).includes(`# Workflows\n\n${WORKFLOW_CONTEXT}`))
                             break
                         case "unreadable":
                             // A broken file never silently drops the rule; the reason comes with it.
-                            assert.ok(text.includes(`<workflows>\n${WORKFLOW_CONTEXT}`))
-                            assert.match(text, /config\.toml/)
+                            assert.ok(pitonSection(text).includes(`# Workflows\n\n${WORKFLOW_CONTEXT}`))
+                            assert.match(pitonSection(text), /config\.toml/)
                             break
                         case "off":
-                            assert.doesNotMatch(text, /<workflows>/)
+                            assert.doesNotMatch(text, /<piton>/)
                             break
                     }
                     return answer("Done")
@@ -236,7 +244,7 @@ describe("native rules model delivery", () => {
     for (const policies of ["present", "absent", "unreadable", "with workflows off"] as const)
         it(`sends Project Policies with their precedence when they are ${policies}`, async () => {
             const h = await nativeSessionFixture({
-                extensions: [...extensions, registerIntegrations],
+                extensions: [...extensions, registerPitonContext, registerIntegrations],
                 setup(root) {
                     setup(root)
                     if (policies === "with workflows off") writeConfig(root, { "workflows.enabled": false })
@@ -262,22 +270,24 @@ describe("native rules model delivery", () => {
                     const system = getCurrentSystemMessage(context.messages)
                     assert.ok(system, "the request has a system message")
                     const text = getSystemMessageText(system)
+                    // The policies are the workflows' second part of Piton's one section, after the rule.
+                    assert.doesNotMatch(text, /<project_policies>/)
+                    const piton = pitonSection(text)
                     switch (policies) {
                         case "present":
-                            assert.ok(text.includes(`<project_policies>\n${PROJECT_POLICY_PRECEDENCE}\n\n${policy}\n`))
-                            assert.ok(text.includes(`<workflows>\n${WORKFLOW_CONTEXT}\n</workflows>`))
+                            assert.ok(piton.includes(`# Project Policies\n\n${PROJECT_POLICY_PRECEDENCE}\n\n${policy}`))
+                            assert.ok(piton.indexOf("# Workflows") < piton.indexOf("# Project Policies"))
                             break
                         case "unreadable":
                             // A broken file never silently drops the policies; the reason comes with the precedence.
-                            assert.match(
-                                text,
-                                /<project_policies>\n[^<]*can't be read; tell the user[^<]*policies\.md[^<]*<\/project_policies>/,
-                            )
-                            assert.ok(text.includes(`<project_policies>\n${PROJECT_POLICY_PRECEDENCE}`))
+                            assert.ok(piton.includes(`# Project Policies\n\n${PROJECT_POLICY_PRECEDENCE}`))
+                            assert.match(piton, /can't be read; tell the user[^\n]*policies\.md/)
                             break
                         case "absent":
+                            assert.doesNotMatch(piton, /# Project Policies/)
+                            break
                         case "with workflows off":
-                            assert.doesNotMatch(text, /<project_policies>/)
+                            assert.equal(piton, "")
                             break
                     }
                     return answer("Done")
