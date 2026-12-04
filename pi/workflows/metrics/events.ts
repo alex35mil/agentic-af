@@ -8,11 +8,13 @@ export type Event = {
     /** The index of the turn the call was made in. */
     turn: number
     name: string
-    /** For a Phase mutation, the target Phase; for a review, its phase. */
+    /** For a Phase change (a Phase mutation, or `set_activity`'s `activity`), the target Phase; for a review, its phase. */
     phase?: string
 }
 
-const PHASED = /^(prepare_github_phase_mutation|prepare_linear_phase_mutation|review_task|review_epic)$/
+const PHASED = /^(prepare_github_phase_mutation|prepare_linear_phase_mutation|set_activity|review_task|review_epic)$/
+/** The field naming a phased call's phase: `set_activity` calls it `activity`. */
+const PHASE_FIELD = "(?:phase|activity)"
 
 /**
  * Every successful call, in order, with its phase when it names one. The nth call to a phased tool in a script pairs
@@ -42,7 +44,7 @@ export function eventsOf(session: Session): Event[] {
 
 /** The phase in a call's own arguments, when they weren't cut before it. */
 function argumentPhase(args: string): string | undefined {
-    return args.match(/"phase"\s*:\s*"([A-Za-z]+)"/)?.[1]
+    return args.match(new RegExp(`"${PHASE_FIELD}"\\s*:\\s*"([A-Za-z]+)"`))?.[1]
 }
 
 /**
@@ -60,7 +62,7 @@ function sourcePhases(call: ModelCall): Map<string, string[]> {
         anyCall.lastIndex = start.index + start[0].length
         const next = anyCall.exec(source)
         const span = source.slice(start.index, next ? next.index : undefined)
-        const phase = span.match(/["']?phase["']?\s*:\s*["']([A-Za-z]+)["']/)?.[1]
+        const phase = span.match(new RegExp(`["']?${PHASE_FIELD}["']?\\s*:\\s*["']([A-Za-z]+)["']`))?.[1]
         const list = phases.get(start[1]) ?? []
         list.push(phase ?? "")
         phases.set(start[1], list)
@@ -72,8 +74,10 @@ export function isCall(...names: string[]) {
     return (event: Event) => names.includes(event.name)
 }
 
+/** A Phase change to `phase`: a Phase mutation, or `set_activity`. A step tool's start sets Planning itself. */
 export function isPhase(phase: string) {
-    return (event: Event) => /phase_mutation$/.test(event.name) && event.phase === phase
+    return (event: Event) =>
+        (/phase_mutation$/.test(event.name) || event.name === "set_activity") && event.phase === phase
 }
 
 export function isReview(phase: string) {

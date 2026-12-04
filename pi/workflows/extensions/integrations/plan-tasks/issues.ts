@@ -138,7 +138,8 @@ export const RecordPlanTaskIssueSchema = Type.Object(
     {
         entityDir: Type.String({ minLength: 1 }),
         title: OneLineSchema,
-        marker: Type.String({ minLength: 1 }),
+        // The issue's marker; with create evidence, code takes it from the response, so it may be left out.
+        marker: Type.Optional(Type.String({ minLength: 1 })),
         // The clear-success create call; omitted when tagging a matched existing child.
         evidence: Type.Optional(EvidenceSchema),
         // A tag step's `item`, passed on as returned: the matched issue's identity.
@@ -840,14 +841,16 @@ export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput
     let created: CreatedIssue | undefined
     if (input.evidence) {
         created = createdIssue(ctx, task, input.evidence)
-        if (created.marker !== input.marker)
+        if (input.marker !== undefined && created.marker !== input.marker)
             throw new Error(`create evidence returned ${created.marker}, not ${input.marker}`)
     }
-    const result = tagPlanTask(ctx.parent.planPath, input.title, input.marker, ctx.parent.plan.document)
+    const marker = created?.marker ?? input.marker
+    if (marker === undefined) throw new Error("pass the issue's marker, or the create evidence it comes from")
+    const result = tagPlanTask(ctx.parent.planPath, input.title, marker, ctx.parent.plan.document)
     // So a worker for the new Task finds its base before the next reconcile completes, which records every Task.
-    const item = input.item ?? taskIssueItem(ctx, input.marker, created)
-    if (item) recordTaskIssue(ctx, { marker: input.marker, item })
-    return { state: result, title: input.title, marker: input.marker }
+    const item = input.item ?? taskIssueItem(ctx, marker, created)
+    if (item) recordTaskIssue(ctx, { marker, item })
+    return { state: result, title: input.title, marker }
 }
 
 /** A created Task issue: its marker, and on Linear its UUID when the create response returned one. */

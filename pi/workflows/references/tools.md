@@ -3,15 +3,16 @@
 Workflow operations are native deferred tools, grouped under `workflows_<group>` namespaces such as `workflows_initialization`. In Codemode, find one with `searchTools()` and read its schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Discovering a tool grants no approval. The permissions-decorated Codemode is required: when an explicit tool allowlist excludes it, use `--tools +codemode`.
 
 - Each tool takes only its own operation's fields; optional fact fields may be omitted only when they were read and found empty.
-- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `publish_plan`, `set_activity`, `submit_task`, and `ship_task`. How to run their replies is in [core tool calls](./core.md#tool-calls).
+- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `start_epic`, `process_plan_tasks`, `publish_plan`, `set_activity`, `submit_task`, and `ship_task`. How to run their replies is in [core tool calls](./core.md#tool-calls).
 
 ## Initialization
 
 | Work | Before creating the tracker object | Initialize |
 | --- | --- | --- |
-| Epic | `preflight_epic` | `init_github_epic` or `init_linear_epic`, with the tracker object |
+| Epic | `preflight_epic` | `start_epic`, with the item's read (and the create's, for new work) |
 | Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `start_task`, with the issue's tracker reads |
 
+- `start_epic` starts an Epic from its tracker item the same way: it checks adoption, initializes the Epic as `init_github_epic` or `init_linear_epic` does, and returns the board calls and blocker check. Epic conversion still uses the init tools directly.
 - `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run.
 - The tracker decides a Task's parent. `start_task`, `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
 - `route_task` decides how a `/task` request starts, from a Task path, an issue's reads and Status, or new work.
@@ -21,6 +22,7 @@ Workflow operations are native deferred tools, grouped under `workflows_<group>`
 - `init_local_task` starts a standalone Task with no tracker item ([local Task](../skills/task/SKILL.md#local-task)). It needs no tracker.
 - `restore_epic` recreates a missing local Epic from its tracker read and published plan; `restore_epic_plan_source` returns an existing Epic's published plan as source without writing ([Epic restore](./epic.md#restore-an-epic)).
 - `accept_plan_tasks` saves a parent's reviewed branch relation and Task list as accepted after the user accepts them, and creates its umbrella branch under `umbrella`; a Task accepting its first subtasks becomes a parent Task ([accepted Task list](./plan-tasks.md#accepted-task-list), [parent Tasks](./deliverable/parent-task.md)).
+- `process_plan_tasks` runs Task issue processing as one step: it asks for the parent's and children's reads and returns the creates with their records, the board repairs, and the follow-ups.
 - `reconcile_plan_task_issues` reconciles a parent's accepted Tasks (an Epic's, or a parent Task's subtasks) with fresh child-issue facts into native steps, `record_plan_task_issue` tags a Task with its issue's marker, `order_linear_plan_task_issues` puts a Linear parent's issues in plan order, and `sync_plan_task_blockers` writes the plan's `**Blocked by:**` graph as relations between its Tasks ([plan Tasks](./plan-tasks.md#task-issue-processing)).
 - `preflight_task_conversion`, `convert_github_task_to_epic`, and `convert_linear_task_to_epic` turn a started standalone Task that hasn't been implemented into an Epic; `preflight_issue_conversion` and `convert_linear_issue_to_epic` do the same for a queued issue. `prepare_linear_issue_retirement` returns the calls that cancel the Linear issue a Project replaced ([Epic conversion](./deliverable/epic-conversion.md)).
 - `inspect_task_design` compares a started Task's issue body with the design it last synced from, and `record_task_design` records the current one ([Task designs](./plan-tasks.md#task-designs)).

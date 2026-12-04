@@ -50,6 +50,8 @@ export function stageOf(event: Event): Stage | undefined {
         case "init_github_epic":
         case "init_linear_epic":
         case "initialize_integration":
+        case "start_task":
+        case "start_epic":
             return "start"
         case "resume_integration":
             return "resume"
@@ -66,6 +68,7 @@ export function stageOf(event: Event): Stage | undefined {
             }
         case "prepare_github_phase_mutation":
         case "prepare_linear_phase_mutation":
+        case "set_activity":
             switch (event.phase) {
                 case "planning":
                     return "plan"
@@ -77,8 +80,10 @@ export function stageOf(event: Event): Stage | undefined {
                     return undefined
             }
         case "begin_resource_creation":
+        case "submit_task":
             return "submit"
         case "prepare_integration_shipping":
+        case "ship_task":
             return "ship"
         default:
             return undefined
@@ -106,23 +111,37 @@ export function turnStages(session: Session): Stage[] {
     })
 }
 
-/** The turn board setup ends in, when the session started work and set Planning during the start. */
+/**
+ * The turn board setup ends in, when the session started work and set Planning during the start. A step tool's start
+ * (`start_task`, `start_epic`) returns the Planning write as provider calls, so its start ends with the blocker check
+ * it returns, or on its own turn when there is none.
+ */
 function boardSetupEnd(events: Event[]): number | undefined {
     const start = events.findIndex((event) => stageOf(event) === "start")
     if (start < 0) return undefined
-    const planning = events.findIndex(
-        (event, i) => i > start && /phase_mutation$/.test(event.name) && event.phase === "planning",
-    )
+    // The last call to the step's start is the one that initialized and returned the board writes.
+    let stepStart = -1
+    for (let i = events.length - 1; i >= start && stepStart < 0; i--)
+        if (events[i].name === "start_task" || events[i].name === "start_epic") stepStart = i
+    const planning =
+        stepStart >= 0
+            ? stepStart
+            : events.findIndex((event, i) => i > start && isPhaseChange(event) && event.phase === "planning")
     if (planning < 0) return undefined
     // Another stage's work (a plan review, Execution) ends the start even without a blocker check.
     const after = events.slice(planning + 1)
     const otherStage = after.findIndex((event) => {
         const stage = stageOf(event)
-        return stage !== undefined && stage !== "start" && !(event.name.endsWith("phase_mutation") && stage === "plan")
+        return stage !== undefined && stage !== "start" && !(isPhaseChange(event) && stage === "plan")
     })
     const window = otherStage < 0 ? after : after.slice(0, otherStage)
     const blockers = window.find((event) => event.name === "read_blockers")
     return Math.max(events[planning].turn, blockers?.turn ?? -1)
+}
+
+/** A Phase change: a Phase mutation, or the `set_activity` step that writes one. */
+function isPhaseChange(event: Event): boolean {
+    return /phase_mutation$/.test(event.name) || event.name === "set_activity"
 }
 
 const GUIDANCE = /workflows\/(skills|references)\/(.+\.md)/

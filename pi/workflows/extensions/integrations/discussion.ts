@@ -124,6 +124,28 @@ export function linearComments(
     return { state: "complete", comments: all }
 }
 
+/** A discussion comment as the agent reads it at intake: its author's login or name, and its body. */
+export interface DiscussionComment {
+    author?: string
+    body: string
+}
+
+/** The comments' authors and bodies, for intake; none while pages are still to be read. */
+export function discussionFacts(pages: DiscussionPages): DiscussionComment[] {
+    if (pages.state !== "complete") return []
+    return pages.comments.map((comment) => {
+        const user = comment.user ?? comment.author
+        const author =
+            user && typeof user === "object"
+                ? ((user as Record<string, unknown>).login ?? (user as Record<string, unknown>).name)
+                : undefined
+        return {
+            ...(typeof author === "string" ? { author } : {}),
+            body: typeof comment.body === "string" ? comment.body : "",
+        }
+    })
+}
+
 /** The complete comments, or the reads' failure when a caller needs every page. */
 export function completeComments(pages: DiscussionPages): Record<string, unknown>[] {
     switch (pages.state) {

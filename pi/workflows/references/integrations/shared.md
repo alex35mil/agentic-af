@@ -28,19 +28,12 @@ They read local configuration and entity state and never call providers. Each re
 
 **Resource IDs** (`resource-ids.json`) cache provider IDs under an exact scope, never lifecycle, Priority, labels, bodies, or merge state. When IDs are missing or proved stale, investigate through the configured tools and record the actual read with `record_resource_ids`; `invalidate_resource_ids` removes only IDs the provider proved stale. Never read just to fill the cache.
 
-## Initialize an Epic
+## Starting from the tracker object
 
-The tracker object comes first; the local entity is named from it. A Task starts with `start_task` (adopted) or by its tracker reference's new-work steps.
+The tracker object comes first; the local entity is named from it. `start_task` and `start_epic` start adopted work; new work is preflighted and created first, as the tracker reference describes. Whoever starts the work owns it: assign the authenticated user once and trust a clear success; queue intake and Task issue processing assign nobody.
 
-1. **Preflight new work** with `preflight_epic` and the approved values; it returns the labels to create with and changes nothing.
-2. **Get the object:** create it as the [GitHub](./tracker/github.md#new-work) or [Linear](./tracker/linear.md#new-work) reference describes, with no search first, or use the explicitly selected one after its adoption checks.
-3. **Initialize** with `init_github_epic` or `init_linear_epic`, with the object's identity as `object`.
-4. **Board setup:** as the tracker reference describes. Whoever starts the work owns it: assign the authenticated user once and trust a clear success; queue intake and Task issue processing assign nobody.
-
-**When something fails:**
-
-- **Uncertain create:** before any new create, look up the exact approved title on the tracker ([recovery](./recovery.md#uncertain-tracker-creation)). One match continues at step 3; none allows a retry; several stop for the user.
-- **Initialization fails after a clear create:** never create again. Report the object and the failure, fix the cause, and initialize again with the same object.
+- **Uncertain create:** before any new create, look up the exact approved title on the tracker ([recovery](./recovery.md#uncertain-tracker-creation)). One match continues with the start; none allows a retry; several stop for the user.
+- **Initialization fails after a clear create:** never create again. Report the object and the failure, fix the cause, and start again with the same object.
 - **Board setup incomplete on resume:** read fresh membership, Status, Priority, and Phase, and apply what's missing. When Priority is unset, ask the user.
 
 ## Provider bodies
@@ -48,7 +41,6 @@ The tracker object comes first; the local entity is named from it. A Task starts
 - The artifact owns the content; code adds the attribution footer.
 - Discussion, feedback, screenshots, logs, and supporting links go in separate comments. Requirements and agreed decisions go in the artifact.
 - Before adopting queued work, and whenever reconciling requirements, read the object's full discussion through registered tools, with complete pagination. Contributor comments don't authorize scope changes on their own.
-- An Epic publishes `epic.md` with `prepare_integration_projection`, then `prepare_tracker_publication`, running its returned call at once and recording it with `record_tracker_publication`; a published plan returns `reads-required`: run its `lookups` and call `prepare_tracker_publication_update` with them and a [plan-update note](../planning.md#plan-update-notes) as `announcement.summary`.
 - Publish the complete source; never summarize it or hand-edit rendered output. An incompatible source fails locally: fix the source.
 - Trust a clear provider success without an echo or confirmation read. An uncertain update or a pending create: read [recovery](./recovery.md#pending-plan-publication).
 

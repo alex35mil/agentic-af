@@ -79,6 +79,7 @@ import { renderProviderBody, verifyMarkdownProjection } from "./publication/proj
 import { renderEntityProviderBody } from "./publication/provider-body.js"
 import { publishPlan, PublishPlanSchema, PublishPlanValidator } from "./publication/publish-plan.js"
 import { setActivity, SetActivitySchema, SetActivityValidator } from "./activity.js"
+import { processPlanTasks, ProcessPlanTasksSchema, ProcessPlanTasksValidator } from "./plan-tasks/process.js"
 import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids/resource-ids.js"
 import { shippingReadDecision, resolveResourceIdsContext } from "./resource-ids/operations.js"
 import type { GitHubMergeDecision } from "./forge/github/merge.js"
@@ -307,6 +308,20 @@ export default function (pi: ExtensionAPI): void {
             parameters: SetActivitySchema,
             async execute(_id, params, _signal, _onUpdate, ctx) {
                 const result = setActivity(ctx.cwd, parse(SetActivityValidator, params), tools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+    toolsApi.registerTool(
+        {
+            name: "process_plan_tasks",
+            label: "process_plan_tasks",
+            description:
+                "Task issue processing for an Epic or a parent Task; call again after each next until the reply has facts.",
+            parameters: ProcessPlanTasksSchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = processPlanTasks(ctx.cwd, parse(ProcessPlanTasksValidator, params), tools)
                 return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         },

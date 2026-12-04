@@ -31,6 +31,7 @@ const workflowOperations = [
     "list_documents",
     "save_comment",
     "list_comments",
+    "list_issues",
 ]
 
 export function workflowMcpCatalog(...servers: string[]): McpToolCatalog {
