@@ -199,6 +199,8 @@ pub static CATALOG: &[Entry] = &[
     entry_of(Scope::Client, CORNER_CHAMFER_S, Integer, Live, null),
     entry_of(Scope::Client, CORNER_CHAMFER_M, Integer, Live, null),
     entry_of(Scope::Client, CORNER_CHAMFER_L, Integer, Live, null),
+    // Unset (`null`): the apps' default width. The range is the file's check (`ColumnWidth::RANGE`).
+    entry_of(Scope::Client, COLUMN_MAX_WIDTH, Integer, Live, null),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -256,6 +258,9 @@ pub const CORNER_ROUND_L: &str = "appearance.tokens.\"corner.round.l\"";
 pub const CORNER_CHAMFER_S: &str = "appearance.tokens.\"corner.chamfer.s\"";
 pub const CORNER_CHAMFER_M: &str = "appearance.tokens.\"corner.chamfer.m\"";
 pub const CORNER_CHAMFER_L: &str = "appearance.tokens.\"corner.chamfer.l\"";
+
+/// The conversation column's maximum width.
+pub const COLUMN_MAX_WIDTH: &str = "layout.column_max_width";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -861,6 +866,8 @@ mod tests {
                     json!({ "com.example.agent": values[0] })
                 }
                 ValueType::Map { values } => json!({ "~/x": values[0] }),
+                // In its range: the file's check refuses the others.
+                Integer if entry.key == COLUMN_MAX_WIDTH => json!(crate::config::ColumnWidth::RANGE.start() + 1),
                 Integer => json!(default.as_u64().unwrap_or(0) + 1),
                 // Not the default of any duration key.
                 ValueType::Duration { .. } => json!("42s"),
@@ -1341,5 +1348,43 @@ mod tests {
         assert!(set(json!("--help")).is_err());
         let text = std::fs::read_to_string(paths.global.join("config.toml")).unwrap();
         assert!(text.contains("titles = \"claude-code/haiku\""), "{text}");
+    }
+
+    /// The column width is set per device under `[layout]`; a width outside its range never reaches the file.
+    #[test]
+    fn the_column_width_is_a_checked_client_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let set = |value: Value| {
+            write(
+                &paths,
+                &validate(
+                    Scope::Client,
+                    COLUMN_MAX_WIDTH,
+                    &value,
+                    section(DeviceSection::Mac, Device::Mac),
+                )
+                .unwrap(),
+            )
+        };
+        set(json!(960)).unwrap();
+        let text = std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap();
+        assert!(text.contains("[layout]\ncolumn_max_width = { mac = 960 }"), "{text}");
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(snapshot.error, None);
+        let width = |device| {
+            info(&snapshot.info(device), Scope::Client, COLUMN_MAX_WIDTH)
+                .value
+                .clone()
+        };
+        assert_eq!(width(Device::Mac), json!(960));
+        assert_eq!(width(Device::Iphone), Value::Null, "the apps' default");
+        assert!(set(json!(100)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap(),
+            text,
+            "left as it was"
+        );
     }
 }

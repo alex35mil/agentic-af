@@ -66,6 +66,7 @@ struct NewSessionView: View {
                 }
             }
             .padding(theme.space.l)
+            .inConversationColumn()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -85,6 +86,7 @@ struct NewSessionView: View {
                 mode
             }
             .padding(.horizontal)
+            .inConversationColumn()
             .padding(.vertical, theme.space.s)
         }
         .navigationTitle("New session")

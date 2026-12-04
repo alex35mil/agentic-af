@@ -2,8 +2,8 @@ import PitonKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Appearance settings section: the theme (light, dark, or the system's; the theme; its palette for each), and the
-/// text and code fonts, which apply over any theme. The theme's choices are the host's (config.client.toml), set where
+/// The Appearance settings section: the theme (light, dark, or the system's; the theme; its palette for each), the
+/// conversation's width, and the text and code fonts, which apply over any theme. The theme's choices are the host's (config.client.toml), set where
 /// they're in effect on this device. A font applies where its scope says: a section of the host's file (every device,
 /// every Mac, iPhone and iPad, every iPhone, every iPad), or this device only, kept in the app. A change on the host
 /// needs the connection; one for this device only doesn't.
@@ -25,6 +25,7 @@ public struct AppearanceSettings: View {
         PitonForm {
             if let store {
                 ThemeChoice(store: store)
+                LayoutChoice(store: store)
             }
             Section {
                 fontRow(.textFont, title: "Text", detail: "Messages and titles.", design: .default)

@@ -131,7 +131,7 @@ for tests). Inside a session, `piton` uses the session's (it asks the daemon). E
 
 - **`config.host.toml`** (and `config.host.local.toml`, not committed): how the daemon runs on this host and this
   host's preferences. Only this file can stop the daemon from starting; a typo in it does.
-- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, and `[keyboard]` for the keymap), each for every device or per device
+- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, `[layout]`, and `[keyboard]` for the keymap), each for every device or per device
   (below); the host serves each client the values for its device.
 - **`config.toml`** (and `config.local.toml`): the defaults every project inherits, the chain's farthest level. The
   daemon reads its `[sandbox]` and `[workers]` for each launch, and its `[models]` (below) for its own model runs.
@@ -216,6 +216,10 @@ dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's de
 "font.body.size" = 15
 [appearance.overrides.neon.palettes.night]    # one theme's palette: colors
 "color.accent.fg" = "#7AE7FF"
+
+[layout]
+column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the widest the history and prompt box get;
+                                                 # unset: 860
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }

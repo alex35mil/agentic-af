@@ -955,7 +955,8 @@ keys are logged (`prompt` category) when app logging is on.
 The box floats over the history's bottom (a bottom safe-area inset) with nothing behind it but the screen's canvas, so
 the history shows through around it. A band behind it, tinted or frosted, never matched the canvas and its grid
 lines. A new or failed session's box sits on its screen's canvas. The history's visible part ends at the box's top:
-as the box grows or shrinks, it shrinks or grows. The history's cards and the box share one inset (`space.l`), so their edges line up. Every
+as the box grows or shrinks, it shrinks or grows. The history's cards and the box share one inset (`space.l`) and one
+conversation column (`inConversationColumn`, below), so their edges line up. Every
 surface's outline is drawn inside its edge (`pitonShape` uses `strokeBorder`): centered on the edge, the outer half of
 a translucent outline sat outside the fill, and a card's outline showed through it under the box.
 One state decides who moves the history (`HistoryScroll`), and the view applies its commands to one scroll position:
@@ -999,7 +1000,7 @@ the row is a `PromptControl`: one height (`prompt.control.height`), one padding 
 and Host in the warning color. A disabled control is neutral and muted whatever it is, its symbol in the tertiary text
 color, so it reads (a faded accent didn't). The box's outline is neutral (`prompt.border.color`), focused or not; its
 spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, text, and controls, thumbnails
-`prompt.image.size`), and a conversation's box lines up with its history's cards, a scroll bar's width included. A
+`prompt.image.size`), and a conversation's box lines up with its history's cards in the conversation column. A
 picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
 (`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
@@ -1008,8 +1009,38 @@ takes it as its screen appears (switching to a session, a new session with or wi
 when the last modal (the palette, a selector, a sheet, a dialog) closes, and when a click on the session list's empty
 area moves focus to the list; on iOS the keyboard comes up on a tap.
 
+Window layout (`SessionLayout`): the session list is the split view's sidebar at the window's left edge. Beside it,
+the history and the prompt box keep to one conversation column, at most `[layout] column_max_width` wide (the host's
+`config.client.toml`, per device; unset 860 pt; Settings > Appearance > Layout), so a wide window leaves room around
+it instead of stretching lines. The column is centered on the window, not on the area beside the sidebar, so the
+sidebar never pushes it off center (`ConversationLayout` in PitonKit places it from the window's width and the
+detail's, never the detail's position: a navigation transition slides the detail, and a column read from its moving
+position re-wrapped its text on every point of a slow back swipe, so the history jumped under the finger): when the
+area can't hold it centered, it moves only as far as it must, and only then narrows. The history's scroll
+view still spans the whole area, so it scrolls with the pointer anywhere; only its content keeps to the column. It
+shows no scroll bar (`.never`): with a mouse connected, the Mac's scroll bars are always shown and take room, a bar
+down the middle of the window beside a centered column; the ↓ button above the box goes back to the end. A new
+session's screen and a session that isn't live keep to the same column. The selected session's context panel (#514;
+a placeholder card at the very top of its column until then, where the conversation's area starts under the
+toolbar) goes with it:
+
+- **Mac:** docked to the column's right edge, `layout.panel.width` wide; the column stays centered on the window and
+  the panel hangs off its right. When the window can't hold both, the column moves left as far as it must, then
+  narrows; when it would get narrower than `layout.column.min.width`, the panel isn't shown. It's shown only beside a
+  history: a live session. A centered screen (a new session, a session being created, failed, or stopped) or no
+  selection has none, on touch too.
+- **Touch (iPhone, iPad):** the column is centered alone, and the panel slides in over it from the right edge, at
+  most 85% of the width, over the scrim: a leftward swipe starting anywhere over the conversation pulls it in
+  following the finger (past half or flicked, it opens), as a rightward one anywhere goes back to the list; a
+  rightward swipe anywhere or a tap on the scrim puts it away. The swipe begins only once the finger moves mostly
+  sideways that way, so the history's vertical scroll and the back swipe keep theirs (`PanelSwipe`, a UIKit pan); it
+  never begins over something that scrolls sideways (tool output, an image strip), and while the panel is open its
+  push comes before the back swipe, so closing it never also goes back to the list. The session's "…" menu has Context to open it (not the list rows' menu, which acts on
+  sessions that may not be shown). Changing the selection puts it away. Esc and ⌘W close it as a modal.
+
 Creating a session keeps one layout from the submit until the session is live: centered where the history will be,
-its project, checkout, sandbox or host, and its item's reference (`SessionHeader`; the window's title has the title),
+its project, checkout, its item's reference, and "host" when it runs outside the sandbox, on one line (`SessionHeader`;
+sandbox, the default, isn't named; the window's title has the item's title),
 then what's happening under them, and the prompt box at the bottom (`CreationProgress`, `SessionStateView`). A new
 session's prompt shows the same header centered alone, so submitting only adds the status under it.
 Submitting disables the box, keeping its text, and shows the progress at once, before the host answers: an

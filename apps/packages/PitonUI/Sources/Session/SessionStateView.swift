@@ -39,6 +39,8 @@ struct SessionStateView: View {
                 Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).padding(.horizontal)
             }
         }
+        // In the conversation column, where the history will be.
+        .inConversationColumn()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(GridBackground())
         .safeAreaInset(edge: .bottom) {
@@ -52,6 +54,7 @@ struct SessionStateView: View {
                     }
                 }
                 .padding(.horizontal)
+                .inConversationColumn()
                 .padding(.vertical, theme.space.s)
             }
         }
@@ -136,8 +139,9 @@ struct ProtectedFilesQuestion: View {
     }
 }
 
-/// The project a session (or a new one) is in, where it runs, sandbox or host, and the item it's for, centered: what a
-/// session screen shows above its status before its history (the window's title has the item's title).
+/// The project a session (or a new one) is in, its checkout, the item it's for (`#472`), and "host" when it runs
+/// outside the sandbox, on one line, centered: what a session screen shows above its status before its history (the
+/// window's title has the item's title). Sandbox, the default, isn't named.
 struct SessionHeader: View {
     let project: String
     let checkout: String
@@ -146,17 +150,19 @@ struct SessionHeader: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(spacing: theme.space.xs) {
-            SectionLabel(
-                "\(URL(fileURLWithPath: project).lastPathComponent) \u{00b7} \(checkout) \u{00b7} "
-                    + (mode == .host ? "host" : "sandbox"), color: theme.secondary
-            )
+        SectionLabel(parts.joined(separator: " \u{00b7} "), color: theme.secondary)
             .truncationMode(.middle)
-            if let reference = item?.reference {
-                Text(reference).font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
-            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+    }
+
+    private var parts: [String] {
+        var parts = [URL(fileURLWithPath: project).lastPathComponent, checkout]
+        if let reference = item?.reference { parts.append(reference) }
+        switch mode {
+        case .host: parts.append("host")
+        case .sandbox: break
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
+        return parts
     }
 }
