@@ -112,6 +112,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
             SessionArg::Resume(file, _) => Some(file.to_string_lossy().into_owned()),
         },
         status: SessionStatus::Idle,
+        active_at: super::now_ms(),
         clients: 0,
         pid: child.id(),
         title: None,
@@ -627,6 +628,9 @@ impl SessionTask {
             let mut shared = lock(&self.shared);
             let status_changed = shared.status != status;
             let list_changed = status_changed || shared.clients != clients;
+            if status_changed {
+                shared.active_at = super::now_ms();
+            }
             shared.status = status;
             shared.clients = clients;
             (status_changed, list_changed)

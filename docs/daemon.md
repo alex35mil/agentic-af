@@ -238,9 +238,10 @@ bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 `conversation`, `selector`, `prompt`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
-`rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `next_session`,
+`rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `switch_session`, `next_session`,
 `previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
-`selector_menu`, and the new-session project row's `new_session_existing_worker`; in `prompt`, a prompt box's
+`selector_menu`, the new-session project row's `new_session_existing_worker`, and the new-session flow's
+`change_project` (⌘O); in `prompt`, a prompt box's
 `change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), and `focus_images` (⇧⌘I)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
