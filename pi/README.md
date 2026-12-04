@@ -24,6 +24,7 @@ Nothing outside [`workflows/`](workflows/) imports from it (`tests/package-bound
 - [**fetch**](extensions/fetch/) — `fetch` tool for retrieving URLs as markdown
 - [**mcp**](extensions/mcp/) — MCP server integration
 - [**permissions**](extensions/permissions/) — tool execution control with allow/deny/ask rules
+- [**piton-context**](extensions/piton-context/) — Piton's one system-prompt section, `<piton>`, that features contribute short notes to (the workflows today)
 - [**review**](extensions/review/) — `review` tool: an independent read-only review of uncommitted work, a commit, a range, a branch, or files; its engine also runs the workflows' reviews
 - [**rules**](extensions/rules/) — rule files injected into system prompt, starting with the package's base rules (`rules/`); turn one off with `[rules] <name> = false` in `config.toml`
 - [**status**](extensions/status/) — runtime and rate-limit status entries for pi.nvim
@@ -36,7 +37,7 @@ Nothing outside [`workflows/`](workflows/) imports from it (`tests/package-bound
 
 ## Project workflows
 
-Optional, per project: `[workflows] enabled = false` in any `config.toml` (the global one for a default) leaves them out entirely, with no commands, skills, tools, or system-prompt sections. Workflow operations are discovered on demand through the existing permission-aware Codemode instead of declaring the full catalog in every request. See [tool discovery](workflows/references/tools.md). Reviewer subprocesses load the selected Claude Code provider only when needed, while retaining their read-only isolation.
+Optional, per project: `[workflows] enabled = false` in any `config.toml` (the global one for a default) leaves them out entirely, with no commands, skills, tools, or parts of Piton's system-prompt section. Workflow operations are discovered on demand through the existing permission-aware Codemode instead of declaring the full catalog in every request. See [tool discovery](workflows/references/tools.md). Reviewer subprocesses load the selected Claude Code provider only when needed, while retaining their read-only isolation.
 
 [`workflows/`](workflows/) contains reusable workflows for Epics and Tasks:
 
