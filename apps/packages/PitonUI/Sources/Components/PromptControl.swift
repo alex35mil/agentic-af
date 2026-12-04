@@ -9,6 +9,9 @@ struct PromptControl: ButtonStyle {
         case label
         /// A symbol in a square: +, Send, Abort.
         case icon
+        /// A symbol in a square off the box, over the history (Scroll to Bottom): on the box's own surface and outline
+        /// (`prompt.border.color`), so it reads as the box's and not the history's.
+        case floatingIcon
     }
 
     var kind: Kind = .label
@@ -32,11 +35,12 @@ struct PromptControl: ButtonStyle {
             let height = theme.length("prompt.control.height")
             configuration.label
                 .font(theme.typography.content(.footnote))
-                .labelStyle(style.kind == .icon ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
+                .labelStyle(iconOnly ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
                 .lineLimit(1)
                 .foregroundStyle(foreground)
-                .padding(.horizontal, style.kind == .icon ? 0 : theme.space.s)
+                .padding(.horizontal, iconOnly ? 0 : theme.space.s)
                 .frame(minWidth: height, minHeight: height, maxHeight: height)
+                .background(surface)
                 .background(background, in: PitonShape(.s, in: theme))
                 // Hovered: the muted layer twice over.
                 .background(hovered, in: PitonShape(.s, in: theme))
@@ -46,6 +50,25 @@ struct PromptControl: ButtonStyle {
                 #if os(macOS)
                     .onHover { hovering = $0 }
                 #endif
+        }
+
+        private var iconOnly: Bool {
+            switch style.kind {
+            case .label: false
+            case .icon, .floatingIcon: true
+            }
+        }
+
+        /// Under the control's own muted layer: the box's surface for one that floats off it.
+        @ViewBuilder private var surface: some View {
+            switch style.kind {
+            case .label, .icon: EmptyView()
+            case .floatingIcon:
+                PitonShape(.s, in: theme).fill(theme.raised)
+                // Inside the edge, as every surface's (`pitonShape`): over the history, a centered line showed it through.
+                PitonShape(.s, in: theme).strokeBorder(
+                    theme.color("prompt.border.color"), lineWidth: theme.borderWidth)
+            }
         }
 
         private var colors: PromptControlColors {

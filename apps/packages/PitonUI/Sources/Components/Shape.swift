@@ -45,9 +45,11 @@ enum CornerSize: CaseIterable {
 
 /// The shape every surface, control, and overlay draws: the theme's corner style at one of its sizes. Views never
 /// pick a shape themselves; they ask for a size.
-struct PitonShape: Shape {
+struct PitonShape: InsettableShape {
     let style: CornerStyle
     let size: CGFloat
+    /// How far in from the rect it's drawn: `strokeBorder` insets by half the line, so the line sits inside the edge.
+    var inset: CGFloat = 0
 
     init(_ size: CornerSize, in theme: Theme) {
         style = theme.cornerStyle
@@ -60,8 +62,16 @@ struct PitonShape: Shape {
         size = radius
     }
 
+    func inset(by amount: CGFloat) -> PitonShape {
+        var shape = self
+        shape.inset += amount
+        return shape
+    }
+
     func path(in rect: CGRect) -> Path {
-        switch style {
+        let rect = rect.insetBy(dx: inset, dy: inset)
+        let size = max(self.size - inset, 0)
+        return switch style {
         case .chamfer: Self.chamfer(in: rect, cut: size)
         case .round: RoundedRectangle(cornerRadius: size, style: .continuous).path(in: rect)
         }
@@ -104,7 +114,10 @@ private struct ShapeBackground: ViewModifier {
         content
             .background {
                 shape.fill(fill)
-                shape.stroke(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth)
+                // Inside the edge, over the fill: a stroke centered on the edge put its outer half outside the fill,
+                // and the border colors are translucent, so what's behind showed through it (a card's outline under
+                // the prompt box; checked by rendering both).
+                shape.strokeBorder(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth)
             }
             .contentShape(shape)
     }

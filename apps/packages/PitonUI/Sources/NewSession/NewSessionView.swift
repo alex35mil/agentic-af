@@ -87,7 +87,6 @@ struct NewSessionView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, theme.space.s)
-            .background(theme.base.opacity(0.94))
         }
         .navigationTitle("New session")
         .task { workers = (try? await store.projectWorkers(project)) ?? [] }

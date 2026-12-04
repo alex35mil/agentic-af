@@ -55,9 +55,16 @@ struct ConversationView: View {
     /// The history's width and its content's: what a scroll bar takes between them.
     @State private var scrollWidth: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
-    /// The history's scroll position: moved as the box resizes, so its bottom edge stays put.
+    /// The history's scroll position: the only way the app scrolls it, as `scroll` says.
     @State private var position = ScrollPosition()
+    /// Who moves the history: it follows the conversation at its end, or stays where the user scrolled it.
+    @State private var scroll = HistoryScroll()
+    /// The history's last geometry while it opens: the wait to show it restarts on each.
+    @State private var settling: ScrollMetrics?
     @Environment(ActionHandler.self) private var actions
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var width
+    #endif
     /// The session's images, fetched once while the conversation is open.
     @State private var images: ImageLibrary
 
@@ -69,91 +76,143 @@ struct ConversationView: View {
             store: store, target: .session(session), key: draft?.key ?? UUID().uuidString, existing: draft?.text)
         _draft = State(initialValue: box)
         _attachments = State(initialValue: DraftImages(store: store, draft: box, attached: draft?.images ?? []))
-        _images = State(initialValue: ImageLibrary(store: store, session: session))
+        _images = State(initialValue: ImageLibrary(store: store))
     }
 
     private var model: SessionModel? { store.models[session] }
     private var live: LiveSession? { store.sessions.first { $0.key == session }?.live }
 
     var body: some View {
-        // The history above the box, not under it: the box's growth shrinks the history's frame, and the history keeps
-        // its bottom edge where it was (scrolled by as much as its height changed), wherever it's scrolled, so what was just
-        // above the box stays just above it.
-        VStack(spacing: 0) {
-            history
-            box
-        }
-        // Its bindings while focus is in it.
-        .keymapContext(.conversation)
-        .onChange(of: hostDraft?.text) { _, text in draft.follow(text) }
-        .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
+        // The box over the history's bottom (a safe-area inset), so the history shows through around it: the history's
+        // visible part ends at the box's top and shrinks as the box grows. Following, the history stays at its end;
+        // scrolled up, it keeps its bottom edge where it was, so what was just above the box stays just above it
+        // (`HistoryScroll`; checked in an AppKit probe with the box as an inset).
+        history
+            .safeAreaInset(edge: .bottom, spacing: 0) { box }
+            .background(GridBackground())
+            // Its bindings while focus is in it.
+            .keymapContext(.conversation)
+            // The host's draft, under whichever device's box made it: the box joins it (`PromptDraft.follow`).
+            .onChange(of: hostDraft.map { HostDraft(key: $0.key, text: $0.text) }) { _, host in
+                draft.follow(session: host)
+            }
+            .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
 
     private var history: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if model?.hasMore == true {
-                        Button("Load earlier") { Task { await store.loadEarlier(session) } }
-                            .buttonStyle(PitonButton(.outline, role: .quiet))
-                            .frame(maxWidth: .infinity)
-                    }
-                    if let model {
-                        ForEach(model.items) { item in
-                            ItemView(item: item, store: store, session: session, images: images)
-                                .id(item.id)
-                        }
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                    ForEach(store.outbox(for: session)) { message in
-                        OutgoingView(message: message, store: store)
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if model?.hasMore == true {
+                    Button("Load earlier") { Task { await store.loadEarlier(session) } }
+                        .buttonStyle(PitonButton(.outline, role: .quiet))
+                        .frame(maxWidth: .infinity)
                 }
-                .padding()
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.size.width
-                } action: {
-                    contentWidth = $0
+                if let model {
+                    ForEach(model.items) { item in
+                        ItemView(item: item, store: store, session: session, images: images)
+                            .id(item.id)
+                    }
+                }
+                ForEach(store.outbox(for: session)) { message in
+                    OutgoingView(message: message, store: store)
                 }
             }
+            // The same inset as the box's band, so the cards and the box line up.
+            .padding(theme.space.l)
             .onGeometryChange(for: CGFloat.self) {
                 $0.size.width
             } action: {
-                scrollWidth = $0
+                contentWidth = $0
             }
-            // Its frame shrinks or grows with the box below it: the bottom edge's content stays put.
-            // `.defaultScrollAnchor(.bottom, for: .sizeChanges)` doesn't keep the bottom edge when the frame itself
-            // shrinks (checked in an AppKit probe: the visible area loses its bottom rows); scrolling by the height's
-            // change does, at the bottom and scrolled up, growing and shrinking.
-            // `contentOffset` counts the window toolbar's top inset (it's negative at the very top) while
-            // `scrollTo(y:)` is in content space: the inset is added back, or every correction lands that much short
-            // (the toolbar's height; a probe without a toolbar missed it).
-            .onScrollGeometryChange(for: ScrollSpot.self) { geometry in
-                ScrollSpot(
-                    offset: geometry.contentOffset.y, visible: geometry.containerSize.height,
-                    content: geometry.contentSize.height, insetTop: geometry.contentInsets.top,
-                    insetBottom: geometry.contentInsets.bottom)
-            } action: { old, new in
-                guard old.visible != new.visible, old.visible > 0 else { return }
-                // Only a history taller than its frame has a bottom edge to keep; a short one rests at its top, and
-                // scrolling it anyway fed back into layout until AppKit gave up on the window (a crash on a new
-                // session's two items). The same when the scroll is already where it'd go.
-                let furthest = new.content - (new.visible - new.insetTop - new.insetBottom)
-                guard furthest > 0 else { return }
-                let target = min(max(old.offset + old.insetTop + old.visible - new.visible, 0), furthest)
-                guard abs(target - (new.offset + new.insetTop)) >= 1 else { return }
-                position.scrollTo(y: target)
+        }
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            scrollWidth = $0
+        }
+        // Every scroll the app makes goes through `scroll` (`HistoryScroll`), one state for who moves the history:
+        // following its end, the user scrolling, or the user reading away from it. Its geometry and the user's scroll
+        // phase are its inputs; a command it returns is applied to the one `position`. Two scrollers that each decided
+        // on their own (a jump to a bottom marker on every change, and keeping the bottom edge as the box resized) fought:
+        // a session opened short of its end, and a working session pulled the reader back down.
+        // `contentOffset` counts the window toolbar's top inset (negative at the very top) while `scrollTo(y:)` is in
+        // content space: `ScrollMetrics` keeps both, and the machine adds the inset back.
+        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+            ScrollMetrics(
+                offset: geometry.contentOffset.y, visible: geometry.containerSize.height,
+                content: geometry.contentSize.height, insetTop: geometry.contentInsets.top,
+                insetBottom: geometry.contentInsets.bottom)
+        } action: { _, new in
+            handle(.geometry(new))
+            settling = new
+        }
+        // Opening: the history shows once it has a snapshot and its geometry has rested 300 ms, already at the end. In an
+        // AppKit probe switching between two sessions whose items measure 50–450 ms after showing, 120 ms showed a
+        // couple of frames short of the end on every switch; 300 ms showed none.
+        .task(id: settleKey) {
+            guard model != nil else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            handle(.settled)
+        }
+        // At most 1 s after the snapshot, whatever it does: a session streaming faster than every 300 ms never rests,
+        // and it shows then, following its end as any following history does.
+        .task(id: model == nil) {
+            guard model != nil else { return }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            handle(.settled)
+        }
+        .opacity(scroll.shows ? 1 : 0)
+        // Until the snapshot comes, the spinner shows over the hidden history.
+        .overlay {
+            if model == nil { ProgressView() }
+        }
+        // The user's own scroll (a wheel, a trackpad, a drag, its momentum): only they move it meanwhile, and where it
+        // comes to rest decides whether it follows again (at the end) or stays (away from it).
+        .onScrollPhaseChange { _, phase in
+            switch phase {
+            case .idle: handle(.userIdle)
+            case .tracking, .interacting, .decelerating: handle(.userScrolling)
+            // The app's own animated scroll.
+            case .animating: break
+            @unknown default: break
             }
-            .scrollPosition($position)
-            .scrollContentBackground(.hidden)
-            .background(GridBackground())
-            .onChange(of: model?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: store.outbox(for: session).count) { proxy.scrollTo("bottom", anchor: .bottom) }
-            .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+        .scrollPosition($position)
+        .scrollContentBackground(.hidden)
+        .animation(.easeInOut(duration: 0.15), value: scroll.offersBottom)
+        // Opening follows the conversation (hidden until it settles), as does sending a message.
+        .onAppear { handle(.follow) }
+        .onChange(of: store.outbox(for: session).count) { old, new in
+            if new > old { handle(.follow) }
+        }
+    }
+
+    /// What the opening history waits on: a new geometry restarts the wait; an open one stops waiting.
+    private var settleKey: ScrollMetrics? { scroll.shows ? nil : settling }
+
+    /// One event into the history's scroll state; the command it returns is applied. A change of mode is logged (the
+    /// `scroll` category, at debug), so a session that opens short of its end can be traced.
+    private func handle(_ event: HistoryScroll.Event) {
+        let before = scroll.mode
+        let command = scroll.handle(event)
+        apply(command)
+        guard scroll.mode != before || command != nil else { return }
+        let at =
+            scroll.metrics.map { "position=\(Int($0.offset + $0.insetTop)) end=\(Int($0.furthest))" } ?? "no geometry"
+        AppLogging.shared.record(
+            "history session=\(session) \(event.name) \(before) -> \(scroll.mode) command=\(command.map { "\($0)" } ?? "none") \(at)",
+            category: "scroll")
+    }
+
+    private func apply(_ command: HistoryScrollCommand?) {
+        switch command {
+        case .toBottom?: position.scrollTo(edge: .bottom)
+        case .to(let y)?: position.scrollTo(y: y)
+        case nil: break
         }
     }
 
@@ -184,21 +243,61 @@ struct ConversationView: View {
                     current: (model?.state?.model, model?.state?.thinkingLevel)
                 ) { choice in change(choice) }
             }
+            // Above the box, as far above it as the send button is inside it (`prompt.padding`): shown while the user
+            // reads away from the end. On the box's own surface and outline, quieter than the history's buttons. An
+            // overlay of the box, so it takes no room.
+            .overlay(alignment: bottomButton.alignment) {
+                if scroll.offersBottom {
+                    let pad = theme.length("prompt.padding")
+                    Button("Scroll to Bottom", systemImage: "arrow.down") { handle(.follow) }
+                        .buttonStyle(PromptControl(kind: .floatingIcon))
+                        .help("Scroll to the bottom")
+                        .offset(x: bottomButton.inset(pad), y: -(theme.length("prompt.control.height") + pad))
+                        .transition(.opacity)
+                }
+            }
         }
-        .padding(.horizontal)
+        .padding(.horizontal, theme.space.l)
         // Lined up with the history's cards: a scroll bar that takes room (the Mac's, with a mouse) narrows them.
         .padding(.trailing, scroller)
-        .padding(.vertical, theme.space.s)
-        .background(theme.base.opacity(0.94))
+        // Room below only. Nothing behind the box but the screen's canvas: the history shows through around it. A band
+        // of its own never matched the canvas, its grid lines included, whatever its tint.
+        .padding(.bottom, theme.space.s)
     }
 
-    /// Where the history is scrolled, how tall its visible part is, and how tall its content.
-    private struct ScrollSpot: Equatable {
-        let offset: CGFloat
-        let visible: CGFloat
-        let content: CGFloat
-        let insetTop: CGFloat
-        let insetBottom: CGFloat
+    /// Where the ↓ button sits across the box, by the window's width, as the app's layout goes (`RemoteRoot`):
+    /// compact (the iPhone, a narrow iPad window) centered, under the thumb; regular (the Mac, an iPad) in line with the
+    /// send button.
+    private var bottomButton: BottomButtonPlacement {
+        #if os(iOS)
+            switch width {
+            case .compact?: .centered
+            case .regular?, nil: .bySend
+            @unknown default: .bySend
+            }
+        #else
+            .bySend
+        #endif
+    }
+
+    private enum BottomButtonPlacement {
+        case centered
+        case bySend
+
+        var alignment: Alignment {
+            switch self {
+            case .centered: .top
+            case .bySend: .topTrailing
+            }
+        }
+
+        /// How far in from the box's trailing edge: the send button's inset, or none when centered.
+        func inset(_ pad: CGFloat) -> CGFloat {
+            switch self {
+            case .centered: 0
+            case .bySend: -pad
+            }
+        }
     }
 
     /// The width a scroll bar takes beside the history (none when it floats over it).

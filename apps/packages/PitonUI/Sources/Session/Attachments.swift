@@ -13,19 +13,22 @@ import UniformTypeIdentifiers
 #endif
 
 /// A prompt box's images above its text: a thumbnail for each (the host's, fetched once; an upload's from its data),
-/// with a remove button while the box is enabled.
+/// with a remove button while the box is enabled. A click on an attached image opens the viewer on the box's images, at
+/// it (`open`).
 ///
 /// By keyboard (`focus_images`, ⇧⌘I): the first image is selected (`selection`); ← and → move, ⇧← and ⇧→ extend, ⌘A
-/// selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). Esc, or any other key, ends it and the
-/// text has the keys again, as does removing the last image. The keys reach the selection whatever has SwiftUI's focus:
-/// the box routes them (`ImageKeys`) while there's one.
+/// selects all, d, ⌫, or ⌦ remove what's selected, and Space opens the cursor's image in the viewer
+/// (`ImageSelection.press`). Esc, or any other key, ends it and the text has the keys again, as does removing the last
+/// image. The keys reach the selection whatever has SwiftUI's focus: the box routes them (`ImageKeys`) while there's one.
 struct AttachmentsRow: View {
-    let store: Store
     let images: DraftImages
+    /// The attached images as fetched: the box's, which the viewer shows too.
+    let library: ImageLibrary
     let enabled: Bool
     /// The selected images; nil: none, the text has the keys.
     let selection: ImageSelection?
-    @State private var loaded: [String: PlatformImage] = [:]
+    /// Opens the viewer at the attached image at this position.
+    let open: (Int) -> Void
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -33,12 +36,16 @@ struct AttachmentsRow: View {
             ScrollView(.horizontal) {
                 HStack(spacing: theme.space.s) {
                     ForEach(Array(images.attached.enumerated()), id: \.element.id) { index, image in
+                        let source = ImageSource.draft(key: images.key, image: image.id)
                         tile(
-                            loaded[image.id], selected: selection?.contains(index) == true,
+                            loaded(source), selected: selection?.contains(index) == true,
                             remove: enabled ? { Task { await images.remove(image) } } : nil
                         )
+                        .contentShape(PitonShape(.s, in: theme))
+                        .onTapGesture { open(index) }
+                        .accessibilityAddTraits(.isButton)
                         .id(image.id)
-                        .task(id: image.id) { await fetch(image) }
+                        .task(id: source) { await library.fetch(source) }
                     }
                     ForEach(images.uploading) { upload in
                         tile(PlatformImage(data: upload.data), selected: false, remove: nil)
@@ -95,12 +102,11 @@ struct AttachmentsRow: View {
         }
     }
 
-    private func fetch(_ image: DraftImage) async {
-        guard loaded[image.id] == nil,
-            let data = try? await store.draftImage(key: images.key, image: image.id),
-            let bytes = Data(base64Encoded: data.data), let decoded = PlatformImage(data: bytes)
-        else { return }
-        loaded[image.id] = decoded
+    private func loaded(_ source: ImageSource) -> PlatformImage? {
+        switch library.loads[source] {
+        case .loaded(let image)?: image
+        case .loading?, .failed?, nil: nil
+        }
     }
 }
 
@@ -309,6 +315,7 @@ enum AttachableImages {
             // ⌫ and ⌦ (forward delete).
             case (51, []), (117, []): return .remove
             case (53, []): return .escape
+            case (49, []): return .preview
             default: break
             }
             switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {

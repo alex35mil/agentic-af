@@ -67,14 +67,24 @@ public struct ImageSelection: Sendable, Equatable {
 /// A key while a prompt box's images are selected, as the keyboard sends it.
 public enum ImageKey: Sendable, Equatable {
     case left, right, shiftLeft, shiftRight, selectAll, remove, escape
+    /// Space: the cursor's image opens in the viewer.
+    case preview
     /// Any other key: it ends the selection and goes to the text.
     case other
 }
 
-/// What a key does to the images' selection: the next selection (nil: back to the text), and the images to remove.
+/// What a key asks the prompt box to do with its images, beyond moving the selection.
+public enum ImageKeyAction: Sendable, Equatable {
+    /// Remove the images at these positions.
+    case remove(ClosedRange<Int>)
+    /// Open the viewer on the images, at this position.
+    case preview(Int)
+}
+
+/// What a key does to the images' selection: the next selection (nil: back to the text), and what to do with the images.
 public struct ImageKeyOutcome: Sendable, Equatable {
     public let selection: ImageSelection?
-    public let remove: ClosedRange<Int>?
+    public let action: ImageKeyAction?
     /// The key is the selection's; false: it goes on to the text.
     public let handled: Bool
 }
@@ -83,17 +93,21 @@ extension ImageSelection {
     /// The outcome of `key` on this selection over `count` images.
     public func press(_ key: ImageKey, count: Int) -> ImageKeyOutcome {
         switch key {
-        case .left: ImageKeyOutcome(selection: moved(by: -1, count: count), remove: nil, handled: true)
-        case .right: ImageKeyOutcome(selection: moved(by: 1, count: count), remove: nil, handled: true)
-        case .shiftLeft: ImageKeyOutcome(selection: extended(by: -1, count: count), remove: nil, handled: true)
-        case .shiftRight: ImageKeyOutcome(selection: extended(by: 1, count: count), remove: nil, handled: true)
-        case .selectAll: ImageKeyOutcome(selection: .all(count: count), remove: nil, handled: true)
+        case .left: ImageKeyOutcome(selection: moved(by: -1, count: count), action: nil, handled: true)
+        case .right: ImageKeyOutcome(selection: moved(by: 1, count: count), action: nil, handled: true)
+        case .shiftLeft: ImageKeyOutcome(selection: extended(by: -1, count: count), action: nil, handled: true)
+        case .shiftRight: ImageKeyOutcome(selection: extended(by: 1, count: count), action: nil, handled: true)
+        case .selectAll: ImageKeyOutcome(selection: .all(count: count), action: nil, handled: true)
         case .remove:
             ImageKeyOutcome(
-                selection: afterRemoving(count: count), remove: range.clamped(to: 0...max(count - 1, 0)),
+                selection: afterRemoving(count: count), action: .remove(range.clamped(to: 0...max(count - 1, 0))),
                 handled: true)
-        case .escape: ImageKeyOutcome(selection: nil, remove: nil, handled: true)
-        case .other: ImageKeyOutcome(selection: nil, remove: nil, handled: false)
+        case .preview:
+            // The selection stays: closing the viewer comes back to it.
+            ImageKeyOutcome(
+                selection: self, action: .preview(min(max(cursor, 0), max(count - 1, 0))), handled: true)
+        case .escape: ImageKeyOutcome(selection: nil, action: nil, handled: true)
+        case .other: ImageKeyOutcome(selection: nil, action: nil, handled: false)
         }
     }
 }

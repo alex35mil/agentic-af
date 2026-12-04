@@ -14,8 +14,8 @@ public final class DraftImages {
         public let data: Data
     }
 
-    /// The draft's key, as its box's.
-    public let key: String
+    /// The draft's key: its text box's, read each time, so an image goes to the draft the box joined (`PromptDraft.follow`).
+    public var key: String { currentKey() }
     /// What the draft is for, as its box's: a new image creates the draft for it.
     public var target: DraftTarget
     /// The host's list, in order.
@@ -24,17 +24,18 @@ public final class DraftImages {
     /// Why the last change was refused, to show.
     public private(set) var error: String?
 
+    private let currentKey: @MainActor () -> String
     private let attach: @MainActor (String, DraftTarget, String, Data) async throws -> Draft
     private let detach: @MainActor (String, String) async throws -> Draft?
     /// The host has the draft now (an attach made it): its text box is told, so it retargets and saves into it.
     public var onCreated: @MainActor () -> Void = {}
 
     public init(
-        key: String, target: DraftTarget, attached: [DraftImage] = [],
+        key: @escaping @MainActor () -> String, target: DraftTarget, attached: [DraftImage] = [],
         attach: @escaping @MainActor (String, DraftTarget, String, Data) async throws -> Draft,
         detach: @escaping @MainActor (String, String) async throws -> Draft?
     ) {
-        self.key = key
+        self.currentKey = key
         self.target = target
         self.attached = attached
         self.attach = attach
@@ -43,8 +44,9 @@ public final class DraftImages {
 
     /// The images of `draft`'s box, through `store`.
     public convenience init(store: Store, draft: PromptDraft, attached: [DraftImage] = []) {
+        let fallback = draft.key
         self.init(
-            key: draft.key, target: draft.target, attached: attached,
+            key: { [weak draft] in draft?.key ?? fallback }, target: draft.target, attached: attached,
             attach: { key, target, mimeType, data in
                 try await store.attachImage(key: key, target: target, mimeType: mimeType, data: data)
             },
