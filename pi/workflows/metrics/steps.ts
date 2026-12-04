@@ -21,21 +21,30 @@ const before = (events: Event[], first: (event: Event) => boolean, then: (event:
 }
 
 const PLAN_PUBLICATION = isCall(
+    "publish_plan",
     "prepare_tracker_publication",
     "prepare_tracker_publication_update",
     "record_tracker_publication",
 )
 const PULL_REQUEST = isCall("mcp__github__create_pull_request")
 const MERGE = isCall("mcp__github__merge_pull_request")
+/** A start that sets up the board: by hand after `initialize_integration`, or a step tool's start. */
+const BOARD_START = isCall("initialize_integration", "start_task", "start_epic")
+/** A step tool's start returns the Planning write as provider calls, so the call itself counts as setting it. */
+const STEP_START = isCall("start_task", "start_epic")
 
 export const STEP_CHECKS: StepCheck[] = [
     {
         name: "blockers read after start",
-        check: (events) => applies(events.some(isCall("initialize_integration")), events.some(isCall("read_blockers"))),
+        check: (events) => applies(events.some(BOARD_START), events.some(isCall("read_blockers"))),
     },
     {
         name: "Planning set at start",
-        check: (events) => applies(events.some(isCall("initialize_integration")), events.some(isPhase("planning"))),
+        check: (events) =>
+            applies(
+                events.some(BOARD_START),
+                events.some((event) => isPhase("planning")(event) || STEP_START(event)),
+            ),
     },
     {
         name: "plan reviewed before Execution",
@@ -65,11 +74,12 @@ export const STEP_CHECKS: StepCheck[] = [
     { name: "final review before the PR", check: (events) => before(events, isReview("final"), PULL_REQUEST) },
     {
         name: "PR intent saved before the PR",
-        check: (events) => before(events, isCall("begin_resource_creation"), PULL_REQUEST),
+        check: (events) => before(events, isCall("begin_resource_creation", "submit_task"), PULL_REQUEST),
     },
     {
         name: "shipping prepared before the merge",
-        check: (events) => before(events, isCall("prepare_integration_shipping", "prepare_integration_merge"), MERGE),
+        check: (events) =>
+            before(events, isCall("prepare_integration_shipping", "prepare_integration_merge", "ship_task"), MERGE),
     },
     {
         // A Task in parts records each merged part instead of cleaning up.

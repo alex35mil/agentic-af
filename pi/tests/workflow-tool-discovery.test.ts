@@ -78,13 +78,14 @@ describe("workflow tool discovery", () => {
             events: createEventBus(),
             registerTool: (tool: (typeof tools)[number]) => tools.push(tool),
         } as never)
-        assert.equal(tools.length, 17)
+        assert.equal(tools.length, 18)
         assert.ok(!tools.some((tool) => tool.name === "init" || tool.name.endsWith("_gig")))
         for (const tool of tools) {
             assert.ok(Type.IsObject(tool.parameters))
             assert.ok(!("anyOf" in tool.parameters))
-            // Only the start step is listed; every other operation stays deferred.
-            assert.equal(tool.exposure, tool.name === "start_task" ? "codemode" : "deferred")
+            // Only the start steps are listed; every other operation stays deferred.
+            const listed = tool.name === "start_task" || tool.name === "start_epic"
+            assert.equal(tool.exposure, listed ? "codemode" : "deferred")
             assert.equal(tool.namespace?.name, "workflows_initialization")
         }
         const input = { title: "Example", slug: "example", request: "Do the work.", kind: "refactor" }
@@ -116,9 +117,11 @@ describe("workflow tool discovery", () => {
         // pi lists codemode tools within a shared 3000-token budget (characters / 4) and silently drops the rest.
         const listed = registeredWorkflowTools().filter((tool) => tool.exposure === "codemode")
         assert.deepEqual(listed.map((tool) => tool.name).sort(), [
+            "process_plan_tasks",
             "publish_plan",
             "set_activity",
             "ship_task",
+            "start_epic",
             "start_task",
             "submit_task",
         ])

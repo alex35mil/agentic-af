@@ -213,15 +213,14 @@ describe("workflow guidance structure", () => {
 
     it("keeps each skill's up-front load within its limit", () => {
         // Every skill under 20 KB up front (#448), except:
-        // - epic and pr: their call sequences move into step tools in Epic on step tools (#536) and Incoming PRs on
-        //   step tools (#537), which lower these to 20 KB;
+        // - pr: its call sequences move into step tools in Incoming PRs on step tools (#537), which lowers it to 20 KB;
         // - project-setup: it runs about once per repository, and its decisions are its content; reaching 20 KB needs
         //   a setup redesign (user decision, #534), which Load project setup in stages (#547) does.
         const limits: Record<string, number> = {
             backlog: 20 * KB,
             todo: 20 * KB,
             task: 20 * KB,
-            epic: 28 * KB,
+            epic: 20 * KB,
             pr: 29 * KB,
             "project-setup": 44 * KB,
         }

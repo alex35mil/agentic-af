@@ -8,7 +8,7 @@ import * as project from "../../../extensions/__lib/project.js"
 import { DeliverableKindSchema, type DeliverableKind, PRIORITY_NOT_SET } from "../__lib/domain.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { syncUmbrellaBranch } from "../__lib/umbrella.js"
-import { entityWorkItem } from "../integrations/blockers/index.js"
+import { blockerCheckCall } from "../integrations/blockers/index.js"
 import {
     inConfiguredTeam,
     loadIntegrationRoles,
@@ -16,14 +16,13 @@ import {
     type LinearTracker,
     type TrackerConfig,
 } from "../integrations/config.js"
-import { githubComments, linearComments, type DiscussionPages } from "../integrations/discussion.js"
-import { itemFieldEntry, requireProjectCall } from "../integrations/github/project-reads.js"
+import { discussionFacts, githubComments, linearComments, type DiscussionComment } from "../integrations/discussion.js"
+import { issueProjectItem, issueProjectItemQuery } from "../integrations/github/project-reads.js"
 import { issueParent, type ReadRequest } from "../integrations/issue-parent.js"
 import { KIND_GROUP_KEY } from "../integrations/labels/labels.js"
 import {
-    LabelSelectionFailure,
+    labelUpdateOutcome,
     LabelSelectionSchema,
-    type LabelSelection,
     planGitHubLabelUpdate,
     planLinearLabelUpdate,
 } from "../integrations/labels/selection.js"
@@ -32,11 +31,9 @@ import {
     linearPhaseFacts,
     linearPhaseGroup,
     planActivityWrites,
-    validateGitHubPhaseField,
 } from "../integrations/phase.js"
 import { recordTaskDesign } from "../integrations/plan-tasks/task-design.js"
 import { requireProviderCall } from "../integrations/provider-evidence.js"
-import type { EntityTracker } from "../integrations/records.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import type { Read as StepRead, ReadRequired, Stop } from "../__lib/steps.js"
 import type { ProviderMutation } from "../integrations/tracker-fields.js"
@@ -156,7 +153,7 @@ export interface StartFacts {
     parent?: string
     kind?: DeliverableKind
     priority?: string
-    comments: { author?: string; body: string }[]
+    comments: DiscussionComment[]
 }
 
 const THEN =
@@ -310,21 +307,6 @@ function decideKind(
     }
 }
 
-function commentFacts(pages: DiscussionPages): StartFacts["comments"] {
-    if (pages.state !== "complete") return []
-    return pages.comments.map((comment) => {
-        const user = comment.user ?? comment.author
-        const author =
-            user && typeof user === "object"
-                ? ((user as Record<string, unknown>).login ?? (user as Record<string, unknown>).name)
-                : undefined
-        return {
-            ...(typeof author === "string" ? { author } : {}),
-            body: typeof comment.body === "string" ? comment.body : "",
-        }
-    })
-}
-
 async function initialize(
     cwd: string,
     input: StartTaskInput,
@@ -371,11 +353,6 @@ async function startGitHub(
     const number = input.reads.issue.arguments.issue_number
     if (typeof number !== "number") throw new Error("the issue read must name its issue_number")
     const address = { ...tracker.repository, issue_number: number }
-    const fieldNames = [
-        tracker.fields.status.field,
-        ...(tracker.fields.priority.scope === "project" ? [tracker.fields.priority.field] : []),
-        ...(tracker.fields.phase ? [tracker.fields.phase.field] : []),
-    ]
 
     // Every read the start needs that doesn't depend on another, asked for together.
     const reads: Read[] = []
@@ -383,19 +360,7 @@ async function startGitHub(
         reads.push({ ...call(server, "issue_read", { method: "get_parent", ...address }, tools), as: "hierarchy" })
     if (!input.reads.projectItem)
         reads.push({
-            ...call(
-                server,
-                "projects_list",
-                {
-                    method: "list_project_items",
-                    owner: tracker.project.owner,
-                    owner_type: tracker.project.ownerType,
-                    project_number: tracker.project.number,
-                    query: `repo:${tracker.repository.owner}/${tracker.repository.repo} is:issue #${number}`,
-                    field_names: fieldNames,
-                },
-                tools,
-            ),
+            ...call(server, "projects_list", issueProjectItemQuery(tracker, number), tools),
             as: "projectItem",
         })
     const discussion = githubComments(server, address, input.reads.comments ?? [], tools, { next: true })
@@ -406,7 +371,7 @@ async function startGitHub(
         reads.push({ tool: meTool.tool, arguments: {}, as: "me" })
     if (reads.length) return { state: "readRequired", reads }
 
-    const item = projectItem(tracker, input.reads.projectItem!, number, fieldNames, tools)
+    const item = issueProjectItem(tracker, input.reads.projectItem!, number, tools)
     if (item.state === "missing")
         return {
             state: "stop",
@@ -424,7 +389,7 @@ async function startGitHub(
     const facts: StartFacts = {
         ...routed.facts,
         ...(tracker.fields.priority.scope === "project" ? { priority: priority ?? PRIORITY_NOT_SET } : {}),
-        comments: commentFacts(discussion),
+        comments: discussionFacts(discussion),
     }
 
     const kind = decideKind(routed, tracker, input.intake)
@@ -445,85 +410,15 @@ async function startGitHub(
     const login = meLogin(server, input.reads.me, tools)
     if (login) update.assignees = [login]
     else skipped.push("assignee: get_me isn't available or failed; the GitHub registration needs the `context` toolset")
-    const labels = labelUpdate(() =>
+    const labels = labelUpdateOutcome(() =>
         planGitHubLabelUpdate(tracker.labels, "deliverable", kind.kind, input.intake?.labels, facts.labels),
     )
     if ("reason" in labels) return { state: "stop", reason: labels.reason }
     if (labels.changed) update.labels = labels.labels
     if (Object.keys(update).length)
         next.push(call(server, "issue_write", { method: "update", ...address, ...update }, tools))
-    next.push(blockerCheck(record))
+    next.push(blockerCheckCall(record))
     return started(root, initialized, facts, next, skipped)
-}
-
-type ProjectItem =
-    | { state: "missing" }
-    | {
-          state: "found"
-          itemId: number
-          status: string
-          priority?: string
-      }
-
-/** The issue's item in the configured Project, from a filtered `list_project_items` read. */
-function projectItem(
-    tracker: GitHubTracker,
-    evidence: Static<typeof EvidenceSchema>,
-    number: number,
-    fieldNames: string[],
-    tools: McpToolCatalog,
-): ProjectItem {
-    requireProjectCall(
-        { mcpServer: tracker.mcpServer, ...tracker.project },
-        evidence,
-        "projects_list",
-        { method: "list_project_items" },
-        tools,
-        "Project item",
-    )
-    const requested = evidence.arguments.field_names
-    const absent = fieldNames.filter((name) => !Array.isArray(requested) || !requested.includes(name))
-    if (absent.length) throw new Error(`read the Project item with field_names including ${absent.join(", ")}`)
-    const response = mcpResponsePayload(evidence.response)
-    const items = Array.isArray(response.items) ? response.items : []
-    const repository = `${tracker.repository.owner}/${tracker.repository.repo}`.toLowerCase()
-    const matches = items.filter((entry) => {
-        const content = (entry as Record<string, unknown>)?.content as Record<string, unknown> | undefined
-        return (
-            content?.number === number &&
-            typeof content.repository === "string" &&
-            content.repository.toLowerCase() === repository
-        )
-    }) as Record<string, unknown>[]
-    if (matches.length === 0) return { state: "missing" }
-    if (matches.length > 1) throw new Error(`the Project has several items for #${number}`)
-    const entry = matches[0]
-    const field = (name: string) => itemFieldEntry(entry, name)
-    const status = field(tracker.fields.status.field)
-    if (status.state === "absent" || status.value === null) throw new Error(`#${number} has no Project Status`)
-    const priority =
-        tracker.fields.priority.scope === "project"
-            ? field(tracker.fields.priority.field)
-            : { state: "absent" as const }
-    const phase = tracker.fields.phase ? field(tracker.fields.phase.field) : { state: "absent" as const }
-    if (tracker.fields.phase) {
-        if (phase.state === "absent")
-            throw new Error(`the Project item read returned no ${tracker.fields.phase.field} entry`)
-        validateGitHubPhaseField(tracker.fields.phase, {
-            provider: "github",
-            field: { name: tracker.fields.phase.field, dataType: phase.dataType },
-            current: phase.value,
-        })
-    }
-    const id = entry.id
-    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
-        throw new Error("the Project item has no numeric ID")
-    return {
-        state: "found",
-        itemId: id,
-        status: status.value,
-        ...(priority.state === "present" && priority.value !== null ? { priority: priority.value } : {}),
-    }
 }
 
 function meLogin(server: string, evidence: Static<typeof EvidenceSchema> | undefined, tools: McpToolCatalog) {
@@ -563,7 +458,7 @@ async function startLinear(
 
     const routed = route(root, tracker, input, input.status!, tools)
     if (routed.state !== "ready") return routed
-    const facts: StartFacts = { ...routed.facts, comments: commentFacts(discussion) }
+    const facts: StartFacts = { ...routed.facts, comments: discussionFacts(discussion) }
     const kind = decideKind(routed, tracker, input.intake)
     if (!input.intake || "ask" in kind)
         return { state: "intakeRequired", facts, ...("ask" in kind ? { ask: kind.ask } : {}) }
@@ -588,7 +483,7 @@ async function startLinear(
     const fields: Record<string, unknown> = { ...activity.arguments, assignee: "me" }
     if (labelFacts && (tracker.labels || tracker.phase)) {
         const applied = Array.isArray(fields.labels) ? (fields.labels as string[]) : labelFacts.applied
-        const labels = labelUpdate(() =>
+        const labels = labelUpdateOutcome(() =>
             planLinearLabelUpdate(
                 tracker.labels,
                 linearPhaseGroup(tracker.phase, "task"),
@@ -602,7 +497,7 @@ async function startLinear(
         if ("reason" in labels) return { state: "stop", reason: labels.reason }
         fields.labels = labels.labels
     }
-    const next: ProviderMutation[] = [{ tool: activity.tool, arguments: fields }, blockerCheck(record)]
+    const next: ProviderMutation[] = [{ tool: activity.tool, arguments: fields }, blockerCheckCall(record)]
     return started(root, initialized, facts, next, [])
 }
 
@@ -627,22 +522,6 @@ function syncUmbrella(root: string, branch: string | undefined): StartTask | und
                 reason: `the umbrella branch ${branch} can't be used as the start (${sync.state}); run sync_umbrella_branch and follow its result`,
             }
     }
-}
-
-function labelUpdate<T>(plan: () => { labels: T[]; changed: boolean }) {
-    try {
-        return plan()
-    } catch (error) {
-        if (error instanceof LabelSelectionFailure)
-            return { reason: `labels: ${error.message}; correct intake.labels, or ask the user` }
-        throw error
-    }
-}
-
-function blockerCheck(record: EntityTracker): ProviderMutation {
-    const item = entityWorkItem(record)
-    if (!item) throw new Error("unreachable: a started Task has a tracker item")
-    return { tool: "read_blockers", arguments: { item } }
 }
 
 function started(

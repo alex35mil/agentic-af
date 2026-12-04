@@ -79,17 +79,12 @@ The accepted plan is its branch relation and its Task list: each Task's title, K
 
 ## Task issue processing
 
-Run it after `accept_plan_tasks` and on every parent resume, before any publication of the parent's plan:
+Run it after `accept_plan_tasks` and on every parent resume, before any publication of the parent's plan: call `process_plan_tasks` with the parent's directory, run the reads and `next` it returns, and call it again until its reply carries `facts`.
 
-1. Read the parent's Priority fresh, and every child issue with complete pagination, as the table above names them: GitHub sub-issues in their listed order, with their configured Project Status and Priority; on Linear, each with its `uuid` and `parentId`.
-2. Call `reconcile_plan_task_issues`. It reconciles the whole plan against those facts and keeps no saved progress. When it completes, it records which issue each tagged Task is in the parent's metadata, so piton can start a worker for a Task from the right branch.
-3. Apply its steps in order:
-   - Run each `create`, then call `record_plan_task_issue` with that create as `evidence`. The create sends the design as the issue body, and recording trims the section to its fields and summary.
-   - For a `tag`, call `record_plan_task_issue` with the step's `item` and no evidence. A tag links an existing queued child with the same title, such as one created before an interruption.
-   - Run each board repair, cancellation, close, and reorder as returned.
-4. Repeat from step 1 until it returns `complete`. On `blocked`, stop and report the Task and reason.
-5. Run the `next` tools that `complete` names, in order: `order_linear_plan_task_issues` on Linear, then `sync_plan_task_blockers`. On failure, report it and rerun it later; both read fresh state.
-6. `complete` also lists `startable`: queued Tasks whose plan blockers are Done, each with the `read` `start_task` takes.
+- It reads the whole plan against fresh child facts each time and keeps no saved progress, so it finishes interrupted runs. Creates send the design as the issue body; their record trims the section to its fields and summary and tags the heading.
+- On `stop`, report the Task and the reason. With a GitHub Priority scoped to issues, it stops and names `reconcile_plan_task_issues`: read the parent's and every child's Priority from their Issue Fields and pass them with the children.
+- Its last `next` is `order_linear_plan_task_issues` on Linear, then `sync_plan_task_blockers`. On failure, report it and rerun it later; both read fresh state.
+- Its `facts` list the `open` Tasks and the `startable` ones: queued Tasks whose plan blockers are Done, each with the `read` `start_task` takes.
 
 **Rules:**
 

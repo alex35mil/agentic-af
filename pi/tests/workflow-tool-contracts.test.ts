@@ -107,7 +107,15 @@ describe("workflow model-facing contracts", () => {
             }
             checkChoices(json(tool.parameters), tool.name)
             // The step tools are listed in the codemode description; every other operation stays deferred.
-            const listed = ["start_task", "publish_plan", "set_activity", "submit_task", "ship_task"]
+            const listed = [
+                "start_task",
+                "start_epic",
+                "process_plan_tasks",
+                "publish_plan",
+                "set_activity",
+                "submit_task",
+                "ship_task",
+            ]
             assert.equal(tool.exposure, listed.includes(tool.name) ? "codemode" : "deferred", tool.name)
             assert.match(tool.namespace!.name, /^workflows_/)
             assert.deepEqual(

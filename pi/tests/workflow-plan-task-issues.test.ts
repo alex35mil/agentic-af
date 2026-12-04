@@ -40,6 +40,7 @@ import {
 } from "../workflows/extensions/integrations/plan-tasks/issues.ts"
 import { inspectTaskDesign, recordTaskDesign } from "../workflows/extensions/integrations/plan-tasks/task-design.ts"
 import { syncPlanTaskBlockers } from "../workflows/extensions/integrations/plan-tasks/blockers.ts"
+import { processPlanTasks } from "../workflows/extensions/integrations/plan-tasks/process.ts"
 
 const repository = { owner: "example", repo: "app" }
 const statuses = {
@@ -1905,6 +1906,322 @@ describe("Epic Task blocker sync", () => {
             )
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+})
+
+describe("process_plan_tasks", () => {
+    const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
+    /** One issue's item in the Project, as `list_project_items` holds it. */
+    const projectItems = (number: number, fields: { status?: string; priority?: string } = {}) => {
+        const field = (id: number, name: string, value: string | undefined) => ({
+            id,
+            name,
+            data_type: "single_select",
+            value: value === undefined ? null : { name: value },
+        })
+        return {
+            tool: "mcp__github__projects_list",
+            arguments: {
+                method: "list_project_items",
+                owner: "example",
+                owner_type: "user",
+                project_number: 3,
+                query: `repo:example/app is:issue #${number}`,
+                field_names: ["Status", "Priority", "Phase"],
+            },
+            response: text({
+                items:
+                    fields.status === undefined
+                        ? []
+                        : [
+                              {
+                                  id: 5000 + number,
+                                  content: { number, repository: "example/app" },
+                                  fields: [
+                                      field(1, "Status", fields.status),
+                                      field(2, "Priority", fields.priority),
+                                      field(3, "Phase", undefined),
+                                  ],
+                              },
+                          ],
+            }),
+        }
+    }
+    const subIssuePage = (
+        parent: number,
+        page: number,
+        issues: { number: number; title: string; state?: string }[],
+    ) => ({
+        tool: "mcp__github__issue_read",
+        arguments: { method: "get_sub_issues", ...repository, issue_number: parent, perPage: 100, page },
+        response: text(issues.map((issue) => ({ id: 1000 + issue.number, state: "open", ...issue }))),
+    })
+
+    it("asks for the parent's item and the sub-issues, then each sub-issue's item, then returns the creates with their records", async () => {
+        const { root, directory, write } = await repo("github")
+        try {
+            write(plan(section("Parser", "#11"), section("CLI")))
+            const run = (reads?: unknown) =>
+                processPlanTasks(root, { entityDir: directory, ...(reads ? { reads } : {}) }, tools)
+            const first = run()
+            assert.ok(first.state === "readRequired")
+            assert.deepEqual(
+                first.reads.map((read) => [read.as, read.arguments.method]),
+                [
+                    ["parent", "list_project_items"],
+                    ["children", "get_sub_issues"],
+                ],
+            )
+            const parent = projectItems(10, { status: "In Progress", priority: "High" })
+            const children = [subIssuePage(10, 1, [{ number: 11, title: "Parser" }])]
+            const second = run({ parent, children })
+            assert.ok(second.state === "readRequired")
+            assert.deepEqual(
+                second.reads.map((read) => [read.as, read.arguments.query]),
+                [["items", "repo:example/app is:issue #11"]],
+            )
+
+            const ready = run({ parent, children, items: [projectItems(11, { status: "Todo", priority: "High" })] })
+            assert.ok(ready.state === "ready", JSON.stringify(ready))
+            // Parser is settled; CLI needs its issue, created under the parent with its record.
+            assert.equal(ready.next.length, 1)
+            assert.equal(ready.next[0].arguments.method, "create")
+            assert.equal(ready.next[0].arguments.parent_issue_number, 10)
+            assert.deepEqual(ready.next[0].record, {
+                tool: "record_plan_task_issue",
+                arguments: { entityDir: directory, title: "CLI" },
+            })
+            // The record takes the marker from the create response.
+            recordPlanTaskIssue(
+                root,
+                {
+                    entityDir: directory,
+                    title: "CLI",
+                    evidence: {
+                        tool: ready.next[0].tool,
+                        arguments: ready.next[0].arguments,
+                        response: { url: "https://github.com/example/app/issues/12" },
+                    },
+                },
+                tools,
+            )
+
+            const done = run({
+                parent,
+                children: [
+                    subIssuePage(10, 1, [
+                        { number: 11, title: "Parser" },
+                        { number: 12, title: "CLI" },
+                    ]),
+                ],
+                items: [
+                    projectItems(11, { status: "Todo", priority: "High" }),
+                    projectItems(12, { status: "Todo", priority: "High" }),
+                ],
+            })
+            assert.ok(done.state === "ready" && done.facts, JSON.stringify(done))
+            assert.deepEqual(done.next, [{ tool: "sync_plan_task_blockers", arguments: { entityDir: directory } }])
+            assert.deepEqual(
+                done.facts.startable.map((task) => task.marker),
+                ["#11", "#12"],
+            )
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("repairs a sub-issue off the board, and stops on a blocked Task", async () => {
+        const { root, directory, write } = await repo("github")
+        try {
+            write(plan(section("Parser", "#11")))
+            const parent = projectItems(10, { status: "In Progress", priority: "High" })
+            const children = [subIssuePage(10, 1, [{ number: 11, title: "Parser" }])]
+            const repair = processPlanTasks(
+                root,
+                { entityDir: directory, reads: { parent, children, items: [projectItems(11)] } },
+                tools,
+            )
+            assert.ok(repair.state === "ready")
+            assert.deepEqual(
+                repair.next.map((step) => step.arguments.method),
+                ["add_project_item", "update_project_item", "update_project_item"],
+            )
+            // A queued Task that isn't the parent's child can't be processed.
+            const stray = processPlanTasks(
+                root,
+                { entityDir: directory, reads: { parent, children: [subIssuePage(10, 1, [])], items: [] } },
+                tools,
+            )
+            assert.equal(stray.state, "stop")
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("reads a Linear parent Task's sub-issues and Priority, and builds their facts", async () => {
+        const { root } = await repo("linear")
+        try {
+            const parent = await parentTask(root, "linear")
+            await parent.write(subtasks(section("Parse", "ENG-21")))
+            const run = (reads?: unknown) =>
+                processPlanTasks(root, { entityDir: parent.directory, ...(reads ? { reads } : {}) }, tools)
+            const asked = run()
+            assert.ok(asked.state === "readRequired")
+            assert.deepEqual(
+                asked.reads.map((read) => [read.as, read.tool]),
+                [
+                    ["parent", "mcp__linear__get_issue"],
+                    ["children", "mcp__linear__list_issues"],
+                ],
+            )
+            const listing = asked.reads[1]
+            assert.equal(listing.arguments.parentId, "ENG-20")
+            const result = run({
+                parent: {
+                    tool: asked.reads[0].tool,
+                    arguments: asked.reads[0].arguments,
+                    response: text({ id: "ENG-20", priority: { value: 2, name: "High" } }),
+                },
+                children: [
+                    {
+                        tool: listing.tool,
+                        arguments: listing.arguments,
+                        response: text({
+                            issues: [
+                                {
+                                    id: "ENG-21",
+                                    uuid: "eng-21-uuid",
+                                    title: "Parse",
+                                    status: "Todo",
+                                    priority: { value: 2, name: "High" },
+                                    parentId: "ENG-20",
+                                },
+                            ],
+                            hasNextPage: false,
+                        }),
+                    },
+                ],
+            })
+            assert.ok(result.state === "ready", JSON.stringify(result))
+            assert.deepEqual(
+                result.next.map((step) => step.tool),
+                ["order_linear_plan_task_issues", "sync_plan_task_blockers"],
+            )
+            assert.deepEqual(
+                result.facts?.startable.map((task) => task.marker),
+                ["ENG-21"],
+            )
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("reads a Linear Epic's Project issues, keeping only its own Tasks", async () => {
+        const { root, directory, write } = await repo("linear")
+        try {
+            write(plan(section("Parser", "ENG-11")))
+            const asked = processPlanTasks(root, { entityDir: directory }, tools)
+            assert.ok(asked.state === "readRequired")
+            assert.deepEqual(
+                asked.reads.map((read) => [read.as, read.tool]),
+                [
+                    ["parent", "mcp__linear__get_project"],
+                    ["children", "mcp__linear__list_issues"],
+                ],
+            )
+            const listing = asked.reads[1]
+            assert.equal(listing.arguments.project, "project-uuid")
+            const issue = (id: string, extra: Record<string, unknown> = {}) => ({
+                id,
+                uuid: `${id.toLowerCase()}-uuid`,
+                title: id === "ENG-11" ? "Parser" : "A subtask",
+                status: "Todo",
+                priority: { value: 2, name: "High" },
+                ...extra,
+            })
+            const result = processPlanTasks(
+                root,
+                {
+                    entityDir: directory,
+                    reads: {
+                        parent: {
+                            tool: asked.reads[0].tool,
+                            arguments: asked.reads[0].arguments,
+                            response: text({ uuid: "project-uuid", priority: { value: 2, name: "High" } }),
+                        },
+                        children: [
+                            {
+                                tool: listing.tool,
+                                arguments: listing.arguments,
+                                // A Task's subtask sits in the Project too, with its parent: it isn't the Epic's.
+                                response: text({
+                                    issues: [issue("ENG-11"), issue("ENG-12", { parentId: "ENG-11" })],
+                                    hasNextPage: false,
+                                }),
+                            },
+                        ],
+                    },
+                },
+                tools,
+            )
+            assert.ok(result.state === "ready", JSON.stringify(result))
+            assert.deepEqual(
+                result.facts?.startable.map((task) => task.marker),
+                ["ENG-11"],
+            )
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("reads a GitHub parent Task's sub-issues, and stops on an issue-scoped Priority", async () => {
+        const { root } = await repo("github")
+        try {
+            const parent = await parentTask(root, "github")
+            await parent.write(subtasks(section("Parse", "#21")))
+            const result = processPlanTasks(
+                root,
+                {
+                    entityDir: parent.directory,
+                    reads: {
+                        parent: projectItems(20, { status: "In Progress", priority: "High" }),
+                        children: [subIssuePage(20, 1, [{ number: 21, title: "Parse" }])],
+                        items: [projectItems(21, { status: "Todo", priority: "High" })],
+                    },
+                },
+                tools,
+            )
+            assert.ok(result.state === "ready", JSON.stringify(result))
+            assert.deepEqual(
+                result.facts?.startable.map((task) => task.marker),
+                ["#21"],
+            )
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+        const issueScoped = await repo("github", undefined)
+        try {
+            writeProjectConfig(issueScoped.root, {
+                branchFormat: "identifier-title",
+                tracker: {
+                    provider: "github",
+                    mcpServer: "github",
+                    repository,
+                    project: { owner: "example", ownerType: "user", number: 3 },
+                    labels: kindLabels(),
+                    fields: {
+                        status: { field: "Status", values: statuses },
+                        priority: { scope: "issue", field: "Priority", values: ["High", "Low"] },
+                    },
+                },
+                forge: { provider: "github", mcpServer: "github", repository },
+            })
+            issueScoped.write(plan(section("Parser", "#11")))
+            const stopped = processPlanTasks(issueScoped.root, { entityDir: issueScoped.directory }, tools)
+            assert.match(stopped.state === "stop" ? stopped.reason : "", /issue-scoped/)
+        } finally {
+            fs.rmSync(issueScoped.root, { recursive: true, force: true })
         }
     })
 })

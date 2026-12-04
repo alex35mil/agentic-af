@@ -136,6 +136,40 @@ const WHOLE_TASK: FixtureCall[][] = [
 
 const without = (name: string) => WHOLE_TASK.filter((turn) => !turn.some((c) => "tool" in c && c.tool === name))
 
+const activity = (target: string) =>
+    script("set_activity", `await tools.set_activity({entityDir: dir, activity: "${target}"})`, {
+        entityDir: ".piton/.local/tasks/1-x",
+        activity: target,
+    })
+/** The same lifecycle through the step tools: the start, Phase, publication, submission, and shipping as steps. */
+const STEP_TASK: FixtureCall[][] = [
+    [{ tool: "read", args: { path: "/repo/pi/workflows/skills/epic/SKILL.md" }, result: "s".repeat(2048) }],
+    [call("start_epic")],
+    [call("start_epic")],
+    [
+        {
+            code: "run next",
+            calls: [
+                { name: "mcp__github__projects_write", args: "{}" },
+                { name: "read_blockers", args: "{}" },
+            ],
+        },
+    ],
+    [{ tool: "read", args: { path: "/repo/src/a.ts" } }],
+    [review("plan")],
+    [call("publish_plan")],
+    [activity("execution")],
+    [{ tool: "edit", args: { path: "src/a.ts" } }],
+    [activity("selfReview")],
+    [review("final")],
+    [call("submit_task")],
+    [call("mcp__github__create_pull_request")],
+    [call("ship_task")],
+    [call("mcp__github__merge_pull_request")],
+    [call("cleanup_delivery_branch")],
+    [call("inspect_session_analysis")],
+]
+
 describe("workflow metrics", () => {
     it("reads Codemode scripts with their inner calls and source, and failed calls with their error", () => {
         const s = session([
@@ -190,6 +224,21 @@ describe("workflow metrics", () => {
             ...["submit", "submit"],
             ...["ship", "ship", "ship", "ship"],
         ])
+    })
+
+    it("reads a lifecycle run through the step tools as it reads the older tools", () => {
+        const s = session(STEP_TASK)
+        assert.deepEqual(turnStages(s), [
+            "pre",
+            ...["start", "start", "start"],
+            ...["plan", "plan", "plan"],
+            ...["implement", "implement"],
+            ...["review", "review"],
+            ...["submit", "submit"],
+            ...["ship", "ship", "ship", "ship"],
+        ])
+        assert.equal(sessionCost(s).start?.turns, 4)
+        assert.deepEqual(new Set(Object.values(sessionSteps(s).results)), new Set(["passed"]))
     })
 
     it("ends a start without a blocker check at its Planning write", () => {

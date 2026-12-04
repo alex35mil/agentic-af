@@ -20,6 +20,7 @@ allowed-tools:
     - "review_epic"
     - "record_review_response"
     - "accept_plan_tasks"
+    - "process_plan_tasks"
     - "reconcile_plan_task_issues"
     - "record_plan_task_issue"
     - "order_linear_plan_task_issues"

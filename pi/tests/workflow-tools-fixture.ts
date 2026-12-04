@@ -33,6 +33,8 @@ export const expectedWorkflowTools = [
     "init_linear_epic",
     "preflight_task",
     "start_task",
+    "start_epic",
+    "process_plan_tasks",
     "publish_plan",
     "set_activity",
     "submit_task",

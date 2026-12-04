@@ -2,7 +2,7 @@
 
 Phase is the current activity: Planning, Execution, or Self-Review; Status is the lifecycle. Both live only on the tracker. Phase is for visibility: nothing waits on it, and no tool requires one.
 
-A Task changes Phase through its steps: `set_activity` writes In Progress with the activity's Phase, and `submit_task` and `ship_task` clear it with In Review or Done. Read this file for an Epic, a parent, or a Phase on Linear.
+Every entity changes Phase through its steps: `set_activity` writes In Progress with the activity's Phase, `start_task` and `start_epic` set Planning, and `submit_task` and `ship_task` clear it with In Review or Done. Read this file for the transitions, a Phase on Linear, or a lifecycle the steps don't set.
 
 ## When Phase isn't configured
 
@@ -28,10 +28,10 @@ Phase is optional: a GitHub Project field, or Linear label groups, chosen at [se
 
 ## Without the step tools
 
-An Epic or a parent sets Phase with the Phase tools:
+A lifecycle outside In Progress that no step sets, such as a parent's or an umbrella's Done or In Review, clears Phase with the Phase tools:
 
-1. **Lifecycle first:** for a lifecycle change, call `prepare_lifecycle_mutation` and run its `mutation`.
-2. **Prepare:** call `prepare_github_phase_mutation` or `prepare_linear_phase_mutation` with `entityDir`, the target `phase` (`none` clears it), and fresh `native` facts (below); Linear also takes fresh `lifecycle`.
+1. **Lifecycle first:** call `prepare_lifecycle_mutation` and run its `mutation`.
+2. **Prepare:** call `prepare_github_phase_mutation` or `prepare_linear_phase_mutation` with `entityDir`, `phase: none`, and fresh `native` facts (below); Linear also takes fresh `lifecycle`.
 3. **Run the returned `mutation`** unchanged, when there is one. When Linear labels change in the same step, run only the combined label save.
 
 ### Fresh native facts

@@ -41,6 +41,7 @@ import {
 } from "./route.js"
 import { restoreTask, RestoreTaskSchema, RestoreTaskValidator } from "./restore-task.js"
 import { parseStartTask, startTask, StartTaskSchema, StartTaskValidator } from "./start.js"
+import { parseStartEpic, startEpic, StartEpicSchema, StartEpicValidator } from "./start-epic.js"
 import { loadIntegrationRoles } from "../integrations/config.js"
 import { readTaskPartPullRequests } from "../integrations/forge/github/task-parts.js"
 import type { TrackerRecord } from "../integrations/records.js"
@@ -161,6 +162,20 @@ export default function (pi: ExtensionAPI): void {
             parameters: StartTaskSchema,
             async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
                 const result = await startTask(ctx.cwd, parseStartTask(parse(StartTaskValidator, params)), mcpTools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+    tools.registerTool(
+        {
+            name: "start_epic",
+            label: "start_epic",
+            description:
+                "Start an Epic from its item read (GitHub issue_read get, Linear get_project) as reads.item; new work adds its create as reads.created.",
+            parameters: StartEpicSchema,
+            async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+                const result = await startEpic(ctx.cwd, parseStartEpic(parse(StartEpicValidator, params)), mcpTools)
                 return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         },

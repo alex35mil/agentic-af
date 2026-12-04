@@ -281,6 +281,16 @@ export function entityWorkItem(tracker: EntityTracker): WorkItemInput | undefine
     }
 }
 
+/** The `read_blockers` call for a started entity's own item, as a step tool's `next` runs it. */
+export function blockerCheckCall(tracker: EntityTracker): {
+    tool: "read_blockers"
+    arguments: { item: WorkItemInput }
+} {
+    const item = entityWorkItem(tracker)
+    if (!item) throw new Error("unreachable: a started entity on the tracker has a tracker item")
+    return { tool: "read_blockers", arguments: { item } }
+}
+
 export function blockerStep(point: "start" | "finish", tracker: EntityTracker | "trackerOff"): BlockerStep {
     if (tracker === "trackerOff") return { state: "none", reason: "The tracker is off: there are no relations." }
     const item = entityWorkItem(tracker)
