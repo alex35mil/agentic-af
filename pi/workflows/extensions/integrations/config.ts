@@ -247,6 +247,16 @@ export function trackerAddress(config: TrackerConfig) {
     }
 }
 
+/**
+ * Whether a Linear issue read is in the configured team: its `team` is the name, or an object with one. A read without
+ * a team says nothing either way.
+ */
+export function inConfiguredTeam(tracker: LinearTracker, issue: Record<string, unknown>): boolean {
+    const team = issue.team
+    const name = typeof team === "string" ? team : (team as { name?: unknown } | null | undefined)?.name
+    return name === undefined || name === tracker.team
+}
+
 /** Where the forge's provider calls go: its MCP server and repository. */
 export function forgeAddress(config: GitHubForge) {
     return { provider: config.provider, mcpServer: config.mcpServer, repository: config.repository }

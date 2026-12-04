@@ -90,7 +90,7 @@ export type TaskRoute =
     | { route: "new"; tracker: "on" | "off" }
     | { route: "blocked"; reason: TaskRouteBlock; detail: string }
 
-const NEXT: Record<TaskRoute["route"], string> = {
+export const NEXT: Record<TaskRoute["route"], string> = {
     resume: "Resume this Task. resume_integration returns its blocker check; run it before continuing.",
     planTask:
         "Start this planned Task (an Epic's Task or a subtask): adopt its issue and call init_task with the same reads and the plan Kind.",
@@ -163,7 +163,16 @@ function decide(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): Task
 
 type IssueTarget = Extract<RouteTaskInput["target"], { kind: "issue" }>
 
-function routeIssue(root: string, tracker: TrackerConfig, target: IssueTarget, tools: McpToolCatalog): TaskRoute {
+/**
+ * How a Task issue starts, from its reads and its native Status name: the configured Project's Status on GitHub, the
+ * issue's status on Linear. `route_task` and `start_task` both decide through it.
+ */
+export function routeIssue(
+    root: string,
+    tracker: TrackerConfig,
+    target: Pick<IssueTarget, "issue" | "hierarchy" | "parent" | "parentPlan" | "status">,
+    tools: McpToolCatalog,
+): TaskRoute {
     const { issue, hierarchy, parent, parentPlan } = target
     const result = issueParent(tracker, { issue, hierarchy, parent, parentPlan }, tools, (reference) =>
         localParent(root, reference),

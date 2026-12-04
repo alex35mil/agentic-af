@@ -7,7 +7,7 @@ import { getMcpToolName, mcpResponsePayload, type McpToolCatalog } from "../../.
 import * as project from "../../../extensions/__lib/project.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
-import { loadIntegrationRoles, requireTracker } from "./config.js"
+import { inConfiguredTeam, loadIntegrationRoles, requireTracker } from "./config.js"
 import { LinearPhaseInputSchema, linearPhaseFacts, resolveLinearPhaseGroup } from "./phase.js"
 import { requireProviderCall } from "./provider-evidence.js"
 import { isResourceIdsKind, readCachedResourceIds } from "./resource-ids/resource-ids.js"
@@ -68,10 +68,7 @@ export function prepareLinearIssueRetirement(
     )
     const issue = mcpResponsePayload(input.issue.response)
     if (issue.uuid !== issueId) throw new Error(`the read is for another issue, not ${identifier}`)
-    const team = issue.team
-    const teamName = typeof team === "string" ? team : (team as { name?: unknown } | null)?.name
-    if (teamName !== undefined && teamName !== tracker.team)
-        throw new Error(`${identifier} isn't in the configured team ${tracker.team}`)
+    if (!inConfiguredTeam(tracker, issue)) throw new Error(`${identifier} isn't in the configured team ${tracker.team}`)
 
     const projectUrl = projectUrlOf(directory, tracker.mcpServer, tracker.team, status.tracker.external.projectId)
     const call = (operation: string, args: Record<string, unknown>): ProviderCall => ({

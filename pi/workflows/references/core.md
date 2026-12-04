@@ -11,7 +11,7 @@ These rules apply to every workflow.
 
 ## Tool calls
 
-- **Discovery.** Workflow operations are deferred tools. Before the first call to a workflow tool in a session, call `describeTool()` for its exact input schema. When a call fails validation, correct the input from the error. Don't guess the shape again.
+- **Discovery.** Before the first call to a deferred workflow tool, call `describeTool()` for its input schema; a tool the `codemode` description lists needs none. When a call fails validation, correct the input from the error.
 - **Evidence.** Tools that consume provider results take `evidence: { tool, arguments, response }`: the registered tool name, the exact arguments, and the actual response, unmodified.
 - **Proportional checks.** Run cheap local checks freely, and batch independent ones in Codemode. Once scope and approval are settled, call remote operations directly and let them validate. Add a costly preflight only when it prevents concrete harm that handling the operation's error cannot, such as a wrong target, unauthorized side effects, or irreversible loss.
 - **Ordering.** A step that writes workflow metadata or an artifact finishes before the next step that depends on it. For example, `begin_resource_creation` finishes before the PR create that depends on it, and a final review starts only after its `result.md` write finishes.

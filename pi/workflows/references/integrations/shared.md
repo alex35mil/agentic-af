@@ -84,7 +84,7 @@ The tracker object comes first; the local entity is named from it. New work and 
 2. **Get the object.**
    - New work: create only the tracker object, with the approved title and Request, as the provider reference describes. No search first.
    - Adoption: use the explicitly selected object after its provider preflight.
-3. **Initialize.** For an Epic, call `init_github_epic` or `init_linear_epic` with the object's identity as `object`. For a Task, call `init_task` with the issue's tracker reads, which decide its identity and parent. It names the directory and branch from the object, creates the local entity with a ready branch, and records the object's Resource IDs.
+3. **Initialize.** For an Epic, call `init_github_epic` or `init_linear_epic` with the object's identity as `object`. For a new Task, call `init_task` with the issue's tracker reads, which decide its identity and parent; an adopted Task starts with `start_task`, which initializes it the same way and returns its board steps. Initialization names the directory and branch from the object, creates the local entity with a ready branch, and records the object's Resource IDs.
 4. **Set up the board.** Call `initialize_integration`, then apply the provider reference's board steps: Project membership, In Progress, Priority, Planning Phase when configured, labels when configured, and the assignee. These are ordinary absolute updates; a failure is reconciled on resume, except assignment.
 
 **Assignment:** whoever starts the work owns it. Initialization assigns the authenticated user to the tracker item, new or adopted, replacing existing assignees. Set it once and trust a clear success; never read it back or reconcile it later. Queue intake and Task issue processing assign nobody.

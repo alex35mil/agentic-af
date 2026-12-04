@@ -32,6 +32,7 @@ export const expectedWorkflowTools = [
     "init_github_epic",
     "init_linear_epic",
     "preflight_task",
+    "start_task",
     "init_task",
     "init_local_task",
     "route_task",
