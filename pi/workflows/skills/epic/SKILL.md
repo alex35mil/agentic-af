@@ -78,7 +78,7 @@ When reviewing, read [review](../../references/review.md). When writing human-fa
 
 An Epic needs the tracker: accepting its plan creates the Task issues. When the tracker is off, say so and offer a standalone Task instead ([when a role is off](../../references/integrations/shared.md#when-a-role-is-off)).
 
-Follow the preparation and entity-selection gates in [artifacts](../../references/artifacts.md#initialization-inputs) for an Epic under `.piton/.local/epics/`. When this clone has no local directory for the Epic, [restore it](../../references/epic.md#restore-an-epic) first.
+Resume only an explicitly identified Epic under `.piton/.local/epics/`, and call `resume_integration` before reading its files; on unsafe Git membership stop, and for a missing preparation step call `prepare_artifacts` and retry. When this clone has no local directory for the Epic, [restore it](../../references/epic.md#restore-an-epic) first.
 
 1. **Read:**
    - `brief.md`, `metadata.json`, `notes.md` when present, and `epic.md`;
@@ -96,8 +96,8 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
 
 ## Initialize
 
-1. **Adoption preflight:** when adopting Backlog or Todo work, first read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. An adopted Epic is a GitHub Backlog or Todo issue, or a Linear Backlog or Todo Project. When the selected item is queued Task work (a Linear issue, or a GitHub issue with a Deliverable Kind), read [Epic conversion](../../references/deliverable/epic-conversion.md) first.
-2. **Create the entity:** follow the intake in [artifacts](../../references/artifacts.md#initialization-inputs), then [initialize from the tracker object](../../references/integrations/shared.md#initialize-from-the-tracker-object).
+1. **Adoption preflight:** when adopting Backlog or Todo work, first read [Epic adoption](../../references/integrations/tracker/epic-adoption.md) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. An adopted Epic is a GitHub Backlog or Todo issue, or a Linear Backlog or Todo Project. When the selected item is queued Task work (a Linear issue, or a GitHub issue with a Deliverable Kind), read [Epic conversion](../../references/deliverable/epic-conversion.md) first.
+2. **Create the entity:** settle the [intake](../../references/intake.md), then [initialize from the tracker object](../../references/integrations/shared.md#initialize-an-epic).
    - New work: call `preflight_epic`, then create the GitHub issue or Linear Project as the tracker reference describes.
    - Call `init_github_epic` or `init_linear_epic` with the intake values, the Request as `request`, the slug, and the issue or Project as `object`.
 
@@ -106,7 +106,7 @@ Follow the preparation and entity-selection gates in [artifacts](../../reference
 
 ## Working state
 
-[Artifacts](../../references/artifacts.md#brief-and-local-working-state) defines the brief, notes, and scratch.
+`brief.md` holds only the approved Request; `notes.md` keeps transient context for resume; `scratch/` holds research and probes.
 
 When the Epic is the active workflow, write workflow artifacts only inside its directory and treat repository files outside it as read-only. Provider writes happen only through the integration steps above.
 
@@ -164,7 +164,7 @@ Minimum shape:
 
 ## Review and acceptance
 
-1. **Review.** Follow [Epic plans](../../references/planning.md#epic-plans) with `review_epic`. The reviewer checks the goal against the brief and user decisions, the Task decomposition, the branch relation, and that existing Task markers survive.
+1. **Review.** Set Planning when Phase is configured, then call `review_epic` with `phase: "plan"` and handle the cycle ([review](../../references/review.md)). The reviewer checks the goal against the brief and user decisions, the Task decomposition, the branch relation, and that existing Task markers survive.
 2. **Wait.** Summarize the plan and its Task list in chat, and wait for the user's acceptance. Under `umbrella`, say that acceptance creates and pushes the Epic's branch. Phase stays Planning until then.
 3. **On acceptance:**
    - call `accept_plan_tasks`; under `umbrella`, it creates the Epic's branch: follow [umbrella branches](../../references/umbrella.md#creation);

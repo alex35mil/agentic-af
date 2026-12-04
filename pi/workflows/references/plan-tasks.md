@@ -109,7 +109,7 @@ Run it after `accept_plan_tasks` and on every parent resume, before any publicat
 
 A Task issue's body is the Task's current design until the Task is Done or Canceled, queued or started. The parent's section keeps only the summary, so the design has one home.
 
-**Changing a design:** whoever changes it updates the issue. That's a parent session that replans the Task, a sibling Task's [parent synchronization](../skills/task/SKILL.md#parent-synchronization), or the Task itself when a decision changes its own design.
+**Changing a design:** whoever changes it updates the issue. That's a parent session that replans the Task, a sibling Task's [parent synchronization](./deliverable/planned-task.md#parent-synchronization), or the Task itself when a decision changes its own design.
 
 1. Read the issue body fresh, then write the complete new body: `issue_write` `update` on GitHub, `save_issue` on Linear.
 2. Post a one-line comment on that issue saying what changed and why.
@@ -122,7 +122,7 @@ The design change is the user's decision, so neither write needs approval of its
 | Result | Action |
 | --- | --- |
 | `unchanged` | Continue. |
-| `unrecorded` | The Task started before designs were tracked. Call `record_task_design`; change nothing else. |
+| `unrecorded` | Call `record_task_design`; change nothing else. |
 | `changed` | Replace the Request in `brief.md` with the returned design, update `plan.md` to match and republish it with a plan-update note, then call `record_task_design`. Name the change in one line. No approval is needed. |
 
 Task initialization calls `record_task_design` with the adopted issue read, after creating the Task.
@@ -146,7 +146,6 @@ Progress comes from the plan and each tagged Task's lifecycle, read fresh from t
 - A complete or canceled Task can't be removed.
 - To link an existing queued child issue of this parent, add its section already tagged with that issue's marker, its fields, and a summary.
 - A Task's design changes in its issue ([Task designs](#task-designs)). Editing its title, Kind, or summary in the plan doesn't rewrite the issue.
-- A tagged section that still holds a design (from before Task designs moved to issues) fails to parse. Move that text into the issue body, unless the body already matches, post the one-line note, and keep only the summary in the section.
 
 ## Completing a parent
 

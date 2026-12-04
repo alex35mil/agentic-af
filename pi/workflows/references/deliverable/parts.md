@@ -55,7 +55,7 @@ An unmerged part with a PR can be dropped. Closing its PR is a separate approval
 `Part of` doesn't show a part on a GitHub issue beyond a timeline mention, so the issue shows its parts itself. Both are workflow publications ([approvals](../core.md#approvals)):
 
 - **`partComment`:** on `post`, run its mutation. On `unposted`, report the reason in one line.
-- **`plan`:** on `republish`, publish `plan.md` again ([publishing](../integrations/shared.md#publishing)). Its Parts section lists every finished part. When `plan.md` didn't change, the update returns `parts-update`: run it, with no note.
+- **`plan`:** on `republish`, call `publish_plan` again. Its Parts section lists every finished part. When `plan.md` didn't change, the update returns `parts-update`: run it, with no note.
 
 ## Another checkout
 
