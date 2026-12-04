@@ -1,0 +1,251 @@
+{
+    "note": "Reduce what workflows load into context (#448): the 30 Task sessions from #430 to #513 (worker sessions, two for #471; without #448 itself, the Epic #467, and #528), measured 2026-12-04. The list is local to the user's machine: the parent Task's scratch/task-sessions.txt. Rerun with @<that list> to recompute these with a changed tool.",
+    "start": {
+        "sessions": 29,
+        "turns": 17,
+        "seconds": 71,
+        "context": 65664,
+        "guidanceKB": 66.6,
+        "lookups": 9
+    },
+    "stages": {
+        "pre": {
+            "sessions": 30,
+            "turns": 9,
+            "seconds": 26,
+            "guidanceKB": 38.9,
+            "lookups": 3,
+            "outputKB": 83.8
+        },
+        "start": {
+            "sessions": 29,
+            "turns": 9,
+            "seconds": 40,
+            "guidanceKB": 0,
+            "lookups": 4,
+            "outputKB": 48.6
+        },
+        "resume": {
+            "sessions": 2,
+            "turns": 15,
+            "seconds": 719,
+            "guidanceKB": 0,
+            "lookups": 1,
+            "outputKB": 89
+        },
+        "plan": {
+            "sessions": 30,
+            "turns": 48,
+            "seconds": 2973,
+            "guidanceKB": 16.8,
+            "lookups": 3,
+            "outputKB": 241.7
+        },
+        "implement": {
+            "sessions": 28,
+            "turns": 91,
+            "seconds": 1619,
+            "guidanceKB": 1.9,
+            "lookups": 0,
+            "outputKB": 167.1
+        },
+        "review": {
+            "sessions": 29,
+            "turns": 19,
+            "seconds": 3063,
+            "guidanceKB": 9.6,
+            "lookups": 1,
+            "outputKB": 30.1
+        },
+        "submit": {
+            "sessions": 28,
+            "turns": 4,
+            "seconds": 25,
+            "guidanceKB": 0,
+            "lookups": 0,
+            "outputKB": 2.5
+        },
+        "ship": {
+            "sessions": 28,
+            "turns": 12,
+            "seconds": 287,
+            "guidanceKB": 2.8,
+            "lookups": 0,
+            "outputKB": 11.2
+        }
+    },
+    "lifecycle": {
+        "sessions": 28,
+        "turns": 216,
+        "guidanceKB": 104.2,
+        "lookups": 14
+    },
+    "replies": {
+        "inspect_integrations": {
+            "medianKB": 5.2,
+            "maxKB": 8.2
+        },
+        "prepare_integration_projection": {
+            "medianKB": 4.5,
+            "maxKB": 4.6
+        },
+        "record_task_design": {
+            "medianKB": 3.8,
+            "maxKB": 3.8
+        },
+        "begin_user_review": {
+            "medianKB": 3.6,
+            "maxKB": 3.6
+        },
+        "prepare_integration_pull_request": {
+            "medianKB": 3.4,
+            "maxKB": 4.6
+        },
+        "initialize_integration": {
+            "medianKB": 3.2,
+            "maxKB": 9.7
+        },
+        "inspect_adoption": {
+            "medianKB": 2.5,
+            "maxKB": 10.2
+        },
+        "accept_plan_tasks": {
+            "medianKB": 2.5,
+            "maxKB": 2.5
+        },
+        "prepare_label_mutation": {
+            "medianKB": 2.4,
+            "maxKB": 2.6
+        },
+        "prepare_tracker_mutation": {
+            "medianKB": 2.3,
+            "maxKB": 2.8
+        },
+        "inspect_queue_intake": {
+            "medianKB": 1.5,
+            "maxKB": 2.8
+        },
+        "sync_plan_task_blockers": {
+            "medianKB": 1.4,
+            "maxKB": 1.4
+        },
+        "review_epic": {
+            "medianKB": 1.1,
+            "maxKB": 1.1
+        },
+        "sync_umbrella_branch": {
+            "medianKB": 1,
+            "maxKB": 4.3
+        },
+        "prepare_lifecycle_mutation": {
+            "medianKB": 0.9,
+            "maxKB": 0.9
+        },
+        "record_resource_creation": {
+            "medianKB": 0.6,
+            "maxKB": 0.6
+        },
+        "init_task": {
+            "medianKB": 0.5,
+            "maxKB": 1.4
+        },
+        "record_tracker_publication": {
+            "medianKB": 0.4,
+            "maxKB": 1.1
+        },
+        "start_next_task_part": {
+            "medianKB": 0.4,
+            "maxKB": 0.4
+        },
+        "route_task": {
+            "medianKB": 0.3,
+            "maxKB": 1.1
+        },
+        "init_local_task": {
+            "medianKB": 0.3,
+            "maxKB": 0.3
+        },
+        "begin_resource_creation": {
+            "medianKB": 0.3,
+            "maxKB": 0.3
+        },
+        "mark_task_in_parts": {
+            "medianKB": 0.3,
+            "maxKB": 0.3
+        },
+        "review_task": {
+            "medianKB": 0.2,
+            "maxKB": 9.2
+        },
+        "inspect_session_analysis": {
+            "medianKB": 0.1,
+            "maxKB": 0.1
+        },
+        "inspect_gate": {
+            "medianKB": 0.1,
+            "maxKB": 0.1
+        },
+        "read_blockers": {
+            "medianKB": 0.1,
+            "maxKB": 5
+        },
+        "record_review_response": {
+            "medianKB": 0.1,
+            "maxKB": 0.1
+        },
+        "add_blocker": {
+            "medianKB": 0.1,
+            "maxKB": 0.1
+        },
+        "read_blocked_items": {
+            "medianKB": 0.1,
+            "maxKB": 0.1
+        }
+    },
+    "steps": {
+        "blockers read after start": {
+            "passed": 25,
+            "missed": 3
+        },
+        "Planning set at start": {
+            "passed": 28,
+            "missed": 0
+        },
+        "plan reviewed before Execution": {
+            "passed": 24,
+            "missed": 1
+        },
+        "plan published after its review": {
+            "passed": 24,
+            "missed": 1
+        },
+        "Execution set before the final review": {
+            "passed": 28,
+            "missed": 1
+        },
+        "Self-Review set before the final review": {
+            "passed": 28,
+            "missed": 1
+        },
+        "final review before the PR": {
+            "passed": 28,
+            "missed": 0
+        },
+        "PR intent saved before the PR": {
+            "passed": 28,
+            "missed": 0
+        },
+        "shipping prepared before the merge": {
+            "passed": 28,
+            "missed": 0
+        },
+        "cleaned up after the merge": {
+            "passed": 28,
+            "missed": 0
+        },
+        "session analysed after cleanup": {
+            "passed": 27,
+            "missed": 0
+        }
+    }
+}

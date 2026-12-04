@@ -55,6 +55,11 @@ description = "Format the given pi package files with oxfmt (paths relative to p
 dir = "pi"
 run = "npm run fmt --"
 
+[tasks."workflows:measure"]
+description = "What workflows cost and whether they ran their steps, from pi session files (pi/workflows/metrics)"
+dir = "{{cwd}}"
+run = "npx --prefix {{config_root}}/pi tsx {{config_root}}/pi/workflows/metrics/cli.ts"
+
 # The piton binary (Rust): daemon and CLI
 
 [tasks."cli:build"]

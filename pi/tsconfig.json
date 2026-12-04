@@ -14,6 +14,7 @@
         "global.d.ts",
         "extensions/**/*.ts",
         "workflows/extensions/**/*.ts",
+        "workflows/metrics/**/*.ts",
         "tests/**/*.ts"
     ]
 }

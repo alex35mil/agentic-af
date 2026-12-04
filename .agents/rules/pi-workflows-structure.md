@@ -1,6 +1,7 @@
 ---
 paths:
     - "pi/workflows/extensions/**"
+    - "pi/workflows/metrics/**"
 ---
 
 # pi workflows code structure
@@ -25,3 +26,8 @@ comes from `pi/extensions/__lib/`; nothing outside `pi/workflows/` imports from 
 - **Name shared code by the concept,** not by its first caller.
 
 Each folder's README names its files; update it in the same change when a file moves or a concept changes owner.
+
+`pi/workflows/metrics/` is developer tooling, not loaded by pi: `mise run workflows:measure` reads pi session files
+and reports what workflows cost and whether they ran their steps. One file per concept: `session.ts` (the only code
+that knows pi's session format), `events.ts`, `stages.ts`, `steps.ts`, `aggregate.ts`, and `cli.ts`; `baseline.json`
+holds numbers only, never session paths or content.
