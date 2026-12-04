@@ -48,13 +48,32 @@ struct PromptBox<Leading: View>: View {
     @State private var kept: TextSelection?
     /// The images selected by keyboard (`focus_images`): while there's one, the keys are the selection's.
     @State private var imageSelection: ImageSelection?
+    /// The attached images as fetched, for their thumbnails and the viewer.
+    @State private var library: ImageLibrary
     @Environment(\.theme) private var theme
     @Environment(ActionHandler.self) private var actions
+    @Environment(ImageViewerModel.self) private var viewer: ImageViewerModel?
+
+    init(
+        store: Store, draft: PromptDraft, images: DraftImages, placeholder: String, state: PromptState = .enabled,
+        send: PromptSend, @ViewBuilder leading: @escaping () -> Leading
+    ) {
+        self.store = store
+        self.draft = draft
+        self.images = images
+        self.placeholder = placeholder
+        self.state = state
+        self.send = send
+        self.leading = leading
+        _library = State(initialValue: ImageLibrary(store: store))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
             if !images.isEmpty {
-                AttachmentsRow(store: store, images: images, enabled: state == .enabled, selection: imageSelection)
+                AttachmentsRow(
+                    images: images, library: library, enabled: state == .enabled, selection: imageSelection,
+                    open: preview)
             }
             text
             HStack(spacing: theme.space.xs) {
@@ -152,7 +171,7 @@ struct PromptBox<Leading: View>: View {
         AppLogging.shared.record("images.end reason=\(why)", category: "prompt", detail: .info)
     }
 
-    /// A key while images are selected: it moves, extends, selects all, removes, or ends the selection.
+    /// A key while images are selected: it moves, extends, selects all, removes, previews, or ends the selection.
     private func pressImages(_ key: ImageKey) -> Bool {
         guard let current = imageSelection else { return false }
         let attached = images.attached
@@ -160,13 +179,24 @@ struct PromptBox<Leading: View>: View {
         imageSelection = outcome.selection
         AppLogging.shared.record(
             "images.key \(key) range=\(current.range) -> \(outcome.selection.map { "\($0.range)" } ?? "none") "
-                + "remove=\(outcome.remove.map { "\($0)" } ?? "none") count=\(attached.count)",
+                + "action=\(outcome.action.map { "\($0)" } ?? "none") count=\(attached.count)",
             category: "prompt", detail: .info)
-        if let range = outcome.remove {
+        switch outcome.action {
+        case .remove(let range)?:
             let removed = range.filter(attached.indices.contains).map { attached[$0] }
             Task { await images.remove(removed) }
+        case .preview(let index)?:
+            preview(index)
+        case nil:
+            break
         }
         return outcome.handled
+    }
+
+    /// Opens the viewer on the attached images, at `index`: a click on a thumbnail, or Space on the selection.
+    private func preview(_ index: Int) {
+        let sources = images.attached.map { ImageSource.draft(key: images.key, image: $0.id) }
+        viewer?.open(sources, at: index, library: library)
     }
 
     private var text: some View {

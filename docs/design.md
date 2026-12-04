@@ -925,24 +925,56 @@ photo picker, which needs no access to the library, or Files), by ⌘V with an i
 files on the box. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are,
 another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. An image over the
 host's 20 MB limit (a large camera photo once converted) is scaled down until it fits; one within it goes at full size,
-and pi resizes it as its settings say. Send takes images without text.
+and pi resizes it as its settings say. Send takes images without text. A click on an attached image opens the box's
+images in the same viewer as the conversation's (below), at that image; ← and → step through them there.
 By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
-selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
+selection, ⌘A selects all, d, ⌫, or ⌦ remove what's selected, and Space opens the cursor's image in the viewer
+(`ImageSelection.press`). The viewer fetches a draft's images as it does a session's (`ImageLibrary`, by
+`ImageSource`). While there's a selection
 its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
 its focus. Esc, any other key, removing the last image, a click in the box, a menu or modal opening, or the box losing
 focus ends the selection, and the keys are the text's (or whatever has them) again. The
 keys are logged (`prompt` category) when app logging is on.
 
-The conversation sits above the box, not under it: as the box grows or shrinks, the history's frame shrinks or grows,
-and the history scrolls by as much, so its bottom edge's content stays where it was, wherever it's scrolled. (A bottom
-scroll anchor for size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) On touch with
+The box floats over the history's bottom (a bottom safe-area inset) with nothing behind it but the screen's canvas, so
+the history shows through around it. A band behind it, tinted or frosted, never matched the canvas and its grid
+lines. A new or failed session's box sits on its screen's canvas. The history's visible part ends at the box's top:
+as the box grows or shrinks, it shrinks or grows. The history's cards and the box share one inset (`space.l`), so their edges line up. Every
+surface's outline is drawn inside its edge (`pitonShape` uses `strokeBorder`): centered on the edge, the outer half of
+a translucent outline sat outside the fill, and a card's outline showed through it under the box.
+One state decides who moves the history (`HistoryScroll`), and the view applies its commands to one scroll position:
+
+- **Opening:** a session's history is hidden while it settles at its end (the snapshot arriving, items measuring
+  themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly scrolls there
+  on opening or on switching back. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames
+  short of the end on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at
+  most 1 s after its snapshot, following its end. Until the snapshot arrives, a spinner shows over the hidden history.
+  A change of mode is logged (`scroll` category, debug).
+- **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
+  after they show (markdown, images), and the box resizes.
+- **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
+  else moves it.
+- **Reading:** the user left it away from its end. New content arrives below without moving it, and when the box
+  resizes the history scrolls by as much, so its bottom edge's content stays where it was. (A bottom scroll anchor for
+  size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) A ↓ button above the box, as far
+  above it as the send button is inside it (`prompt.padding`): in a regular-width window (the Mac, an iPad) its
+  trailing edge in line with the send button's, in a compact one (the iPhone, a narrow iPad window) centered. It's on
+  the box's own surface and outline (`PromptControl`'s
+  `floatingIcon`), goes back to the end and follows again, as do scrolling back to the end and sending a message.
+
+Only the user's scroll changes the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
+bar, and a page key alike (checked in an AppKit probe), and where that movement leaves the history decides. Geometry
+alone never does: a lazy history shifts its own offset as items measure themselves, and content that grows under the
+end as a scroll comes to rest would otherwise leave it short. The end is `content − containerSize`: SwiftUI's container
+size is already without the toolbar's inset. A history shorter than its frame is never scrolled: scrolling it anyway
+fed back into layout until AppKit gave up on the window. On touch with
 no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a picker)
 doesn't take focus, so the keyboard stays as it was while it's open; with a hardware keyboard (an iPad's), menus take
 the arrows and ↩ as on the Mac.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
-each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
-disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
-`PitonPicker`s. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
+each model with `provider/id` under its name; the thinking picker, under the `ellipsis.bubble` that marks thinking in
+the history, offers the levels the model supports, and is disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
+`PitonPicker`s, each symbol muted like its chevron so the label reads first. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
 symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
 the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
 (`prompt.control.background`, `.text`); only Send and Steer are filled with the accent, Abort is in the danger color,
@@ -972,7 +1004,12 @@ session shows Resume there. The trust question is that dialog wherever it's aske
 new-session flow, a new session's submit, and a failed run's retry. Every prompt box (a new session's, a live one's, a failed run's) saves its draft after a pause in
 typing. Text typed in a box and not saved yet (a save in flight, a failed one) is never replaced by the host's copy: the
 box follows the host's copy (another device's text, the draft sent or deleted) only while it shows what was last saved,
-and another device's later save wins only when this box's save reaches the host. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
+and another device's later save wins only when this box's save reaches the host. A session has one draft on the host,
+under the key of whichever box made it, and another key for it replaces it (images and all). A session's box that
+opened before another device made its draft joins that draft when it shows up (`PromptDraft.follow(session:)`): it
+takes its key, so its next save and image go to the same draft, and text typed here stays and saves into it. Before,
+the box kept its own key: attaching an image on the iPad to a draft started on the Mac made a new draft that replaced
+the Mac's, its text gone and the Mac's thumbnails asking for images no longer there. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
 Resume, Discard, or Cancel Resume; Delete Session (confirmed); and for a session in a worker, New Session in This
 Worker and Delete Worker. That opens a confirmation from
 `worker.delete_check`: plain when only the asking session is affected, otherwise naming the running sessions that will

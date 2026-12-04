@@ -203,7 +203,7 @@ private func ticking() -> @MainActor () -> UInt64 {
     await draft.retarget(.session(2), send: retarget)
     #expect(retargeted.isEmpty, "nothing on the host yet")
     let images = DraftImages(
-        key: draft.key, target: draft.target,
+        key: { draft.key }, target: draft.target,
         attach: { key, _, _, _ in try makeDraft(key, "", 1) },
         detach: { _, _ in nil })
     images.onCreated = { draft.created() }
@@ -246,6 +246,54 @@ private func ticking() -> @MainActor () -> UInt64 {
     draft.follow("from the mac")
     #expect(draft.text == "from the mac")
     #expect(draft.state == .synced(onHost: true))
+}
+
+/// A session has one draft on the host. A box opened before another device's box made it keeps its own key; it joins the
+/// host's draft when that one shows up, so what it saves and attaches next goes to the same draft instead of replacing
+/// it (the text gone, the other device's thumbnails asking for images no longer there).
+@Test @MainActor func aBoxJoinsTheDraftAnotherDeviceMade() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    #expect(draft.key == "k")
+    // The Mac's box made the session's draft under its own key.
+    host.drafts["mac"] = try makeDraft("mac", "from the mac", 2)
+    draft.follow(session: HostDraft(key: "mac", text: "from the mac"))
+    #expect(draft.key == "mac")
+    #expect(draft.text == "from the mac")
+    var attachedTo: [String] = []
+    let images = DraftImages(
+        key: { draft.key }, target: draft.target,
+        attach: { key, _, _, _ in
+            attachedTo.append(key)
+            return try makeDraft(key, "from the mac", 3)
+        },
+        detach: { _, _ in nil })
+    await images.add([("image/png", Data([1]))])
+    #expect(attachedTo == ["mac"], "the image goes to the same draft")
+    draft.edit("from the mac, and the ipad")
+    await draft.commit()
+    #expect(host.saves.last?.key == "mac")
+    #expect(host.drafts.count == 1)
+}
+
+/// Text typed here before joining stays, and is saved into the joined draft; a save in flight keeps its key until its
+/// reply.
+@Test @MainActor func joiningKeepsTypedText() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    draft.edit("typed here")
+    draft.follow(session: HostDraft(key: "mac", text: "from the mac"))
+    #expect(draft.key == "mac")
+    #expect(draft.text == "typed here")
+    #expect(draft.state == .edited(onHost: true))
+    host.holding = true
+    let saving = Task { await draft.commit() }
+    while host.gate == nil { await Task.yield() }
+    draft.follow(session: HostDraft(key: "other", text: "elsewhere"))
+    #expect(draft.key == "mac", "the save in flight decides")
+    host.release()
+    await saving.value
+    #expect(host.saves.map(\.key) == ["mac"])
 }
 
 @Test @MainActor func settingTheShownTextIsNotAnEdit() async throws {

@@ -57,10 +57,12 @@ struct SessionStateView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, theme.space.s)
-                .background(theme.base.opacity(0.94))
             }
         }
-        .onChange(of: session.draft?.text) { _, text in draft?.follow(text) }
+        // The host's draft, under whichever device's box made it: the box joins it (`PromptDraft.follow`).
+        .onChange(of: session.draft.map { HostDraft(key: $0.key, text: $0.text) }) { _, host in
+            draft?.follow(session: host)
+        }
         .onChange(of: session.draft?.images) { _, images in box?.images.follow(images) }
     }
 

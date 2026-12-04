@@ -75,7 +75,8 @@ struct PitonPicker<Value: Hashable>: View {
             show(anchored: true)
         } label: {
             HStack(spacing: theme.space.xs) {
-                if let systemImage { Image(systemName: systemImage) }
+                // The symbol under its label, muted as the chevron is: the label is what's read.
+                if let systemImage { Image(systemName: systemImage).opacity(0.7) }
                 Text(label)
                 if isEnabled {
                     Image(systemName: "chevron.up.chevron.down")
