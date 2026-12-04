@@ -313,7 +313,7 @@ private let decoder = JSONDecoder()
         return try JSON.object(fields).decode(SessionEntry.self)
     }
     let live = { (status: String) -> [String: JSON] in
-        ["state": .string("live"), "status": .string(status), "clients": .integer(0)]
+        ["state": .string("live"), "status": .string(status), "active_at": .integer(0), "clients": .integer(0)]
     }
     let groups = Store.group(
         [
@@ -335,14 +335,64 @@ private let decoder = JSONDecoder()
             ]).decode(Draft.self)
         ])
     #expect(
-        groups.map(\.name) == ["site.workers", "app", "new"],
-        "the project needing input first; a project with only a draft is listed too")
-    let app = groups[1]
+        groups.map(\.name) == ["app", "new", "site.workers"],
+        "by name, whatever their states; a project with only a draft is listed too")
+    let app = groups[0]
     #expect(app.checkouts.map(\.checkout) == [.source, .worker(name: "add"), .worker(name: "fix")])
-    #expect(app.checkouts[0].sessions.map(\.key) == [5, 1, 6], "working, idle, then stopped")
+    #expect(app.checkouts[0].sessions.map(\.key) == [6, 5, 1], "newest first, whatever their states")
     #expect(app.sessionCount == 5)
-    #expect(groups[2].drafts.map(\.text) == ["later"])
-    #expect(groups[2].sessionCount == 1)
+    #expect(app.attention == 0)
+    #expect(groups[2].attention == 1, "a session needing input")
+    #expect(groups[1].drafts.map(\.text) == ["later"])
+    #expect(groups[1].sessionCount == 1)
+    // States changing move nothing: the same sessions, every one now needing input or stopped, keep their places.
+    let later = Store.group([
+        try session(1, "/p/app", nil, live("needs_input")),
+        try session(5, "/p/app", nil, ["state": .string("stopped")]),
+        try session(6, "/p/app", nil, live("working")),
+        try session(4, "/p/site.workers", nil, live("idle")),
+        try session(7, "/p/zed", nil, live("needs_input")),
+    ])
+    #expect(later.map(\.name) == ["app", "site.workers", "zed"])
+    #expect(later[0].checkouts[0].sessions.map(\.key) == [6, 5, 1])
+    #expect(later[0].attention == 1)
+
+    // The session picker: needing input, drafts, working, then idle; the latest
+    // activity first in each (a session's last status change, a draft's last edit, whatever their keys); stopped and
+    // stopping sessions aren't offered, nor an existing session's prompt draft.
+    let active = { (status: String, at: Int64) -> [String: JSON] in
+        ["state": .string("live"), "status": .string(status), "active_at": .integer(at), "clients": .integer(0)]
+    }
+    let draft = { (key: String, at: Int64) throws -> Draft in
+        try JSON.object([
+            "key": .string(key), "text": .string("later"), "updated_at": .integer(at),
+            "target": .object([
+                "kind": .string("new_session"), "project": .string("/p/new"),
+                "checkout": .object(["kind": .string("new_worker")]), "mode": .string("sandbox"),
+            ]),
+        ]).decode(Draft.self)
+    }
+    let boxDraft = try JSON.object([
+        "key": .string("box"), "text": .string("typing"), "updated_at": .integer(999),
+        "target": .object(["kind": .string("session"), "session": .integer(1)]),
+    ]).decode(Draft.self)
+    let picked = Store.switchable(
+        [
+            try session(1, "/p/app", nil, active("idle", 10)),
+            try session(2, "/p/app", nil, active("working", 5)),
+            try session(3, "/p/app", nil, ["state": .string("stopped")]),
+            try session(4, "/p/site", nil, active("needs_input", 50)),
+            try session(5, "/p/app", nil, active("stopping", 90)),
+            // Idle like session 1 and older by key, but active later: listed before it.
+            try session(0, "/p/app", nil, active("idle", 20)),
+            try session(9, "/p/zed", nil, active("needs_input", 40)),
+        ],
+        drafts: [try draft("d1", 7), try draft("d2", 8), boxDraft])
+    #expect(
+        picked.map(\.id) == [
+            "session:4", "session:9", "draft:d2", "draft:d1", "session:2", "session:0", "session:1",
+        ])
+    #expect(picked[2].project == "/p/new", "a draft's project is its new session's")
 }
 
 @Test func decodesSessionsAndReplies() throws {

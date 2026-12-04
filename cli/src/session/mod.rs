@@ -320,6 +320,8 @@ pub struct Shared {
     pub id: Option<String>,
     pub file: Option<String>,
     pub status: SessionStatus,
+    /// Unix milliseconds of `status`'s last change, or the launch.
+    pub active_at: u64,
     pub clients: usize,
     pub pid: Option<u32>,
     pub title: Option<String>,
@@ -335,6 +337,7 @@ impl Shared {
             relation: self.relation.clone(),
             mode: self.mode,
             status: self.status,
+            active_at: self.active_at,
             clients: self.clients,
             pid: self.pid,
             title: self.title.clone(),

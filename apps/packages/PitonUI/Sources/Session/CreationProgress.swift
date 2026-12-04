@@ -1,9 +1,9 @@
 import PitonKit
 import SwiftUI
 
-/// What a session that isn't live shows where its history will be, centered: a run's progress (the bar sweeping, and
-/// what the running step does), its failure (the error, Discard or Cancel, and Retry for a resume, which has no prompt
-/// box), or a stopped session's Resume.
+/// What a session that isn't live shows where its history will be, centered: its project, checkout, and item
+/// (`SessionHeader`) above a run's progress (the bar sweeping, and what the running step does), its failure (the error,
+/// Discard or Cancel, and Retry for a resume, which has no prompt box), or a stopped session's Resume.
 struct CreationProgress: View {
     let store: Store
     let session: SessionEntry
@@ -13,6 +13,10 @@ struct CreationProgress: View {
 
     var body: some View {
         VStack(spacing: theme.space.m) {
+            SessionHeader(
+                project: session.project, checkout: session.checkout.label, mode: session.mode, item: session.item
+            )
+            .padding(.bottom, theme.space.s)
             switch session.state {
             case .creating(let run, let step):
                 Text(status(run, step))

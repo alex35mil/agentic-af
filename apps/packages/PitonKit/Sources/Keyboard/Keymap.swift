@@ -321,6 +321,7 @@ public struct Keymap: Sendable, Hashable {
             (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),
+            (KeySequence(KeyChord(.t, [.command])), .action(.switchSession)),
             // In the window, not the session list: on the Mac the prompt box keeps focus, so the list rarely has it.
             (KeySequence(KeyChord(.down, [.option])), .action(.nextSession)),
             (KeySequence(KeyChord(.up, [.option])), .action(.previousSession)),
@@ -343,6 +344,8 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.k, [.command])), .action(.selectorActions)),
                 (KeySequence(KeyChord(.k, [.shift, .command])), .action(.selectorMenu)),
                 (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
+                // The new-session flow's: the projects over the step it's on.
+                (KeySequence(KeyChord(.o, [.command])), .action(.changeProject)),
             ]),
     ]
 

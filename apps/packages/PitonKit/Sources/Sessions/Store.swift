@@ -703,30 +703,41 @@ public final class Store {
         }
     }
 
-    /// Needs-input and failed first, then working and creating, then idle, stopping, and stopped; newest first within
-    /// each.
+    /// Newest first by creation, whatever the state, so a session never moves as it works, waits, or stops. Session
+    /// keys increase with creation time (the daemon seeds them from the clock and counts up), so the key is the order.
     nonisolated static func order(_ a: SessionEntry, _ b: SessionEntry) -> Bool {
-        let (ra, rb) = (rank(a.state), rank(b.state))
-        return ra != rb ? ra < rb : (a.updatedAt, a.key) > (b.updatedAt, b.key)
+        a.key > b.key
     }
 
-    nonisolated static func rank(_ state: SessionState) -> Int {
-        switch state {
-        case .live(let live):
+    /// The session picker's rows (⌘T): the live sessions needing input, the drafts of sessions not created yet, then the
+    /// working and the idle live sessions; within each group, the latest activity first (a live session's last
+    /// status change, a draft's last edit). Sessions on their way out (stopping) or not running (creating, failed,
+    /// stopped) aren't offered: the sidebar has them.
+    public var switchable: [Switchable] {
+        Self.switchable(sessions, drafts: drafts)
+    }
+
+    nonisolated static func switchable(_ sessions: [SessionEntry], drafts: [Draft]) -> [Switchable] {
+        let live = sessions.compactMap { session -> Switchable? in
+            guard let live = session.live else { return nil }
             switch live.status {
-            case .needsInput: 0
-            case .working: 1
-            case .idle: 2
-            case .stopping: 4
+            case .needsInput, .working, .idle: return .session(session, live)
+            case .stopping: return nil
             }
-        case .failed: 0
-        case .creating: 1
-        case .stopped: 5
+        }
+        let drafted = drafts.compactMap { draft -> Switchable? in
+            switch draft.target {
+            case .newSession(let session): .draft(draft, project: session.project)
+            case .session: nil
+            }
+        }
+        return (live + drafted).sorted { a, b in
+            a.group != b.group ? a.group < b.group : (a.activeAt, a.id) > (b.activeAt, b.id)
         }
     }
 
-    /// The sessions grouped by project: the project's own checkout first, then its workers by name; within each, in
-    /// `order`. Projects come in the order of their most urgent session, then by name.
+    /// The sidebar's order, which never follows state: projects by name; in each, the project's own checkout first,
+    /// then new workers, then its workers by name; within each, sessions in `order`.
     public var projects: [ProjectGroup] {
         Self.group(sessions, drafts: drafts)
     }
@@ -750,8 +761,12 @@ public final class Store {
             return ProjectGroup(path: path, checkouts: checkouts, drafts: draftsByProject[path] ?? [])
         }
         return groups.sorted { a, b in
-            let (ra, rb) = (a.urgency, b.urgency)
-            return ra != rb ? ra < rb : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            switch a.name.localizedStandardCompare(b.name) {
+            case .orderedAscending: true
+            case .orderedDescending: false
+            // Two checkouts of the same name: by path.
+            case .orderedSame: a.path < b.path
+            }
         }
     }
 }
@@ -763,6 +778,48 @@ extension Checkout {
         case .source: (0, "")
         case .newWorker: (1, "")
         case .worker(let name): (2, name)
+        }
+    }
+}
+
+/// A row of the session picker (⌘T): a live session, or a draft of a session not created yet.
+public enum Switchable: Sendable, Hashable, Identifiable {
+    case session(SessionEntry, LiveSession)
+    case draft(Draft, project: String)
+
+    public var id: String {
+        switch self {
+        case .session(let session, _): "session:\(session.key)"
+        case .draft(let draft, _): "draft:\(draft.key)"
+        }
+    }
+
+    public var project: String {
+        switch self {
+        case .session(let session, _): session.project
+        case .draft(_, let project): project
+        }
+    }
+
+    /// Its group in the picker: needing input, drafts (waiting on the user to send them), working, then idle.
+    var group: Int {
+        switch self {
+        case .session(_, let live):
+            switch live.status {
+            case .needsInput: 0
+            case .working: 2
+            case .idle: 3
+            case .stopping: 4
+            }
+        case .draft: 1
+        }
+    }
+
+    /// Its last activity, in Unix milliseconds: a live session's last status change, a draft's last edit.
+    var activeAt: UInt64 {
+        switch self {
+        case .session(_, let live): live.activeAt
+        case .draft(let draft, _): draft.updatedAt
         }
     }
 }
@@ -785,9 +842,23 @@ public struct ProjectGroup: Sendable, Hashable, Identifiable {
     public var name: String { URL(fileURLWithPath: path).lastPathComponent }
     public var sessionCount: Int { checkouts.reduce(0) { $0 + $1.sessions.count } + drafts.count }
 
-    /// The rank of the most urgent session (needs input first); drafts rank with idle sessions.
-    var urgency: Int {
-        let sessions = checkouts.flatMap(\.sessions).map { Store.rank($0.state) }
-        return (sessions + (drafts.isEmpty ? [] : [3])).min() ?? Int.max
+    /// Sessions waiting on the user (needing input, or failed): its header's badge, since the order doesn't show them.
+    public var attention: Int {
+        checkouts.flatMap(\.sessions).filter(\.needsAttention).count
+    }
+}
+
+extension SessionEntry {
+    /// Whether it waits on the user: it needs input, or a run failed.
+    public var needsAttention: Bool {
+        switch state {
+        case .live(let live):
+            switch live.status {
+            case .needsInput: true
+            case .idle, .working, .stopping: false
+            }
+        case .failed: true
+        case .creating, .stopped: false
+        }
     }
 }

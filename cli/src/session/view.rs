@@ -1596,6 +1596,7 @@ mod tests {
             },
             mode: LaunchMode::Sandbox,
             status: SessionStatus::Working,
+            active_at: 1_700_000_000_000,
             clients: 2,
             pid: Some(4242),
             title: Some("run it".into()),

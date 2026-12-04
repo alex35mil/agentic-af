@@ -364,10 +364,11 @@ public final class SelectorModel {
         return true
     }
 
-    /// The selected row's action that runs `keymapAction` (one beyond the slots, with its own binding), when it has
-    /// one.
+    /// The action that runs `keymapAction` (one with its own binding): the selected row's (beyond the slots), else the
+    /// page's own menu's (Change Project), when either has one.
     public func action(for keymapAction: AppAction) -> SelectorAction? {
         selected?.actions.first { $0.keymapAction == keymapAction }
+            ?? page.menu?.first { $0.keymapAction == keymapAction }
     }
 
     /// Runs the selected row's action for `keymapAction`; false when it has none.

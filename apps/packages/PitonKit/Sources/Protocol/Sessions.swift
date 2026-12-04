@@ -262,6 +262,8 @@ public enum SessionState: Sendable, Hashable, Decodable {
 /// A live session's pi.
 public struct LiveSession: Decodable, Sendable, Hashable {
     public let status: SessionStatus
+    /// Unix milliseconds of the status's last change, or the launch: its last activity.
+    public let activeAt: UInt64
     public let clients: Int
     public let pid: UInt32?
     /// pi's current session id and file; they change on `switch_session` / `new_session`.
@@ -270,6 +272,7 @@ public struct LiveSession: Decodable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case status, clients, pid
+        case activeAt = "active_at"
         case piID = "pi_id"
         case piFile = "pi_file"
     }

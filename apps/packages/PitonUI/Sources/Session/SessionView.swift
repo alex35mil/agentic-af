@@ -59,8 +59,8 @@ struct ConversationView: View {
     @State private var position = ScrollPosition()
     /// Who moves the history: it follows the conversation at its end, or stays where the user scrolled it.
     @State private var scroll = HistoryScroll()
-    /// The history's last geometry while it opens: the wait to show it restarts on each.
-    @State private var settling: ScrollMetrics?
+    /// The opening history's two waits to show it: its geometry resting, and the deadline after the snapshot.
+    @State private var opening = OpeningTimers()
     @Environment(ActionHandler.self) private var actions
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var width
@@ -146,24 +146,14 @@ struct ConversationView: View {
                 insetBottom: geometry.contentInsets.bottom)
         } action: { _, new in
             handle(.geometry(new))
-            settling = new
-        }
-        // Opening: the history shows once it has a snapshot and its geometry has rested 300 ms, already at the end. In an
-        // AppKit probe switching between two sessions whose items measure 50–450 ms after showing, 120 ms showed a
-        // couple of frames short of the end on every switch; 300 ms showed none.
-        .task(id: settleKey) {
-            guard model != nil else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            handle(.settled)
+            if model != nil, !scroll.shows { opening.rested { handle(.settled) } }
         }
         // At most 1 s after the snapshot, whatever it does: a session streaming faster than every 300 ms never rests,
         // and it shows then, following its end as any following history does.
-        .task(id: model == nil) {
-            guard model != nil else { return }
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            handle(.settled)
+        .onChange(of: model == nil, initial: true) { _, missing in
+            guard !missing, !scroll.shows else { return }
+            opening.deadline { handle(.settled) }
+            opening.rested { handle(.settled) }
         }
         .opacity(scroll.shows ? 1 : 0)
         // Until the snapshot comes, the spinner shows over the hidden history.
@@ -190,9 +180,6 @@ struct ConversationView: View {
             if new > old { handle(.follow) }
         }
     }
-
-    /// What the opening history waits on: a new geometry restarts the wait; an open one stops waiting.
-    private var settleKey: ScrollMetrics? { scroll.shows ? nil : settling }
 
     /// One event into the history's scroll state; the command it returns is applied. A change of mode is logged (the
     /// `scroll` category, at debug), so a session that opens short of its end can be traced.
@@ -335,5 +322,42 @@ struct ConversationView: View {
         guard images == 0 else { return }
         let draft = draft
         Task { await draft.commit() }
+    }
+}
+
+/// The opening history's waits to show it: its geometry resting 300 ms (each new geometry restarts it), and 1 s after
+/// the snapshot whatever it does. In an AppKit probe switching between two sessions whose items measure 50–450 ms after
+/// showing, 120 ms showed a couple of frames short of the end on every switch; 300 ms showed none.
+///
+/// Unstructured tasks, not `.task`: on the iPhone the split view reports the detail as gone right after showing it and
+/// cancels its view tasks while it stays on screen, which left the history hidden for good (it never settled; seen in a
+/// phone's log). Showing twice is harmless: `settled` does nothing once the history shows.
+@MainActor
+private final class OpeningTimers {
+    private var rest: Task<Void, Never>?
+    private var limit: Task<Void, Never>?
+
+    /// The geometry changed: `settled` runs once it has rested 300 ms.
+    func rested(_ settled: @escaping @MainActor () -> Void) {
+        rest?.cancel()
+        rest = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            settled()
+        }
+    }
+
+    /// The snapshot came: `settled` runs within 1 s, once.
+    func deadline(_ settled: @escaping @MainActor () -> Void) {
+        guard limit == nil else { return }
+        limit = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            settled()
+        }
+    }
+
+    deinit {
+        rest?.cancel()
+        limit?.cancel()
     }
 }

@@ -18,12 +18,19 @@ enum PickerOptions<Value: Hashable> {
 }
 
 /// An open picker's menu, as the window draws it (`ActionHandler.menu`, `.windowMenu`): the same `PitonMenuList` the
-/// selector's ⌘K opens, over everything, anchored above the control that opened it (`anchor`, in the window's space), or
-/// centered over the window when a key opened it.
+/// selector's ⌘K opens, over everything, anchored to the control that opened it (`anchor`, in the window's space): above
+/// it (a prompt box's controls, at the window's bottom) or below it (a sidebar project header's `…`); or centered
+/// over the window when a key opened it.
 @MainActor
 struct WindowMenu: Identifiable {
+    /// Which side of its control a menu opens on.
+    enum Side {
+        case above, below
+    }
+
     let id = UUID()
     let anchor: CGRect?
+    var side: Side = .above
     let content: AnyView
 }
 
@@ -183,9 +190,13 @@ private struct WindowMenuLayer: View {
         guard let anchor = menu.anchor else {
             return CGPoint(x: (window.width - size.width) / 2, y: (window.height - size.height) / 2)
         }
-        // Above the control with a small gap, kept inside the window.
+        // Beside the control with a small gap, kept inside the window.
         let x = min(max(anchor.minX - window.minX, 8), max(window.width - size.width - 8, 8))
-        let y = max(anchor.minY - window.minY - size.height - 6, 8)
+        let y: CGFloat =
+            switch menu.side {
+            case .above: max(anchor.minY - window.minY - size.height - 6, 8)
+            case .below: min(anchor.maxY - window.minY + 6, max(window.height - size.height - 8, 8))
+            }
         return CGPoint(x: x, y: y)
     }
 }

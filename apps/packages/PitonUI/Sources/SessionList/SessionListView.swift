@@ -5,9 +5,9 @@ import SwiftUI
     import AppKit
 #endif
 
-/// Every session grouped by project (its workers under it), needing attention first, with a button to start one. A
-/// project's stopped sessions fold under one row; its history (every stopped conversation, pi's own files included) is
-/// in the project's menu.
+/// Every session grouped by project (its workers under it), in an order that never follows state (`Store.projects`), with
+/// a button to start one. Each project's header counts its sessions needing the user. A project's stopped sessions fold
+/// under one row; its history (every stopped conversation, pi's own files included) is in the project's menu.
 struct SessionListView: View {
     @Bindable var store: Store
     @Binding var selected: Selected?
@@ -37,12 +37,9 @@ struct SessionListView: View {
                 ForEach(store.projects) { project in
                     // An ordinary, nonselectable header row: native Section chrome adds another divider and its own
                     // platform-dependent spacing on top of ours.
-                    ProjectHeader(project: project) {
-                        Button("New Session", systemImage: "plus") { actions.create(in: project.path) }
-                        Button("History…", systemImage: "clock.arrow.circlepath") { history = project }
-                    }
-                    .listRowStyle()
-                    .selectionDisabled()
+                    ProjectHeader(project: project) { anchor in projectMenu(project, anchor) }
+                        .listRowStyle()
+                        .selectionDisabled()
                     ForEach(project.drafts) { draft in draftRow(draft) }
                     let stopped = project.checkouts.flatMap(\.sessions).filter(\.isStopped)
                     ForEach(project.checkouts) { checkout in
@@ -196,6 +193,19 @@ struct SessionListView: View {
         }
     }
 
+    /// A project's menu under its `…`: a new session there, and its history.
+    private func projectMenu(_ project: ProjectGroup, _ anchor: CGRect) {
+        let entries = [
+            MenuEntry(id: "new", title: "New Session", systemImage: "plus") { actions.create(in: project.path) },
+            MenuEntry(id: "history", title: "History\u{2026}", systemImage: "clock.arrow.circlepath") {
+                history = project
+            },
+        ]
+        actions.menu = WindowMenu(
+            anchor: anchor, side: .below,
+            content: AnyView(PitonMenuList(entries: entries, close: { actions.menu = nil })))
+    }
+
     private var emptyTitle: String {
         switch store.link {
         case .connected: "No sessions"
@@ -261,29 +271,40 @@ extension View {
 }
 
 /// A project's name and session count, above its sessions, with its menu: new sessions there, and its history.
-struct ProjectHeader<Actions: View>: View {
+struct ProjectHeader: View {
     @Environment(\.theme) private var theme
     let project: ProjectGroup
-    @ViewBuilder let menu: () -> Actions
+    /// Opens the project's menu under the given frame.
+    let menu: (CGRect) -> Void
+    @State private var frame: CGRect = .zero
     @Environment(\.typography) private var typography
 
     var body: some View {
         HStack(spacing: 8) {
             Rectangle().fill(theme.accent.fg).frame(width: theme.markerWidth, height: theme.space.m)
             SectionLabel(project.name, color: theme.text)
+            // The order doesn't show what needs the user: this does.
+            if project.attention > 0 {
+                PitonBadge("\(project.attention)", role: .danger)
+                    .accessibilityLabel("\(project.attention) need you")
+            }
             Rectangle().fill(theme.hairline).frame(height: 1)
             Text("\(project.sessionCount)")
                 .font(typography.data(.label))
                 .foregroundStyle(theme.dim)
-            Menu {
-                menu()
+            Button {
+                menu(frame)
             } label: {
-                Image(systemName: "ellipsis")
-                    .foregroundStyle(theme.secondary)
+                Label("\(project.name) menu", systemImage: "ellipsis")
             }
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
+            .buttonStyle(PitonButton(.glyph, role: .quiet))
+            .focusable(false)
             .fixedSize()
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: {
+                frame = $0
+            }
         }
         .padding(.top, 16)
         .padding(.bottom, 4)
@@ -401,16 +422,23 @@ struct DraftRow: View {
 
     private var checkoutLabel: String {
         guard case .newSession(let session) = draft.target else { return "" }
-        switch session.checkout {
-        case .source: return "source"
-        case .newWorker: return "new worker"
-        case .worker(let name): return name
-        }
+        return session.checkout.label
     }
 }
 
 extension Checkout {
     /// How a row names where the session runs.
+    var label: String {
+        switch self {
+        case .source: "source"
+        case .newWorker: "new worker"
+        case .worker(let name): name
+        }
+    }
+}
+
+extension CheckoutChoice {
+    /// How a row names where a session not created yet will run, as `Checkout.label` does for one that exists.
     var label: String {
         switch self {
         case .source: "source"

@@ -20,6 +20,8 @@ pub struct LiveInfo {
     pub relation: crate::project::Relation,
     pub mode: LaunchMode,
     pub status: SessionStatus,
+    /// Unix milliseconds of its status's last change (or its launch): its last activity, for ordering by it.
+    pub active_at: u64,
     pub clients: usize,
     pub pid: Option<u32>,
     /// The session name, or the first line of the first user message.
@@ -31,6 +33,7 @@ impl LiveInfo {
     pub fn state(&self) -> LiveState {
         LiveState {
             status: self.status,
+            active_at: self.active_at,
             clients: self.clients,
             pid: self.pid,
             pi_id: self.id.clone(),
@@ -43,6 +46,8 @@ impl LiveInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     pub status: SessionStatus,
+    /// Unix milliseconds of the status's last change, or the launch.
+    pub active_at: u64,
     pub clients: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,

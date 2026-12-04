@@ -13,6 +13,7 @@
       "title": "Fix login",
       "state": "live",
       "status": "working",
+      "active_at": 1700000000000,
       "clients": 2,
       "pid": 4242,
       "pi_id": "01a1-session",
