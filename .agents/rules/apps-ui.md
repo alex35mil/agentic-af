@@ -9,7 +9,7 @@ Every screen, control, and surface the apps draw is built from Piton's own compo
 (`apps/packages/PitonUI/Sources/Components/`, the theme's tokens), never assembled from SwiftUI's default chrome.
 
 - **Use the components.** Buttons are `PitonButton` styles, fields `PitonTextField`/`PitonSearchField`, lists
-  `PitonRow`, menus `PitonMenuList`, pickers `PitonPicker`, toggles, segmented controls, badges, keycaps, sections,
+  `PitonRow`, menus `PitonMenuList`, pickers `PitonPicker`, steppers `PitonStepper`, toggles, segmented controls, badges, keycaps, sections,
   cards, banners, overlays, toasts, empty states, and selectors are the components of those names. Colors, fonts,
   spacing, corners, and borders come from the theme (`@Environment(\.theme)`), never literals.
 - **No default system chrome in a Piton surface:** no `.borderedProminent`/`.bordered` buttons, system `Menu` or

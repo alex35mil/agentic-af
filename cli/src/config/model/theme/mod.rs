@@ -31,10 +31,13 @@ use std::collections::BTreeMap;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use self::expression::{Expression, evaluate};
 pub use self::{
     expression::Value,
-    tokens::{CORNER_STYLES, FontWeight, TOKENS, TokenType, token_named},
+    tokens::{CornerStyle, FontWeight, TOKENS, TokenSource, TokenType, token_named},
+};
+use self::{
+    expression::{Expression, evaluate},
+    tokens::{CORNER_STYLE, Token, TokenKey},
 };
 use super::client::{Device, PerDevice};
 
@@ -160,6 +163,13 @@ pub enum ThemeError {
     },
     #[error("{at}: unknown token {key:?}")]
     UnknownToken { at: String, key: String },
+    #[error("{at}: {key} follows shape.corner and can't be set: set {round} or {chamfer}")]
+    Derived {
+        at: String,
+        key: String,
+        chamfer: &'static str,
+        round: &'static str,
+    },
     #[error("{at}: {key} is a {kind} token: {rule}")]
     WrongPlace {
         at: String,
@@ -317,6 +327,17 @@ pub fn check_values(at: &str, values: &TokenValues, place: Place) -> Result<(), 
             at: at.to_string(),
             key: key.clone(),
         })?;
+        match token.source {
+            TokenSource::Set { .. } => {}
+            TokenSource::ByCornerStyle(per_style) => {
+                return Err(ThemeError::Derived {
+                    at: at.to_string(),
+                    key: key.clone(),
+                    chamfer: per_style.chamfer,
+                    round: per_style.round,
+                });
+            }
+        }
         let fits = match place {
             Place::Theme => !token.token_type.in_palette(),
             Place::Palette => token.token_type.in_palette(),
@@ -485,9 +506,9 @@ pub fn resolve(catalog: &Catalog, selection: &Selection<'_>, device: Device) -> 
             .map(|(value, _)| value.clone())
     };
 
-    // The theme's tokens: user overrides, then the chain.
+    // The theme's tokens: user overrides, then the chain. A token that follows the corner style is never set.
     let mut layers: BTreeMap<&'static str, toml::Value> = BTreeMap::new();
-    for token in TOKENS.iter().filter(|t| !t.token_type.in_palette()) {
+    for token in TOKENS.iter().filter(|t| !t.token_type.in_palette() && settable(t)) {
         let found = value_for(selection.theme_tokens, token.key)
             .or_else(|| value_for(selection.tokens, token.key))
             .or_else(|| chain.iter().find_map(|(_, t)| value_for(Some(&t.tokens), token.key)));
@@ -504,7 +525,7 @@ pub fn resolve(catalog: &Catalog, selection: &Selection<'_>, device: Device) -> 
     let palette = |(id, palette): (String, &Palette)| -> Result<ResolvedPalette, ThemeError> {
         let overrides = selection.palette_tokens.and_then(|palettes| palettes.get(&id));
         let mut layers: BTreeMap<&'static str, toml::Value> = BTreeMap::new();
-        for token in TOKENS.iter().filter(|t| t.token_type.in_palette()) {
+        for token in TOKENS.iter().filter(|t| t.token_type.in_palette() && settable(t)) {
             let found = value_for(overrides, token.key).or_else(|| {
                 chain
                     .iter()
@@ -554,17 +575,34 @@ fn wire(value: &Value) -> Option<ValueWire> {
     }
 }
 
+/// Whether a palette, a theme, or the user can set `token`.
+fn settable(token: &Token) -> bool {
+    match token.source {
+        TokenSource::Set { .. } => true,
+        TokenSource::ByCornerStyle(_) => false,
+    }
+}
+
 /// Evaluates every token whose type `include` takes, from `set` (a token's value as written) or its default,
-/// following references and checking types and cycles.
+/// following references and checking types and cycles. A token that follows the corner style is a reference to the
+/// resolved style's token, so whatever references it follows the style too.
 fn evaluate_all(
     set: &BTreeMap<&'static str, toml::Value>,
     include: impl Fn(TokenType) -> bool,
 ) -> Result<BTreeMap<String, Value>, ThemeError> {
     let mut expressions: BTreeMap<&'static str, (Expression, TokenType)> = BTreeMap::new();
+    let mut by_style = Vec::new();
     for token in TOKENS.iter().filter(|t| include(t.token_type)) {
+        let default = match token.source {
+            TokenSource::Set { default } => default,
+            TokenSource::ByCornerStyle(per_style) => {
+                by_style.push((token, per_style));
+                continue;
+            }
+        };
         let raw = match set.get(token.key) {
             Some(value) => value.clone(),
-            None => toml::from_str::<toml::Table>(&format!("v = {}", token.default))
+            None => toml::from_str::<toml::Table>(&format!("v = {default}"))
                 .expect("a token's default parses")
                 .remove("v")
                 .expect("the default is there"),
@@ -576,11 +614,36 @@ fn evaluate_all(
         expressions.insert(token.key, (expression, token.token_type));
     }
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
+    if !by_style.is_empty() {
+        let style = corner_style(&expressions, &mut values)?;
+        for (token, per_style) in by_style {
+            let target = TokenKey::parse(per_style.get(style)).expect("a corner style's token key parses");
+            expressions.insert(token.key, (Expression::Reference(target), token.token_type));
+        }
+    }
     for key in expressions.keys().copied().collect::<Vec<_>>() {
         let mut visiting = Vec::new();
         value_of(key, &expressions, &mut values, &mut visiting)?;
     }
     Ok(values)
+}
+
+/// The resolved corner style: `shape.corner`'s value.
+fn corner_style(
+    expressions: &BTreeMap<&'static str, (Expression, TokenType)>,
+    values: &mut BTreeMap<String, Value>,
+) -> Result<CornerStyle, ThemeError> {
+    let unexpected = |found: &str| ThemeError::Resolve {
+        key: CORNER_STYLE.to_string(),
+        reason: format!("expected one of {}, got {found}", CornerStyle::NAMES.join(", ")),
+    };
+    match value_of(CORNER_STYLE, expressions, values, &mut Vec::new())? {
+        Value::Keyword(name) => CornerStyle::parse(name).ok_or_else(|| unexpected(name)),
+        Value::Color(_) => Err(unexpected("a color")),
+        Value::Length(_) | Value::Number(_) => Err(unexpected("a number")),
+        Value::FontFamily(_) => Err(unexpected("a font family")),
+        Value::FontWeight(_) => Err(unexpected("a font weight")),
+    }
 }
 
 fn value_of(
@@ -665,7 +728,7 @@ mod tests {
         assert_eq!(number(&theme, "corner.l"), 4.0);
         let tech = catalog(&[(
             "tech",
-            "name = \"Tech\"\n[tokens]\n\"shape.corner\" = \"chamfer\"\n\"corner.l\" = 9\n",
+            "name = \"Tech\"\n[tokens]\n\"shape.corner\" = \"chamfer\"\n\"corner.chamfer.l\" = 10\n",
         )])
         .unwrap();
         let theme = resolved(
@@ -676,7 +739,7 @@ mod tests {
             },
         );
         assert_eq!(theme.tokens["shape.corner"], ValueWire::Keyword("chamfer"));
-        assert_eq!(number(&theme, "corner.l"), 9.0);
+        assert_eq!(number(&theme, "corner.l"), 10.0);
         let err = catalog(&[("bad", "name = \"Bad\"\n[tokens]\n\"shape.corner\" = \"rund\"\n")])
             .unwrap_err()
             .to_string();
@@ -691,6 +754,7 @@ mod tests {
             },
         );
         assert_eq!(theme.tokens["shape.corner"], ValueWire::Keyword("chamfer"));
+        assert_eq!(number(&theme, "corner.m"), 8.0);
         let wrong: TokenValues = toml::from_str("\"shape.corner\" = \"{corner.l}\"\n").unwrap();
         assert!(
             resolve(
@@ -703,6 +767,63 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Each style has its own sizes; `corner.*` is the style in effect's, and so is whatever references it.
+    #[test]
+    fn corner_sizes_follow_the_style() {
+        let builtin = resolved(&Catalog::built_in(), &Selection::default());
+        for (key, value) in [
+            ("corner.round.s", 4.0),
+            ("corner.round.m", 4.0),
+            ("corner.round.l", 4.0),
+            ("corner.chamfer.s", 6.0),
+            ("corner.chamfer.m", 8.0),
+            ("corner.chamfer.l", 9.0),
+        ] {
+            assert_eq!(number(&builtin, key), value, "{key}");
+        }
+        let sizes = "\"corner.round.m\" = 20\n\"corner.chamfer.m\" = 12\n";
+        let with = |style: &str| {
+            let every: TokenValues = toml::from_str(&format!("\"shape.corner\" = \"{style}\"\n{sizes}")).unwrap();
+            resolved(
+                &Catalog::built_in(),
+                &Selection {
+                    tokens: Some(&every),
+                    ..Selection::default()
+                },
+            )
+        };
+        let round = with("round");
+        assert_eq!(number(&round, "corner.m"), 20.0);
+        // Concentric: 20 - row.inset (8).
+        assert_eq!(number(&round, "row.radius"), 12.0);
+        let chamfer = with("chamfer");
+        assert_eq!(number(&chamfer, "corner.m"), 12.0);
+        assert_eq!(number(&chamfer, "row.radius"), 6.0);
+        assert_eq!(number(&chamfer, "corner.round.m"), 20.0);
+    }
+
+    /// `corner.*` can't be set anywhere: the error names the tokens to set instead.
+    #[test]
+    fn corner_sizes_in_effect_are_not_set() {
+        let err = catalog(&[("x", "name = \"X\"\n[tokens]\n\"corner.m\" = 6\n")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("themes/x.toml"), "{err}");
+        assert!(
+            err.contains("corner.round.m") && err.contains("corner.chamfer.m"),
+            "{err}"
+        );
+        let every: TokenValues = toml::from_str("\"corner.l\" = 6\n").unwrap();
+        assert!(matches!(
+            check_values("appearance.tokens", &every, Place::Theme),
+            Err(ThemeError::Derived { .. })
+        ));
+        assert!(matches!(
+            check_values("appearance.overrides.x.palettes.p", &every, Place::Palette),
+            Err(ThemeError::Derived { .. })
+        ));
     }
 
     /// The built-in theme is today's look: Graphite's surfaces derive to the colors the apps had.

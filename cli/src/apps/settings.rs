@@ -183,19 +183,22 @@ pub static CATALOG: &[Entry] = &[
     // The user's fonts: overrides of the font tokens for every theme.
     entry_of(Scope::Client, TEXT_FONT, Text, Live, null),
     entry_of(Scope::Client, CODE_FONT, Text, Live, null),
-    // The corner style and sizes: overrides of the shape tokens for every theme. Unset: the theme's.
+    // The corner style and each style's sizes: overrides of the shape tokens for every theme. Unset: the theme's.
     entry_of(
         Scope::Client,
         CORNER_STYLE,
         ValueType::Choice {
-            options: crate::config::CORNER_STYLES,
+            options: &crate::config::CornerStyle::NAMES,
         },
         Live,
         null,
     ),
-    entry_of(Scope::Client, CORNER_S, Integer, Live, null),
-    entry_of(Scope::Client, CORNER_M, Integer, Live, null),
-    entry_of(Scope::Client, CORNER_L, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_ROUND_S, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_ROUND_M, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_ROUND_L, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_CHAMFER_S, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_CHAMFER_M, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_CHAMFER_L, Integer, Live, null),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -246,10 +249,13 @@ pub const TEXT_FONT: &str = "appearance.tokens.\"font.body.family\"";
 pub const CODE_FONT: &str = "appearance.tokens.\"font.mono.family\"";
 /// The corner style override's key.
 pub const CORNER_STYLE: &str = "appearance.tokens.\"shape.corner\"";
-/// The corner size overrides' keys: a control's, an overlay's, a panel's.
-pub const CORNER_S: &str = "appearance.tokens.\"corner.s\"";
-pub const CORNER_M: &str = "appearance.tokens.\"corner.m\"";
-pub const CORNER_L: &str = "appearance.tokens.\"corner.l\"";
+/// Each corner style's size overrides' keys: a control's, an overlay's, a panel's.
+pub const CORNER_ROUND_S: &str = "appearance.tokens.\"corner.round.s\"";
+pub const CORNER_ROUND_M: &str = "appearance.tokens.\"corner.round.m\"";
+pub const CORNER_ROUND_L: &str = "appearance.tokens.\"corner.round.l\"";
+pub const CORNER_CHAMFER_S: &str = "appearance.tokens.\"corner.chamfer.s\"";
+pub const CORNER_CHAMFER_M: &str = "appearance.tokens.\"corner.chamfer.m\"";
+pub const CORNER_CHAMFER_L: &str = "appearance.tokens.\"corner.chamfer.l\"";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -1231,8 +1237,9 @@ mod tests {
         assert!(theme.resolved.unwrap_err().contains("gone"));
     }
 
-    /// The corner style and sizes are written under `[appearance.tokens]` and change the theme the device draws with;
-    /// a style the token doesn't take is refused before anything is written.
+    /// The corner style and each style's sizes are written under `[appearance.tokens]` and change the theme the device
+    /// draws with: a style's size applies while corners are in that style. A style the token doesn't take, and the sizes
+    /// that follow the style, are refused before anything is written.
     #[test]
     fn the_corner_style_is_set_from_the_apps() {
         let dir = tempfile::tempdir().unwrap();
@@ -1244,18 +1251,32 @@ mod tests {
             &validate(Scope::Client, CORNER_STYLE, &json!("round"), every).unwrap(),
         )
         .unwrap();
-        write(&paths, &validate(Scope::Client, CORNER_L, &json!(12), every).unwrap()).unwrap();
+        write(
+            &paths,
+            &validate(Scope::Client, CORNER_CHAMFER_L, &json!(12), every).unwrap(),
+        )
+        .unwrap();
         let text = std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap();
         assert!(text.contains("\"shape.corner\" = \"round\""), "{text}");
+        let number = |n: f64| crate::config::theme_value::ValueWire::Number(n);
         let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac).resolved.unwrap();
         assert_eq!(
             theme.tokens["shape.corner"],
             crate::config::theme_value::ValueWire::Keyword("round")
         );
-        assert_eq!(
-            theme.tokens["corner.l"],
-            crate::config::theme_value::ValueWire::Number(12.0)
-        );
+        assert_eq!(theme.tokens["corner.chamfer.l"], number(12.0));
+        assert_eq!(theme.tokens["corner.l"], number(4.0), "round: the chamfer's size waits");
+        write(
+            &paths,
+            &validate(Scope::Client, CORNER_STYLE, &json!("chamfer"), every).unwrap(),
+        )
+        .unwrap();
+        let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac).resolved.unwrap();
+        assert_eq!(theme.tokens["corner.l"], number(12.0));
+        assert!(matches!(
+            validate(Scope::Client, "appearance.tokens.\"corner.l\"", &json!(3), every),
+            Err(SetError::Unknown { .. })
+        ));
         assert!(matches!(
             validate(Scope::Client, CORNER_STYLE, &json!("rund"), every),
             Err(SetError::WrongType { .. })

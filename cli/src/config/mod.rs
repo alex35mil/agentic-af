@@ -48,7 +48,7 @@ pub use self::{
             ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions, Workflows,
         },
         theme::{
-            CORNER_STYLES, Catalog as ThemeCatalog, ResolvedTheme, ThemeSummary, contrast::check as check_contrast,
+            Catalog as ThemeCatalog, CornerStyle, ResolvedTheme, ThemeSummary, contrast::check as check_contrast,
             resolve as resolve_theme,
         },
     },

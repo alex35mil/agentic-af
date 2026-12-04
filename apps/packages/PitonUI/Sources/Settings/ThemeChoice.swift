@@ -38,42 +38,50 @@ struct ThemeChoice: View {
         }
         .disabled(store.daemon == nil)
         Section {
-            Picker("Corners", selection: cornerStyle) {
-                Text("Theme's Default").tag(String?.none)
-                Text("Chamfered").tag(String?.some("chamfer"))
-                Text("Rounded").tag(String?.some("round"))
+            LabeledContent("Corners") {
+                PitonSegmented(
+                    selection: cornerStyle,
+                    options: [(nil, "Theme's Default"), ("chamfer", "Chamfered"), ("round", "Rounded")])
             }
-            cornerSize("appearance.tokens.\"corner.s\"", title: "Controls", detail: "Buttons, fields, the composer.")
-            cornerSize("appearance.tokens.\"corner.m\"", title: "Overlays", detail: "The command palette.")
-            cornerSize("appearance.tokens.\"corner.l\"", title: "Panels", detail: "Cards, messages, tool calls.")
+            cornerSize(.s, title: "Controls", detail: "Buttons, fields, the composer.")
+            cornerSize(.m, title: "Overlays", detail: "The command palette.")
+            cornerSize(.l, title: "Panels", detail: "Cards, messages, tool calls.")
         } header: {
             Text("Shape")
         } footer: {
-            Text("Over any theme. A size is the cut of a chamfer or the radius of a rounded corner, in points.")
+            Text(
+                "Over any theme. Each style has its own sizes: the cut of a chamfer, or the radius of a rounded corner, in points. These are the \(styleName) sizes."
+            )
         }
         .disabled(store.daemon == nil)
     }
 
-    /// A corner size: the theme's until set; the stepper starts from the size in effect.
+    /// A corner size of the style in effect: the theme's until set; the stepper starts from the size the theme gives.
+    /// Switching style shows the other style's sizes.
     @ViewBuilder
-    private func cornerSize(_ key: String, title: String, detail: String) -> some View {
-        let set = integer(key)
+    private func cornerSize(_ size: CornerSize, title: String, detail: String) -> some View {
+        let style = theme.cornerStyle
+        let key = sizeKey(size, style)
         LabeledContent {
             HStack(spacing: theme.space.s) {
-                if set != nil {
-                    Button("Reset", systemImage: "arrow.counterclockwise") { write(key, .null) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
+                if integer(key) != nil {
+                    Button("Use the theme's size", systemImage: "arrow.counterclockwise") { write(key, .null) }
+                        .buttonStyle(PitonButton(.icon, role: .quiet, size: .s))
                         .help("Use the theme's size")
                 }
-                Stepper(
-                    "\(set ?? inEffect(key)) pt", value: size(key), in: 0...24
-                )
-                .monospacedDigit()
+                PitonStepper(title, value: sizeBinding(size, style), in: 0...24, unit: "pt")
             }
         } label: {
             Text(title)
             Text(detail)
+        }
+    }
+
+    /// The style in effect, as the footer names it.
+    private var styleName: String {
+        switch theme.cornerStyle {
+        case .chamfer: "chamfered"
+        case .round: "rounded"
         }
     }
 
@@ -84,21 +92,17 @@ struct ThemeChoice: View {
             set: { write(key, $0.map(JSON.string) ?? .null) })
     }
 
-    private func size(_ key: String) -> Binding<Int> {
-        Binding(
-            get: { integer(key) ?? inEffect(key) },
-            set: { write(key, .integer(Int64($0))) })
+    /// The every-theme override of `size` in `style`: `appearance.tokens."corner.round.m"`.
+    private func sizeKey(_ size: CornerSize, _ style: CornerStyle) -> String {
+        "appearance.tokens.\"\(size.token(in: style))\""
     }
 
-    /// The size the theme gives now, for a stepper to start from.
-    private func inEffect(_ key: String) -> Int {
-        let size: CornerSize =
-            switch key {
-            case "appearance.tokens.\"corner.s\"": .s
-            case "appearance.tokens.\"corner.m\"": .m
-            default: .l
-            }
-        return Int(theme.corner(size).rounded())
+    /// The override, or the size the theme gives now, for the stepper to start from.
+    private func sizeBinding(_ size: CornerSize, _ style: CornerStyle) -> Binding<Int> {
+        let key = sizeKey(size, style)
+        return Binding(
+            get: { integer(key) ?? Int(theme.corner(size, of: style).rounded()) },
+            set: { write(key, .integer(Int64($0))) })
     }
 
     private var themes: [ThemeSummary] { store.daemon?.theme.themes ?? [] }
