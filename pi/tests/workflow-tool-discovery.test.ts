@@ -15,6 +15,7 @@ import permissions from "../extensions/permissions/index.ts"
 import initialize from "../workflows/extensions/init/index.ts"
 import { activateWorkflowDiscovery } from "../workflows/extensions/__lib/tools.ts"
 import { answer, call, nativeSessionFixture } from "./native-session-fixture.ts"
+import { registeredWorkflowTools } from "./workflow-tools-fixture.ts"
 
 function accepts(schema: TSchema, input: unknown): boolean {
     return compile(schema).check(input)
@@ -113,13 +114,14 @@ describe("workflow tool discovery", () => {
 
     it("keeps the listed workflow declarations well under Codemode's inline budget", () => {
         // pi lists codemode tools within a shared 3000-token budget (characters / 4) and silently drops the rest.
-        const tools: Parameters<ExtensionAPI["registerTool"]>[0][] = []
-        initialize({
-            on() {},
-            events: createEventBus(),
-            registerTool: (tool: (typeof tools)[number]) => tools.push(tool),
-        } as never)
-        const listed = tools.filter((tool) => tool.exposure === "codemode")
+        const listed = registeredWorkflowTools().filter((tool) => tool.exposure === "codemode")
+        assert.deepEqual(listed.map((tool) => tool.name).sort(), [
+            "publish_plan",
+            "set_activity",
+            "ship_task",
+            "start_task",
+            "submit_task",
+        ])
         const characters = listed.reduce(
             (sum, tool) => sum + tool.description.length + JSON.stringify(tool.parameters).length,
             0,

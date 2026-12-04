@@ -1,5 +1,9 @@
 # Deliverable extension
 
+## Step tools
+
+`submit.ts` (`submit_task`) and `ship.ts` (`ship_task`) are listed step tools: they decide in code and return the calls to run (`../__lib/steps.ts`), calling no provider. `submit_task` checks the delivery, the forge, and the final review, saves the PR intent through `beginPullRequestCreation` (`../integrations/creation.ts`), renders the body from the completion artifact (`renderEntityProviderBody`), and returns the push (`git push` or `push_umbrella_branch`), the PR create with `record_resource_creation` and a retry on `PullRequest.head (invalid)` (#116), then In Review with Phase cleared. `ship_task` asks for the recorded PR's read, decides through `shippingReadDecision` (the same decision `prepare_integration_merge` makes), asks for the commit title before a merge, and only from a merged read returns Done with Phase cleared, `read_blocked_items`, `cleanup_delivery_branch`, and `inspect_session_analysis`, or for a part `record_task_part` and In Progress with Execution. Their board writes come from `activityWrites` in `../integrations/activity.ts`.
+
 Registers native deferred `cleanup_delivery_branch`, which validates and executes one explicitly approved post-merge cleanup of a delivered branch in the current clone without remote deletion, and `prepare_merge_resolution_comment`. A delivered branch is a Task's branch into its target, the current part of a Task that ships in parts into the Task's base, or a parent's umbrella branch into its base (`requireDelivery` in `../__lib/entity.ts`); the user-review tools take the same. Cleanup refuses a part.
 
 ## Parts

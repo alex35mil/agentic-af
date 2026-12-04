@@ -68,10 +68,10 @@ Apply this bar when planning, implementing, and handling review findings. Review
 
 The plan informs the user. It waits for approval only when the item is marked (below). Without a tracker, or for a local Task, skip the Phase, publication, and gate steps ([when a role is off](./integrations/shared.md#when-a-role-is-off)).
 
-1. Set Planning with the Phase tool for the configured tracker when Phase is configured, then call `review_task` with `phase: "plan"`. Handle the cycle as described in [review](./review.md).
-2. Publish the plan, as described in [provider bodies](./integrations/shared.md#provider-bodies). A plan listing `## Subtasks` waits for acceptance first ([parent Tasks](./deliverable/parent-task.md)).
+1. Call `set_activity` with `planning` (start already set it for a new Task), then `review_task` with `phase: "plan"`. Handle the cycle as described in [review](./review.md).
+2. Publish the plan with `publish_plan` ([provider bodies](./integrations/shared.md#provider-bodies)). A plan listing `## Subtasks` waits for acceptance first ([parent Tasks](./deliverable/parent-task.md)).
 3. Check [plan approval](#plan-approval). When the plan waits, keep Planning and stop with about five highlights, any [unhandled cases](#credible-cases), any open concerns from the review, any questions, and a request to approve.
-4. Otherwise set Execution (when Phase is configured) and send one message: about five highlights, any unhandled cases, any open concerns, and any questions. With no question, continue into implementation in the same turn. The user can interrupt at any time.
+4. Otherwise call `set_activity` with `execution` and send one message: about five highlights, any unhandled cases, any open concerns, and any questions. With no question, continue into implementation in the same turn. The user can interrupt at any time.
 
 ### Plan approval
 

@@ -234,7 +234,7 @@ function cloneBranchExists(root: string, branch: string): boolean {
 }
 
 describe("Deliverable branch cleanup", () => {
-    it("registers the part, cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
+    it("registers the submit, ship, part, cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
         const tools: string[] = []
         registerDeliverable({
             on() {},
@@ -242,6 +242,8 @@ describe("Deliverable branch cleanup", () => {
             registerTool: (tool: { name: string }) => tools.push(tool.name),
         } as unknown as ExtensionAPI)
         assert.deepEqual(tools, [
+            "submit_task",
+            "ship_task",
             "mark_task_in_parts",
             "record_task_part",
             "drop_task_part",

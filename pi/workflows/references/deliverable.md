@@ -12,6 +12,8 @@ Related files, read when the step is reached:
 
 ## Resume
 
+**Finish only:** when the request is only to ship work already submitted (In Review with its PR recorded), call `ship_task` directly and skip these steps; it checks everything shipping needs.
+
 1. Follow the preparation and entity-selection gates in [artifacts](./artifacts.md#initialization-inputs).
 2. Read:
    - `brief.md`, `metadata.json`, `notes.md`, and `pending.md` when present;
@@ -31,7 +33,7 @@ Initialization starts from the tracker object ([integration roles](./integration
 - Run the `blockers` step that `initialize_integration` and `resume_integration` return before planning or continuing ([blocked-by relations](./integrations/shared.md#blocked-by-relations)).
 - Permission denial, invalid configuration, or provider failure: follow the [MCP boundary](./core.md#mcp-boundary). Nothing local replaces an unavailable tracker.
 
-After every `plan.md` change, publish the plan as described in [provider bodies](./integrations/shared.md#provider-bodies). Once it's published, each change posts a one-line [plan-update note](./integrations/shared.md#plan-update-notes), without asking.
+After every `plan.md` change, publish the plan with `publish_plan` ([provider bodies](./integrations/shared.md#provider-bodies)). Once it's published, each change posts a one-line [plan-update note](./integrations/shared.md#plan-update-notes), without asking.
 
 ## Kind strategy
 
@@ -72,13 +74,13 @@ Every plan, interim, and final review follows [review](./review.md).
 
 ## Implementation and verification
 
-1. Set Execution whenever implementation begins or resumes after Self-Review. Lifecycle stays `inProgress`.
+1. Call `set_activity` with `execution` whenever implementation begins or resumes after Self-Review.
 2. Implement the complete change at its owning abstraction. Leave unrelated working-tree changes untouched.
 3. Run focused checks while developing. Run all plan and Project Policy verification before final review.
 4. An Epic Task runs its skill's parent synchronization. A standalone Task has none.
 5. Write or update the [completion artifact](#completion-artifact): `result.md` for feature, bugfix, refactor, and chore; `report.md` for research and audit. Never claim verification that didn't run.
 6. Resolve every unchecked `pending.md` entry, or move it to separately queued work. A missing file counts as empty.
-7. Set Self-Review when Phase is configured, then call `review_task` with `phase: "final"` and handle the cycle. The reviewer sees the completion artifact and every change on the branch.
+7. Call `set_activity` with `selfReview`, then `review_task` with `phase: "final"`, and handle the cycle. The reviewer sees the completion artifact and every change on the branch.
 8. **Stop with one message:**
    - the completion artifact's Overview, and its unhandled cases, one line each;
    - any open concerns from the review, one line each;
