@@ -154,7 +154,7 @@ export function registerResourceIds(pi: ExtensionAPI, memo: OperationResourceIds
                             : {}),
                     }
                 })()
-                return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         })
     }
@@ -168,7 +168,7 @@ export function registerResourceIds(pi: ExtensionAPI, memo: OperationResourceIds
             const entityDir = parse(FindValidator, params).entityDir.replace(/^@/, "")
             const status = resolveResourceIdsContext(ctx.cwd, entityDir, "github-pull-request").status
             const result = await findPullRequest(ctx.cwd, status, { projectTrusted: ctx.isProjectTrusted() })
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 }

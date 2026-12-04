@@ -312,19 +312,40 @@ async function publish(
 export function registerTrackerPublication(pi: ExtensionAPI, tools: McpToolCatalog): void {
     const toolsApi = workflowTools(pi, "integrations")
     const [prepare, update, record, recover] = TrackerPublicationSchema.anyOf
+    // Plan publications need no approval of their text; each tool says what it takes and returns.
     const operations = [
-        ["prepare_tracker_publication", "prepare", prepare],
-        ["prepare_tracker_publication_update", "prepareUpdate", update],
-        ["record_tracker_publication", "record", record],
-        ["recover_tracker_publication", "recover", recover],
+        [
+            "prepare_tracker_publication",
+            "prepare",
+            prepare,
+            "Publish an entity's plan from its complete current epic.md or plan.md. For an unpublished plan, saves pending state, then returns the create as `mutation`: run it at once and record it with record_tracker_publication. For a published plan, returns `reads-required` with the `lookups` to run for prepare_tracker_publication_update. A pending plan returns `recovery-required`. Never calls a provider.",
+        ],
+        [
+            "prepare_tracker_publication_update",
+            "prepareUpdate",
+            update,
+            "Update a published plan: takes the complete source, the reads its prepare asked for as `reads`, and a one-line `announcement.summary` of what changed. Returns the update as `mutation` (record it with record_tracker_publication, which returns the plan-update note), `unchanged`, or, when only a Task's finished parts changed, `parts-update` to run with nothing to record. Never calls a provider.",
+        ],
+        [
+            "record_tracker_publication",
+            "record",
+            record,
+            "Record a publication call's clear success: takes the call as `evidence` (tool, arguments, response). After a plan update, returns the plan-update note as `mutation`: run it and record it the same way. A recorded first GitHub publication also pins the plan comment through GitHub's API and reports `pin` as pinned, or failed with the reason (not retried).",
+        ],
+        [
+            "recover_tracker_publication",
+            "recover",
+            recover,
+            "Recover a pending or uncertain plan publication or plan-update note: takes the source and every comment page on GitHub, or the Linear parent read, every document page, and the full document reads it asks for. One match is recorded; no match returns the same create to run; several stop for the maintainer.",
+        ],
     ] as const
-    for (const [name, action, schema] of operations) {
+    for (const [name, action, schema, description] of operations) {
         const parameters = Type.Omit(schema, ["action"])
         const validator = compile(parameters)
         toolsApi.registerTool({
             name,
             label: name,
-            description: `${name.replaceAll("_", " ")} using the complete current plan content and exact provider evidence. Workflow plan publications need no user approval of their text. The first prepare for an unpublished plan saves pending state before returning its create; run that create immediately. When prepare returns reads-required, run the calls in its lookups and call prepare_tracker_publication_update with them as reads and, when the plan's source changed, a one-line summary of what changed as announcement.summary; it is posted as the plan-update note without asking. A Task that ships in parts publishes its finished parts as a code-rendered Parts section; when only that changed, the update returns parts-update: run its mutation, with no note and nothing to record. Record the plan update's clear success with record_tracker_publication, run the returned announcement comment, and record it too. Recovery takes the approved source and complete comment pages, or the Linear parent read, complete document listing pages, and full document reads; for a pending announcement, complete comment pages. One match identifies it; no match returns the same create; several matches stop. Saves local authoritative state and never authorizes publication. On GitHub, a recorded or recovered first publication also pins the plan comment with a direct GitHub API call and reports it as pin: pinned, or pin: failed with the reason; a failed pin leaves the publication in place and isn't retried. No other step calls providers.`,
+            description,
             parameters,
             async execute(_id, input, _signal, _onUpdate, ctx) {
                 const result = await trackerPublication(
@@ -333,7 +354,7 @@ export function registerTrackerPublication(pi: ExtensionAPI, tools: McpToolCatal
                     tools,
                     { projectTrusted: ctx.isProjectTrusted() },
                 )
-                return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: result }
+                return { content: [{ type: "text", text: JSON.stringify(result) }], details: result }
             },
         })
     }

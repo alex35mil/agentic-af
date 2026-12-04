@@ -43,7 +43,7 @@ export default function (pi: ExtensionAPI): void {
     const tools = workflowTools(pi, "delivery")
     const catalog = observeMcpTools(pi)
     const text = (result: unknown) => ({
-        content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
         details: result,
     })
     const readPart = (
@@ -117,7 +117,7 @@ export default function (pi: ExtensionAPI): void {
             const merge = githubMergeProof(ctx.cwd, input, catalog)
             const result = await runDeliveryCleanup({ entityDir: input.entityDir, merge }, { cwd: ctx.cwd })
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -131,7 +131,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = prepareMergeResolutionComment(ctx.cwd, parseMergeResolutionCommentInput(params), catalog)
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -145,7 +145,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
             const result = runUmbrellaSync(input.parentDir, ctx.cwd)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     tools.registerTool({
@@ -157,7 +157,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
             const result = runUmbrellaPush(input.parentDir, ctx.cwd)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     tools.registerTool({
@@ -169,7 +169,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UserReviewInputValidator, params)
             const result = beginUserReview(ctx.cwd, input.entityDir)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     tools.registerTool({
@@ -181,7 +181,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UserReviewInputValidator, params)
             const result = endUserReview(ctx.cwd, input.entityDir)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 }

@@ -90,7 +90,7 @@ export default function (pi: ExtensionAPI): void {
             parse(EmptyValidator, params)
             const snapshot = inspectProjectSetup(ctx.cwd, ctx.isProjectTrusted())
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(snapshot, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(snapshot) }],
                 details: snapshot,
             }
         },
@@ -151,7 +151,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const configured = await configureProject(ctx.cwd, params)
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(configured, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(configured) }],
                 details: configured,
             }
         },
@@ -166,7 +166,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const inspected = inspectProjectPermissions(ctx.cwd, params, mcpCatalog)
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(inspected, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(inspected) }],
                 details: inspected,
             }
         },
@@ -185,7 +185,7 @@ export default function (pi: ExtensionAPI): void {
                 configureProjectPermissions(ctx.cwd, parsed, mcpCatalog),
             )
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(configured, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(configured) }],
                 details: configured,
             }
         },
@@ -200,7 +200,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, signal) {
             const result = await inspectLinearWorkspace(params, { signal })
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -215,7 +215,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, signal) {
             const result = await previewLinearStatusSetup(params, { signal })
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -230,7 +230,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, signal) {
             const result = await applyLinearStatusSetup(params, { signal })
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -245,7 +245,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params) {
             const result = renderIncomingPrIntake(params)
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -286,7 +286,7 @@ export default function (pi: ExtensionAPI): void {
                 const input = parseLabelSetupInput(operation, params)
                 const result = await runLabelSetup(input, { cwd: ctx.cwd, signal })
                 return {
-                    content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                    content: [{ type: "text" as const, text: JSON.stringify(result) }],
                     details: result,
                 }
             },
@@ -317,7 +317,7 @@ export default function (pi: ExtensionAPI): void {
                 })
                 const result = await runGitHubProjectSetup(input, { signal })
                 return {
-                    content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                    content: [{ type: "text" as const, text: JSON.stringify(result) }],
                     details: result,
                 }
             },

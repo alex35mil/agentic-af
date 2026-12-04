@@ -292,8 +292,8 @@ describe("managed Linear plan documents", () => {
                     tools,
                 )
                 assert.equal(context.state, "enabled")
-                assert.ok(context.projection)
-                assert.match(context.projection.rendering, /tracker_publication/)
+                assert.ok("planDocument" in context.publication)
+                assert.deepEqual(context.publication.planDocument, { state: "published", url })
                 readEntityStatus(path.join(f.root, f.directory))
             } finally {
                 f.dispose()

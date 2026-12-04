@@ -99,7 +99,7 @@ export default function (pi: ExtensionAPI): void {
                 })
                 const result = preflightEntity(input, { cwd: ctx.cwd, tools: mcpTools })
                 return {
-                    content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                    content: [{ type: "text" as const, text: JSON.stringify(result) }],
                     details: result,
                 }
             },
@@ -158,7 +158,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: RouteTaskSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = routeTask(ctx.cwd, parse(RouteTaskValidator, params), mcpTools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -170,7 +170,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: CheckTaskParentSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = checkTaskParent(ctx.cwd, parse(CheckTaskParentValidator, params), mcpTools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -203,7 +203,7 @@ export default function (pi: ExtensionAPI): void {
                     result.resourceIds,
                 )
             const { resourceIds: _ids, ...details } = result
-            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+            return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }
         },
     })
 
@@ -232,7 +232,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: TaskConversionPreflightSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = preflightTaskConversion(ctx.cwd, parse(TaskConversionPreflightValidator, params).entityDir)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -247,7 +247,7 @@ export default function (pi: ExtensionAPI): void {
                 cwd: ctx.cwd,
             })
             const { resourceIds: _ids, ...details } = result
-            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+            return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }
         },
     })
 
@@ -264,7 +264,7 @@ export default function (pi: ExtensionAPI): void {
             })
             await recordResourceIds(path.join(project.resolveRootDir(ctx.cwd), result.directory), result.resourceIds)
             const { resourceIds: _ids, ...details } = result
-            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+            return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }
         },
     })
 
@@ -276,7 +276,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: IssueConversionPreflightSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = preflightIssueConversion(ctx.cwd, parse(IssueConversionPreflightValidator, params), mcpTools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
