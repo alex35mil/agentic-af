@@ -62,7 +62,7 @@ allowed-tools:
 
 # Epic
 
-An Epic is an initiative and an ordered plan of Tasks. `epic.md` is its current state: the goal and the Task list, kept true as Tasks deliver. Epic work shapes and maintains that plan and keeps one tracker issue per planned Task; only separately started Tasks implement it.
+An Epic is an initiative and an ordered plan of Tasks. `epic.md` is its current state: the goal and the Task list, kept true as Tasks deliver. Epic work shapes and maintains that plan and keeps one tracker issue per planned Task; only its Tasks implement it.
 
 ## Read first
 
@@ -171,7 +171,7 @@ Minimum shape:
    - set Execution when Phase is configured ([Phase](../../references/phase.md)); lifecycle stays `inProgress`;
    - run [Task issue processing](../../references/plan-tasks.md#task-issue-processing); accepting the Task list approves its creates, cancellations, and board updates;
    - publish `epic.md` through the same integration steps as on resume.
-4. **Stop** without initializing or implementing a Task.
+4. **Report** the `startable` Tasks. Start one only when the user asks, by following the Task skill's Initialize with its `read`.
 
 ## Ongoing synchronization and completion
 
@@ -185,4 +185,4 @@ Changing the Task list needs another review and acceptance ([accepted Task list]
 
 When the user explicitly resumes the Epic and asks to complete it, follow [completing a parent](../../references/plan-tasks.md#completing-a-parent). An Epic with an umbrella branch ships it there.
 
-Never initialize or implement Tasks from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.
+Task work happens only on that Task's own branch, after its own start, with its own plan and review. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.

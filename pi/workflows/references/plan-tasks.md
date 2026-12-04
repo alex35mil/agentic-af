@@ -89,6 +89,7 @@ Run it after `accept_plan_tasks` and on every parent resume, before any publicat
    - Run each board repair, cancellation, close, and reorder as returned.
 4. Repeat from step 1 until it returns `complete`. On `blocked`, stop and report the Task and reason.
 5. Run the `next` tools that `complete` names, in order: `order_linear_plan_task_issues` on Linear, then `sync_plan_task_blockers`. On failure, report it and rerun it later; both read fresh state.
+6. `complete` also lists `startable`: queued Tasks whose plan blockers are Done, each with the `read` `start_task` takes.
 
 **Rules:**
 

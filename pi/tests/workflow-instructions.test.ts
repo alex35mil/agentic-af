@@ -217,12 +217,14 @@ describe("workflow guidance structure", () => {
         // resumes (its current part's branch, or none between parts), and what its parts record and archive are;
         // the procedure loads on demand. epic raised for the code layout (#226): the shared planning reference says when a
         // Task plan has a code layout and what it holds; cutting it would weaken the guidance the user asked to keep
-        // whole. #448 replaces this budget rule.
+        // whole. epic raised for children started from the parent's session (#535): how to start a startable Task (the
+        // Task skill's Initialize) and the boundary that its work needs its own branch, plan, and review; the prune
+        // rule forbids cutting what makes a step happen. #448 replaces this budget rule.
         const budgets: Record<string, number> = {
             backlog: 12_200,
             todo: 12_500,
             task: 39_700,
-            epic: 41_400,
+            epic: 41_500,
             pr: 29_700,
             "project-setup": 46_300,
         }

@@ -373,7 +373,7 @@ export default function (pi: ExtensionAPI): void {
         name: "reconcile_plan_task_issues",
         label: "reconcile_plan_task_issues",
         description:
-            "Reconcile a parent's accepted Tasks (an Epic's `## Tasks`, or a parent Task's `## Subtasks`) with fresh child-issue facts. Returns the next native creates, tags, board repairs, and cancellations in plan order, then, once every Task is settled, GitHub sub-issue reorders to the plan's Task order (Linear: order_linear_plan_task_issues); `complete`, or `blocked` with the failing Task. Keeps no saved progress; rerun after applying steps. Never calls providers.",
+            "Reconcile a parent's accepted Tasks (an Epic's `## Tasks`, or a parent Task's `## Subtasks`) with fresh child-issue facts. Returns the next native creates, tags, board repairs, and cancellations in plan order, then, once every Task is settled, GitHub sub-issue reorders to the plan's Task order (Linear: order_linear_plan_task_issues); `complete` (with `open` Tasks and `startable`: queued Tasks whose plan blockers are Done, each with the issue read start_task takes), or `blocked` with the failing Task. Keeps no saved progress; rerun after applying steps. Never calls providers.",
         parameters: ReconcilePlanTaskIssuesSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(ReconcilePlanTaskIssuesValidator, params)

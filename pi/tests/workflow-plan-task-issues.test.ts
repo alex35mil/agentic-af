@@ -183,14 +183,24 @@ const linearChild = (marker: string, title: string, facts: Partial<LinearPlanChi
 })
 const github = (...issues: GitHubPlanChild[]) => ({ provider: "github" as const, issues })
 const linear = (...issues: LinearPlanChild[]) => ({ provider: "linear" as const, issues })
-// `complete` names the follow-up tools (Linear ordering first, then the graph sync) and the Tasks still open.
+// `complete` names the follow-up tools (Linear ordering first, then the graph sync), the Tasks still open, and the
+// queued ones that can start. These fixtures have no blockers, so every queued open Task can start, with its read.
 type Open = { title: string; marker: string; lifecycle: string }[]
 const todo = (...tasks: [marker: string, title: string][]): Open =>
     tasks.map(([marker, title]) => ({ title, marker, lifecycle: "todo" }))
-const githubComplete = (entityDir: string, open: Open = []) => ({
+const queued = (open: Open) => open.filter((task) => task.lifecycle === "backlog" || task.lifecycle === "todo")
+const githubComplete = (entityDir: string, open: Open = [], repository = { owner: "example", repo: "app" }) => ({
     state: "complete",
     next: [{ tool: "sync_plan_task_blockers", entityDir }],
     open,
+    startable: queued(open).map(({ title, marker }) => ({
+        title,
+        marker,
+        read: {
+            tool: "mcp__github__issue_read",
+            arguments: { method: "get", ...repository, issue_number: Number(marker.slice(1)) },
+        },
+    })),
 })
 const linearComplete = (entityDir: string, open: Open = []) => ({
     state: "complete",
@@ -199,6 +209,11 @@ const linearComplete = (entityDir: string, open: Open = []) => ({
         { tool: "sync_plan_task_blockers", entityDir },
     ],
     open,
+    startable: queued(open).map(({ title, marker }) => ({
+        title,
+        marker,
+        read: { tool: "mcp__linear__get_issue", arguments: { id: marker } },
+    })),
 })
 
 describe("Epic Task format", () => {
@@ -405,6 +420,69 @@ describe("Epic Task format", () => {
 })
 
 describe("Epic Task issue processing", () => {
+    it("names the queued Tasks whose plan blockers are Done as startable, with their issue reads", async () => {
+        const { root, directory, write } = await repo("github")
+        try {
+            // Parse is Done; Wire waits only on it; Ship waits on Wire too; Docs has started.
+            write(
+                plan(
+                    section("Parse", "#11"),
+                    section("Wire", "#12", "**Blocked by:** `Parse`\n"),
+                    section("Ship", "#13", "**Blocked by:** `Parse`, `Wire`\n"),
+                    section("Docs", "#14"),
+                    section("Drop", "#15", "**Status:** `canceled`\n"),
+                ),
+            )
+            const result = reconcilePlanTaskIssues(
+                root,
+                {
+                    entityDir: directory,
+                    parentPriority: "High",
+                    children: github(
+                        child("#11", "Parse", { status: "Done", closed: true }),
+                        child("#12", "Wire"),
+                        child("#13", "Ship", { status: "Backlog" }),
+                        child("#14", "Docs", { status: "In Progress" }),
+                        child("#15", "Drop", { status: "Canceled", closed: true }),
+                    ),
+                },
+                tools,
+            )
+            // Backlog is repaired to Todo first; the rerun after the repair completes.
+            const settled =
+                result.state === "steps-needed"
+                    ? reconcilePlanTaskIssues(
+                          root,
+                          {
+                              entityDir: directory,
+                              parentPriority: "High",
+                              children: github(
+                                  child("#11", "Parse", { status: "Done", closed: true }),
+                                  child("#12", "Wire"),
+                                  child("#13", "Ship"),
+                                  child("#14", "Docs", { status: "In Progress" }),
+                                  child("#15", "Drop", { status: "Canceled", closed: true }),
+                              ),
+                          },
+                          tools,
+                      )
+                    : result
+            assert.ok(settled.state === "complete", JSON.stringify(settled))
+            assert.deepEqual(settled.startable, [
+                {
+                    title: "Wire",
+                    marker: "#12",
+                    read: {
+                        tool: "mcp__github__issue_read",
+                        arguments: { method: "get", owner: "example", repo: "app", issue_number: 12 },
+                    },
+                },
+            ])
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it("creates untagged Tasks, tags them, and finishes on a rerun", async () => {
         const { root, directory, epicPath, write } = await repo("github")
         try {
