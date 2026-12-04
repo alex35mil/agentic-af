@@ -9,8 +9,13 @@ import SwiftUI
 @Observable
 public final class ActionHandler {
     let store: Store
-    /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt.
-    var selected: Selected?
+    /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt. Changing it closes the
+    /// touch context panel: it was the old session's.
+    var selected: Selected? {
+        didSet { if selected != oldValue { contextShown = false } }
+    }
+    /// On touch, the context panel is slid in over the conversation (`SessionLayout`). The Mac's is always shown.
+    var contextShown = false
     /// The new-session flow's picker, while it's shown: the project it starts on.
     var picking: PickerStart?
     /// The session the stop confirmation asks about.

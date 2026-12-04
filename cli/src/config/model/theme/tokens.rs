@@ -832,6 +832,18 @@ pub static TOKENS: &[Token] = &[
         "A prompt box's controls' text and symbols.",
     ),
     token(
+        "layout.panel.width",
+        Length,
+        "\"{font.body.size} * 20\"",
+        "The context panel beside a session's conversation column.",
+    ),
+    token(
+        "layout.column.min.width",
+        Length,
+        "\"{font.body.size} * 25\"",
+        "The narrowest the conversation column gets beside the context panel; narrower, the panel isn't shown.",
+    ),
+    token(
         "overlay.offset",
         Length,
         "\"{space.xxl} * 2.5\"",

@@ -25,6 +25,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 pub use self::model::{
     client as model_client_file_for_tests,
+    client::ColumnWidth,
     keyboard::{ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier},
     level::LevelKind,
     tables::{SandboxTable, TrustTable},

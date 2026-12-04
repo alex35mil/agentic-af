@@ -31,6 +31,17 @@ public struct SessionView: View {
             ToolbarItem(placement: .primaryAction) {
                 if let entry {
                     Menu {
+                        #if os(iOS)
+                            // Here, not in `SessionMenuItems`: the list's rows show those too, for a session that
+                            // may not be on screen. Only beside a history: a centered screen has no panel. The Mac's
+                            // panel is always shown.
+                            if entry.live != nil {
+                                Button("Context", systemImage: "sidebar.right") {
+                                    withAnimation(.easeOut(duration: 0.2)) { actions.contextShown = true }
+                                }
+                                Divider()
+                            }
+                        #endif
                         SessionMenuItems(store: store, session: entry)
                     } label: {
                         Label("Session", systemImage: "ellipsis.circle")
@@ -52,9 +63,6 @@ struct ConversationView: View {
     @State private var draft: PromptDraft
     /// The prompt box's images, kept with its draft.
     @State private var attachments: DraftImages
-    /// The history's width and its content's: what a scroll bar takes between them.
-    @State private var scrollWidth: CGFloat = 0
-    @State private var contentWidth: CGFloat = 0
     /// The history's scroll position: the only way the app scrolls it, as `scroll` says.
     @State private var position = ScrollPosition()
     /// Who moves the history: it follows the conversation at its end, or stays where the user scrolled it.
@@ -121,17 +129,14 @@ struct ConversationView: View {
             }
             // The same inset as the box's band, so the cards and the box line up.
             .padding(theme.space.l)
-            .onGeometryChange(for: CGFloat.self) {
-                $0.size.width
-            } action: {
-                contentWidth = $0
-            }
+            // The scroll view spans the conversation's area, so it scrolls with the pointer anywhere in it; the cards
+            // keep to the column, as the box does.
+            .inConversationColumn()
         }
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
-        } action: {
-            scrollWidth = $0
-        }
+        // No scroll bar, whatever the pointing device: with a mouse connected, the Mac's scroll bars are always shown
+        // and take room, a bar down the middle of the window beside a centered column. The ↓ button above the box
+        // takes the history back to its end.
+        .scrollIndicators(.never)
         // Every scroll the app makes goes through `scroll` (`HistoryScroll`), one state for who moves the history:
         // following its end, the user scrolling, or the user reading away from it. Its geometry and the user's scroll
         // phase are its inputs; a command it returns is applied to the one `position`. Two scrollers that each decided
@@ -156,9 +161,10 @@ struct ConversationView: View {
             opening.rested { handle(.settled) }
         }
         .opacity(scroll.shows ? 1 : 0)
-        // Until the snapshot comes, the spinner shows over the hidden history.
+        // Until the snapshot comes, the spinner shows over the hidden history, centered in the column like the box: the
+        // scroll view spans the whole area, whose center isn't the column's.
         .overlay {
-            if model == nil { ProgressView() }
+            if model == nil { ProgressView().inConversationColumn() }
         }
         // The user's own scroll (a wheel, a trackpad, a drag, its momentum): only they move it meanwhile, and where it
         // comes to rest decides whether it follows again (at the end) or stays (away from it).
@@ -245,8 +251,8 @@ struct ConversationView: View {
             }
         }
         .padding(.horizontal, theme.space.l)
-        // Lined up with the history's cards: a scroll bar that takes room (the Mac's, with a mouse) narrows them.
-        .padding(.trailing, scroller)
+        // Lined up with the history's cards: the same column in the same area.
+        .inConversationColumn()
         // Room below only. Nothing behind the box but the screen's canvas: the history shows through around it. A band
         // of its own never matched the canvas, its grid lines included, whatever its tint.
         .padding(.bottom, theme.space.s)
@@ -286,9 +292,6 @@ struct ConversationView: View {
             }
         }
     }
-
-    /// The width a scroll bar takes beside the history (none when it floats over it).
-    private var scroller: CGFloat { max(scrollWidth - contentWidth, 0) }
 
     private var isWorking: Bool {
         switch model?.state?.status ?? live?.status ?? .idle {
