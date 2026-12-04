@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// How a theme draws corners (`shape.corner`): all four rounded (the built-in style), or two cut at 45°.
+/// How a theme draws corners (`shape.corner`): all four rounded (the built-in style), or two cut at 45°. Each style
+/// has its own sizes (`corner.<style>.<size>`).
 enum CornerStyle: Equatable {
     case chamfer
     case round
@@ -13,11 +14,33 @@ enum CornerStyle: Equatable {
         default: self = .round
         }
     }
+
+    /// The token's name for this style: `chamfer`, `round`.
+    var token: String {
+        switch self {
+        case .chamfer: "chamfer"
+        case .round: "round"
+        }
+    }
 }
 
 /// A corner size from the theme: a control's (`s`), an overlay's (`m`), a panel's (`l`).
-enum CornerSize {
+enum CornerSize: CaseIterable {
     case s, m, l
+
+    /// The size's token in the style in effect: `corner.m`.
+    var token: String { "corner.\(name)" }
+
+    /// The size's token in `style`: `corner.chamfer.m`.
+    func token(in style: CornerStyle) -> String { "corner.\(style.token).\(name)" }
+
+    private var name: String {
+        switch self {
+        case .s: "s"
+        case .m: "m"
+        case .l: "l"
+        }
+    }
 }
 
 /// The shape every surface, control, and overlay draws: the theme's corner style at one of its sizes. Views never

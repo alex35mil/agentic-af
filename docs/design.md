@@ -1146,8 +1146,9 @@ Names follow one scheme, shared with the author's other apps: `color.surface.bas
 from the background), `color.text.primary/secondary/tertiary`, `color.border`, and a role per meaning,
 `color.<role>.fg/fill/on-fill` for accent, success, info, warning, and danger (on regular surfaces; behind a filled
 element; on that fill; `fill` follows `fg`). Type is `font.body.*` and `font.mono.*` plus a size per Dynamic Type
-style, spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) and its sizes `corner.*`, and
-controls `control.<part or state>.<property>`
+style, spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) with each style's sizes
+`corner.chamfer.*` and `corner.round.*` and the sizes in effect `corner.*` (they follow the style and are never set),
+and controls `control.<part or state>.<property>`
 (`control.disabled.opacity`). Components add `<component>.<part>.<state>.<property>`.
 
 - **A theme is the whole look:** a file in `~/.config/piton/themes/<id>.toml` that sets any tokens (fonts, sizes,
@@ -1160,14 +1161,15 @@ controls `control.<part or state>.<property>`
   canvas #E8EBEE with lighter panels, the accent and status colors deepened to about 5:1 against the canvas (cyan
   #006E86), white text on an accent fill, and no glow on status dots. With no choice the apps follow the system:
   Light, or Graphite. Its corners are rounded: 4 pt on controls, overlays, and panels (`chamfer` brings back
-  the cut-corner look).
+  the cut-corner look, cut 6, 8, and 9 pt).
 - **Choosing** (`config.client.toml` `[appearance]`, each per device): `theme`, `mode` (`system`, `light`, `dark`),
   and `light_palette` / `dark_palette` (unset: the theme's default). A theme with palettes of one appearance only uses
   them for both, so a dark-only theme stays dark.
 - **Overrides** in the same file: `[appearance.tokens]` for every theme (no colors), `[appearance.overrides.<theme>]`
   `tokens` and `palettes.<palette>` for one theme. The text and code fonts are the every-theme overrides of the two
   font family tokens, and Settings > Appearance's Shape section (corners chamfered or rounded, and each size: controls,
-  overlays, panels) the every-theme overrides of `shape.corner` and `corner.*`; unset, the theme's apply.
+  overlays, panels) the every-theme overrides of `shape.corner` and the sizes of the style in effect
+  (`corner.chamfer.*` or `corner.round.*`); switching style shows that style's sizes. Unset, the theme's apply.
 - **Resolution** is the daemon's: per token, the user's override for the theme (or palette), the every-theme override,
   the theme's chain, the default; references, functions, types, and cycles checked. Each client gets its device's
   resolved theme (both palettes) in `daemon.state` and caches it for offline start; the app picks the palette for the

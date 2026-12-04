@@ -269,7 +269,7 @@ extends = "piton"              # optional; every theme ends at the built-in "pit
 "font.mono.family" = ["Berkeley Mono", "system-mono"]   # in order of preference; system, system-mono: the device's
 "font.body.size" = { default = 15, iphone = 17 }         # most sizes and spacing follow it
 "shape.corner" = "chamfer"    # round (all four, the built-in) or chamfer (two corners cut at 45°)
-"corner.l" = 9                 # a panel's cut; corner.m an overlay's, corner.s a control's
+"corner.chamfer.l" = 10        # a panel's cut; .m an overlay's, .s a control's; corner.round.* the radii
 
 [palettes.night]
 name = "Night"
@@ -288,7 +288,13 @@ family lists, weights `regular`, `medium`, `semibold`, `bold`, and a keyword tok
 `"{font.body.size} * 0.75"`, `"{color.ink} @ 0.58"` (alpha), `"lighten({color.surface.base}, 6%)"`, `darken`,
 `"mix({color.accent.fg}, {color.surface.base}, 25%)"`, and for lengths and numbers `+`, `-`, `max(a, b)`, `min(a, b)`
 (a length never goes below zero): `row.radius` is `"max({corner.m} - {row.inset}, {corner.m} * 0.5)"`, concentric with
-its overlay when the gap allows. Palettes and the theme don't reference each other. The tokens, their types, and
+its overlay when the gap allows. Palettes and the theme don't reference each other.
+
+Each corner style has its own sizes: `corner.round.{s,m,l}` (radii; 4, 4, 4 built in) and `corner.chamfer.{s,m,l}`
+(cuts; 6, 8, 9), for controls, overlays, and panels. A theme or an override sets either set, and switching
+`shape.corner` switches which applies. `corner.{s,m,l}` are the sizes in effect: they follow `shape.corner`, so
+reference them (`{corner.m}`) for a value that follows the style, as `row.radius` does. Nothing sets them; a theme
+or an override that does is refused, naming the two tokens to set instead. The tokens, their types, and
 defaults are in `cli/src/config/model/theme/tokens.rs`. The daemon watches `themes/` and resolves the theme for each
 device; an unknown token, a value of the wrong type, a color outside a palette, a cycle, or an unknown theme or palette
 is reported in Settings and the apps keep the last good theme.

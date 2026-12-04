@@ -108,14 +108,11 @@ struct Theme: Equatable {
     /// How corners are drawn: chamfered or rounded.
     var cornerStyle: CornerStyle { CornerStyle(token: name("shape.corner")) }
 
-    /// A corner size: the cut of a chamfer, or the radius of a rounded corner.
-    func corner(_ size: CornerSize) -> CGFloat {
-        switch size {
-        case .s: length("corner.s")
-        case .m: length("corner.m")
-        case .l: length("corner.l")
-        }
-    }
+    /// A corner size in the style in effect: the cut of a chamfer, or the radius of a rounded corner.
+    func corner(_ size: CornerSize) -> CGFloat { length(size.token) }
+
+    /// A corner size of `style`, in effect or not: what Settings edits.
+    func corner(_ size: CornerSize, of style: CornerStyle) -> CGFloat { length(size.token(in: style)) }
     var borderWidth: CGFloat { length("border.width") }
     var markerWidth: CGFloat { length("marker.width") }
     var gridStep: CGFloat { length("grid.step") }
