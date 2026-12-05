@@ -461,12 +461,13 @@ impl SessionTask {
                 ..
             })
         );
-        // The first stop's reason decides: a client requested it, the daemon is shutting down, or it restarts.
-        let end_reason = match self.stopping.as_ref().map(|s| s.reason) {
-            None | Some(StopReason::Requested) => EndReason::PiExited,
-            Some(StopReason::DaemonShutdown) => EndReason::DaemonShutdown,
-            Some(StopReason::Restart) => EndReason::Restart,
+        // The first stop's reason decides: a client requested it, the daemon is shutting down, or it restarts. With no
+        // stop, pi exited by itself.
+        let pi_end = match self.stopping.as_ref().map(|s| s.reason) {
+            Some(reason) => PiEnd::Stopped(reason),
+            None => PiEnd::Exited,
         };
+        let end_reason = pi_end.client_reason();
         let stderr_lines = match end_reason {
             EndReason::PiExited => self.stderr_tail.clone(),
             EndReason::DaemonShutdown | EndReason::Restart => Vec::new(),
@@ -502,7 +503,7 @@ impl SessionTask {
                 self.stderr_tail.len()
             );
         }
-        (self.hooks.ended)(key, end_reason);
+        (self.hooks.ended)(key, pi_end);
         self.hooks.status_changed.notify_one();
     }
 
