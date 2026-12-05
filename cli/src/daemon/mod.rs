@@ -80,6 +80,8 @@ pub struct Daemon {
     sessions: Mutex<BTreeMap<SessionKey, SessionHandle>>,
     /// Every Piton session's record and draft (`route`).
     records: route::Records,
+    /// The pis that exited by themselves lately, which a shutdown right after keeps for the next start (`route`).
+    exits: Mutex<route::Exits>,
     drafts: drafts::Drafts,
     next_key: AtomicU64,
     next_client: AtomicU64,
@@ -212,6 +214,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         integrations,
         sessions: Mutex::new(BTreeMap::new()),
         records: route::Records::default(),
+        exits: Mutex::new(route::Exits::default()),
         drafts: drafts::Drafts::default(),
         next_key: AtomicU64::new(first_session_key()),
         next_client: AtomicU64::new(1),
@@ -508,6 +511,7 @@ impl Daemon {
     }
 
     async fn shutdown(&self) {
+        self.keep_shutdown_exits();
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
         for handle in handles {

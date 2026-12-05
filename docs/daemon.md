@@ -27,7 +27,8 @@ The daemon keeps every session the apps or `piton start` create, in its state da
 failed step (retry or discard it), live, and stopped. Until a session is created, its prompt is a draft, which every
 client shows; so is each prompt box's unsent text (a live session's composer), kept while it has text. Stopping a session stops its pi; the session
 stays listed and resumes from the apps. Restarting the daemon ends every pi, and the daemon resumes the sessions that
-were live when it starts again. A project's history in the apps also lists pi's own session files there that Piton
+were live when it starts again. That includes restarting the Mac or logging out: the sessions that were running come
+back at the next login. A project's history in the apps also lists pi's own session files there that Piton
 never recorded.
 
 Deleting a worker, from any client, archives its sessions: they leave the list, and their conversations stay in the

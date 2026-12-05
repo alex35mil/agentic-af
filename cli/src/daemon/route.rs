@@ -35,6 +35,9 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the launch step waits for pi to name its session file.
 const FILE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How close before the daemon's shutdown pi may exit by itself and still count as ending with it: at a restart or
+/// logout macOS signals every process, pi often a moment before the daemon.
+const SHUTDOWN_WINDOW: Duration = Duration::from_secs(10);
 
 /// The sessions' records, as saved, and one lock per session for its route operations.
 #[derive(Default)]
@@ -110,6 +113,68 @@ impl From<session::TransitionError> for RouteError {
         RouteError::WrongState {
             state: e.state,
             message: e.to_string(),
+        }
+    }
+}
+
+/// The pis that exited by themselves lately, for the daemon's shutdown to keep: one state, changed only through its
+/// methods, under one lock that `pi_ended` and the shutdown both hold while they change a record, so an exit can't
+/// land between the shutdown's look and its own stop.
+#[derive(Debug)]
+pub enum Exits {
+    Running {
+        /// Each exit's session, the file it stopped on, and when, oldest first.
+        recent: Vec<(SessionKey, PathBuf, std::time::Instant)>,
+    },
+    ShuttingDown,
+}
+
+impl Default for Exits {
+    fn default() -> Self {
+        Exits::Running { recent: Vec::new() }
+    }
+}
+
+/// What an unrequested pi exit comes to.
+#[derive(Debug, PartialEq, Eq)]
+enum ExitFate {
+    /// The session stops; the exit is noted in case the daemon shuts down next.
+    Stop,
+    /// The daemon is shutting down: the session ended with it, so its record stays for the next start.
+    Keep,
+}
+
+impl Exits {
+    /// Notes that `key`'s pi exited by itself on `file` at `now`, dropping notes too old to matter.
+    fn exited(&mut self, key: SessionKey, file: PathBuf, now: std::time::Instant) -> ExitFate {
+        match self {
+            Exits::Running { recent } => {
+                recent.retain(|(k, _, at)| *k != key && now.saturating_duration_since(*at) <= SHUTDOWN_WINDOW);
+                recent.push((key, file, now));
+                ExitFate::Stop
+            }
+            Exits::ShuttingDown => ExitFate::Keep,
+        }
+    }
+
+    /// `key`'s pi ended some other way (a stop, a restart): an earlier exit no longer says how it ended.
+    fn forget(&mut self, key: SessionKey) {
+        match self {
+            Exits::Running { recent } => recent.retain(|(k, _, _)| *k != key),
+            Exits::ShuttingDown => {}
+        }
+    }
+
+    /// The daemon starts shutting down at `now`: the sessions whose pi exited within the window, each with the file it
+    /// stopped on. Every exit from now on is kept.
+    fn shut_down(&mut self, now: std::time::Instant) -> Vec<(SessionKey, PathBuf)> {
+        match std::mem::replace(self, Exits::ShuttingDown) {
+            Exits::Running { recent } => recent
+                .into_iter()
+                .filter(|(_, _, at)| now.saturating_duration_since(*at) <= SHUTDOWN_WINDOW)
+                .map(|(key, file, _)| (key, file))
+                .collect(),
+            Exits::ShuttingDown => Vec::new(),
         }
     }
 }
@@ -268,6 +333,31 @@ impl Daemon {
                 let held = daemon.records.lock_of(key).lock_owned().await;
                 daemon.spawn_steps(key, None, held);
             });
+        }
+    }
+
+    /// The daemon starts shutting down: a session whose pi exited by itself just before (macOS signals every process at
+    /// a restart or logout, pi often first) ended with the daemon, so it's live again and resumes at the next start. One
+    /// resumed or changed since is left as it is. From now on `pi_ended` keeps every exit.
+    pub(super) fn keep_shutdown_exits(&self) {
+        let mut exits = lock(&self.exits);
+        for (key, file) in exits.shut_down(std::time::Instant::now()) {
+            let stopped_there = self
+                .records
+                .get(key)
+                .is_some_and(|record| match record.placement.lifecycle() {
+                    Some(Lifecycle::Stopped { file: stopped }) => *stopped == file,
+                    Some(Lifecycle::Creating { .. } | Lifecycle::Live { .. } | Lifecycle::Failed { .. }) | None => {
+                        false
+                    }
+                });
+            if !stopped_there {
+                continue;
+            }
+            match self.transition(key, Event::EndedWithDaemon) {
+                Ok(_) => crate::log!("session {key}: ended with the daemon's shutdown; resumes at the next start"),
+                Err(e) => crate::log!("session {key}: can't keep it for the next start: {e}"),
+            }
         }
     }
 
@@ -889,20 +979,38 @@ impl Daemon {
     }
 
     /// A session's pi ended: a live session stops; a run in progress fails at its launch. Ended by the daemon's shutdown,
-    /// the record stays as it was, so the next start resumes a live session (`Placement::at_start`). Ended for a
-    /// restart, a live session goes straight to resuming on its file (a reconnecting client finds it starting), and its
-    /// steps run now.
-    pub(super) fn pi_ended(self: &Arc<Self>, key: SessionKey, reason: crate::daemon::EndReason) {
-        use crate::daemon::EndReason;
+    /// the record stays as it was, so the next start resumes a live session (`Placement::at_start`); so does a live
+    /// session whose pi exited by itself once the shutdown began, and one that exited just before it
+    /// (`keep_shutdown_exits`). Ended for a restart, a live session goes straight to resuming on its file (a
+    /// reconnecting client finds it starting), and its steps run now.
+    pub(super) fn pi_ended(self: &Arc<Self>, key: SessionKey, end: session::PiEnd) {
+        use session::{PiEnd, StopReason};
+        let mut exits = lock(&self.exits);
         let Some(record) = self.records.get(key) else { return };
-        let after = match (reason, record.placement.lifecycle()) {
-            (EndReason::DaemonShutdown, _) => return,
+        let after = match (end, record.placement.lifecycle()) {
+            (PiEnd::Stopped(StopReason::DaemonShutdown), _) => return,
             (_, Some(Lifecycle::Failed { .. } | Lifecycle::Stopped { .. }) | None) => return,
-            (EndReason::Restart, Some(Lifecycle::Live { .. })) => AfterEnd::Resume,
+            (PiEnd::Stopped(StopReason::Restart), Some(Lifecycle::Live { .. })) => AfterEnd::Resume,
             // A run in progress fails at its launch, whatever ended it.
-            (EndReason::PiExited | EndReason::Restart, Some(Lifecycle::Creating { .. }))
-            | (EndReason::PiExited, Some(Lifecycle::Live { .. })) => AfterEnd::Stop,
+            (
+                PiEnd::Stopped(StopReason::Requested | StopReason::Restart) | PiEnd::Exited,
+                Some(Lifecycle::Creating { .. }),
+            )
+            | (PiEnd::Stopped(StopReason::Requested), Some(Lifecycle::Live { .. })) => AfterEnd::Stop,
+            (PiEnd::Exited, Some(Lifecycle::Live { file })) => {
+                match exits.exited(key, file.clone(), std::time::Instant::now()) {
+                    ExitFate::Stop => AfterEnd::Stop,
+                    ExitFate::Keep => {
+                        crate::log!("session {key}: ended with the daemon's shutdown; resumes at the next start");
+                        return;
+                    }
+                }
+            }
         };
+        match end {
+            PiEnd::Exited => {}
+            PiEnd::Stopped(_) => exits.forget(key),
+        }
         let event = match after {
             AfterEnd::Stop => Event::PiEnded,
             AfterEnd::Resume => Event::PiRestarting,
@@ -911,6 +1019,7 @@ impl Daemon {
             crate::log!("session {key}: can't record its stop: {e}");
             return;
         }
+        drop(exits);
         match after {
             AfterEnd::Stop => {}
             AfterEnd::Resume => {
@@ -1318,6 +1427,25 @@ mod tests {
         };
         assert_eq!(at_start(&pending, true), Some(pending.clone()));
         assert_eq!(at_start(&archived, true), Some(archived));
+    }
+
+    /// A shutdown keeps the pis that exited by themselves within the window before it, on the file each stopped on,
+    /// but not an older exit or one whose pi ended some other way since; an exit after it began is kept at once.
+    #[test]
+    fn a_shutdown_keeps_the_exits_just_before_it() {
+        let start = std::time::Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let file = |name: &str| PathBuf::from(format!("/s/{name}.jsonl"));
+        let mut exits = Exits::default();
+        assert_eq!(exits.exited(1, file("old"), at(0)), ExitFate::Stop);
+        assert_eq!(exits.exited(2, file("a"), at(15)), ExitFate::Stop);
+        assert_eq!(exits.exited(3, file("b"), at(16)), ExitFate::Stop);
+        exits.forget(3);
+        // Exiting again replaces the earlier note.
+        assert_eq!(exits.exited(2, file("a2"), at(17)), ExitFate::Stop);
+        assert_eq!(exits.shut_down(at(20)), vec![(2, file("a2"))]);
+        assert_eq!(exits.exited(4, file("c"), at(21)), ExitFate::Keep);
+        assert!(exits.shut_down(at(22)).is_empty());
     }
 
     #[test]

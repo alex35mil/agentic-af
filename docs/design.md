@@ -636,7 +636,10 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 - **The daemon shuts down:** its pis end, but each record keeps its state. At the next start, a `live` session resumes
   on its own (a resume run on its pi file; a failure shows as a failed resume), and a `creating` one is `failed`
   (`interrupted`) at its step, so a retry continues it. So a restart brings back what was running, and what was
-  stopped stays stopped.
+  stopped stays stopped. At a macOS restart or logout every process is signalled, pi often a moment before the
+  daemon, so a pi that exits by itself counts as ending with the daemon when the shutdown begins within 10 s of it
+  (`EndedWithDaemon` takes it from `stopped` back to `live`, unless it was resumed meanwhile), or after the shutdown
+  began. A stop a client asked for is never kept this way.
 - **Stopped isn't dead:** listed under its project, and `session.resume` runs `launch` again on its pi file, in its
   mode, keeping its key and title. A resume whose file another session's pi holds (pi switched to it there) is refused
   (`file_in_use`), so two pis never write one file.

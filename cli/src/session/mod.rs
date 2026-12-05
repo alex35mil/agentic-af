@@ -302,6 +302,27 @@ pub enum StopReason {
     Restart,
 }
 
+/// How a session's pi ended, as the session task tells the daemon.
+#[derive(Debug, Clone, Copy)]
+pub enum PiEnd {
+    /// It was stopped, for this reason (the first stop's).
+    Stopped(StopReason),
+    /// It exited with no stop asked for: it quit, crashed, or was signalled from outside (macOS ending every process at
+    /// a restart or logout).
+    Exited,
+}
+
+impl PiEnd {
+    /// What attached clients are told: a requested stop and an exit both end the session for them.
+    pub fn client_reason(self) -> EndReason {
+        match self {
+            PiEnd::Stopped(StopReason::Requested) | PiEnd::Exited => EndReason::PiExited,
+            PiEnd::Stopped(StopReason::DaemonShutdown) => EndReason::DaemonShutdown,
+            PiEnd::Stopped(StopReason::Restart) => EndReason::Restart,
+        }
+    }
+}
+
 /// The refusal of a prompt sent to a session the daemon is restarting.
 pub const RESTARTING: &str = "this session is restarting for new credentials; send again in a moment";
 
@@ -404,8 +425,8 @@ pub struct Identity {
 
 /// Called by a session task when it ends, and when its status changes.
 pub struct Hooks {
-    /// pi ended, and why: the daemon's shutdown leaves a kept session to resume at the next start.
-    pub ended: Box<dyn Fn(SessionKey, EndReason) + Send + Sync>,
+    /// pi ended, and how: the daemon's shutdown leaves a kept session to resume at the next start.
+    pub ended: Box<dyn Fn(SessionKey, PiEnd) + Send + Sync>,
     /// pi's session file or name changed (a kept session saves them).
     pub identity: Box<dyn Fn(SessionKey, Identity) + Send + Sync>,
     pub status_changed: Arc<Notify>,
