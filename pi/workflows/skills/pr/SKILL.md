@@ -6,6 +6,7 @@ allowed-tools:
     - "inspect_integrations"
     - "inspect_incoming_pr_context"
     - "start_pr_review"
+    - "ship_incoming_pr"
     - "prepare_incoming_pr_checkout"
     - "plan_incoming_pr_merge"
     - "plan_incoming_pr_intake"
@@ -31,9 +32,8 @@ When changing board state, read [Project handling](../../references/pr/project.m
 
 `/pr #N` (or the PR's URL) asks for a private review: start it without asking. Never infer a PR from a tracker issue or the checked-out branch; ask for a missing or ambiguous selection.
 
-1. Call `start_pr_review` with the `reference`, run the PR read it asks for, and call it again with it as `reads.pullRequest`.
-2. On `ready`, when `facts.project` is enabled, handle the board first by [Project handling](../../references/pr/project.md): ask Backlog or Todo only when the PR isn't on it, then set In Review. When it's disabled, say so in one line; never ask about a Project.
-3. Run `next` in one script (the fetch, then the evidence reads) and follow `then` ([the review](../../references/pr/incoming.md#the-review)).
+1. Call `start_pr_review` with the `reference` and run the reads it asks for, passing each back under its `as` key, until it returns `ready`. On a configured GitHub Project it also asks for the board reads; a PR missing from the board is added, with no question, then set to In Review.
+2. Run `next` in one script (any board write, the fetch, then the evidence reads) and follow `then` ([the review](../../references/pr/incoming.md#the-review)). Without a Project, say so in one line; never ask about one.
 
 ## Lifecycle on the board
 

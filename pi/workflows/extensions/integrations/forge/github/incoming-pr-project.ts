@@ -242,8 +242,8 @@ export function incomingProjectContext(cwd: string, input: IncomingProjectContex
         }
         if (input.membership.state === "absent") {
             absence(board, input.membership.lookup, repository, revision.number, tools)
-            if (input.action === "review")
-                throw new Error("Choose Backlog or Todo and complete PR intake before review")
+            // Every action adds a missing PR, then sets its Status from the new item's read. A review has no queue to
+            // choose: `/pr` is the review start (user decision, #556).
             decision = projectWrite("addMembership", desired, {
                 method: "add_project_item",
                 item_owner: revision.repository.owner,

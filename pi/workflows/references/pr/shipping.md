@@ -42,17 +42,11 @@ The Project stays In Review through all feedback, drafts, rebase, fix publicatio
 
 ## Merge, Done, and cleanup
 
-1. **Plan the merge.** Under the existing request to ship and merge, call `plan_incoming_pr_merge` with the selected `reference`, the actual final `reviewedEvidence`, and fresh `evidence`. Reuse the existing approval; resolve only missing PR or head scope or changed facts, never a strategy choice.
-2. **Merge.** Pass the returned arguments unchanged to the configured `merge_pull_request`, including `expectedHeadSha` equal to the freshly verified reviewed head.
-   - Use the shared title and message rules with the existing PR title.
-   - A blocked or rejected merge stops. Never bypass or change branch protections, substitute the method, or update or retry automatically.
-   - Changed head or base identity needs reassessment and renewed approval.
-3. **Confirm.** Confirm merged state, the exact association and head, and the merge timestamp from an actual PR-get read. Reuse a complete already-merged proof instead of merging again. Reconcile an uncertain merge through the same shared operation.
-4. **Done.** Set Done with the Project planner and native tool only after that proof, skipping an already-applied assignment.
-5. **Clean up.** Within the same request, call `cleanup_incoming_pr_checkout` with the merged PR evidence.
-   - For a configured GitHub Project, supply `completion: { kind: "project", fieldEvidence, itemEvidence }` proving this item is Done. A complete scoped write success may supply the item evidence; otherwise read the missing facts.
-   - Only a genuinely unconfigured board uses `{ kind: "forgeOnly" }`.
-6. **Analyze.** After cleanup succeeds, including a no-op, call `inspect_session_analysis`. When it returns `enabled`, read [session analysis](../session-analysis.md). A failed cleanup skips this.
+Under the request to ship, call `ship_incoming_pr` with the `reference` and the review round's PR read as `reviewed`, and run what it returns, passing each read back under its `as` key:
+
+1. **Merge:** it asks for a fresh PR read, then a `commitTitle` (the `commit` skill's message rules, from the existing PR title; the PR title stays). Its `next` is the merge, pinned to the reviewed head, and the read after it. A changed head or base stops it for reassessment and renewed approval. A blocked or rejected merge stops: never bypass branch protections, substitute the method, or retry automatically.
+2. **Finish:** called again with the merged read, it returns Project Done (asking for the board reads when a Project is configured), then `cleanup_incoming_pr_checkout` with its completion proof and `inspect_session_analysis`. When that returns `enabled`, read [session analysis](../session-analysis.md).
+3. An uncertain merge is reconciled through the same step: a merged read finishes, never merges again. A failed cleanup keeps the merge and Done.
 
 **What cleanup checks and keeps:**
 

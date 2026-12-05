@@ -80,7 +80,7 @@ None of these turn identity, lifecycle, or merge facts into cache. They call pro
 
 ## Incoming PRs
 
-- **Start:** `start_pr_review` returns the review's fetch and evidence reads from the PR read.
+- **Start and ship:** `start_pr_review` returns the board's review start, the fetch, and the evidence reads from the PR read; `ship_incoming_pr` returns the merge, then Project Done, cleanup, and session analysis.
 - **Context and merge:** `inspect_incoming_pr_context`, `plan_incoming_pr_merge`.
 - **Board:** `plan_incoming_pr_intake`, `plan_incoming_pr_review`, `plan_incoming_pr_shipping`, `plan_incoming_pr_cancellation`. They return scoped native calls without running them.
 - **Review:** `review_pull_request`, `record_pull_request_review_response`.

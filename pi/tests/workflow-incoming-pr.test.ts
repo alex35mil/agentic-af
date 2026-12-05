@@ -35,6 +35,7 @@ import { buildReviewerArgs } from "../extensions/review/engine/agent.ts"
 import registerPr from "../workflows/extensions/pr/index.ts"
 import { INCOMING_CHECKOUT_TOOLS } from "../workflows/extensions/pr/operations.ts"
 import { startPrReview } from "../workflows/extensions/pr/start.ts"
+import { shipIncomingPr } from "../workflows/extensions/pr/ship.ts"
 import { withToolExecution } from "./extension-context-fixture.ts"
 
 import { minimalTracker } from "./workflow-phase-fixtures.ts"
@@ -862,7 +863,7 @@ describe("incoming PR entry and existing permissions", () => {
             },
             sendUserMessage: (...args: unknown[]) => messages.push(args),
         } as never)
-        assert.deepEqual(tools, [...Object.values(INCOMING_CHECKOUT_TOOLS), "start_pr_review"])
+        assert.deepEqual(tools, [...Object.values(INCOMING_CHECKOUT_TOOLS), "ship_incoming_pr", "start_pr_review"])
         const ctx = { ui: { notify: (...args: unknown[]) => notifications.push(args) } }
         await commands.pr.handler("", ctx)
         assert.equal(messages.length, 0)
@@ -918,8 +919,8 @@ describe("start_pr_review", () => {
                 ready.next.slice(1).map((call) => call.arguments.method),
                 ["get_diff", "get_reviews", "get_review_comments", "get_comments", "get_check_runs", "get_status"],
             )
-            // The fixture's tracker is Linear, so there's no GitHub Project to queue the PR on.
-            assert.equal(ready.facts?.project.state, "disabled")
+            // The fixture's tracker is Linear, so there's no GitHub Project: no board reads or writes.
+            assert.equal(ready.facts?.board, null)
         } finally {
             f.close()
         }
@@ -937,6 +938,88 @@ describe("start_pr_review", () => {
                 const result = startPrReview(f.root, { reference: "#12", reads: { pullRequest: read } }, mcpTools)
                 assert.match(result.state === "stop" ? result.reason : "", reason)
             }
+        } finally {
+            f.close()
+        }
+    })
+})
+
+describe("ship_incoming_pr", () => {
+    // A real PR read says whether it's merged; the merge decision needs that field.
+    const open = () => {
+        const read = mcpEvidence()
+        Object.assign(read.response, { merged: false, merged_at: null })
+        return read
+    }
+
+    it("asks for the reviewed read, the fresh read, and the commit title, then returns the merge", () => {
+        const f = fixture()
+        try {
+            const reviewed = open()
+            assert.equal(shipIncomingPr(f.root, { reference: "#12" }, mcpTools).state, "stop")
+            const asked = shipIncomingPr(f.root, { reference: "#12", reviewed }, mcpTools)
+            assert.ok(asked.state === "readRequired")
+            const title = shipIncomingPr(
+                f.root,
+                { reference: "#12", reviewed, reads: { pullRequest: open() } },
+                mcpTools,
+            )
+            assert.ok(
+                title.state === "readRequired" && title.also?.[0].startsWith("commitTitle"),
+                JSON.stringify(title),
+            )
+            const merge = shipIncomingPr(
+                f.root,
+                {
+                    reference: "#12",
+                    reviewed,
+                    reads: { pullRequest: open() },
+                    commitTitle: "feat: a contribution (#12)",
+                },
+                mcpTools,
+            )
+            assert.ok(merge.state === "ready", JSON.stringify(merge))
+            assert.equal(merge.next[0].tool, fixtureToolName(forge.mcpServer, "merge_pull_request"))
+            assert.equal(merge.next[0].arguments.expectedHeadSha, headSha)
+            assert.equal(merge.next[0].arguments.commit_title, "feat: a contribution (#12)")
+            assert.equal(merge.next[1].arguments.method, "get")
+        } finally {
+            f.close()
+        }
+    })
+
+    it("finishes a merged PR without a Project: forge-only cleanup, then session analysis", () => {
+        const f = fixture()
+        try {
+            const merged = mcpEvidence()
+            Object.assign(merged.response, { state: "closed", merged: true, merged_at: "2026-12-04T10:00:00Z" })
+            const result = shipIncomingPr(
+                f.root,
+                { reference: "#12", reviewed: mcpEvidence(), reads: { pullRequest: merged } },
+                mcpTools,
+            )
+            assert.ok(result.state === "ready", JSON.stringify(result))
+            assert.deepEqual(
+                result.next.map((call) => call.tool),
+                [INCOMING_CHECKOUT_TOOLS.cleanup, "inspect_session_analysis"],
+            )
+            assert.deepEqual(result.next[0].arguments.completion, { kind: "forgeOnly" })
+        } finally {
+            f.close()
+        }
+    })
+
+    it("stops when the head changed after the review", () => {
+        const f = fixture()
+        try {
+            const moved = open()
+            moved.response.head.sha = "c".repeat(40)
+            const result = shipIncomingPr(
+                f.root,
+                { reference: "#12", reviewed: open(), reads: { pullRequest: moved }, commitTitle: "t" },
+                mcpTools,
+            )
+            assert.match(result.state === "stop" ? result.reason : "", /changed after review/)
         } finally {
             f.close()
         }
