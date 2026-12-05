@@ -36,6 +36,7 @@ export const expectedWorkflowTools = [
     "start_epic",
     "process_plan_tasks",
     "start_pr_review",
+    "ship_incoming_pr",
     "publish_plan",
     "set_activity",
     "submit_task",

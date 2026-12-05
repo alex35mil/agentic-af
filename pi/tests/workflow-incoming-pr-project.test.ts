@@ -11,6 +11,7 @@ import { prepareArtifactPersistence } from "../workflows/extensions/__lib/projec
 import { buildIntegrationContext, IntegrationContextValidator } from "../workflows/extensions/integrations/index.ts"
 import type { IncomingProjectContextInput } from "../workflows/extensions/integrations/forge/github/incoming-pr-project.ts"
 import { startPrReview } from "../workflows/extensions/pr/start.ts"
+import { shipIncomingPr } from "../workflows/extensions/pr/ship.ts"
 
 import { kindLabels, minimalTracker } from "./workflow-phase-fixtures.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
@@ -393,7 +394,19 @@ describe("maintainer-controlled incoming PR Project", () => {
                     status: "In Review",
                 })
             }
-            assert.equal(f.plan({ membership: absent() }).state, "blocked")
+            // A review adds a missing PR, with no queue question, then sets In Review from the new item's read.
+            assert.deepEqual(mutation(f.plan({ membership: absent() })).arguments, {
+                method: "add_project_item",
+                ...address,
+                item_owner: "upstream",
+                item_repo: "app",
+                item_type: "pull_request",
+                pull_request_number: 12,
+            })
+            assert.deepEqual(mutation(f.plan({ membership: added(null as never) })).arguments.updated_field, {
+                name: "Status",
+                value: "In Review",
+            })
             assert.equal(f.plan({ membership: present("Done") }).state, "blocked")
         } finally {
             f.close()
@@ -582,20 +595,243 @@ describe("maintainer-controlled incoming PR Project", () => {
 })
 
 describe("start_pr_review with a configured Project", () => {
-    it("names the board to handle first, with its membership lookup", () => {
+    // Reads the step asks for, answered as the GitHub MCP would; the `as` key comes off before passing a read back.
+    const answer = (read: { tool: string; arguments: Record<string, unknown> }, response: unknown) => ({
+        tool: read.tool,
+        arguments: read.arguments,
+        response,
+    })
+    const fieldsPage = {
+        fields: [{ id: 70, name: "Status", data_type: "single_select" }],
+        pageInfo: { hasNextPage: false },
+    }
+    const itemFor = (status: string | null) => ({
+        id: 99,
+        content_type: "PullRequest",
+        content: { repository: "upstream/app", number: 12 },
+        fields: [
+            { id: 70, name: "Status", data_type: "single_select", value: status === null ? null : { name: status } },
+        ],
+    })
+
+    it("adds a missing PR with no question, then sets In Review before the fetch", () => {
         const f = fixture()
         try {
-            const result = startPrReview(f.root, { reference: "#12", reads: { pullRequest: read() } }, mcpTools)
-            assert.ok(result.state === "ready", JSON.stringify(result))
-            const board = result.facts?.project
-            assert.ok(board?.state === "enabled")
-            assert.equal(board.lookup.tool, "mcp__board__projects_list")
-            assert.deepEqual(board.lookup.arguments, {
+            const run = (reads: Record<string, unknown>) =>
+                startPrReview(f.root, { reference: "#12", reads: { pullRequest: read(), ...reads } }, mcpTools)
+            const round1 = run({})
+            assert.ok(round1.state === "readRequired")
+            assert.deepEqual(
+                round1.reads.map((r) => [r.as, r.arguments.method]),
+                [
+                    ["membership", "list_project_items"],
+                    ["fields", "list_project_fields"],
+                ],
+            )
+            const membership = [answer(round1.reads[0], { items: [], pageInfo: { hasNextPage: false } })]
+            const fields = [answer(round1.reads[1], fieldsPage)]
+            const round2 = run({ membership, fields })
+            assert.ok(round2.state === "readRequired")
+            assert.deepEqual(
+                round2.reads.map((r) => [r.as, r.arguments.method, r.arguments.field_id]),
+                [["statusField", "get_project_field", 70]],
+            )
+            const statusField = answer(round2.reads[0], field().response)
+
+            const add = run({ membership, fields, statusField })
+            assert.ok(add.state === "ready", JSON.stringify(add))
+            assert.equal(add.next.length, 1, "only the add: the next call reads the new item")
+            assert.equal(add.next[0].arguments.method, "add_project_item")
+
+            const added = answer(add.next[0], { id: "PVTI_node", item_id: 99 })
+            const round3 = run({ membership, fields, statusField, added })
+            assert.ok(round3.state === "readRequired")
+            assert.deepEqual(round3.reads[0].arguments.item_id, 99)
+            const item = answer(round3.reads[0], itemFor(null))
+            const ready = run({ membership, fields, statusField, added, item })
+            assert.ok(ready.state === "ready", JSON.stringify(ready))
+            assert.deepEqual(ready.next[0].arguments.updated_field, { name: "Status", value: "In Review" })
+            assert.equal(ready.next[1].tool, "prepare_incoming_pr_checkout")
+            assert.equal(ready.facts?.board, "In Review")
+        } finally {
+            f.close()
+        }
+    })
+
+    it("skips an In Review already applied, and refuses terminal work", () => {
+        const f = fixture()
+        try {
+            const onBoard = (status: string) => {
+                const membership = [
+                    answer(
+                        {
+                            tool: "mcp__board__projects_list",
+                            arguments: {
+                                method: "list_project_items",
+                                ...address,
+                                query: "repo:upstream/app is:pr",
+                                field_names: ["Status"],
+                            },
+                        },
+                        { items: [itemFor(status)], pageInfo: { hasNextPage: false } },
+                    ),
+                ]
+                const fields = [
+                    answer(
+                        {
+                            tool: "mcp__board__projects_list",
+                            arguments: { method: "list_project_fields", ...address, per_page: 50 },
+                        },
+                        fieldsPage,
+                    ),
+                ]
+                const item = answer(
+                    {
+                        tool: "mcp__board__projects_get",
+                        arguments: { method: "get_project_item", ...address, item_id: 99, field_names: ["Status"] },
+                    },
+                    itemFor(status),
+                )
+                return startPrReview(
+                    f.root,
+                    {
+                        reference: "#12",
+                        reads: { pullRequest: read(), membership, fields, statusField: field(), item },
+                    },
+                    mcpTools,
+                )
+            }
+            const already = onBoard("In Review")
+            assert.ok(already.state === "ready")
+            assert.equal(already.next[0].tool, "prepare_incoming_pr_checkout", "no write when In Review already")
+            assert.equal(onBoard("Done").state, "stop")
+        } finally {
+            f.close()
+        }
+    })
+})
+
+describe("ship_incoming_pr with a configured Project", () => {
+    it("sets Done after the merge, then cleans up with the item read as its proof", () => {
+        const f = fixture()
+        try {
+            const merged = read()
+            Object.assign(merged.response, { state: "closed", merged: true, merged_at: "2026-12-04T10:00:00Z" })
+            const item = (status: string) => ({
+                tool: "mcp__board__projects_get",
+                arguments: { method: "get_project_item", ...address, item_id: 99, field_names: ["Status"] },
+                response: {
+                    id: 99,
+                    content_type: "PullRequest",
+                    content: { repository: "upstream/app", number: 12 },
+                    fields: [{ id: 70, name: "Status", data_type: "single_select", value: { name: status } }],
+                },
+            })
+            const board = {
+                membership: [
+                    {
+                        tool: "mcp__board__projects_list",
+                        arguments: {
+                            method: "list_project_items",
+                            ...address,
+                            query: "repo:upstream/app is:pr",
+                            field_names: ["Status"],
+                        },
+                        response: { items: [item("In Review").response], pageInfo: { hasNextPage: false } },
+                    },
+                ],
+                fields: [
+                    {
+                        tool: "mcp__board__projects_list",
+                        arguments: { method: "list_project_fields", ...address, per_page: 50 },
+                        response: { fields: [{ id: 70, name: "Status" }], pageInfo: { hasNextPage: false } },
+                    },
+                ],
+                statusField: field(),
+            }
+            const run = (status: string) =>
+                shipIncomingPr(
+                    f.root,
+                    {
+                        reference: "#12",
+                        reviewed: read(),
+                        reads: { pullRequest: merged, ...board, item: item(status) },
+                    },
+                    mcpTools,
+                )
+            const done = run("In Review")
+            assert.ok(done.state === "ready", JSON.stringify(done))
+            assert.deepEqual(done.next[0].arguments.updated_field, { name: "Status", value: "Done" })
+            const finish = run("Done")
+            assert.ok(finish.state === "ready", JSON.stringify(finish))
+            assert.equal(finish.next[0].tool, "cleanup_incoming_pr_checkout")
+            const completion = finish.next[0].arguments.completion as Record<string, unknown>
+            assert.equal(completion.kind, "project")
+            assert.deepEqual((completion.itemEvidence as { response: unknown }).response, item("Done").response)
+            assert.equal(finish.next[1].tool, "inspect_session_analysis")
+        } finally {
+            f.close()
+        }
+    })
+
+    it("adds a merged PR missing from the board, then sets Done from the new item's read", () => {
+        const f = fixture()
+        try {
+            const merged = read()
+            Object.assign(merged.response, { state: "closed", merged: true, merged_at: "2026-12-04T10:00:00Z" })
+            const listing = {
                 method: "list_project_items",
                 ...address,
                 query: "repo:upstream/app is:pr",
                 field_names: ["Status"],
-            })
+            }
+            const board = {
+                membership: [
+                    {
+                        tool: "mcp__board__projects_list",
+                        arguments: listing,
+                        response: { items: [], pageInfo: { hasNextPage: false } },
+                    },
+                ],
+                fields: [
+                    {
+                        tool: "mcp__board__projects_list",
+                        arguments: { method: "list_project_fields", ...address, per_page: 50 },
+                        response: { fields: [{ id: 70, name: "Status" }], pageInfo: { hasNextPage: false } },
+                    },
+                ],
+                statusField: field(),
+            }
+            const run = (extra: Record<string, unknown>) =>
+                shipIncomingPr(
+                    f.root,
+                    { reference: "#12", reviewed: read(), reads: { pullRequest: merged, ...board, ...extra } },
+                    mcpTools,
+                )
+            const add = run({})
+            assert.ok(add.state === "ready", JSON.stringify(add))
+            assert.equal(add.next.length, 1, "only the add: the next call reads the new item")
+            assert.equal(add.next[0].arguments.method, "add_project_item")
+            const added = {
+                tool: add.next[0].tool,
+                arguments: add.next[0].arguments,
+                response: { id: "PVTI_node", item_id: 99 },
+            }
+            const asked = run({ added })
+            assert.ok(asked.state === "readRequired" && asked.reads[0].arguments.item_id === 99)
+            const item = {
+                tool: asked.reads[0].tool,
+                arguments: asked.reads[0].arguments,
+                response: {
+                    id: 99,
+                    content_type: "PullRequest",
+                    content: { repository: "upstream/app", number: 12 },
+                    fields: [{ id: 70, name: "Status", data_type: "single_select", value: null }],
+                },
+            }
+            const done = run({ added, item })
+            assert.ok(done.state === "ready", JSON.stringify(done))
+            assert.deepEqual(done.next[0].arguments.updated_field, { name: "Status", value: "Done" })
         } finally {
             f.close()
         }
