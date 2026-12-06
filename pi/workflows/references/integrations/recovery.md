@@ -4,6 +4,8 @@ Read this only when a provider outcome is uncertain or partial, or a tool return
 
 ## Pending plan publication
 
+With `publish_plan`, call it again: it asks for these reads itself and returns the create, nothing to run, or a stop. The rest of this section is for the separate publication tools.
+
 The first `prepare_tracker_publication` call for an unpublished plan saves pending state before returning its non-idempotent create: a token on GitHub, the sent plan's fingerprint on Linear. Any later call returns `recovery-required` instead of another create, labelled with `safeguard` as the intended response. Run its `lookups` as returned. Recovery then reads the provider and decides from what it finds; never create a replacement on your own.
 
 Call `recover_tracker_publication` with the `source` and the complete reads below:
@@ -55,7 +57,7 @@ Initialize from the object when exactly one is confirmed. Retry the create only 
 
 ## Uncertain PR operations
 
-- **Creation:** the first PR create is non-idempotent. After an uncertain result, or when intent exists without IDs, call `find_pull_request`. Record a `found` open PR from its `pull_request_read` `get` with `record_resource_ids`. Report anything else to the user. Never prepare a replacement creation. A part's PR doesn't close the issue, so it's found by its head and target only.
+- **Creation:** the first PR create is non-idempotent. After an uncertain result, or when intent exists without IDs, call `submit_task` again. It lists the PRs on the intent's head and target, then returns the same create when there are none, the found PR's record when one matches, or a stop naming the others; report a stop to the user. Without `submit_task` (an Epic), call `find_pull_request` and record a `found` open PR from its `pull_request_read` `get` with `record_resource_ids`. Never create a replacement on your own.
 - **Merge:** reconcile an uncertain merge through an exact PR get before retrying. Never merge twice to repair a board or cleanup failure.
 
 ## Queue intake

@@ -15,9 +15,13 @@ export interface Step extends ProviderMutation {
     retry?: { when: string; attempts: number }
 }
 
-/** A read to run first, and the key its evidence goes under. */
+/**
+ * A read to run first, and the key its evidence goes under. With `list`, the key takes a list: every read under it goes
+ * in one array, even when only one read is asked for (a key that collects every page of something).
+ */
 export interface Read<As extends string = string> extends ProviderMutation {
     as: As
+    list?: true
 }
 
 /** What a step returns when it needs more before it can decide. */

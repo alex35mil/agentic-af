@@ -20,6 +20,7 @@ const workflowOperations = [
     "sub_issue_write",
     "create_pull_request",
     "pull_request_read",
+    "list_pull_requests",
     "update_pull_request",
     "merge_pull_request",
     "get_project",

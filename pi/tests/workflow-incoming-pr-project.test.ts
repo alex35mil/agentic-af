@@ -621,11 +621,12 @@ describe("start_pr_review with a configured Project", () => {
                 startPrReview(f.root, { reference: "#12", reads: { pullRequest: read(), ...reads } }, mcpTools)
             const round1 = run({})
             assert.ok(round1.state === "readRequired")
+            // Both keys collect every page, so the reply marks them as lists.
             assert.deepEqual(
-                round1.reads.map((r) => [r.as, r.arguments.method]),
+                round1.reads.map((r) => [r.as, r.arguments.method, r.list]),
                 [
-                    ["membership", "list_project_items"],
-                    ["fields", "list_project_fields"],
+                    ["membership", "list_project_items", true],
+                    ["fields", "list_project_fields", true],
                 ],
             )
             const membership = [answer(round1.reads[0], { items: [], pageInfo: { hasNextPage: false } })]

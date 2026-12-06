@@ -132,9 +132,14 @@ describe("start_epic", () => {
     it("asks for the Project item, the discussion, and get_me together", async () => {
         const result = await start(repo(), { reads: { item: issueRead(12) } })
         assert.ok(result.state === "readRequired")
+        // Only the comments key takes a list; the reply marks it.
         assert.deepEqual(
-            result.reads.map((read) => read.as),
-            ["projectItem", "comments", "me"],
+            result.reads.map((read) => [read.as, read.list ?? false]),
+            [
+                ["projectItem", false],
+                ["comments", true],
+                ["me", false],
+            ],
         )
     })
 
@@ -231,8 +236,8 @@ describe("start_epic", () => {
         const asked = await start(cwd, { reads: { item: project("Todo") } })
         assert.ok(asked.state === "readRequired")
         assert.deepEqual(
-            asked.reads.map((read) => read.as),
-            ["comments"],
+            asked.reads.map((read) => [read.as, read.list]),
+            [["comments", true]],
         )
         assert.equal(asked.also?.length, 1, "the label facts")
 

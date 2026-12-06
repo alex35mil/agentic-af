@@ -9,12 +9,15 @@ import * as project from "../../../../extensions/__lib/project.js"
 import { readEntityStatus, resolveEntityDirectory } from "../../__lib/entity.js"
 import type { ReadRequired, Ready, Step, Stop } from "../../__lib/steps.js"
 import type { GitHubApiOptions } from "../github/api.js"
+import { requireTrackerItem, trackerPlanPublication } from "../records.js"
 import { EvidenceSchema } from "../resource-ids/tool.js"
 import { trackerPublication } from "./tracker-publication.js"
 
 // `publish_plan`: publish the entity's current plan in one step. It reads the plan file itself, and returns the
 // create or update with the record call that must follow it, so a prepared publication is never left unposted (#411).
-// Pending state, tokens, notes, and recovery stay with the publication operation it wraps.
+// Pending state, tokens, notes, and recovery stay with the publication operation it wraps. Called again before its
+// create ran (a first publication or a plan-update note left pending), it asks for the reads that show whether the
+// create landed, and returns the same create, nothing to run, or a stop: the provider's state decides, never the call.
 
 export const PublishPlanSchema = Type.Object(
     {
@@ -58,6 +61,49 @@ export async function publishPlan(
     const record = (): Step["record"] => ({ tool: RECORD, arguments: { entityDir } })
 
     const reads = input.reads === undefined ? undefined : parse(ReadsValidator, input.reads).published
+    // The saved state picks the path: a pending first publication or note is recovered from the reads; otherwise reads
+    // are a published plan's current content, for an update.
+    const tracker = requireTrackerItem(status.tracker, "plan publication")
+    const pending =
+        trackerPlanPublication(tracker).state === "pending" || tracker.planAnnouncement?.state === "announcing"
+    if (reads && pending) {
+        const recovered = await trackerPublication(
+            cwd,
+            { entityDir, action: "recover", source, pages: reads },
+            tools,
+            github,
+        )
+        switch (recovered.state) {
+            case "mutation-needed":
+                // Complete reads without it prove the create never landed: the same create is safe.
+                return {
+                    state: "ready",
+                    next: [{ ...recovered.mutation, record: record() }],
+                    then: "Report the publication in one line, with its URL. When the record reports a failed pin, say so in that line and never retry it.",
+                }
+            case "identified":
+                return {
+                    state: "ready",
+                    next: [],
+                    then: `The plan was already published: report it in one line with its URL, ${recovered.url}${"pin" in recovered && recovered.pin.state === "failed" ? ", and that pinning it failed (never retry it)" : ""}.`,
+                }
+            case "announced":
+                return { state: "ready", next: [], then: "The plan-update note was already posted; nothing to run." }
+            case "recovery-read-required":
+                return {
+                    state: "readRequired",
+                    reads: recovered.lookups.map((lookup) => ({ ...lookup, as: "published" as const, list: true })),
+                }
+            case "blocked":
+                return { state: "stop", reason: recovered.reason }
+            case "published":
+            case "reads-required":
+            case "parts-update":
+            case "unchanged":
+            case "recovery-required":
+                return { state: "stop", reason: `unexpected publication state ${recovered.state} from recovery` }
+        }
+    }
     const result = reads
         ? await trackerPublication(
               cwd,
@@ -85,7 +131,7 @@ export async function publishPlan(
         case "reads-required":
             return {
                 state: "readRequired",
-                reads: result.lookups.map((lookup) => ({ ...lookup, as: "published" as const })),
+                reads: result.lookups.map((lookup) => ({ ...lookup, as: "published" as const, list: true })),
                 also: ["summary: a one-line plan-update note saying what changed and why"],
             }
         case "parts-update":
@@ -97,9 +143,10 @@ export async function publishPlan(
         case "unchanged":
             return { state: "ready", next: [], then: "The published plan is current." }
         case "recovery-required":
+            // Called again before its create ran, or after an outcome was lost: the reads show which.
             return {
-                state: "stop",
-                reason: `${result.reason}. Run its reads (${JSON.stringify(result.lookups.map((lookup) => lookup.arguments))}) and pass them to recover_tracker_publication with the source; ${result.safeguard}`,
+                state: "readRequired",
+                reads: result.lookups.map((lookup) => ({ ...lookup, as: "published" as const, list: true })),
             }
         // Record, recovery, and announcement results come from the record and recover tools, never from prepare.
         case "published":

@@ -1966,11 +1966,12 @@ describe("process_plan_tasks", () => {
                 processPlanTasks(root, { entityDir: directory, ...(reads ? { reads } : {}) }, tools)
             const first = run()
             assert.ok(first.state === "readRequired")
+            // The child pages and the item reads take lists; the reply marks them.
             assert.deepEqual(
-                first.reads.map((read) => [read.as, read.arguments.method]),
+                first.reads.map((read) => [read.as, read.arguments.method, read.list ?? false]),
                 [
-                    ["parent", "list_project_items"],
-                    ["children", "get_sub_issues"],
+                    ["parent", "list_project_items", false],
+                    ["children", "get_sub_issues", true],
                 ],
             )
             const parent = projectItems(10, { status: "In Progress", priority: "High" })
@@ -1978,8 +1979,8 @@ describe("process_plan_tasks", () => {
             const second = run({ parent, children })
             assert.ok(second.state === "readRequired")
             assert.deepEqual(
-                second.reads.map((read) => [read.as, read.arguments.query]),
-                [["items", "repo:example/app is:issue #11"]],
+                second.reads.map((read) => [read.as, read.arguments.query, read.list]),
+                [["items", "repo:example/app is:issue #11", true]],
             )
 
             const ready = run({ parent, children, items: [projectItems(11, { status: "Todo", priority: "High" })] })
@@ -2069,10 +2070,10 @@ describe("process_plan_tasks", () => {
             const asked = run()
             assert.ok(asked.state === "readRequired")
             assert.deepEqual(
-                asked.reads.map((read) => [read.as, read.tool]),
+                asked.reads.map((read) => [read.as, read.tool, read.list ?? false]),
                 [
-                    ["parent", "mcp__linear__get_issue"],
-                    ["children", "mcp__linear__list_issues"],
+                    ["parent", "mcp__linear__get_issue", false],
+                    ["children", "mcp__linear__list_issues", true],
                 ],
             )
             const listing = asked.reads[1]

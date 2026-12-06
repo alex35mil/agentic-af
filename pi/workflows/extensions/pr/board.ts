@@ -61,9 +61,9 @@ export function boardStep(
     // Round 1: membership and the field list, every page.
     const round1: Read<BoardReadKey>[] = []
     const membershipNext = nextPage(reads.membership ?? [], { ...lookup.arguments })
-    if (membershipNext) round1.push({ tool: lookup.tool, arguments: membershipNext, as: "membership" })
+    if (membershipNext) round1.push({ tool: lookup.tool, arguments: membershipNext, as: "membership", list: true })
     const fieldsNext = nextPage(reads.fields ?? [], { method: "list_project_fields", ...projectArgs, per_page: 50 })
-    if (fieldsNext) round1.push({ tool: lookup.tool, arguments: fieldsNext, as: "fields" })
+    if (fieldsNext) round1.push({ tool: lookup.tool, arguments: fieldsNext, as: "fields", list: true })
     if (round1.length) return { state: "readRequired", reads: round1 }
 
     // Round 2: the Status field's own read, and the PR item's read when it's on the board.

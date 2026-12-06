@@ -213,9 +213,81 @@ describe("workflow step tools", () => {
                     tool: "record_tracker_publication",
                     arguments: { entityDir: f.entityDir },
                 })
-                // The prepare saved pending state, so a second call needs recovery, never a duplicate create.
-                const again = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
-                assert.match(again.state === "stop" ? again.reason : "", /recover_tracker_publication/)
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("called again before its create ran, reads the comments and returns the same create", async () => {
+            const f = fixture()
+            try {
+                fs.writeFileSync(
+                    path.join(f.directory, "plan.md"),
+                    "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n",
+                )
+                const first = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(first.state === "ready")
+                // A repeat call before the create ran asks for the comment pages, a list, instead of stopping.
+                const asked = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(asked.state === "readRequired", JSON.stringify(asked))
+                assert.equal(asked.reads[0].as, "published")
+                assert.equal(asked.reads[0].list, true)
+                const pages = (body: unknown[]) =>
+                    asked.reads.map(({ as: _as, list: _list, ...read }) => ({ ...read, response: body }))
+                const absent = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { published: pages([]) } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(absent.state === "ready", JSON.stringify(absent))
+                // The same create: same body, same token, with its record.
+                assert.deepEqual(absent.next[0].arguments, first.next[0].arguments)
+                assert.deepEqual(absent.next[0].record, first.next[0].record)
+
+                const url = "https://github.com/alex/example/issues/23#issuecomment-99"
+                const landed = { id: 99, html_url: url, body: first.next[0].arguments.body }
+                const found = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { published: pages([landed]) } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(found.state === "ready" && found.next.length === 0, JSON.stringify(found))
+                assert.ok(found.then?.includes(url))
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("stops when the comments show the publication twice", async () => {
+            const f = fixture()
+            try {
+                fs.writeFileSync(
+                    path.join(f.directory, "plan.md"),
+                    "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n",
+                )
+                const first = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(first.state === "ready")
+                const asked = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(asked.state === "readRequired")
+                const body = first.next[0].arguments.body
+                const comment = (id: number) => ({
+                    id,
+                    html_url: `https://github.com/alex/example/issues/23#issuecomment-${id}`,
+                    body,
+                })
+                const published = asked.reads.map(({ as: _as, list: _list, ...read }) => ({
+                    ...read,
+                    response: [comment(98), comment(99)],
+                }))
+                const twice = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { published } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.equal(twice.state, "stop")
             } finally {
                 f.cleanup()
             }
@@ -250,7 +322,7 @@ describe("workflow step tools", () => {
                 assert.ok(asked.state === "readRequired")
                 assert.ok(asked.also?.[0].startsWith("summary"))
                 // The agent passes each read with its response under the read's `as` key, as core.md says.
-                const published = asked.reads.map(({ as: _as, ...read }) => ({
+                const published = asked.reads.map(({ as: _as, list: _list, ...read }) => ({
                     ...read,
                     response: [{ id: 99, html_url: url, body: create.arguments.body }],
                 }))
@@ -267,6 +339,48 @@ describe("workflow step tools", () => {
                     tool: "record_tracker_publication",
                     arguments: { entityDir: f.entityDir },
                 })
+
+                // The update lands and its record returns the note to post; the note is left unposted.
+                const recorded = await trackerPublication(
+                    f.root,
+                    {
+                        entityDir: f.entityDir,
+                        action: "record",
+                        evidence: {
+                            tool: update.next[0].tool,
+                            arguments: update.next[0].arguments,
+                            response: { id: 99, html_url: url },
+                        },
+                    },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(recorded.state === "mutation-needed")
+                const note = recorded.mutation
+                // Called again with the note pending: it asks for the comments, then returns the same note.
+                const pending = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(pending.state === "readRequired", JSON.stringify(pending))
+                assert.equal(pending.reads[0].list, true)
+                const pages = (body: unknown[]) =>
+                    pending.reads.map(({ as: _as, list: _list, ...read }) => ({ ...read, response: body }))
+                const comment = { id: 99, html_url: url, body: update.next[0].arguments.body }
+                const again = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { published: pages([comment]) } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(again.state === "ready", JSON.stringify(again))
+                assert.deepEqual(again.next[0].arguments, note.arguments)
+                // With the note on the issue, there's nothing to run.
+                const posted = { id: 100, html_url: `${url}0`, body: note.arguments.body }
+                const done = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { published: pages([comment, posted]) } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(done.state === "ready" && done.next.length === 0, JSON.stringify(done))
             } finally {
                 f.cleanup()
             }
@@ -311,9 +425,149 @@ describe("workflow step tools", () => {
                         { name: "Phase", value: null },
                     ],
                 )
-                // The intent is saved: a second submit investigates instead of creating a replacement.
-                const again = await submitTask(f.root, { entityDir: f.entityDir, reads: { issue } }, tools)
-                assert.match(again.state === "stop" ? again.reason : "", /PR intent already exists/)
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        /** A Task whose submit saved the PR intent, and the PR list the repeat call asks for. */
+        async function intentSaved() {
+            const f = fixture()
+            fs.writeFileSync(path.join(f.directory, "result.md"), "## Overview\n\nDelivered.\n\n## Changes\n\nOne.\n")
+            f.finalReview()
+            const issue = {
+                tool: "mcp__github__issue_read",
+                arguments: { method: "get", ...repository, issue_number: 23 },
+                response: text({ number: 23, title: "Example", body: "Request." }),
+            }
+            const first = await submitTask(f.root, { entityDir: f.entityDir, reads: { issue } }, tools)
+            assert.ok(first.state === "ready")
+            const asked = await submitTask(f.root, { entityDir: f.entityDir }, tools)
+            assert.ok(asked.state === "readRequired", JSON.stringify(asked))
+            const [read] = asked.reads
+            const sha = f.git("rev-parse", "23-example")
+            const pr = (number: number, overrides: Record<string, unknown> = {}) => ({
+                number,
+                html_url: `https://github.com/alex/example/pull/${number}`,
+                state: "open",
+                merged: false,
+                head: { ref: "23-example", sha, repo: { full_name: "alex/example" } },
+                base: { ref: "main", repo: { full_name: "alex/example" } },
+                ...overrides,
+            })
+            const repeat = (prs: unknown[]) => {
+                const { as: _as, list: _list, ...call } = read
+                return submitTask(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { pullRequests: [{ ...call, response: text(prs) }] } },
+                    tools,
+                )
+            }
+            return { f, first, read, pr, repeat, sha }
+        }
+
+        it("called again with the intent saved, lists the branch's PRs, a list read", async () => {
+            const { f, read } = await intentSaved()
+            try {
+                assert.equal(read.as, "pullRequests")
+                assert.equal(read.list, true)
+                assert.equal(read.tool, "mcp__github__list_pull_requests")
+                assert.deepEqual(read.arguments, {
+                    ...repository,
+                    head: "alex:23-example",
+                    base: "main",
+                    state: "all",
+                    perPage: 100,
+                    page: 1,
+                })
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("returns the same create when the branch has no PR", async () => {
+            const { f, first, repeat } = await intentSaved()
+            try {
+                assert.ok(first.state === "ready")
+                const result = await repeat([])
+                assert.ok(result.state === "ready", JSON.stringify(result))
+                assert.deepEqual(result.next[0], first.next[0])
+                assert.deepEqual(result.next[1].arguments, first.next[1].arguments)
+                assert.deepEqual(result.next[1].record, first.next[1].record)
+                assert.deepEqual(result.next.slice(2).map(field), [
+                    { name: "Status", value: "In Review" },
+                    { name: "Phase", value: null },
+                ])
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("records the one open PR that matches, without creating again", async () => {
+            const { f, pr, repeat } = await intentSaved()
+            try {
+                const result = await repeat([pr(7)])
+                assert.ok(result.state === "ready", JSON.stringify(result))
+                assert.equal(result.next[0].tool, "mcp__github__pull_request_read")
+                assert.deepEqual(result.next[0].arguments, { method: "get", ...repository, pullNumber: 7 })
+                assert.deepEqual(result.next[0].record, {
+                    tool: "record_resource_ids",
+                    arguments: { entityDir: f.entityDir },
+                })
+                assert.ok(!result.next.some((step) => step.tool === "mcp__github__create_pull_request"))
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("stops for any other PR on the branch: merged, several, or another head commit", async () => {
+            const { f, pr, repeat } = await intentSaved()
+            try {
+                const cases = [
+                    [pr(7, { state: "closed", merged: true })],
+                    [pr(7), pr(8)],
+                    [pr(7, { head: { ref: "23-example", sha: "0".repeat(40), repo: { full_name: "alex/example" } } })],
+                ]
+                for (const prs of cases) {
+                    const result = await repeat(prs)
+                    assert.equal(result.state, "stop", JSON.stringify(result))
+                }
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("asks for the next page after a full one", async () => {
+            const { f, pr, repeat } = await intentSaved()
+            try {
+                const full = Array.from({ length: 100 }, (_, index) => pr(index + 1))
+                const result = await repeat(full)
+                assert.ok(result.state === "readRequired", JSON.stringify(result).slice(0, 300))
+                assert.equal(result.reads[0].arguments.page, 2)
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("stops naming the PR once it's recorded", async () => {
+            const { f } = await intentSaved()
+            try {
+                const url = "https://github.com/alex/example/pull/7"
+                await recordResourceIds(f.directory, [
+                    {
+                        scope: {
+                            entity: "23-example",
+                            kind: "github-pull-request",
+                            mcpServer: "github",
+                            repository,
+                            head: "23-example",
+                            target: "main",
+                        },
+                        value: { number: 7, url },
+                    },
+                ])
+                const result = await submitTask(f.root, { entityDir: f.entityDir }, tools)
+                assert.ok(result.state === "stop" && result.reason.includes(url), JSON.stringify(result))
             } finally {
                 f.cleanup()
             }

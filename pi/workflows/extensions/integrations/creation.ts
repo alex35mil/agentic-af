@@ -171,6 +171,22 @@ export async function beginPullRequestCreation(
     })
 }
 
+/**
+ * The saved PR intent's create call, for a create that complete reads show never landed: the same repository, head,
+ * target, and saved title the first call returned. Changes nothing.
+ */
+export function pendingPullRequestCreation(cwd: string, entityDir: string, tools: McpToolCatalog) {
+    const root = project.resolveRootDir(cwd)
+    const forge = requireForge(loadIntegrationRoles(root), "PR creation")
+    const delivery = requireDelivery(readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)), "PR creation")
+    const intent = delivery.forge
+    if (!intent) throw new Error("no PR intent is saved: there's no pending create")
+    return {
+        tool: getMcpToolName(forge.mcpServer, CREATE_OPERATION, tools),
+        arguments: pullRequestCreateArguments(intent.repository, intent.head, intent.target, deliveryTitle(delivery)),
+    }
+}
+
 export async function recordPullRequestCreation(
     cwd: string,
     entityDir: string,

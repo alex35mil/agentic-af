@@ -202,6 +202,21 @@ describe("workflow model-facing contracts", () => {
         assert.ok("anyOf" in json(mcp).properties.registrations.items)
     })
 
+    it("rejects an input a publication tool doesn't take at that tool, naming only its own inputs", async () => {
+        const tools = registeredWorkflowTools()
+        const record = tools.find((t) => t.name === "record_tracker_publication")!
+        await assert.rejects(
+            record.execute(
+                "id",
+                { entityDir: "x", source: "plan.md", evidence: { tool: "t", arguments: {}, response: {} } },
+                undefined,
+                undefined,
+                { cwd: os.tmpdir(), isProjectTrusted: () => false } as never,
+            ),
+            (error: Error) => error.message.includes("(accepted: entityDir, evidence)"),
+        )
+    })
+
     it("takes GitHub Phase reads as evidence and maps only genuine Linear empty leaves to domain nulls", () => {
         const github = githubPhaseReads({
             server: "github",

@@ -19,6 +19,7 @@ import { requireProjectCall } from "../github/project-reads.js"
 import { sameRepository } from "../policy.js"
 import { requireProviderCall } from "../provider-evidence.js"
 import { planGitHubMerge, type GitHubMergeDecision } from "../forge/github/merge.js"
+import { pullRequestMismatches, restPullRequestShape } from "../forge/github/find-pull-request.js"
 
 export type ResourceKind = ResourceIdsScope["kind"]
 export interface ProviderEvidence {
@@ -423,19 +424,12 @@ export async function recordResourceIdsEvidence(
     return primary
 }
 
+/** The shared PR match, without the head commit: a recorded PR's head moves with every push. */
 function pullRequestMatches(
     scope: Extract<ResourceIdsScope, { kind: "github-pull-request" }>,
     response: Record<string, unknown>,
 ): boolean {
-    const head = object(response.head, "PR head")
-    const base = object(response.base, "PR base")
-    const repository = `${scope.repository.owner}/${scope.repository.repo}`.toLowerCase()
-    return (
-        text(head.ref, "PR head ref") === scope.head &&
-        text(base.ref, "PR base ref") === scope.target &&
-        text(object(head.repo, "head repository").full_name, "head repository name").toLowerCase() === repository &&
-        text(object(base.repo, "base repository").full_name, "base repository name").toLowerCase() === repository
-    )
+    return pullRequestMismatches(scope, restPullRequestShape(response)).length === 0
 }
 
 export async function invalidateStaleResourceIds(

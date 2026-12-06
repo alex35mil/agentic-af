@@ -151,6 +151,11 @@ describe("start_task", () => {
             result.reads.map((read) => read.as),
             ["hierarchy", "projectItem", "comments", "me"],
         )
+        // Only the comments key takes a list (it collects every page); the reply says so.
+        assert.deepEqual(
+            result.reads.filter((read) => read.list).map((read) => read.as),
+            ["comments"],
+        )
         const item = result.reads.find((read) => read.as === "projectItem")!
         // Field names, not IDs, and every configured field (GitHub adoption needs field_names: #352).
         assert.deepEqual(item.arguments.field_names, ["Status", "Priority", "Phase"])
@@ -189,9 +194,28 @@ describe("start_task", () => {
         assert.deepEqual(result.next[2].arguments.labels, ["Area: CLI", kindLabelNames.chore])
         assert.deepEqual(result.next[2].arguments.assignees, ["alex"])
         assert.deepEqual(result.next[3].arguments, { item: { issue: "#4" } })
+        // start_task created the branch: the reply names the switch to it, not a create.
+        assert.ok(result.then.includes("git switch 4-issue-4"))
         // The same directory, branch, and Resource IDs as init_task.
         const ids = JSON.parse(fs.readFileSync(path.join(cwd, result.directory, "resource-ids.json"), "utf8"))
         assert.ok(JSON.stringify(ids).includes('"itemId":9004'))
+    })
+
+    it("asks for a non-Epic parent's plan pages as a list", async () => {
+        const cwd = repo()
+        const result = await start(cwd, {
+            reads: {
+                ...githubReads({ number: 5, parent: 9, parentLabels: [], labels: [kindLabelNames.chore] }),
+                projectItem: projectItem(5, { status: "Todo", priority: "High" }),
+                comments: comments(5),
+                me,
+            },
+        })
+        assert.ok(result.state === "readRequired", JSON.stringify(result))
+        assert.deepEqual(
+            result.reads.map((read) => [read.as, read.list]),
+            [["parentPlan", true]],
+        )
     })
 
     it("routes by the Project's Status, not the issue's own", async () => {

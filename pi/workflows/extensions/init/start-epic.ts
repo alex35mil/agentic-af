@@ -213,6 +213,7 @@ async function startGitHub(
         reads.push({
             ...call(discussion.read.server, discussion.read.operation, discussion.read.arguments, tools),
             as: "comments",
+            list: true,
         })
     const meTool = resolveMcpTool(server, "get_me", tools)
     if (!isNew && !input.reads.me && meTool.state === "available" && !input.reads.projectItem)
@@ -385,6 +386,7 @@ async function startLinear(
         reads.push({
             ...call(discussion.read.server, discussion.read.operation, discussion.read.arguments, tools),
             as: "comments",
+            list: true,
         })
     if (!isNew && (tracker.labels || tracker.phase) && !input.labels)
         also.push("labels: the Project label catalog and the Project's applied label IDs, with complete pagination")

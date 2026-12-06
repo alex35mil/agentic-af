@@ -25,7 +25,10 @@ import {
     trackerItemTitle,
 } from "../workflows/extensions/integrations/issue-read.ts"
 import { linkPullRequestIssue } from "../workflows/extensions/integrations/forge/github/issue-link.ts"
-import { findPullRequest } from "../workflows/extensions/integrations/forge/github/find-pull-request.ts"
+import {
+    findPullRequest,
+    pullRequestMismatches,
+} from "../workflows/extensions/integrations/forge/github/find-pull-request.ts"
 import { readTaskPartPullRequests } from "../workflows/extensions/integrations/forge/github/task-parts.ts"
 import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import {
@@ -1426,5 +1429,28 @@ describe("resource ID operations", () => {
         } finally {
             f.cleanup()
         }
+    })
+
+    it("matches a PR by one rule: the head commit counts only when given", () => {
+        const intent = { repository: { owner: "alex", repo: "example" }, head: "23-example", target: "main" }
+        const shape = {
+            headRepository: "alex/example",
+            baseRepository: "alex/example",
+            head: "23-example",
+            base: "main",
+            headCommit: "a".repeat(40),
+        }
+        assert.deepEqual(pullRequestMismatches(intent, shape, "A".repeat(40)), [])
+        // Recording leaves the commit out: a recorded PR's head moves with every push.
+        assert.deepEqual(pullRequestMismatches(intent, shape), [])
+        assert.deepEqual(pullRequestMismatches(intent, shape, "b".repeat(40)), ["head commit"])
+        assert.deepEqual(
+            pullRequestMismatches(
+                intent,
+                { ...shape, headRepository: undefined, baseRepository: "x/y", head: "h", base: "b" },
+                "b".repeat(40),
+            ),
+            ["head repository", "base repository", "head", "base", "head commit"],
+        )
     })
 })
