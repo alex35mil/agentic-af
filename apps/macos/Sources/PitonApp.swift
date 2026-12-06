@@ -1,6 +1,7 @@
 import PitonKit
 import PitonUI
 import SwiftUI
+import SystemConfiguration
 
 /// The macOS app: a window with the session list and conversations, a Settings window (⌘,), and a menu bar item with
 /// keep-awake. On first launch it asks what this Mac does (`Onboarding`): a host's app connects to its own daemon's
@@ -98,7 +99,10 @@ final class Connection {
         let endpoint = endpoint
         guard store?.endpoint != endpoint else { return }
         store?.stop()
-        store = endpoint.map { Store(endpoint: $0, client: "mac", device: .mac) }
+        // The Mac's own name (System Settings > General > About), so the host can tell two Macs apart. From the system
+        // configuration store: no network lookups, unlike `Host.current()`.
+        let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
+        store = endpoint.map { Store(endpoint: $0, client: name, device: .mac) }
         store?.start()
     }
 }

@@ -35,6 +35,8 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     public let choice: ModelChoice
     /// Unix milliseconds of its last change.
     public let updatedAt: UInt64
+    /// Unix milliseconds of its conversation's newest message: when it last moved. Nil until it has one.
+    public let messageAt: UInt64?
 
     public var id: SessionKey { key }
 
@@ -49,6 +51,7 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     private enum Keys: String, CodingKey {
         case key, project, checkout, workspace, mode, title, item, draft, choice
         case updatedAt = "updated_at"
+        case messageAt = "message_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +66,7 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
         item = try c.decodeIfPresent(SessionItem.self, forKey: .item)
         draft = try c.decodeIfPresent(SessionDraft.self, forKey: .draft)
         updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
+        messageAt = try c.decodeIfPresent(UInt64.self, forKey: .messageAt)
         state = try SessionState(from: decoder)
     }
 }

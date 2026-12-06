@@ -30,7 +30,7 @@ pub struct RecentProject {
     pub last_used: u64,
 }
 
-const COLUMNS: &str = "key, project, mode, title, item, placement, created_at, updated_at";
+const COLUMNS: &str = "key, project, mode, title, item, placement, created_at, updated_at, message_at";
 
 impl State {
     fn encoding(&self, reason: String) -> StateError {
@@ -50,9 +50,9 @@ impl State {
         self.conn()
             .execute(
                 &format!(
-                    "INSERT INTO sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                    "INSERT INTO sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
                      ON CONFLICT (key) DO UPDATE SET project = ?2, mode = ?3, title = ?4, item = ?5, placement = ?6, \
-                     created_at = ?7, updated_at = ?8"
+                     created_at = ?7, updated_at = ?8, message_at = ?9"
                 ),
                 params![
                     record.key as i64,
@@ -63,6 +63,7 @@ impl State {
                     self.json(&record.placement)?,
                     record.created_at as i64,
                     record.updated_at as i64,
+                    record.message_at.map(|t| t as i64),
                 ],
             )
             .map_err(|source| sqlite(self.path(), source))?;
@@ -212,6 +213,7 @@ impl State {
             placement,
             created_at: row.created_at as u64,
             updated_at: row.updated_at as u64,
+            message_at: row.message_at.map(|t| t as u64),
         })
     }
 }
@@ -233,6 +235,7 @@ struct Row {
     placement: String,
     created_at: i64,
     updated_at: i64,
+    message_at: Option<i64>,
 }
 
 impl Row {
@@ -246,6 +249,7 @@ impl Row {
             placement: row.get(5)?,
             created_at: row.get(6)?,
             updated_at: row.get(7)?,
+            message_at: row.get(8)?,
         })
     }
 }
@@ -284,6 +288,7 @@ mod tests {
             placement,
             created_at: 5,
             updated_at: 6,
+            message_at: None,
         }
     }
 
@@ -339,6 +344,11 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(key, placement)| record(key as SessionKey + 1, placement))
+            .map(|mut record| {
+                // Some with their conversation's last message time, some without.
+                record.message_at = (record.key % 2 == 0).then_some(1_700_000_000_000 + record.key);
+                record
+            })
             .collect();
         for record in &saved {
             state.put_session(record).unwrap();

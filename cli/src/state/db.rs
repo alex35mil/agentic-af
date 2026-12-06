@@ -29,6 +29,8 @@ pub(super) const MIGRATIONS: &[&str] = &[
      CREATE TABLE projects (source TEXT PRIMARY KEY, last_used INTEGER NOT NULL);",
     // 4: a draft's images: their listing (JSON, in order; the files are in the state folder's `attachments/`).
     "ALTER TABLE drafts ADD COLUMN images TEXT NOT NULL DEFAULT '[]';",
+    // 5: when a session's conversation last moved: its newest message's time (Unix milliseconds), as its pi reported it.
+    "ALTER TABLE sessions ADD COLUMN message_at INTEGER;",
 ];
 
 /// Tables whose rows are this host's identity rather than state an import would lose.

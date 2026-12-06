@@ -46,7 +46,7 @@ public struct HostSettings: View {
 
 /// How the host's settings are grouped: by file, and within the host file by table.
 enum HostSettingGroup: String, CaseIterable, Identifiable {
-    case host, tailnet, daemon, debugging, projects
+    case host, zones, tailnet, daemon, debugging, projects
 
     var id: Self { self }
 
@@ -61,6 +61,7 @@ enum HostSettingGroup: String, CaseIterable, Identifiable {
             // `[integrations.tailscale]` is remote access; the other integrations are the daemon's.
             case "integrations": self = setting.key.hasPrefix("integrations.tailscale.") ? .tailnet : .daemon
             case "debugging": self = .debugging
+            case "zones": self = .zones
             case "pi", "sandbox", "env", "stop": self = .daemon
             case .some, nil:
                 switch setting.key {
@@ -74,6 +75,7 @@ enum HostSettingGroup: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .host: "This host"
+        case .zones: "Context panel zones (%)"
         case .tailnet: "Remote access"
         case .daemon: "Daemon"
         case .debugging: "Debugging"

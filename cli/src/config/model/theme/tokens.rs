@@ -644,6 +644,39 @@ pub static TOKENS: &[Token] = &[
         "The outline of the row under the pointer.",
     ),
     token("row.hover.border.width", Length, "0", "That outline's width. 0: none."),
+    // Tiles: the session list's cards and the context panel's boxes, solid surfaces without an outline.
+    token(
+        "tile.background",
+        Color,
+        "\"lighten({color.surface.base}, 4%)\"",
+        "A tile's fill: a session card, a context panel box.",
+    ),
+    token(
+        "tile.selected.background",
+        Color,
+        "\"lighten({color.surface.base}, 8%)\"",
+        "The selected tile's fill.",
+    ),
+    token(
+        "tile.selected.indicator.color",
+        Color,
+        "\"{color.accent.fg}\"",
+        "The bar at the selected tile's leading edge: its only accent.",
+    ),
+    token("tile.selected.indicator.width", Length, "3", "That bar's width."),
+    token(
+        "meter.normal.color",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A context panel meter's bar while its value is in no warning or danger zone: neutral, so a colored bar means \
+         look here.",
+    ),
+    token(
+        "tile.nested.background",
+        Color,
+        "\"lighten({color.surface.base}, 1.5%)\"",
+        "A parent's tile in the session list, holding its children's cards: a step deeper than a card.",
+    ),
     // Text fields.
     token(
         "field.background",

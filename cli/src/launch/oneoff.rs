@@ -51,7 +51,7 @@ impl Launch {
     pub fn new(config: &DaemonConfig, prepared: Prepared, levels: &[std::path::PathBuf]) -> Self {
         let state_dir = config.state_dir();
         match prepared {
-            Prepared::Host { env, proxy } => Self {
+            Prepared::Host { env, proxy, .. } => Self {
                 mode: LaunchMode::Host,
                 env,
                 proxy,

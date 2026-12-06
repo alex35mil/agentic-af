@@ -274,7 +274,11 @@ mod tests {
         };
         let launch = oneoff::Launch::new(
             &crate::config::DaemonConfig::for_tests(),
-            crate::launch::Prepared::Host { env, proxy: None },
+            crate::launch::Prepared::Host {
+                env,
+                origins: Default::default(),
+                proxy: None,
+            },
             &[],
         );
         let tokens = std::sync::Arc::new(crate::agent::Tokens::default());

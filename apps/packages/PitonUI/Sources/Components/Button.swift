@@ -10,9 +10,9 @@ enum ButtonKind: Equatable {
     case ghost
     /// A square with a symbol, outlined: the composer's send and abort.
     case icon
-    /// A bare symbol in the role's color, at a row's trailing end (a header's menu): its hit area is an icon button's
-    /// height and reaches past the symbol toward the leading side, so its trailing edge stays the symbol's and lines up
-    /// with what's under it.
+    /// A bare symbol in the role's color (a header's menu): its hit area is an icon button's square with the symbol
+    /// centered, the same room on all four sides. At a row's trailing end, `glyphEdge()` lets that room reach past the
+    /// row's edge, so the symbol lines up with what's under it.
     case glyph
 }
 
@@ -64,7 +64,7 @@ struct PitonButton: ButtonStyle {
             configuration.label
                 .labelStyle(.iconOnly)
                 .foregroundStyle(colors.fg)
-                .frame(minWidth: control.iconSize, minHeight: control.iconSize, alignment: .trailing)
+                .frame(width: control.iconSize, height: control.iconSize)
                 .contentShape(Rectangle())
         }
 
@@ -119,5 +119,21 @@ struct PitonButton: ButtonStyle {
             case .filled, .ghost, .icon, .glyph: .clear
             }
         }
+    }
+}
+
+extension View {
+    /// A `.glyph` button at the trailing end of a row: its hit room past the symbol reaches beyond the row's edge, so
+    /// the symbol, not its hit area, lines up with the cards under the row. The room stays the same on every side.
+    func glyphEdge() -> some View {
+        modifier(GlyphEdge())
+    }
+}
+
+private struct GlyphEdge: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        content.padding(.trailing, -(theme.control.iconSize - theme.control.iconGlyph) / 2)
     }
 }

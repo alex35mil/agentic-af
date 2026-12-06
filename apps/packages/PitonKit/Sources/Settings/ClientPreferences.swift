@@ -57,6 +57,7 @@ public struct ClientPreferences {
         KeymapCache(defaults: defaults).cache(state)
         ThemeCache(defaults: defaults).cache(state)
         LayoutPreferences(defaults: defaults).cache(state)
+        ContextPreferences(defaults: defaults).cache(state)
         for preference in ClientPreference.allCases {
             guard let setting = state.setting(.client, preference.key) else { continue }
             switch setting.value {

@@ -67,7 +67,7 @@ impl Daemon {
                         }
                     }
                 });
-                crate::apps::serve(self.clone(), device, in_rx, out_tx).await;
+                crate::apps::serve(self.clone(), device, client, in_rx, out_tx).await;
                 reader.abort();
                 let _ = writer.await;
                 crate::log!("view client disconnected");

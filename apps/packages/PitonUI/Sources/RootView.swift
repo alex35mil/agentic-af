@@ -137,6 +137,8 @@ public struct RootView: View {
         }
         // A picker's menu (the prompt box's model, thinking, where it runs), over everything.
         .windowMenu(actions.menu) { actions.menu = nil }
+        // A tooltip, over everything but never in the way of a click.
+        .windowTooltip(actions.tooltip)
         // A question over everything (the trust question, a new worker's protected files): over the sidebar and any
         // selector too.
         .windowDialog(actions.dialog)

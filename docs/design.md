@@ -567,8 +567,9 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 `session/lifecycle.rs`, `daemon/route.rs`).
 
 - **The record:** piton's session `key` (the identity everywhere: the list, watch, send, stop), the project (its
-  source checkout), the mode, the title, the tracker item it was created for, its placement, and when it was created
-  and last changed. Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
+  source checkout), the mode, the title, the tracker item it was created for, its placement, when it was created
+  and last changed, and its conversation's newest message's time (`message_at`, from its live pi's view, so it outlives
+  a restart). Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
   largest saved one. A project has any number of sessions, in its source checkout and in each of its workers, at once.
   A session exists from its submit on: until then its prompt is a draft (below).
 - **The placement** says where the session runs, and so which states it can have, as one sum type changed only by
@@ -834,7 +835,8 @@ One JSON object per line after the hello `{"protocol":"view","version":1,"client
 (`device` required: it decides which client settings the connection sees). Requests carry an
 `id` and get exactly one `{"type":"reply","id","ok":true,"data"}` or `{"type":"reply","id","ok":false,"error"}`.
 Pushed lines have no id: `sessions {sessions}` (after `sessions.subscribe`, then on every change),
-`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`.
+`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`, `context {session, context}` (a
+watched live session's context panel, see "Context panel").
 
 Requests are taken in the order they arrive: what one does to a session (a message queued for pi, a watch) happens
 before the next is read, so a client's messages reach pi in the order it sent them. Replies come when each request's
@@ -843,7 +845,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
+| `sessions.list` | `{sessions, drafts, groups}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `message_at` is Unix ms of its conversation's newest message, absent until it has one. `groups` is `[{parent: {id, reference?, title, kind: "epic" \| "task"}, session?, children}]`, each child `{kind: "session", session}` or `{kind: "group", group}` (a parent Task's group nested in its Epic's): sessions under their Epic or parent Task, each session once (see the session list). See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -871,7 +873,7 @@ arrive out of request order.
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |
-| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change |
+| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change, and for a live session its `context` lines |
 | `session.unwatch {session}` | `{}` |
 | `session.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
@@ -891,10 +893,41 @@ apps group the session list by project, in an order that never follows state, so
 added or removed: projects by name; under each, its drafts (sessions not created yet), then the project's own
 checkout, then new workers, then its workers by name; within each, sessions newest first by creation (session keys
 increase with creation time). Its stopped sessions fold under one row. Since the order doesn't show what needs the
-user, each project's header has a danger badge with its sessions needing input or failed, then its session count and
-its menu (New Session, History) under a `…` whose hit area is an icon button's, past the symbol. Cards
-share one alignment and spacing, with `source` or the worker's name at top left and the state at top right; there are
-no separate worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
+user, each project's header has one pill per reason, each in its status dot's color and shown only above zero: the
+sessions needing input (warning) and the failed ones (danger); then its session count and its menu (New Session,
+History) under a `…`. An icon-only control (`PitonButton`'s `.glyph`) has the same hit room on all four sides of its
+symbol; at a row's trailing end (`glyphEdge()`) that room reaches past the row's edge, so the symbol lines up with the
+cards under it. Cards are tiles (`PitonTile`): solid fills without an outline; nothing lightens under the pointer, the
+Mac's pointer becomes a hand over what's clickable (`pointingCursor`), a card or a panel link; selection
+is the selected fill, square leading corners in every corner style (`PitonShape.squaredLeading`), and a straight
+accent bar the card's full height at its leading edge, without the native Mac row highlight. A card's symbols (draft,
+host, clients) take no height of their own and each line keeps its text's height, so a mark appearing never changes a
+card's height (some symbols are taller than the text in some fonts). Their density is `[layout] session_cards` (per
+device; Settings > Appearance > Layout):
+
+- **Normal:** `SOURCE` or the worker's name, uppercase, at top left and the state at top right; the title; then the
+  item's reference, a shield in the warning color when it runs on the host (sandbox, the default, shows nothing), and
+  the devices symbol and the count of attached clients; at the trailing end, `square.and.pencil` when the session's
+  prompt box holds an unsent draft (the host's, so every device shows it), then when the conversation last moved
+  (`now`, `4m`, `2h`, `3d`, `5w`: `RelativeAge`): its newest message's time, the entry's `message_at`, kept in the session's record as its live
+  pi reports it, so a restart or a stop doesn't change it. A session with no message yet shows none.
+- **Compact:** one line: the state's dot, the title, and the draft mark.
+
+There are no separate worker headers. The conversation's own cards (errors, dialogs, questions, tool calls) keep their
+role outlines (`PitonCard`).
+
+**Nesting.** Sessions whose work item is an Epic's Task or a parent Task's subtask sit under that parent: one larger
+tile on a deeper fill (`tile.nested.background`, `ParentCard`) with the parent's kind, its own session's card on top
+(its latest, live first) or, without one, a header with its reference and title that selects nothing, then its
+children's cards, each selected on its own. Groups mirror the work as a tree: a parent Task under an Epic is its own
+group nested in the Epic's tile (its session on top, its subtasks inside), so every session appears once. The daemon
+decides the groups and sends them with the list (`groups`, `session/groups.rs`): from each project's workflow records
+(`project::work_parents`: Epics and parent Tasks with their planned Tasks' issues and the Tasks started under them,
+read at most every 5 s per project), a session goes to its nearest parent (a subtask's parent Task, not that Task's
+Epic), and a parent holding no other session isn't a group (a parent Task without subtask sessions is an ordinary child
+of its Epic). The apps place a top-level group where its first session would be (`ProjectRow`, `GroupedSessions`) and
+decide nothing else; a group is one list row, so a grouped card stops through its context menu (no swipe of its own on
+touch); a project's stopped sessions fold inside groups too, and the next and previous session actions move through the cards in the order drawn.
 
 Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a selector over the live sessions
 and the drafts of sessions not created yet, where the order does follow state: needing input first, then drafts, then
@@ -1023,9 +1056,9 @@ area can't hold it centered, it moves only as far as it must, and only then narr
 view still spans the whole area, so it scrolls with the pointer anywhere; only its content keeps to the column. It
 shows no scroll bar (`.never`): with a mouse connected, the Mac's scroll bars are always shown and take room, a bar
 down the middle of the window beside a centered column; the ↓ button above the box goes back to the end. A new
-session's screen and a session that isn't live keep to the same column. The selected session's context panel (#514;
-a placeholder card at the very top of its column until then, where the conversation's area starts under the
-toolbar) goes with it:
+session's screen and a session that isn't live keep to the same column. The selected session's context panel (below,
+"Context panel"; at the very top of its column, where the conversation's area starts under the toolbar) goes with
+it:
 
 - **Mac:** docked to the column's right edge, `layout.panel.width` wide; the column stays centered on the window and
   the panel hangs off its right. When the window can't hold both, the column moves left as far as it must, then
@@ -1040,6 +1073,76 @@ toolbar) goes with it:
   never begins over something that scrolls sideways (tool output, an image strip), and while the panel is open its
   push comes before the back swipe, so closing it never also goes back to the list. The session's "…" menu has Context to open it (not the list rows' menu, which acts on
   sessions that may not be shown). Changing the selection puts it away. Esc and ⌘W close it as a modal.
+
+#### Context panel
+
+What's around a live session, in boxes (`ContextPanel`, `ContextBoxes`; `PitonBox` tiles in the session cards' style),
+the ones `[context] panels` lists for the device, in that order (unset: all five), each Default or Extended as
+`[context] extended` says (unset: none). A box's header button switches its mode in that session alone, kept in the
+app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
+
+- **Work:** the session's tracker item (reference, Status; a click opens it), its Phase, its pull requests (one as a
+  row, several as a sublist), each with its state, and its branch with its target (two badges, names as written). An Epic's or
+  parent Task's list is its children's PRs (its Tasks', and their subtasks'), each naming its child, after its own;
+  with several, the default shows the open ones, and the count says how many are merged (`8/10 merged`). Extended shows them all, and adds the
+  published plan and each PR's checks.
+- **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
+  recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
+  `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
+  commits ahead and behind.
+- **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
+  calls.
+- **Limits:** the account's 5-hour and weekly use (below), with when the report came.
+- **Zones:** a meter's bar is neutral (`meter.normal.color`) in its normal zone, yellow in warning, red in danger. The
+  daemon decides each bar's zone from the host's `[zones]` (in percent, `warning` below `danger`) and sends it with
+  the value; the apps only color it. The window defaults to 80 and 90, tuned for 1M-token windows where pi compacts
+  at about 98% (16k reserve): yellow at 800k, red with about 84k left. The limits default to 70 and 90. A changed
+  `[zones]` applies at once: live sessions re-zone their window, watched ones get their limits again. Zones by model
+  or by tokens are for later.
+- **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (each by the name its app
+  sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact
+  (the sandbox and its profile, the clients and their count, the proxy), each fact's items under it as a wrapping cloud
+  of badges (`PitonFlow`): the presets, each client by name with its kind's symbol (the kind in its tooltip), each
+  secret the proxy injects.
+
+A click anywhere on a box's header switches its mode; its mark is a chevron that bends into a flat line when Extended.
+Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
+pointer rests briefly, on touch for a few seconds after a tap; a text cut off with … shows in full in one, only while
+it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
+(`Updated 10:42`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
+forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
+cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
+which the panel shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read
+differently. The iPhone app sends `UIDevice.current.name`, which iOS reports as the model's generic name ("iPhone")
+unless the app has Apple's user-assigned device name entitlement, which it doesn't; there's no separate label
+setting.
+
+The daemon builds it (`session/context.rs`, `daemon/context.rs`) and sends `context` lines to the session's watchers
+whenever it changes; a session nobody watches costs nothing. Facts come from where they live:
+
+- **Local** (read when a watcher comes and when a run settles, debounced 2 s, off the session's task): the workflow's
+  records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts,
+  and a parent's children's from the folders under its `tasks/`),
+  Git (`project/diff.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
+  session's own state.
+- **Live** (only while some app watches, at most once a minute per session, with the tracker's and forge's MCP
+  credentials as the creation route reads them, `tracker/live.rs`): the item's Status and Phase, each PR's state and
+  checks. A failed read keeps the last good values and marks the Work box with the problem.
+
+**Limits** come only from the turns sessions already make: the pi package's status extension publishes
+`status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on
+a session start or model switch). The daemon keeps the newest report by `at` per account (`session/limits.rs`), so
+spending in one session updates every panel of that account, and an old report re-sent never replaces a newer one. A
+window past its reset time shows as reset; a report older than 15 minutes is dimmed. Nothing asks a vendor for usage:
+there's no usage request, and no credential is read.
+
+An **account** is where the session's credential comes from (`session/scope.rs`), decided at launch: a fnox secret (its
+name, type, and defining file, as `fnox list --sources` prints them; proxy rules copied into another file name the one
+secret: one account), else a credential variable in pi's environment (its name and the file that set it), else the
+provider's login directory (`claude-code`: `PI_CLAUDE_CODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR`, `~/.claude`;
+`openai-codex`: pi's agent directory). Never a value: nothing reads, hashes, or stores a credential. When sources can't
+tell two accounts are one they stay apart (less fresh, never wrong); with more than one account for a provider, the box
+names which. Left out: an account re-logged in the same directory shares the old one's numbers until its next turn.
 
 Creating a session keeps one layout from the submit until the session is live: centered where the history will be,
 its project, checkout, its item's reference, and "host" when it runs outside the sandbox, on one line (`SessionHeader`;

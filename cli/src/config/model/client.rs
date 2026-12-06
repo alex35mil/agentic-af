@@ -222,6 +222,44 @@ pub struct ClientFile {
     pub keyboard: super::keyboard::KeyboardGroup,
     #[serde(default)]
     pub layout: LayoutGroup,
+    #[serde(default)]
+    pub context: ContextGroup,
+}
+
+/// `[context]`: the session's context panel:
+///
+/// ```toml
+/// [context]
+/// panels = ["work", "diff", "limits"]   # which boxes, in order; unset: all five
+/// extended = ["diff"]                   # the boxes that start extended; unset: none
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels: Option<PerDevice<Vec<ContextPanel>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended: Option<PerDevice<Vec<ContextPanel>>>,
+}
+
+/// A box of the context panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextPanel {
+    /// The work item, its plan, pull requests, and branch.
+    Work,
+    /// What the checkout changes against its base.
+    Diff,
+    /// The context window's use and the session's totals.
+    Context,
+    /// The account's 5-hour and weekly limits.
+    Limits,
+    /// Sandbox or host, clients, fnox.
+    Environment,
+}
+
+impl ContextPanel {
+    pub const NAMES: [&'static str; 5] = ["work", "diff", "context", "limits", "environment"];
 }
 
 /// `[layout]`: how the apps arrange a session's window:
@@ -229,6 +267,7 @@ pub struct ClientFile {
 /// ```toml
 /// [layout]
 /// column_max_width = 860          # points; unset: the apps' default
+/// session_cards = "compact"       # normal, compact; unset: normal
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -236,6 +275,23 @@ pub struct LayoutGroup {
     /// The widest the conversation column (the history and the prompt box) gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_max_width: Option<PerDevice<ColumnWidth>>,
+    /// How much each session card in the session list shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_cards: Option<PerDevice<SessionCards>>,
+}
+
+/// How the session list draws a session: its full card, or one line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCards {
+    /// Where it runs and its state, the title, then its item, draft, mode, clients, and last activity.
+    Normal,
+    /// One line: its state's dot, the title, and the draft mark.
+    Compact,
+}
+
+impl SessionCards {
+    pub const NAMES: [&'static str; 2] = ["normal", "compact"];
 }
 
 /// The conversation column's maximum width in points, within [`ColumnWidth::RANGE`].
@@ -516,6 +572,25 @@ mod tests {
         assert!(parse("[layout]\nsidebar = 1\n").is_err());
     }
 
+    #[test]
+    fn session_cards_take_a_density_per_device() {
+        let cards = |text: &str| {
+            parse(&format!("[layout]\nsession_cards = {text}\n")).map(|file| file.layout.session_cards.unwrap())
+        };
+        let sections = cards("{ default = \"normal\", iphone = \"compact\" }").unwrap();
+        assert_eq!(
+            sections.resolve(Device::Mac).map(|(c, _)| *c),
+            Some(SessionCards::Normal)
+        );
+        assert_eq!(
+            sections.resolve(Device::Iphone).map(|(c, _)| *c),
+            Some(SessionCards::Compact)
+        );
+        for bad in ["\"tiny\"", "1", "true"] {
+            assert!(cards(bad).is_err(), "{bad}");
+        }
+    }
+
     /// Written back, a plain value is the value and sections are a table: what the file holds.
     #[test]
     fn serializes_as_written() {
@@ -533,6 +608,7 @@ mod tests {
                 },
                 "keyboard": {},
                 "layout": {},
+                "context": {},
             })
         );
         // Read back from JSON, as the apps' writes are.

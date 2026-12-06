@@ -984,26 +984,7 @@ pub fn remove(removal: &Removal, mise: Option<&Mise>, git: update::SourceGit<'_>
     })
 }
 
-/// A Git command that runs nothing the checkout configures: the daemon reads checkouts agents work in.
-fn git_ok(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
-        .args(args)
-        .env("GIT_PAGER", "cat")
-        .output()
-        .map_err(|e| format!("can't run git: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(if out.stderr.is_empty() {
-            &out.stdout
-        } else {
-            &out.stderr
-        });
-        return Err(err.trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
+use super::git::read as git_ok;
 
 #[cfg(test)]
 mod tests {

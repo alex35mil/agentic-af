@@ -4,7 +4,14 @@
 use super::*;
 
 impl SessionTask {
-    pub(super) fn watch(&mut self, watcher: ClientId, tx: WatchTx, from: WatchFrom) {
+    pub(super) fn watch(
+        &mut self,
+        watcher: ClientId,
+        tx: WatchTx,
+        from: WatchFrom,
+        device: crate::config::Device,
+        name: Option<String>,
+    ) {
         let limit = match from {
             WatchFrom::Snapshot { limit } | WatchFrom::Seq { limit, .. } => limit,
         };
@@ -35,16 +42,22 @@ impl SessionTask {
             watcher,
             Watcher {
                 tx,
+                device,
+                name,
                 limit,
                 awaiting_snapshot,
             },
         );
         self.sync_shared();
+        self.watched(watcher);
     }
 
     pub(super) fn send_waiting_snapshots(&mut self) {
+        let context = self.context_line();
         for w in self.watchers.values_mut().filter(|w| w.awaiting_snapshot) {
             let _ = w.tx.send(self.view.snapshot(w.limit).to_string().into());
+            // Its context after its snapshot: none was sent while it waited.
+            let _ = w.tx.send(context.clone());
             w.awaiting_snapshot = false;
         }
     }

@@ -26,6 +26,7 @@ public struct AppearanceSettings: View {
             if let store {
                 ThemeChoice(store: store)
                 LayoutChoice(store: store)
+                ContextChoice(store: store)
             }
             Section {
                 fontRow(.textFont, title: "Text", detail: "Messages and titles.", design: .default)
@@ -156,10 +157,7 @@ public struct AppearanceSettings: View {
 
     /// The section the host's value comes from on this device; every device when none applies yet.
     private func section(_ preference: ClientPreference) -> DeviceSection {
-        switch setting(preference)?.location {
-        case .devices(_, let section): section ?? .default
-        case .file, nil: .default
-        }
+        store?.sectionInEffect(for: preference.key) ?? .default
     }
 
     /// What the other sections of the file set, so a value hidden on this device isn't a surprise.
