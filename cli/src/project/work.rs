@@ -1,12 +1,10 @@
 //! The records the pi package's workflows write in a source's shared `.piton/.local` that piton's core reads: the base
-//! branch of the work a worker is for ([`base_for`]), and an incoming-PR review recorded for a checkout
-//! ([`pr_review`]). Both are contracts with the pi package; see "Workers" in docs/design.md. Reading is forgiving: a
+//! branch of the work a worker is for ([`base_for`]), what a session's context panel shows about its work item
+//! ([`work_for`]: its published plan, its pull requests), and an incoming-PR review recorded for a checkout
+//! ([`pr_review`]). All are contracts with the pi package; see "Workers" in docs/design.md. Reading is forgiving: a
 //! missing, unreadable, or unknown record means "no record", never a refusal.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -81,6 +79,139 @@ pub fn base_for(source: &Path, item_id: &str) -> Option<WorkBase> {
             Metadata::Task { .. } | Metadata::Epic(_) | Metadata::ParentTask(_) => None,
         })
     })
+}
+
+/// What the workflow's records say about a work item, for its session's context panel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorkRecord {
+    /// The published plan's page (a GitHub issue comment, a Linear document).
+    pub plan: Option<String>,
+    /// Its pull requests, oldest first: a Task's PR (`resource-ids.json`), or each finished part's then the current
+    /// part's, for a Task in parts.
+    pub pull_requests: Vec<RecordedPull>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedPull {
+    pub number: u64,
+    pub url: String,
+}
+
+/// The work record of the entity `item_id` names, from its `metadata.json` and `resource-ids.json` under `source`'s
+/// `.piton/.local/`. `None` when no entity is that item.
+pub fn work_for(source: &Path, item_id: &str) -> Option<WorkRecord> {
+    let item = Item::parse(item_id)?;
+    entity_dirs(&source.join(SHARED_PATH)).iter().find_map(|dir| {
+        let record: Record = serde_json::from_slice(&std::fs::read(dir.join("metadata.json")).ok()?).ok()?;
+        if !record.tracker.is(&item) {
+            return None;
+        }
+        let mut pull_requests: Vec<RecordedPull> = record
+            .parts
+            .iter()
+            .flat_map(|parts| parts.shipped.iter())
+            .map(|part| RecordedPull {
+                number: part.pull_request.number,
+                url: part.pull_request.url.clone(),
+            })
+            .collect();
+        for pull in recorded_pulls(dir) {
+            if !pull_requests.iter().any(|p| p.number == pull.number) {
+                pull_requests.push(pull);
+            }
+        }
+        Some(WorkRecord {
+            plan: record.plan(),
+            pull_requests,
+        })
+    })
+}
+
+/// The pull requests an entity's `resource-ids.json` records (`github-pull-request` entries), oldest first by number.
+fn recorded_pulls(dir: &Path) -> Vec<RecordedPull> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct File {
+        resource_ids: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        scope: Scope,
+        value: serde_json::Value,
+    }
+    #[derive(Deserialize)]
+    struct Scope {
+        kind: String,
+    }
+    let Some(file) = std::fs::read(dir.join("resource-ids.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let mut pulls: Vec<RecordedPull> = file
+        .resource_ids
+        .into_iter()
+        .filter(|entry| entry.scope.kind == "github-pull-request")
+        .filter_map(|entry| {
+            Some(RecordedPull {
+                number: entry.value.get("number")?.as_u64()?,
+                url: entry.value.get("url")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    pulls.sort_by_key(|p| p.number);
+    pulls
+}
+
+/// The fields of any entity's `metadata.json` the context panel reads.
+#[derive(Deserialize)]
+struct Record {
+    tracker: Tracker,
+    #[serde(default)]
+    parts: Option<Parts>,
+}
+
+impl Record {
+    fn plan(&self) -> Option<String> {
+        let state = match &self.tracker {
+            Tracker::Github { plan_comment, .. } => plan_comment.as_ref(),
+            Tracker::Linear(LinearRecord::Issue { plan_document, .. })
+            | Tracker::Linear(LinearRecord::Project { plan_document, .. }) => plan_document.as_ref(),
+        }?;
+        match state {
+            Publication::Published { url } => Some(url.clone()),
+            Publication::Unpublished | Publication::Pending => None,
+        }
+    }
+}
+
+/// A Task in parts: its finished parts' pull requests (`pi/workflows/extensions/__lib/parts.ts`).
+#[derive(Deserialize)]
+struct Parts {
+    #[serde(default)]
+    shipped: Vec<ShippedPart>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShippedPart {
+    pull_request: PartPull,
+}
+
+#[derive(Deserialize)]
+struct PartPull {
+    number: u64,
+    url: String,
+}
+
+/// A plan's publication state (`planComment` on GitHub, `planDocument` on Linear).
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum Publication {
+    Unpublished,
+    Pending,
+    Published { url: String },
 }
 
 /// The fields of an entity's `metadata.json` read here (`pi/workflows/extensions/__lib/entity.ts`). A local Task
@@ -174,9 +305,12 @@ enum TaskItem {
 #[derive(Deserialize)]
 #[serde(tag = "provider", rename_all = "camelCase")]
 enum Tracker {
+    #[serde(rename_all = "camelCase")]
     Github {
         repository: Repository,
         external: GitHubIssue,
+        #[serde(default)]
+        plan_comment: Option<Publication>,
     },
     Linear(LinearRecord),
 }
@@ -184,11 +318,16 @@ enum Tracker {
 impl Tracker {
     fn is(&self, item: &Item) -> bool {
         match (self, item) {
-            (Tracker::Github { repository, external }, Item::GitHub { owner, repo, number }) => {
-                external.issue_number == *number && repository.matches(owner, repo)
+            (
+                Tracker::Github {
+                    repository, external, ..
+                },
+                Item::GitHub { owner, repo, number },
+            ) => external.issue_number == *number && repository.matches(owner, repo),
+            (Tracker::Linear(LinearRecord::Issue { external, .. }), Item::LinearIssue { id }) => {
+                &external.issue_id == id
             }
-            (Tracker::Linear(LinearRecord::Issue { external }), Item::LinearIssue { id }) => &external.issue_id == id,
-            (Tracker::Linear(LinearRecord::Project { external }), Item::LinearProject { id }) => {
+            (Tracker::Linear(LinearRecord::Project { external, .. }), Item::LinearProject { id }) => {
                 &external.project_id == id
             }
             (Tracker::Github { .. } | Tracker::Linear(_), _) => false,
@@ -218,8 +357,18 @@ struct GitHubIssue {
 #[derive(Deserialize)]
 #[serde(tag = "resource", rename_all = "camelCase")]
 enum LinearRecord {
-    Issue { external: LinearIssue },
-    Project { external: LinearProject },
+    #[serde(rename_all = "camelCase")]
+    Issue {
+        external: LinearIssue,
+        #[serde(default)]
+        plan_document: Option<Publication>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Project {
+        external: LinearProject,
+        #[serde(default)]
+        plan_document: Option<Publication>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -370,11 +519,7 @@ fn matches_review(checkout: &Path, state: &ReviewWorkspace) -> bool {
         .unwrap_or_default();
     let scratch = std::env::temp_dir().join(format!("piton-pr-review-{}-{nanos}.index", std::process::id()));
     let with_index = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(checkout)
-            .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
-            .args(args)
+        super::git::command(checkout, args)
             .env("GIT_INDEX_FILE", &scratch)
             .output()
             .ok()
@@ -388,21 +533,7 @@ fn matches_review(checkout: &Path, state: &ReviewWorkspace) -> bool {
     clean
 }
 
-/// A Git command that runs nothing the checkout configures: the daemon reads checkouts agents work in.
-fn git_ok(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
-        .args(args)
-        .env("GIT_PAGER", "cat")
-        .output()
-        .map_err(|e| format!("can't run git: {e}"))?;
-    match out.status.success() {
-        true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-    }
-}
+use super::git::read as git_ok;
 
 #[cfg(test)]
 mod tests {
@@ -432,6 +563,51 @@ mod tests {
             "parent" => WorkBase::Parent { branch },
             other => panic!("unknown base kind {other}"),
         })
+    }
+
+    /// A started Task's plan and pull requests: a published plan comment, and its PR from `resource-ids.json`; a Task in
+    /// parts lists its finished parts' PRs first; an unpublished plan has no page; an unknown item has no record.
+    #[test]
+    fn a_work_items_plan_and_pull_requests_come_from_its_records() {
+        let (dir, _) = project();
+        let task = dir.path().join(SHARED_PATH).join("epics/10-rollout/tasks/12-cli");
+        assert_eq!(
+            work_for(dir.path(), "github:acme/app#12"),
+            Some(WorkRecord::default()),
+            "an unpublished plan, no PR yet"
+        );
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(task.join("metadata.json")).unwrap()).unwrap();
+        metadata["tracker"]["planComment"] = serde_json::json!({
+            "state": "published", "token": "t", "id": 7, "url": "https://github.com/acme/app/issues/12#issuecomment-7"
+        });
+        metadata["parts"] = serde_json::json!({
+            "shipped": [{"branch": "12-cli", "title": "First", "outcome": "merged",
+                         "pullRequest": {"number": 40, "url": "https://github.com/acme/app/pull/40"}}],
+            "current": {"state": "working", "branch": "12-two"}
+        });
+        std::fs::write(task.join("metadata.json"), metadata.to_string()).unwrap();
+        std::fs::write(
+            task.join("resource-ids.json"),
+            serde_json::json!({"entity": "12-cli", "resourceIds": [
+                {"scope": {"kind": "github-project-item"}, "value": {"itemId": 1}},
+                {"scope": {"kind": "github-pull-request"}, "value": {"number": 45, "url": "https://github.com/acme/app/pull/45"}},
+                {"scope": {"kind": "github-pull-request"}, "value": {"number": 40, "url": "https://github.com/acme/app/pull/40"}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let record = work_for(dir.path(), "github:ACME/app#12").unwrap();
+        assert_eq!(
+            record.plan.as_deref(),
+            Some("https://github.com/acme/app/issues/12#issuecomment-7")
+        );
+        assert_eq!(
+            record.pull_requests.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [40, 45],
+            "each once, the finished part first"
+        );
+        assert_eq!(work_for(dir.path(), "github:acme/app#99"), None);
     }
 
     #[test]

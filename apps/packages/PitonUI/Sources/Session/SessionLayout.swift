@@ -45,7 +45,7 @@ struct SessionLayout<Content: View>: View {
                     .frame(width: CGFloat(layout.area))
                 switch (session, layout.panel) {
                 case (let session?, .docked):
-                    ContextPanel(session: session)
+                    ContextPanel(store: store, session: session)
                         .frame(width: theme.length("layout.panel.width"))
                 case (nil, _), (.some, .hidden):
                     EmptyView()
@@ -118,7 +118,7 @@ struct SessionLayout<Content: View>: View {
                     .allowsHitTesting(visible > 0)
                 HStack(spacing: 0) {
                     PitonDivider(axis: .vertical)
-                    ContextPanel(session: session)
+                    ContextPanel(store: store, session: session)
                         .padding(.leading, theme.space.l)
                         .background(theme.base)
                 }

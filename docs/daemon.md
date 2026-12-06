@@ -223,6 +223,11 @@ column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the wide
 session_cards = { default = "normal", iphone = "compact" }  # normal, compact: how much a session list card shows;
                                                          # unset: normal
 
+[context]                                 # the session's context panel
+panels = { default = ["work", "changes", "context", "limits", "environment"], iphone = ["work", "limits"] }
+                                          # which boxes, in order; unset: all five
+extended = ["changes"]                    # the boxes shown extended; unset: none (a box's header button sets it)
+
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
 

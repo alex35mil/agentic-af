@@ -16,7 +16,12 @@ export function harness(provider: string | undefined) {
         model: provider === undefined ? undefined : { provider },
         ui: { setStatus: (key: string, text: string | undefined) => statuses.set(key, text) },
     }
-    status({ on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI)
+    // The extension's clock: each report arrives at `clock.now`, which tests move forward.
+    const clock = { now: 1000 }
+    status(
+        { on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI,
+        () => clock.now,
+    )
     const emit = (name: string, event: Record<string, unknown>) => {
         const handler = handlers.get(name)
         assert.ok(handler, `missing handler for ${name}`)
@@ -24,6 +29,7 @@ export function harness(provider: string | undefined) {
     }
     return {
         statuses,
+        clock,
         selectModel(next: string) {
             ctx.model = { provider: next }
             emit("model_select", { model: { provider: next }, previousModel: undefined, source: "set" })

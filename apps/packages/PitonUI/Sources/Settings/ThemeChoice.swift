@@ -177,19 +177,11 @@ struct ThemeChoice: View {
         }
     }
 
-    /// The section in effect on this device, or every device when none is.
-    private func section(_ key: String) -> DeviceSection {
-        switch store.daemon?.setting(.client, key)?.location {
-        case .devices(_, let section): section ?? .default
-        case .file, nil: .default
-        }
-    }
-
     private func write(_ key: String, _ value: JSON) {
         Task { _ = await set(key, value) }
     }
 
     private func set(_ key: String, _ value: JSON) async -> Bool {
-        await store.setSetting(.client, key, to: value, target: .section(section(key)))
+        await store.setClientSetting(key, to: value)
     }
 }

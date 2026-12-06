@@ -4,7 +4,7 @@
 use super::*;
 
 impl SessionTask {
-    pub(super) fn watch(&mut self, watcher: ClientId, tx: WatchTx, from: WatchFrom) {
+    pub(super) fn watch(&mut self, watcher: ClientId, tx: WatchTx, from: WatchFrom, device: crate::config::Device) {
         let limit = match from {
             WatchFrom::Snapshot { limit } | WatchFrom::Seq { limit, .. } => limit,
         };
@@ -35,11 +35,13 @@ impl SessionTask {
             watcher,
             Watcher {
                 tx,
+                device,
                 limit,
                 awaiting_snapshot,
             },
         );
         self.sync_shared();
+        self.watched(watcher);
     }
 
     pub(super) fn send_waiting_snapshots(&mut self) {

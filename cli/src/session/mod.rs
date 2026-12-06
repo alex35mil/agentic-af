@@ -4,9 +4,11 @@
 
 pub mod attachments;
 mod commands;
+pub mod context;
 mod draft;
 mod lifecycle;
 mod lifts;
+pub mod limits;
 mod live;
 mod network;
 mod notice;
@@ -14,6 +16,7 @@ mod prompts;
 mod questions;
 mod record;
 mod replay;
+pub mod scope;
 mod task;
 mod view;
 
@@ -143,23 +146,28 @@ pub struct Outstanding {
 #[derive(Debug, Clone)]
 pub enum Internal {
     /// The session's identity (id, file, name, model): at launch and after the conversation changes.
-    GetState,
+    State,
     /// The conversation, to (re)build the session view.
-    GetEntries,
+    Entries,
+    /// The context window's use and the session's totals, for its context panel.
+    SessionStats,
 }
 
 impl Internal {
     /// pi's name for the command, as in its responses.
     fn kind(&self) -> &'static str {
         match self {
-            Internal::GetState => "get_state",
-            Internal::GetEntries => "get_entries",
+            Internal::State => "get_state",
+            Internal::Entries => "get_entries",
+            Internal::SessionStats => "get_session_stats",
         }
     }
 
     fn rpc(&self, id: String) -> Value {
         match self {
-            Internal::GetState | Internal::GetEntries => json!({"id": id, "type": self.kind()}),
+            Internal::State | Internal::Entries | Internal::SessionStats => {
+                json!({"id": id, "type": self.kind()})
+            }
         }
     }
 }
@@ -184,7 +192,14 @@ pub enum SessionCmd {
         watcher: ClientId,
         tx: WatchTx,
         from: WatchFrom,
+        /// The device of the app watching: the context panel lists watchers by it.
+        device: crate::config::Device,
     },
+    /// The daemon read the session's context facts that need Git, the workflow's records, or the tracker: the task
+    /// keeps them and sends watchers the context when it changed.
+    ContextFacts(Box<context::Facts>),
+    /// The account's rate limits changed: the task sends watchers the context when it changed.
+    ContextLimits(Option<context::LimitsBox>),
     Unwatch {
         watcher: ClientId,
     },
@@ -415,6 +430,21 @@ pub struct Hooks {
     pub list_changed: tokio::sync::broadcast::Sender<()>,
     /// A `[sandbox.network.connections]` entry was saved from a network question: the daemon tells every live session.
     pub network_entry_saved: Box<dyn Fn(crate::config::NetworkTarget, PathBuf) + Send + Sync>,
+    /// pi published its provider's rate limits (`status:limits`): the daemon keeps the newest per account.
+    pub limits: Box<dyn Fn(SessionKey, limits::Report) + Send + Sync>,
+    /// The session's context facts may have changed (a watcher came, a run settled), or nobody watches any more
+    /// (`watched: false`): the daemon reads them off the task, debounced, and hands them back (`ContextFacts`). It also
+    /// says the provider the session uses now, for its limits.
+    pub context_wanted: Box<dyn Fn(SessionKey, ContextWanted) + Send + Sync>,
+}
+
+/// What a session asks the daemon for its context.
+#[derive(Debug, Clone)]
+pub struct ContextWanted {
+    /// Whether some app watches the session: live reads (tracker, forge) happen only then.
+    pub watched: bool,
+    /// The session's current model provider, for its limits.
+    pub provider: Option<String>,
 }
 
 pub struct LaunchSpec {
@@ -454,6 +484,8 @@ pub struct LaunchSpec {
     pub package: launch::package::PackageLoad,
     /// pi's initial session name (`--name`): the session's title.
     pub name: Option<String>,
+    /// How the context panel names where it runs: host, or the sandbox's profile and presets.
+    pub context_mode: context::Mode,
 }
 
 /// What a session with a filtered network starts its gate with.

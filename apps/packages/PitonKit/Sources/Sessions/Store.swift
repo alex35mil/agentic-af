@@ -65,6 +65,8 @@ public final class Store {
     public var keymap: Keymap { Keymap(file: keymapBlocks, device: device) }
     /// Models of watched sessions, by key.
     public private(set) var models: [SessionKey: SessionModel] = [:]
+    /// Watched live sessions' context panels, by key: the daemon's latest.
+    public private(set) var contexts: [SessionKey: SessionContext] = [:]
     /// The last failed request, for the UI to show.
     public var lastError: String?
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it
@@ -209,6 +211,7 @@ public final class Store {
         }
         watchers[session] = nil
         models[session] = nil
+        contexts[session] = nil
         enqueue("unwatch session=\(session)") { try await $0.unwatch(session) }
     }
 
@@ -216,6 +219,7 @@ public final class Store {
     private func forget(_ session: SessionKey) {
         watchers[session] = nil
         models[session] = nil
+        contexts[session] = nil
         for index in outbox.indices where outbox[index].session == session && outbox[index].state == .sending {
             outbox[index].state = .failed("the session ended")
         }
@@ -333,6 +337,21 @@ public final class Store {
     }
 
     /// Changes one of the host's settings (see `Request.settingsSet`).
+    /// Sets a client setting where this device takes it from: the device section in effect here for `key`, or every
+    /// device (`default`) when no section applies yet. The one rule for every client setting a screen changes.
+    @discardableResult
+    public func setClientSetting(_ key: String, to value: JSON) async -> Bool {
+        await setSetting(.client, key, to: value, target: .section(sectionInEffect(for: key)))
+    }
+
+    /// The device section `key`'s value comes from on this device, or `default` when none does.
+    public func sectionInEffect(for key: String) -> DeviceSection {
+        switch daemon?.setting(.client, key)?.location {
+        case .devices(_, let section): section ?? .default
+        case .file, nil: .default
+        }
+    }
+
     public func setSetting(
         _ scope: SettingScope, _ key: String, to value: JSON, target: SettingTarget = .file(local: nil)
     ) async -> Bool {
@@ -700,6 +719,9 @@ public final class Store {
             #endif
         case .resyncing:
             break
+        case .context(let line):
+            guard watchers[line.session] != nil else { return }
+            contexts[line.session] = line.context
         }
     }
 

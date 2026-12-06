@@ -112,6 +112,7 @@ public enum Incoming: Sendable, Hashable {
     case daemon(DaemonState)
     case snapshot(Snapshot)
     case change(ChangeLine)
+    case context(ContextLine)
 }
 
 extension Incoming: Decodable {
@@ -132,6 +133,7 @@ extension Incoming: Decodable {
         case "daemon": self = .daemon(try c.decode(DaemonState.self, forKey: .state))
         case "snapshot": self = .snapshot(try Snapshot(from: decoder))
         case "change": self = .change(try ChangeLine(from: decoder))
+        case "context": self = .context(try ContextLine(from: decoder))
         default: throw UnknownVariant(kind: "line", value: type)
         }
     }

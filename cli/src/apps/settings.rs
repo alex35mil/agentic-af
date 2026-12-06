@@ -211,6 +211,25 @@ pub static CATALOG: &[Entry] = &[
         // Unset (`null`): the apps' normal cards.
         null,
     ),
+    // Unset (`null`): every box, in the apps' order; none extended.
+    entry_of(
+        Scope::Client,
+        CONTEXT_PANELS,
+        ValueType::ChoiceList {
+            options: &crate::config::ContextPanel::NAMES,
+        },
+        Live,
+        null,
+    ),
+    entry_of(
+        Scope::Client,
+        CONTEXT_EXTENDED,
+        ValueType::ChoiceList {
+            options: &crate::config::ContextPanel::NAMES,
+        },
+        Live,
+        null,
+    ),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -273,6 +292,9 @@ pub const CORNER_CHAMFER_L: &str = "appearance.tokens.\"corner.chamfer.l\"";
 pub const COLUMN_MAX_WIDTH: &str = "layout.column_max_width";
 /// The session list's card density.
 pub const SESSION_CARDS: &str = "layout.session_cards";
+/// The context panel's boxes, in order, and those shown extended.
+pub const CONTEXT_PANELS: &str = "context.panels";
+pub const CONTEXT_EXTENDED: &str = "context.extended";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {

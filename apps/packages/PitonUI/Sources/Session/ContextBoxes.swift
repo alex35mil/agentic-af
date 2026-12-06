@@ -1,0 +1,325 @@
+import PitonKit
+import SwiftUI
+
+/// The context panel's boxes, one view each. Each takes its slice of the session's context and whether it's extended;
+/// the panel (`ContextPanel`) orders them and hides the ones with nothing to show.
+
+/// The work item, its plan, its pull requests (one flat, several as a sublist), and, extended, its Phase, each pull
+/// request's checks, and the branch.
+struct WorkBox: View {
+    let work: SessionContext.Work
+    let checkedAt: UInt64?
+    @Binding var extended: Bool
+
+    var body: some View {
+        PitonBox(title: "Work", note: checkedAt.map(age), extended: $extended) {
+            PitonBoxRow(
+                work.item.reference ?? work.item.title, detail: work.item.reference == nil ? nil : work.item.title,
+                systemImage: "smallcircle.filled.circle", link: work.item.url
+            ) {
+                if let status = work.item.status { PitonChip(status, role: .accent) }
+            }
+            if extended, let phase = work.item.phase {
+                PitonBoxDivider()
+                PitonBoxRow("Phase", systemImage: "circle.lefthalf.filled") { PitonChip(phase) }
+            }
+            if let plan = work.plan {
+                PitonBoxDivider()
+                PitonBoxRow("Plan", systemImage: "list.bullet", link: plan) {
+                    Image(systemName: "arrow.up.right").font(.caption)
+                }
+            }
+            switch work.pullRequests.count {
+            case 0:
+                EmptyView()
+            case 1:
+                PitonBoxDivider()
+                pull(work.pullRequests[0], systemImage: "arrow.triangle.pull", indent: false)
+            default:
+                PitonBoxDivider()
+                PitonBoxRow("Pull requests", systemImage: "arrow.triangle.pull") {
+                    Text("\(work.pullRequests.count)").font(.caption).monospacedDigit()
+                }
+                ForEach(work.pullRequests) { pull($0, systemImage: nil, indent: true) }
+            }
+            if extended, let branch = work.branch {
+                PitonBoxDivider()
+                PitonBoxRow(branch.name, detail: "→ \(branch.target)", systemImage: "arrow.branch")
+            }
+        }
+    }
+
+    private func pull(_ pull: SessionContext.PullRequest, systemImage: String?, indent: Bool) -> some View {
+        PitonBoxRow(
+            "#\(pull.number)", detail: extended ? pull.checks.map(checks) : nil, systemImage: systemImage,
+            link: pull.url, indent: indent
+        ) {
+            if let state = pull.state { PitonChip(state.label, role: state.role) }
+        }
+    }
+
+    private func checks(_ checks: SessionContext.Checks) -> String {
+        switch checks {
+        case .passing: "checks passing"
+        case .failing: "checks failing"
+        case .pending: "checks running"
+        }
+    }
+
+    private func age(_ at: UInt64) -> String {
+        RelativeAge.short(since: Date(timeIntervalSince1970: TimeInterval(at) / 1000), now: .now)
+    }
+}
+
+extension SessionContext.PullState {
+    var label: String {
+        switch self {
+        case .open: "Open"
+        case .draft: "Draft"
+        case .merged: "Merged"
+        case .closed: "Closed"
+        }
+    }
+
+    var role: Role {
+        switch self {
+        case .open: .success
+        case .draft, .closed: .quiet
+        case .merged: .info
+        }
+    }
+}
+
+/// The total diff against the base; extended, the biggest files and how many are uncommitted.
+struct ChangesBox: View {
+    let changes: SessionContext.Changes
+    @Binding var extended: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        PitonBox(title: "Changes vs \(changes.base)", extended: $extended) {
+            HStack(alignment: .firstTextBaseline, spacing: theme.space.m) {
+                Text("+\(changes.added)").foregroundStyle(theme.success.fg)
+                Text("−\(changes.removed)").foregroundStyle(theme.danger.fg)
+                Spacer(minLength: theme.space.s)
+                Text(changes.files == 1 ? "1 file" : "\(changes.files) files")
+                    .font(theme.typography.data(.caption))
+                    .foregroundStyle(theme.dim)
+            }
+            .font(theme.typography.data(.body).weight(.semibold))
+            .padding(.horizontal, theme.space.m)
+            .padding(.vertical, theme.space.s)
+            if extended {
+                PitonBoxDivider()
+                VStack(alignment: .leading, spacing: theme.space.xs) {
+                    ForEach(changes.listed) { file in
+                        HStack(spacing: theme.space.s) {
+                            Text(file.path).lineLimit(1).truncationMode(.head)
+                            Spacer(minLength: theme.space.s)
+                            Text("+\(file.added)").foregroundStyle(theme.success.fg)
+                            Text("−\(file.removed)").foregroundStyle(theme.danger.fg)
+                        }
+                    }
+                    let more = changes.files - UInt64(changes.listed.count)
+                    let footer = [
+                        more > 0 ? "+ \(more) more" : nil,
+                        changes.uncommitted > 0 ? "\(changes.uncommitted) uncommitted" : nil,
+                        changes.ahead > 0 || changes.behind > 0 ? "↑\(changes.ahead) ↓\(changes.behind)" : nil,
+                    ].compactMap { $0 }
+                    if !footer.isEmpty {
+                        Text(footer.joined(separator: " · ")).foregroundStyle(theme.dim)
+                    }
+                }
+                .font(theme.typography.data(.caption))
+                .foregroundStyle(theme.secondary)
+                .padding(.horizontal, theme.space.m)
+                .padding(.vertical, theme.space.s)
+            }
+        }
+    }
+}
+
+/// The context window's use; extended, the session's tokens, cost, and tool calls.
+struct ContextUseBox: View {
+    let usage: SessionContext.ContextUse
+    @Binding var extended: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        PitonBox(title: "Context", extended: $extended) {
+            PitonMeter(label: "Window", value: windowValue, fraction: usage.percent.map { $0 / 100 })
+            if extended {
+                PitonBoxDivider()
+                HStack(spacing: 0) {
+                    stat(Self.compact(usage.totalTokens), "tokens")
+                    stat(usage.cost.formatted(.currency(code: "USD")), "cost")
+                    stat("\(usage.toolCalls)", "tool calls")
+                }
+            }
+        }
+    }
+
+    private var windowValue: String {
+        let window = Self.compact(usage.window)
+        switch (usage.tokens, usage.percent) {
+        case (let tokens?, let percent?): return "\(Self.compact(tokens)) / \(window) · \(Int(percent.rounded()))%"
+        case (nil, _), (_, nil): return "— / \(window)"
+        }
+    }
+
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(theme.typography.data(.body).weight(.semibold)).foregroundStyle(theme.text)
+            Text(label).font(theme.typography.content(.footnote)).foregroundStyle(theme.dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, theme.space.m)
+        .padding(.vertical, theme.space.s)
+    }
+
+    /// 1900000 → "1.9M", 412000 → "412k".
+    static func compact(_ n: UInt64) -> String {
+        switch n {
+        case 1_000_000...: String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
+        case 1_000...: "\(n / 1_000)k"
+        default: "\(n)"
+        }
+    }
+}
+
+/// The account's 5-hour and weekly limits, with when the report came and, with more than one account, whose.
+struct LimitsBox: View {
+    let limits: SessionContext.LimitsBox
+
+    var body: some View {
+        PitonBox(title: "Limits", note: note) {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                VStack(spacing: 0) {
+                    if let window = limits.fiveHour { meter("5-hour", window, now: context.date) }
+                    if limits.fiveHour != nil, limits.weekly != nil { PitonBoxDivider() }
+                    if let window = limits.weekly { meter("Weekly", window, now: context.date) }
+                }
+                .opacity(stale(context.date) ? 0.55 : 1)
+            }
+        }
+    }
+
+    private var note: String {
+        let age = RelativeAge.short(since: Date(timeIntervalSince1970: TimeInterval(limits.at) / 1000), now: .now)
+        return [limits.scope, age == "now" ? "now" : "\(age) ago"].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Older than 15 minutes: dimmed, so an old number doesn't read as current.
+    private func stale(_ now: Date) -> Bool {
+        now.timeIntervalSince1970 * 1000 - Double(limits.at) > 15 * 60 * 1000
+    }
+
+    @ViewBuilder
+    private func meter(_ label: String, _ window: SessionContext.Window, now: Date) -> some View {
+        switch window {
+        case .used(let percent, let resetsAt):
+            let role: Role =
+                switch percent {
+                case 90...: .danger
+                case 70..<90: .warning
+                default: .success
+                }
+            PitonMeter(
+                label: label, value: ["\(percent)%", resetsAt.map(resets)].compactMap { $0 }.joined(separator: " · "),
+                fraction: Double(percent) / 100, role: role)
+        case .reset(let at):
+            PitonMeter(label: label, value: "reset at \(time(at))", fraction: 0)
+        }
+    }
+
+    private func resets(_ seconds: UInt64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(seconds))
+        return Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.weekday(.abbreviated))
+    }
+
+    private func time(_ seconds: UInt64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .omitted, time: .shortened)
+    }
+}
+
+/// Sandbox or host, the clients, and fnox: three tags with their details on hover; extended, one row each.
+struct EnvironmentBox: View {
+    let environment: SessionContext.Environment
+    @Binding var extended: Bool
+    @Environment(\.theme) private var theme
+
+    struct Tag: Identifiable {
+        let id: String
+        let symbol: String
+        let title: String
+        let details: String
+        let tint: Color?
+    }
+
+    var body: some View {
+        PitonBox(title: "Environment", extended: $extended) {
+            if extended {
+                ForEach(Array(tags.enumerated()), id: \.element.id) { index, tag in
+                    if index > 0 { PitonBoxDivider() }
+                    PitonBoxRow(tag.title, systemImage: tag.symbol) {
+                        Text(tag.details.replacingOccurrences(of: "\n", with: " · "))
+                            .font(theme.typography.data(.caption))
+                            .foregroundStyle(theme.dim)
+                            .lineLimit(1)
+                    }
+                }
+            } else {
+                PitonTags(
+                    tags: tags, symbol: \.symbol, title: \.title, details: \.details, tint: \.tint)
+            }
+        }
+    }
+
+    private var tags: [Tag] {
+        let mode: Tag =
+            switch environment.mode {
+            case .host:
+                Tag(
+                    id: "mode", symbol: "exclamationmark.shield", title: "Host", details: "Runs outside the sandbox",
+                    tint: theme.warning.fg)
+            case .sandbox(let profile, let presets):
+                Tag(
+                    id: "mode", symbol: "checkmark.shield", title: "Sandbox",
+                    details: (["profile: \(profile)"]
+                        + (presets.isEmpty ? [] : ["presets: \(presets.joined(separator: ", "))"]))
+                        .joined(separator: "\n"),
+                    tint: nil)
+            }
+        let clients = Tag(
+            id: "clients", symbol: "macbook.and.iphone", title: "\(environment.clients.count)",
+            details: environment.clients.isEmpty
+                ? "No clients" : environment.clients.map(\.label).joined(separator: "\n"),
+            tint: nil)
+        let fnox: Tag =
+            switch environment.fnox {
+            case .off:
+                Tag(id: "fnox", symbol: "key", title: "fnox off", details: "No credential proxy", tint: theme.dim)
+            case .on(let secrets):
+                Tag(
+                    id: "fnox", symbol: "key.fill", title: "fnox",
+                    details: secrets.isEmpty ? "Credential proxy on" : secrets.joined(separator: "\n"), tint: nil)
+            }
+        return [mode, clients, fnox]
+    }
+}
+
+extension SessionContext.ClientKind {
+    var label: String {
+        switch self {
+        case .app(let device):
+            switch device {
+            case "mac": "Mac"
+            case "iphone": "iPhone"
+            case "ipad": "iPad"
+            default: device
+            }
+        case .attached: "Attached (Neovim, terminal)"
+        }
+    }
+}

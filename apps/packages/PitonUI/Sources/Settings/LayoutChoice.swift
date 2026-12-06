@@ -56,16 +56,7 @@ struct LayoutChoice: View {
             set: { write(.integer(Int64($0)), to: LayoutPreferences.columnMaxWidthKey) })
     }
 
-    /// The section in effect on this device for `key`, or every device when none is.
-    private func section(_ key: String) -> DeviceSection {
-        switch store.daemon?.setting(.client, key)?.location {
-        case .devices(_, let section): section ?? .default
-        case .file, nil: .default
-        }
-    }
-
     private func write(_ value: JSON, to key: String) {
-        let section = section(key)
-        Task { _ = await store.setSetting(.client, key, to: value, target: .section(section)) }
+        Task { await store.setClientSetting(key, to: value) }
     }
 }

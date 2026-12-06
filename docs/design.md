@@ -832,7 +832,8 @@ One JSON object per line after the hello `{"protocol":"view","version":1,"client
 (`device` required: it decides which client settings the connection sees). Requests carry an
 `id` and get exactly one `{"type":"reply","id","ok":true,"data"}` or `{"type":"reply","id","ok":false,"error"}`.
 Pushed lines have no id: `sessions {sessions}` (after `sessions.subscribe`, then on every change),
-`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`.
+`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`, `context {session, context}` (a
+watched live session's context panel, see "Context panel").
 
 Requests are taken in the order they arrive: what one does to a session (a message queued for pi, a watch) happens
 before the next is read, so a client's messages reach pi in the order it sent them. Replies come when each request's
@@ -869,7 +870,7 @@ arrive out of request order.
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |
-| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change |
+| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change, and for a live session its `context` lines |
 | `session.unwatch {session}` | `{}` |
 | `session.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
@@ -1038,9 +1039,9 @@ area can't hold it centered, it moves only as far as it must, and only then narr
 view still spans the whole area, so it scrolls with the pointer anywhere; only its content keeps to the column. It
 shows no scroll bar (`.never`): with a mouse connected, the Mac's scroll bars are always shown and take room, a bar
 down the middle of the window beside a centered column; the ↓ button above the box goes back to the end. A new
-session's screen and a session that isn't live keep to the same column. The selected session's context panel (#514;
-a placeholder card at the very top of its column until then, where the conversation's area starts under the
-toolbar) goes with it:
+session's screen and a session that isn't live keep to the same column. The selected session's context panel (below,
+"Context panel"; at the very top of its column, where the conversation's area starts under the toolbar) goes with
+it:
 
 - **Mac:** docked to the column's right edge, `layout.panel.width` wide; the column stays centered on the window and
   the panel hangs off its right. When the window can't hold both, the column moves left as far as it must, then
@@ -1055,6 +1056,52 @@ toolbar) goes with it:
   never begins over something that scrolls sideways (tool output, an image strip), and while the panel is open its
   push comes before the back swipe, so closing it never also goes back to the list. The session's "…" menu has Context to open it (not the list rows' menu, which acts on
   sessions that may not be shown). Changing the selection puts it away. Esc and ⌘W close it as a modal.
+
+#### Context panel
+
+What's around a live session, in boxes (`ContextPanel`, `ContextBoxes`; `PitonBox` tiles in the session cards' style),
+the ones `[context] panels` lists for the device, in that order (unset: all five), each Default or Extended as
+`[context] extended` says (unset: none); a box's header button switches its mode and saves it to the device section in
+effect. A box with nothing to show is left out.
+
+- **Work:** the session's tracker item (reference, Status; a click opens it), its published plan, and its pull requests
+  (one as a row, several as a sublist), each with its state. Extended adds the Phase, each PR's checks, and the branch
+  with its target.
+- **Changes:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
+  recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
+  `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
+  commits ahead and behind.
+- **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
+  calls.
+- **Limits:** the account's 5-hour and weekly use (below), with when the report came.
+- **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (by device, and attached
+  RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a row each.
+
+The daemon builds it (`session/context.rs`, `daemon/context.rs`) and sends `context` lines to the session's watchers
+whenever it changes; a session nobody watches costs nothing. Facts come from where they live:
+
+- **Local** (read when a watcher comes and when a run settles, debounced 2 s, off the session's task): the workflow's
+  records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts),
+  Git (`project/changes.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
+  session's own state.
+- **Live** (only while some app watches, at most once a minute per session, with the tracker's and forge's MCP
+  credentials as the creation route reads them, `tracker/live.rs`): the item's Status and Phase, each PR's state and
+  checks. A failed read keeps the last good values and shows the problem under the boxes.
+
+**Limits** come only from the turns sessions already make: the pi package's status extension publishes
+`status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on
+a session start or model switch). The daemon keeps the newest report by `at` per account (`session/limits.rs`), so
+spending in one session updates every panel of that account, and an old report re-sent never replaces a newer one. A
+window past its reset time shows as reset; a report older than 15 minutes is dimmed. Nothing asks a vendor for usage:
+there's no usage request, and no credential is read.
+
+An **account** is where the session's credential comes from (`session/scope.rs`), decided at launch: a fnox secret (its
+name, type, and defining file, as `fnox list --sources` prints them; proxy rules copied into another file name the one
+secret: one account), else a credential variable in pi's environment (its name and the file that set it), else the
+provider's login directory (`claude-code`: `PI_CLAUDE_CODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR`, `~/.claude`;
+`openai-codex`: pi's agent directory). Never a value: nothing reads, hashes, or stores a credential. When sources can't
+tell two accounts are one they stay apart (less fresh, never wrong); with more than one account for a provider, the box
+names which. Left out: an account re-logged in the same directory shares the old one's numbers until its next turn.
 
 Creating a session keeps one layout from the submit until the session is live: centered where the history will be,
 its project, checkout, its item's reference, and "host" when it runs outside the sandbox, on one line (`SessionHeader`;

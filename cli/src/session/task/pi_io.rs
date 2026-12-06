@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The status key the pi package's status extension publishes its provider's rate limits under.
+const LIMITS_STATUS: &str = "status:limits";
+
 impl SessionTask {
     /// Writes a command to pi. A `prompt` waits until pi answered the one before it ([`PromptQueue`]).
     pub(super) fn send_to_pi(&mut self, value: &Value) {
@@ -114,6 +117,18 @@ impl SessionTask {
             // A message joined the conversation: its time is the session's last activity.
             self.report_identity();
         }
+        if kind == "extension_ui_request"
+            && record.get("method").and_then(Value::as_str) == Some("setStatus")
+            && record.get("statusKey").and_then(Value::as_str) == Some(LIMITS_STATUS)
+            && let Some(report) = record
+                .get("statusText")
+                .and_then(Value::as_str)
+                .and_then(crate::session::limits::Report::parse)
+        {
+            // The key first: the hook takes the daemon's locks, which mustn't wait while this session's is held.
+            let key = lock(&self.shared).key;
+            (self.hooks.limits)(key, report);
+        }
         match kind.as_str() {
             // The name changed: the title follows, and a kept session saves it. The thinking level is the state's too.
             "session_info_changed" | "thinking_level_changed" => self.publish_view_state(),
@@ -121,7 +136,7 @@ impl SessionTask {
         }
         if kind == "compaction_end" && record.get("result").is_some() {
             // The conversation was rewritten: rebuild the view from entries.
-            self.internal(Internal::GetEntries);
+            self.internal(Internal::Entries);
         }
         // A question whose dialog left with the run, or a dialog of pi's that closed, frees the slot.
         self.settle();
@@ -209,13 +224,23 @@ impl SessionTask {
             return;
         }
         match command {
+            "get_session_stats" => {
+                if let Some(data) = record.get("data") {
+                    self.on_session_stats(data);
+                }
+            }
             "get_state" => {
                 if let Some(Value::Object(data)) = record.get("data") {
                     let mut shared = lock(&self.shared);
                     shared.id = data.get("sessionId").and_then(Value::as_str).map(str::to_string);
                     shared.file = data.get("sessionFile").and_then(Value::as_str).map(str::to_string);
                     drop(shared);
+                    let provider = self.view.provider().map(str::to_string);
                     self.view.on_state_data(data);
+                    // The model's provider decides which account's limits the panel shows.
+                    if self.view.provider() != provider.as_deref() && !self.watchers.is_empty() {
+                        self.want_context();
+                    }
                 }
                 self.publish_view_state();
             }
@@ -231,12 +256,14 @@ impl SessionTask {
                 // The conversation changed: forget the old one's temporary state, ask for the new identity, and
                 // rebuild the view.
                 self.replay.forget_conversation();
-                self.internal(Internal::GetState);
-                self.internal(Internal::GetEntries);
+                self.internal(Internal::State);
+                self.internal(Internal::Entries);
+                // Another conversation: its window use and the context's facts are read again.
+                self.context_moved();
             }
             // pi emits no event for its own name change, or a model change, over RPC: read it back. (A thinking change
             // emits `thinking_level_changed`, but a model change clamps the level without one.)
-            "set_session_name" | "set_model" | "set_thinking_level" => self.internal(Internal::GetState),
+            "set_session_name" | "set_model" | "set_thinking_level" => self.internal(Internal::State),
             _ => {}
         }
     }

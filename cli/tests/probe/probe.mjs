@@ -250,6 +250,20 @@ const scenarios = {
         await pi.close();
     },
 
+    // get_session_stats before and after a turn: the context panel's window use and totals.
+    async "session-stats"() {
+        const s = scratch();
+        const pi = startPi(s);
+        await pi.call({ type: "get_state" });
+        const before = await pi.call({ type: "get_session_stats" });
+        log("before:", JSON.stringify(before.data));
+        pi.send({ type: "prompt", message: "hi" });
+        await pi.wait((r) => r.type === "agent_settled");
+        const after = await pi.call({ type: "get_session_stats" });
+        log("after:", JSON.stringify(after.data));
+        await pi.close();
+    },
+
     // setStatus / setWidget records from an extension, and how clearing looks.
     async "status"() {
         const s = scratch();

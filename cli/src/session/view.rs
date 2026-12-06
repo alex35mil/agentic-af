@@ -402,6 +402,11 @@ impl View {
         Some(Change::State { state })
     }
 
+    /// The provider of the session's current model, once pi said it.
+    pub fn provider(&self) -> Option<&str> {
+        self.model.as_ref().map(|model| model.provider.as_str())
+    }
+
     /// From a `get_state` response.
     pub fn on_state_data(&mut self, data: &Map<String, Value>) {
         self.session_name = str_field(data, "sessionName");
@@ -1752,6 +1757,102 @@ mod tests {
             ),
             ("history.json", view.history(3, 50).to_string()),
             ("changes.jsonl", lines.join("\n")),
+            ("context.json", {
+                use crate::session::{context::*, limits::WindowNow};
+                // A full context: a Task with two PRs, changes, stats, limits from another session, a sandbox with
+                // fnox, two apps and an attached client, and a failed forge read.
+                let full = SessionContext {
+                    work: Some(Work {
+                        item: WorkItem {
+                            reference: Some("#514".into()),
+                            title: "Add a context panel".into(),
+                            url: Some("https://github.com/me/app/issues/514".into()),
+                            status: Some("In Progress".into()),
+                            phase: Some("Execution".into()),
+                        },
+                        plan: Some("https://github.com/me/app/issues/514#issuecomment-1".into()),
+                        pull_requests: vec![
+                            PullRequest {
+                                number: 560,
+                                url: "https://github.com/me/app/pull/560".into(),
+                                state: Some(PullState::Merged),
+                                checks: None,
+                            },
+                            PullRequest {
+                                number: 563,
+                                url: "https://github.com/me/app/pull/563".into(),
+                                state: Some(PullState::Open),
+                                checks: Some(Checks::Passing),
+                            },
+                        ],
+                        branch: Some(BranchInfo {
+                            name: "514-context".into(),
+                            target: "main".into(),
+                        }),
+                    }),
+                    changes: Some(crate::project::changes::Changes {
+                        base: "main".into(),
+                        added: 412,
+                        removed: 88,
+                        files: 12,
+                        uncommitted: 3,
+                        listed: vec![crate::project::changes::FileChange {
+                            path: "src/a.rs".into(),
+                            added: 201,
+                            removed: 20,
+                        }],
+                        ahead: 4,
+                        behind: 2,
+                    }),
+                    context: Some(ContextUse {
+                        tokens: Some(412_000),
+                        window: 1_000_000,
+                        percent: Some(41.2),
+                        total_tokens: 1_900_000,
+                        cost: 4.12,
+                        tool_calls: 86,
+                    }),
+                    limits: Some(LimitsBox {
+                        provider: "claude-code".into(),
+                        five_hour: Some(WindowNow::Reset { at: 1_793_359_800 }),
+                        weekly: Some(WindowNow::Used {
+                            used: 81,
+                            resets_at: Some(1_793_588_400),
+                        }),
+                        at: 1_793_350_000_000,
+                        from_session: 9,
+                        scope: Some("CLAUDE_CODE_OAUTH_TOKEN · ~/.config/fnox/config.toml".into()),
+                    }),
+                    environment: Environment {
+                        mode: Mode::Sandbox {
+                            profile: "standard".into(),
+                            presets: vec!["swift".into(), "rust".into()],
+                        },
+                        clients: vec![
+                            ClientKind::App {
+                                device: crate::config::Device::Mac,
+                            },
+                            ClientKind::App {
+                                device: crate::config::Device::Iphone,
+                            },
+                            ClientKind::Attached,
+                        ],
+                        fnox: Fnox::On {
+                            secrets: vec!["CLAUDE_CODE_OAUTH_TOKEN".into()],
+                        },
+                    },
+                    checked_at: Some(1_793_350_060_000),
+                    problems: vec![Problem {
+                        role: crate::tracker::ListedRole::Forge,
+                        message: "timed out".into(),
+                    }],
+                };
+                json!([
+                    {"type": "context", "session": 7, "context": full},
+                    {"type": "context", "session": 8, "context": SessionContext::default()},
+                ])
+                .to_string()
+            }),
             (
                 "sessions.json",
                 json!({"type":"sessions","sessions":entries,"drafts":[crate::session::Draft {

@@ -1,0 +1,125 @@
+[
+  {
+    "type": "context",
+    "session": 7,
+    "context": {
+      "work": {
+        "item": {
+          "reference": "#514",
+          "title": "Add a context panel",
+          "url": "https://github.com/me/app/issues/514",
+          "status": "In Progress",
+          "phase": "Execution"
+        },
+        "plan": "https://github.com/me/app/issues/514#issuecomment-1",
+        "pull_requests": [
+          {
+            "number": 560,
+            "url": "https://github.com/me/app/pull/560",
+            "state": "merged"
+          },
+          {
+            "number": 563,
+            "url": "https://github.com/me/app/pull/563",
+            "state": "open",
+            "checks": "passing"
+          }
+        ],
+        "branch": {
+          "name": "514-context",
+          "target": "main"
+        }
+      },
+      "changes": {
+        "base": "main",
+        "added": 412,
+        "removed": 88,
+        "files": 12,
+        "uncommitted": 3,
+        "listed": [
+          {
+            "path": "src/a.rs",
+            "added": 201,
+            "removed": 20
+          }
+        ],
+        "ahead": 4,
+        "behind": 2
+      },
+      "context": {
+        "tokens": 412000,
+        "window": 1000000,
+        "percent": 41.2,
+        "total_tokens": 1900000,
+        "cost": 4.12,
+        "tool_calls": 86
+      },
+      "limits": {
+        "provider": "claude-code",
+        "five_hour": {
+          "state": "reset",
+          "at": 1793359800
+        },
+        "weekly": {
+          "state": "used",
+          "used": 81,
+          "resets_at": 1793588400
+        },
+        "at": 1793350000000,
+        "from_session": 9,
+        "scope": "CLAUDE_CODE_OAUTH_TOKEN · ~/.config/fnox/config.toml"
+      },
+      "environment": {
+        "mode": {
+          "kind": "sandbox",
+          "profile": "standard",
+          "presets": [
+            "swift",
+            "rust"
+          ]
+        },
+        "clients": [
+          {
+            "kind": "app",
+            "device": "mac"
+          },
+          {
+            "kind": "app",
+            "device": "iphone"
+          },
+          {
+            "kind": "attached"
+          }
+        ],
+        "fnox": {
+          "state": "on",
+          "secrets": [
+            "CLAUDE_CODE_OAUTH_TOKEN"
+          ]
+        }
+      },
+      "checked_at": 1793350060000,
+      "problems": [
+        {
+          "role": "forge",
+          "message": "timed out"
+        }
+      ]
+    }
+  },
+  {
+    "type": "context",
+    "session": 8,
+    "context": {
+      "environment": {
+        "mode": {
+          "kind": "host"
+        },
+        "clients": [],
+        "fnox": {
+          "state": "off"
+        }
+      }
+    }
+  }
+]

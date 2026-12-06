@@ -536,7 +536,16 @@ fn handle(
             };
             // The session task writes view lines straight to this connection.
             let tx = out.clone();
-            if handle.tx.send(SessionCmd::Watch { watcher, tx, from }).is_err() {
+            if handle
+                .tx
+                .send(SessionCmd::Watch {
+                    watcher,
+                    tx,
+                    from,
+                    device,
+                })
+                .is_err()
+            {
                 return Err(format!("session {session} ended")).into();
             }
             watching.insert(session, handle);

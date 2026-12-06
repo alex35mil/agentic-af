@@ -222,6 +222,44 @@ pub struct ClientFile {
     pub keyboard: super::keyboard::KeyboardGroup,
     #[serde(default)]
     pub layout: LayoutGroup,
+    #[serde(default)]
+    pub context: ContextGroup,
+}
+
+/// `[context]`: the session's context panel:
+///
+/// ```toml
+/// [context]
+/// panels = ["work", "changes", "limits"]   # which boxes, in order; unset: all five
+/// extended = ["changes"]                   # the boxes shown extended; unset: none
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels: Option<PerDevice<Vec<ContextPanel>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended: Option<PerDevice<Vec<ContextPanel>>>,
+}
+
+/// A box of the context panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextPanel {
+    /// The work item, its plan, pull requests, and branch.
+    Work,
+    /// What the checkout changes against its base.
+    Changes,
+    /// The context window's use and the session's totals.
+    Context,
+    /// The account's 5-hour and weekly limits.
+    Limits,
+    /// Sandbox or host, clients, fnox.
+    Environment,
+}
+
+impl ContextPanel {
+    pub const NAMES: [&'static str; 5] = ["work", "changes", "context", "limits", "environment"];
 }
 
 /// `[layout]`: how the apps arrange a session's window:
@@ -570,6 +608,7 @@ mod tests {
                 },
                 "keyboard": {},
                 "layout": {},
+                "context": {},
             })
         );
         // Read back from JSON, as the apps' writes are.
