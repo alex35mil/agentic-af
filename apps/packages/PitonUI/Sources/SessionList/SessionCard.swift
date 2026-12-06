@@ -44,7 +44,7 @@ struct SessionCard: View {
                 if let reference = session.item?.reference {
                     Text(reference)
                 }
-                ModeMark(mode: session.mode)
+                LaunchModeMark(mode: session.mode)
                 if let clients = session.live?.clients, clients > 0 {
                     ClientsMark(count: clients)
                 }
@@ -208,7 +208,7 @@ private struct DraftMark: View {
 }
 
 /// Where the session runs, shown only outside the sandbox (the default): host, in the warning color.
-private struct ModeMark: View {
+private struct LaunchModeMark: View {
     let mode: LaunchMode
     @Environment(\.theme) private var theme
 
