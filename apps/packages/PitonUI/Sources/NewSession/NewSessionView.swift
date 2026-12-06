@@ -49,7 +49,6 @@ struct NewSessionView: View {
                 SessionHeader(
                     project: project, checkout: checkoutLabel, mode: prompt.session.mode, item: prompt.session.item
                 )
-                .padding(.bottom, theme.space.s)
                 if busy {
                     Text(SessionStep.title.status)
                         .font(typography.content())

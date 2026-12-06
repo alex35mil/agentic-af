@@ -16,7 +16,6 @@ struct CreationProgress: View {
             SessionHeader(
                 project: session.project, checkout: session.checkout.label, mode: session.mode, item: session.item
             )
-            .padding(.bottom, theme.space.s)
             switch session.state {
             case .creating(let run, let step):
                 Text(status(run, step))
