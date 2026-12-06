@@ -68,11 +68,16 @@ struct WorkBox: View {
         }
     }
 
-    /// The count, and how many are open when the sublist shows only those.
+    /// How many are merged of all: what's finished, so a parent whose children all shipped reads `10/10 merged`
+    /// (`0 open of 10` read as nothing done). A closed one counts in the total, not as merged.
     private var countLabel: String {
-        let open = listedPulls.count
-        return extended || open == work.pullRequests.count
-            ? "\(work.pullRequests.count)" : "\(open) open of \(work.pullRequests.count)"
+        let merged = work.pullRequests.filter { pull in
+            switch pull.state {
+            case .merged?: true
+            case .open?, .draft?, .closed?, nil: false
+            }
+        }
+        return "\(merged.count)/\(work.pullRequests.count) merged"
     }
 
     private func pull(_ pull: SessionContext.PullRequest, systemImage: String?, indent: Bool) -> some View {
