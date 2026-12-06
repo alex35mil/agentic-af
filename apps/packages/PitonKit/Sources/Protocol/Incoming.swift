@@ -90,18 +90,86 @@ public enum Reply: Sendable, Hashable {
 public struct SessionList: Decodable, Sendable, Hashable {
     public let sessions: [SessionEntry]
     public let drafts: [Draft]
+    /// Sessions under their Epic or parent Task, as the daemon groups them.
+    public let groups: [SessionGroup]
 
-    public init(sessions: [SessionEntry], drafts: [Draft]) {
+    public init(sessions: [SessionEntry], drafts: [Draft], groups: [SessionGroup] = []) {
         self.sessions = sessions
         self.drafts = drafts
+        self.groups = groups
     }
 
-    private enum Keys: String, CodingKey { case sessions, drafts }
+    private enum Keys: String, CodingKey { case sessions, drafts, groups }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         sessions = try c.decode([SessionEntry].self, forKey: .sessions)
         drafts = try c.decodeIfPresent([Draft].self, forKey: .drafts) ?? []
+        groups = try c.decodeIfPresent([SessionGroup].self, forKey: .groups) ?? []
+    }
+}
+
+/// Sessions under their parent: an Epic with its Tasks' sessions, or a parent Task with its subtasks'. A parent Task
+/// under an Epic is a group nested in the Epic's. The daemon decides membership; the list draws each parent as a larger
+/// card holding its children's cards.
+public struct SessionGroup: Decodable, Sendable, Hashable, Identifiable {
+    public let parent: Parent
+    /// The parent's own session, drawn as the group's top card; nil when it has none.
+    public let session: SessionKey?
+    /// What it holds: its children's sessions, and nested groups.
+    public let children: [Child]
+
+    public var id: String { parent.id }
+
+    public init(parent: Parent, session: SessionKey?, children: [Child]) {
+        self.parent = parent
+        self.session = session
+        self.children = children
+    }
+
+    /// Every session key in the group, its own first, then each child's in order, nested groups' included.
+    public var keys: [SessionKey] {
+        (session.map { [$0] } ?? [])
+            + children.flatMap { child -> [SessionKey] in
+                switch child {
+                case .session(let key): [key]
+                case .group(let group): group.keys
+                }
+            }
+    }
+
+    public indirect enum Child: Decodable, Sendable, Hashable {
+        case session(SessionKey)
+        case group(SessionGroup)
+
+        private enum Keys: String, CodingKey { case kind, session, group }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            switch try c.decode(String.self, forKey: .kind) {
+            case "session": self = .session(try c.decode(SessionKey.self, forKey: .session))
+            case "group": self = .group(try c.decode(SessionGroup.self, forKey: .group))
+            case let kind: throw UnknownVariant(kind: "group child", value: kind)
+            }
+        }
+    }
+
+    public struct Parent: Decodable, Sendable, Hashable {
+        public let id: String
+        public let reference: String?
+        public let title: String
+        public let kind: Kind
+
+        public init(id: String, reference: String?, title: String, kind: Kind) {
+            self.id = id
+            self.reference = reference
+            self.title = title
+            self.kind = kind
+        }
+    }
+
+    public enum Kind: String, Decodable, Sendable {
+        case epic, task
     }
 }
 

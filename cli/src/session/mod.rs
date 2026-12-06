@@ -6,6 +6,7 @@ pub mod attachments;
 mod commands;
 pub mod context;
 mod draft;
+pub mod groups;
 mod lifecycle;
 mod lifts;
 pub mod limits;

@@ -259,17 +259,24 @@ public final class ActionHandler {
     private var sessionOrder: [SessionListRow] {
         store.projects.flatMap { project in
             let drafts = project.drafts.compactMap { draft in NewPrompt(draft: draft).map(SessionListRow.draft) }
-            let sessions = project.checkouts.flatMap { shownSessions($0, in: project) }.map {
-                SessionListRow.session($0.key)
-            }
+            let sessions = shownRows(in: project).flatMap(\.sessions).map { SessionListRow.session($0.key) }
             return drafts + sessions
         }
     }
 
-    /// A checkout's sessions the list shows: its stopped ones only while their project is unfolded.
-    func shownSessions(_ checkout: ProjectGroup.CheckoutGroup, in project: ProjectGroup) -> [SessionEntry] {
+    /// A project's rows the list shows, top to bottom: its stopped sessions only while it's unfolded, in a group too;
+    /// a group with none of its sessions shown is left out.
+    func shownRows(in project: ProjectGroup) -> [ProjectRow] {
         let unfolded = unfoldedProjects.contains(project.path)
-        return checkout.sessions.filter { !$0.isStopped || unfolded }
+        let shown = { (session: SessionEntry) in !session.isStopped || unfolded }
+        return project.rows.compactMap { row -> ProjectRow? in
+            switch row {
+            case .session(let session):
+                return shown(session) ? row : nil
+            case .group(let group):
+                return group.filtered(shown).map(ProjectRow.group)
+            }
+        }
     }
 
     /// Shows or hides a project's stopped sessions in the list.

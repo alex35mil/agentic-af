@@ -32,6 +32,18 @@ enum Item {
 }
 
 impl Item {
+    /// The same item with GitHub's names lowercased: what equality compares.
+    fn normalized(self) -> Self {
+        match self {
+            Item::GitHub { owner, repo, number } => Item::GitHub {
+                owner: owner.to_lowercase(),
+                repo: repo.to_lowercase(),
+                number,
+            },
+            Item::LinearIssue { .. } | Item::LinearProject { .. } => self,
+        }
+    }
+
     fn parse(id: &str) -> Option<Self> {
         if let Some(rest) = id.strip_prefix("github:") {
             let (repository, number) = rest.rsplit_once('#')?;
@@ -125,6 +137,106 @@ pub fn work_for(source: &Path, item_id: &str) -> Option<WorkRecord> {
             pull_requests,
         })
     })
+}
+
+/// A parent of work in the workflow's records: an Epic or a parent Task, with the items of its Tasks or subtasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentRecord {
+    /// Its own item, in the stable form sessions record (`github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`,
+    /// `linear:project:<uuid>`).
+    pub item_id: String,
+    /// `#12`, `ENG-12`; none for a Linear Project.
+    pub reference: Option<String>,
+    pub title: String,
+    pub kind: ParentKind,
+    /// Its children's items: its planned Tasks' issues (`taskIssues`) and the Tasks started under it.
+    pub children: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentKind {
+    Epic,
+    Task,
+}
+
+/// Every Epic and parent Task under `source`'s `.piton/.local/`, each with its children's items. Unreadable records and
+/// local entities (no tracker item) are skipped.
+pub fn parents(source: &Path) -> Vec<ParentRecord> {
+    let local = source.join(SHARED_PATH);
+    let children_dirs = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir.join("tasks"))
+            .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    let mut visit = |dir: &Path| {
+        let Some(entity) = read_entity(dir) else { return };
+        let kind = match entity.entity.as_str() {
+            "epic" => ParentKind::Epic,
+            "parentTask" => ParentKind::Task,
+            _ => return,
+        };
+        let mut children: Vec<String> = entity
+            .task_issues
+            .iter()
+            .filter_map(|task| entity.tracker.child_id(&task.item))
+            .collect();
+        for child in children_dirs(dir) {
+            if let Some(id) = read_entity(&child).map(|c| c.tracker.item_id())
+                && !children.contains(&id)
+            {
+                children.push(id);
+            }
+        }
+        out.push(ParentRecord {
+            item_id: entity.tracker.item_id(),
+            reference: entity.tracker.reference(),
+            title: entity.title,
+            kind,
+            children,
+        });
+    };
+    for top in [local.join("epics"), local.join("tasks")]
+        .iter()
+        .flat_map(|root| {
+            std::fs::read_dir(root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+        })
+        .filter(|p| p.is_dir())
+    {
+        visit(&top);
+        for child in children_dirs(&top) {
+            visit(&child);
+        }
+    }
+    out
+}
+
+/// Whether two item IDs name the same item: GitHub's owner and repository compare case-insensitively.
+pub fn same_item(a: &str, b: &str) -> bool {
+    match (Item::parse(a), Item::parse(b)) {
+        (Some(a), Some(b)) => a.normalized() == b.normalized(),
+        (None, _) | (_, None) => false,
+    }
+}
+
+/// An entity's `metadata.json` as the parent list reads it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entity {
+    entity: String,
+    title: String,
+    tracker: Tracker,
+    #[serde(default)]
+    task_issues: Vec<TaskIssue>,
+}
+
+fn read_entity(dir: &Path) -> Option<Entity> {
+    serde_json::from_slice(&std::fs::read(dir.join("metadata.json")).ok()?).ok()
 }
 
 /// The pull requests an entity's `resource-ids.json` records (`github-pull-request` entries), oldest first by number.
@@ -316,6 +428,43 @@ enum Tracker {
 }
 
 impl Tracker {
+    /// Its item in the stable ID form sessions record.
+    fn item_id(&self) -> String {
+        match self {
+            Tracker::Github {
+                repository, external, ..
+            } => format!(
+                "github:{}/{}#{}",
+                repository.owner, repository.repo, external.issue_number
+            ),
+            Tracker::Linear(LinearRecord::Issue { external, .. }) => format!("linear:issue:{}", external.issue_id),
+            Tracker::Linear(LinearRecord::Project { external, .. }) => {
+                format!("linear:project:{}", external.project_id)
+            }
+        }
+    }
+
+    /// How a list names it: `#12`, `ENG-12`; none for a Linear Project.
+    fn reference(&self) -> Option<String> {
+        match self {
+            Tracker::Github { external, .. } => Some(format!("#{}", external.issue_number)),
+            Tracker::Linear(LinearRecord::Issue { external, .. }) => external.identifier.clone(),
+            Tracker::Linear(LinearRecord::Project { .. }) => None,
+        }
+    }
+
+    /// A planned Task's item, in this parent's tracker.
+    fn child_id(&self, task: &TaskItem) -> Option<String> {
+        match (self, task) {
+            (Tracker::Github { repository, .. }, TaskItem::Github { issue_number }) => Some(format!(
+                "github:{}/{}#{issue_number}",
+                repository.owner, repository.repo
+            )),
+            (Tracker::Linear(_), TaskItem::Linear { issue_id }) => Some(format!("linear:issue:{issue_id}")),
+            (Tracker::Github { .. }, TaskItem::Linear { .. }) | (Tracker::Linear(_), TaskItem::Github { .. }) => None,
+        }
+    }
+
     fn is(&self, item: &Item) -> bool {
         match (self, item) {
             (
@@ -375,6 +524,8 @@ enum LinearRecord {
 #[serde(rename_all = "camelCase")]
 struct LinearIssue {
     issue_id: String,
+    #[serde(default)]
+    identifier: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -608,6 +759,30 @@ mod tests {
             "each once, the finished part first"
         );
         assert_eq!(work_for(dir.path(), "github:acme/app#99"), None);
+    }
+
+    /// The fixture's Epic lists its three planned Tasks and has two started under it; the started Task's own record is
+    /// one of them, not a second child. A standalone Task is no parent.
+    #[test]
+    fn parents_list_their_childrens_items() {
+        let (dir, _) = project();
+        let parents = parents(dir.path());
+        let rollout = parents.iter().find(|p| p.item_id == "github:acme/app#10").unwrap();
+        assert_eq!(rollout.kind, ParentKind::Epic);
+        assert_eq!(rollout.reference.as_deref(), Some("#10"));
+        assert_eq!(rollout.title, "Rollout");
+        assert_eq!(
+            rollout.children,
+            ["github:acme/app#11", "github:acme/app#12", "github:acme/app#13"],
+            "each once"
+        );
+        assert!(
+            !parents.iter().any(|p| p.item_id == "github:acme/app#30"),
+            "a standalone Task"
+        );
+        assert!(same_item("github:ACME/App#12", "github:acme/app#12"));
+        assert!(!same_item("github:acme/app#12", "github:acme/app#13"));
+        assert!(!same_item("pr:whatever", "pr:whatever"), "not an item");
     }
 
     #[test]

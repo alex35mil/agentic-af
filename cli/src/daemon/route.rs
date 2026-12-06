@@ -361,6 +361,25 @@ impl Daemon {
             .collect()
     }
 
+    /// The session list's groups: each Epic's or parent Task's child sessions, from each project's workflow records
+    /// (`session::groups`). The records are read at most every few seconds per project (`parents_cache`): the list is
+    /// rebuilt on every change, and a parent's Tasks change rarely.
+    pub fn session_groups(&self, sessions: &[SessionEntry]) -> Vec<session::groups::SessionGroup> {
+        let projects: std::collections::BTreeSet<PathBuf> = sessions
+            .iter()
+            .filter(|s| s.item.is_some())
+            .map(|s| s.project.clone())
+            .collect();
+        let parents: BTreeMap<PathBuf, Vec<crate::project::ParentRecord>> = projects
+            .into_iter()
+            .map(|project| {
+                let parents = self.parents_cache.read(&project);
+                (project, parents)
+            })
+            .collect();
+        session::groups::groups(sessions, &parents)
+    }
+
     /// One session's list entry.
     pub fn session_entry(&self, key: SessionKey) -> Option<SessionEntry> {
         self.session_entries().into_iter().find(|e| e.key == key)

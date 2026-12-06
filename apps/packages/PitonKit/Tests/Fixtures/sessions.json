@@ -169,5 +169,40 @@
       },
       "updated_at": 6
     }
+  ],
+  "groups": [
+    {
+      "parent": {
+        "id": "github:me/app#10",
+        "reference": "#10",
+        "title": "Login rework",
+        "kind": "epic"
+      },
+      "session": 7,
+      "children": [
+        {
+          "kind": "session",
+          "session": 8
+        },
+        {
+          "kind": "group",
+          "group": {
+            "parent": {
+              "id": "github:me/app#13",
+              "reference": "#13",
+              "title": "Sessions API",
+              "kind": "task"
+            },
+            "session": 9,
+            "children": [
+              {
+                "kind": "session",
+                "session": 10
+              }
+            ]
+          }
+        }
+      ]
+    }
   ]
 }

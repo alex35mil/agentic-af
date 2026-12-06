@@ -684,7 +684,9 @@ fn ask(
 }
 
 fn sessions_value(daemon: &Daemon) -> Value {
-    json!({"sessions": daemon.session_entries(), "drafts": daemon.new_session_drafts()})
+    let sessions = daemon.session_entries();
+    let groups = daemon.session_groups(&sessions);
+    json!({"sessions": sessions, "drafts": daemon.new_session_drafts(), "groups": groups})
 }
 
 fn sessions_line(daemon: &Daemon) -> String {

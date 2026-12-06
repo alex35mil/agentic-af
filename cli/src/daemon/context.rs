@@ -23,6 +23,31 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 /// How long the tracker and forge's answer is reused.
 const LIVE_FOR: Duration = Duration::from_secs(60);
 
+/// How long a project's parents (its Epics and parent Tasks, `project::work_parents`) are reused before they're read
+/// again: the session list is rebuilt on every change, and a parent's Tasks change rarely.
+const PARENTS_FOR: Duration = Duration::from_secs(5);
+
+/// Each project's parents as last read, for the session list's groups.
+#[derive(Default)]
+pub struct ParentsCache {
+    read: std::sync::Mutex<BTreeMap<std::path::PathBuf, (Instant, Vec<crate::project::ParentRecord>)>>,
+}
+
+impl ParentsCache {
+    /// `source`'s parents, read again when the last read is older than [`PARENTS_FOR`].
+    pub fn read(&self, source: &std::path::Path) -> Vec<crate::project::ParentRecord> {
+        let mut read = lock(&self.read);
+        match read.get(source) {
+            Some((at, parents)) if at.elapsed() < PARENTS_FOR => parents.clone(),
+            Some(_) | None => {
+                let parents = crate::project::work_parents(source);
+                read.insert(source.to_path_buf(), (Instant::now(), parents.clone()));
+                parents
+            }
+        }
+    }
+}
+
 /// Per session: whether a read is scheduled, the provider its limits follow, and the last live answer.
 #[derive(Default)]
 pub struct Reads {

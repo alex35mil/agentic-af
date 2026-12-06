@@ -46,8 +46,11 @@ struct SessionListView: View {
                         .selectionDisabled()
                     ForEach(project.drafts) { draft in draftRow(draft) }
                     let stopped = project.checkouts.flatMap(\.sessions).filter(\.isStopped)
-                    ForEach(project.checkouts) { checkout in
-                        ForEach(actions.shownSessions(checkout, in: project)) { session in row(session) }
+                    ForEach(actions.shownRows(in: project)) { projectRow in
+                        switch projectRow {
+                        case .session(let session): row(session)
+                        case .group(let group): groupRow(group)
+                        }
                     }
                     if !stopped.isEmpty {
                         StoppedToggle(
@@ -171,6 +174,55 @@ struct SessionListView: View {
     }
 
     private func row(_ session: SessionEntry) -> some View {
+        card(session)
+            .listRowStyle()
+            .swipeActions(edge: .trailing) {
+                if session.live != nil {
+                    Button("Stop", systemImage: "xmark") { actions.confirmStop(session) }
+                        .tint(theme.danger.fg)
+                }
+            }
+    }
+
+    /// A parent's group: one list row holding the parent's own card (or its header) and its children's cards, each
+    /// selected on its own: a click on the Mac, a tap on touch.
+    private func groupRow(_ group: GroupedSessions) -> some View {
+        parentCard(group).listRowStyle()
+    }
+
+    /// A parent's card and what it holds: its children's cards, and a nested parent Task's card inside it. Erased:
+    /// a view that contains itself has no static type.
+    private func parentCard(_ group: GroupedSessions) -> AnyView {
+        AnyView(
+            ParentCard(parent: group.parent, hasSession: group.session != nil) {
+                if let own = group.session { nestedCard(own) }
+            } children: {
+                ForEach(group.children) { child in
+                    switch child {
+                    case .session(let session): nestedCard(session)
+                    case .group(let nested): parentCard(nested)
+                    }
+                }
+            })
+    }
+
+    /// A card inside a group. The native list selects whole rows, so a nested card selects by its own button
+    /// everywhere. Swipe actions belong to a whole list row too, and a group is one row: a grouped card stops through its
+    /// context menu.
+    private func nestedCard(_ session: SessionEntry) -> some View {
+        Button {
+            selected = .session(session.key)
+        } label: {
+            SessionCard(session: session, selected: selection == session.key, cards: cards)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == session.key ? .isSelected : [])
+        .id(session.key)
+        .contextMenu { SessionMenuItems(store: store, session: session) }
+    }
+
+    /// A session's card, selecting it: a button on the Mac; on touch the native list's row selection.
+    private func card(_ session: SessionEntry) -> some View {
         Group {
             #if os(macOS)
                 Button {
@@ -186,14 +238,7 @@ struct SessionListView: View {
             #endif
         }
         .id(session.key)
-        .listRowStyle()
         .contextMenu { SessionMenuItems(store: store, session: session) }
-        .swipeActions(edge: .trailing) {
-            if session.live != nil {
-                Button("Stop", systemImage: "xmark") { actions.confirmStop(session) }
-                    .tint(theme.danger.fg)
-            }
-        }
     }
 
     /// A project's menu under its `…`: a new session there, and its history.

@@ -47,6 +47,8 @@ public final class Store {
     public private(set) var sessions: [SessionEntry] = []
     /// The drafts of sessions not created yet, newest first.
     public private(set) var drafts: [Draft] = []
+    /// Sessions under their Epic or parent Task, as the daemon groups them.
+    public private(set) var sessionGroups: [SessionGroup] = []
     /// Daemon-wide state (keep-awake); nil until the daemon sends it. Setting it updates the key bindings.
     public private(set) var daemon: DaemonState? {
         didSet {
@@ -696,6 +698,7 @@ public final class Store {
         case .sessions(let list):
             sessions = list.sessions.sorted(by: Self.order)
             drafts = list.drafts
+            sessionGroups = list.groups
             // A watched session that isn't live any more (stopped, gone) has no view to follow: the screen shows its
             // state instead, and watches again when it's live.
             let live = Set(list.sessions.filter { $0.live != nil }.map(\.key))
@@ -761,10 +764,12 @@ public final class Store {
     /// The sidebar's order, which never follows state: projects by name; in each, the project's own checkout first,
     /// then new workers, then its workers by name; within each, sessions in `order`.
     public var projects: [ProjectGroup] {
-        Self.group(sessions, drafts: drafts)
+        Self.group(sessions, drafts: drafts, groups: sessionGroups)
     }
 
-    nonisolated static func group(_ sessions: [SessionEntry], drafts: [Draft] = []) -> [ProjectGroup] {
+    nonisolated static func group(
+        _ sessions: [SessionEntry], drafts: [Draft] = [], groups sessionGroups: [SessionGroup] = []
+    ) -> [ProjectGroup] {
         let byProject = Dictionary(grouping: sessions, by: \.project)
         var draftsByProject: [String: [Draft]] = [:]
         for draft in drafts {
@@ -780,7 +785,9 @@ public final class Store {
             }
             .sorted { a, b in a.checkout.order < b.checkout.order }
             // Tuples compare left to right: the kind, then the name.
-            return ProjectGroup(path: path, checkouts: checkouts, drafts: draftsByProject[path] ?? [])
+            return ProjectGroup(
+                path: path, checkouts: checkouts, drafts: draftsByProject[path] ?? [],
+                rows: ProjectRow.rows(checkouts.flatMap(\.sessions), groups: sessionGroups))
         }
         return groups.sorted { a, b in
             switch a.name.localizedStandardCompare(b.name) {
@@ -859,6 +866,16 @@ public struct ProjectGroup: Sendable, Hashable, Identifiable {
     public let checkouts: [CheckoutGroup]
     /// Its sessions not created yet, newest first.
     public let drafts: [Draft]
+    /// Its sessions as the list draws them: in the checkouts' order, a group's sessions together where its first one
+    /// would be.
+    public let rows: [ProjectRow]
+
+    public init(path: String, checkouts: [CheckoutGroup], drafts: [Draft], rows: [ProjectRow]? = nil) {
+        self.path = path
+        self.checkouts = checkouts
+        self.drafts = drafts
+        self.rows = rows ?? checkouts.flatMap(\.sessions).map(ProjectRow.session)
+    }
 
     public var id: String { path }
     public var name: String { URL(fileURLWithPath: path).lastPathComponent }
@@ -888,6 +905,107 @@ public enum WaitReason: Sendable, Hashable {
     case needsInput
     /// A run failed.
     case failed
+}
+
+/// A row of a project's list: a session, or a group of sessions under their parent.
+public enum ProjectRow: Sendable, Hashable, Identifiable {
+    case session(SessionEntry)
+    case group(GroupedSessions)
+
+    public var id: String {
+        switch self {
+        case .session(let session): "session:\(session.key)"
+        case .group(let group): "group:\(group.parent.id)"
+        }
+    }
+
+    /// Its sessions, top to bottom: a group's own session first, then its children's, nested groups' included.
+    public var sessions: [SessionEntry] {
+        switch self {
+        case .session(let session): [session]
+        case .group(let group): group.sessions
+        }
+    }
+
+    /// `sessions` (in the list's order) with each daemon group gathered where its first session is. Membership and
+    /// nesting are the daemon's; a group none of whose sessions is here is left out.
+    static func rows(_ sessions: [SessionEntry], groups: [SessionGroup]) -> [ProjectRow] {
+        let byKey = Dictionary(uniqueKeysWithValues: sessions.map { ($0.key, $0) })
+        let groupOf: [SessionKey: SessionGroup] = groups.reduce(into: [:]) { index, group in
+            for key in group.keys { index[key] = group }
+        }
+        var placed = Set<String>()
+        return sessions.compactMap { session in
+            guard let group = groupOf[session.key] else { return .session(session) }
+            guard placed.insert(group.parent.id).inserted else { return nil }
+            return GroupedSessions(group, sessions: byKey).map(ProjectRow.group)
+        }
+    }
+}
+
+/// A parent's sessions as the list draws them: its own session on top, then what it holds, a nested parent Task's group
+/// included.
+public struct GroupedSessions: Sendable, Hashable {
+    public let parent: SessionGroup.Parent
+    /// The parent's own session: the group's top card; nil draws a header with the parent's reference and title.
+    public let session: SessionEntry?
+    public let children: [Child]
+
+    public indirect enum Child: Sendable, Hashable, Identifiable {
+        case session(SessionEntry)
+        case group(GroupedSessions)
+
+        public var id: String {
+            switch self {
+            case .session(let session): "session:\(session.key)"
+            case .group(let group): "group:\(group.parent.id)"
+            }
+        }
+    }
+
+    public init(parent: SessionGroup.Parent, session: SessionEntry?, children: [Child]) {
+        self.parent = parent
+        self.session = session
+        self.children = children
+    }
+
+    /// The daemon's group with its sessions; sessions the list doesn't have are skipped, and a group left with none is
+    /// nil.
+    init?(_ group: SessionGroup, sessions byKey: [SessionKey: SessionEntry]) {
+        let children = group.children.compactMap { child -> Child? in
+            switch child {
+            case .session(let key): byKey[key].map(Child.session)
+            case .group(let nested): GroupedSessions(nested, sessions: byKey).map(Child.group)
+            }
+        }
+        let own = group.session.flatMap { byKey[$0] }
+        guard own != nil || !children.isEmpty else { return nil }
+        self.init(parent: group.parent, session: own, children: children)
+    }
+
+    /// Every session, top to bottom.
+    public var sessions: [SessionEntry] {
+        (session.map { [$0] } ?? [])
+            + children.flatMap { child -> [SessionEntry] in
+                switch child {
+                case .session(let session): [session]
+                case .group(let group): group.sessions
+                }
+            }
+    }
+
+    /// The group with only the sessions `shown` keeps; nil when none is left.
+    public func filtered(_ shown: (SessionEntry) -> Bool) -> GroupedSessions? {
+        let children = self.children.compactMap { child -> Child? in
+            switch child {
+            case .session(let session): shown(session) ? child : nil
+            case .group(let group): group.filtered(shown).map(Child.group)
+            }
+        }
+        let own = session.flatMap { shown($0) ? $0 : nil }
+        guard own != nil || !children.isEmpty else { return nil }
+        return GroupedSessions(parent: parent, session: own, children: children)
+    }
 }
 
 extension SessionEntry {

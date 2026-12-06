@@ -341,11 +341,45 @@ private let decoder = JSONDecoder()
     #expect(app.checkouts.map(\.checkout) == [.source, .worker(name: "add"), .worker(name: "fix")])
     #expect(app.checkouts[0].sessions.map(\.key) == [6, 5, 1], "newest first, whatever their states")
     #expect(app.sessionCount == 5)
+    #expect(
+        app.rows.map(\.id) == app.checkouts.flatMap(\.sessions).map { "session:\($0.key)" }, "no groups: one row each")
     #expect(app.waiting == ProjectGroup.Waiting())
     #expect(groups[2].waiting == ProjectGroup.Waiting(needsInput: 1, failed: 0), "a session needing input")
     #expect(groups[1].drafts.map(\.text) == ["later"])
     #expect(groups[1].sessionCount == 1)
     // States changing move nothing: the same sessions, every one now needing input or stopped, keep their places.
+    // A daemon group (Epic #10 with its own session 1 and a child session 2 in worker "fix") gathers where its first
+    // session is; the sessions it doesn't name stay rows of their own.
+    // A daemon group: Epic #10 (its own session 1) with a Task's session 2 and parent Task #20 (session 3) holding its
+    // subtask's session 4, nested. It gathers where its first session is; each session appears once.
+    let task = SessionGroup(
+        parent: .init(id: "github:me/app#20", reference: "#20", title: "API", kind: .task), session: 3,
+        children: [.session(4)])
+    let epic = SessionGroup(
+        parent: .init(id: "github:me/app#10", reference: "#10", title: "Rollout", kind: .epic), session: 1,
+        children: [.session(2), .group(task)])
+    let grouped = Store.group(
+        [
+            try session(1, "/p/app", nil, live("idle")),
+            try session(2, "/p/app", "fix", live("idle")),
+            try session(3, "/p/app", "api", live("idle")),
+            try session(4, "/p/app", "api", live("idle")),
+            try session(5, "/p/app", nil, live("working")),
+        ], groups: [epic])[0]
+    #expect(grouped.rows.map(\.id) == ["session:5", "group:github:me/app#10"])
+    #expect(grouped.rows[1].sessions.map(\.key) == [1, 2, 3, 4], "each once: own first, then children, nested")
+    guard case .group(let drawn) = grouped.rows[1], case .group(let nested) = drawn.children[1] else {
+        Issue.record("expected the parent Task's group nested in the Epic's")
+        return
+    }
+    #expect(nested.session?.key == 3)
+    #expect(nested.children.map(\.id) == ["session:4"])
+    // Only session 4 shown (the rest filtered out): the nested group stays, as a header over it.
+    let onlySubtask = drawn.filtered { $0.key == 4 }
+    #expect(onlySubtask?.sessions.map(\.key) == [4])
+    #expect(drawn.filtered { _ in false } == nil)
+    #expect(grouped.sessionCount == 5)
+
     let later = Store.group([
         try session(1, "/p/app", nil, live("needs_input")),
         try session(5, "/p/app", nil, ["state": .string("stopped")]),
@@ -442,6 +476,17 @@ private let decoder = JSONDecoder()
             == ModelChoice(model: ModelRef(provider: "anthropic", id: "claude-sonnet-4"), thinking: .high))
     #expect(sessions[1].workspace == nil)
     #expect(sessions[1].item == SessionItem(id: "github:me/app#12", reference: "#12", title: "Fix login"))
+    // The daemon's groups: session 8 (#12) under its Epic #10, whose own session is 7.
+    #expect(list.groups.count == 1)
+    #expect(list.groups[0].parent.kind == .epic)
+    #expect(list.groups[0].parent.reference == "#10")
+    #expect(list.groups[0].session == 7)
+    #expect(list.groups[0].keys == [7, 8, 9, 10], "its Task, and a parent Task's group with its subtask, nested")
+    guard case .group(let nested) = list.groups[0].children[1] else {
+        Issue.record("expected a nested group")
+        return
+    }
+    #expect(nested.parent.kind == .task)
     #expect(sessions[2].state == .creating(run: .first, step: .launch))
     #expect(sessions[2].checkout == .source)
     #expect(sessions[3].draft?.text == "go")

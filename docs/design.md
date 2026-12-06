@@ -842,7 +842,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `message_at` is Unix ms of its conversation's newest message, absent until it has one. See "Sessions" |
+| `sessions.list` | `{sessions, drafts, groups}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `message_at` is Unix ms of its conversation's newest message, absent until it has one. `groups` is `[{parent: {id, reference?, title, kind: "epic" \| "task"}, session?, children}]`, each child `{kind: "session", session}` or `{kind: "group", group}` (a parent Task's group nested in its Epic's): sessions under their Epic or parent Task, each session once (see the session list). See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -911,6 +911,19 @@ device; Settings > Appearance > Layout):
 
 There are no separate worker headers. The conversation's own cards (errors, dialogs, questions, tool calls) keep their
 role outlines (`PitonCard`).
+
+**Nesting.** Sessions whose work item is an Epic's Task or a parent Task's subtask sit under that parent: one larger
+tile on a deeper fill (`tile.nested.background`, `ParentCard`) with the parent's kind, its own session's card on top
+(its latest, live first) or, without one, a header with its reference and title that selects nothing, then its
+children's cards, each selected on its own. Groups mirror the work as a tree: a parent Task under an Epic is its own
+group nested in the Epic's tile (its session on top, its subtasks inside), so every session appears once. The daemon
+decides the groups and sends them with the list (`groups`, `session/groups.rs`): from each project's workflow records
+(`project::work_parents`: Epics and parent Tasks with their planned Tasks' issues and the Tasks started under them,
+read at most every 5 s per project), a session goes to its nearest parent (a subtask's parent Task, not that Task's
+Epic), and a parent holding no other session isn't a group (a parent Task without subtask sessions is an ordinary child
+of its Epic). The apps place a top-level group where its first session would be (`ProjectRow`, `GroupedSessions`) and
+decide nothing else; a group is one list row, so a grouped card stops through its context menu (no swipe of its own on
+touch); a project's stopped sessions fold inside groups too, and the next and previous session actions move through the cards in the order drawn.
 
 Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a selector over the live sessions
 and the drafts of sessions not created yet, where the order does follow state: needing input first, then drafts, then

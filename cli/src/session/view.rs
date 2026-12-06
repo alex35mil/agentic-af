@@ -1875,6 +1875,32 @@ mod tests {
                         choice: Default::default(),
                     },
                     updated_at: 6,
+                }],
+                // Epic #10 with its own session 7: its Task #12's session 8, and parent Task #13 (session 9) with its
+                // subtask's session 10, nested.
+                "groups": [crate::session::groups::SessionGroup {
+                    parent: crate::session::groups::GroupParent {
+                        id: "github:me/app#10".into(),
+                        reference: Some("#10".into()),
+                        title: "Login rework".into(),
+                        kind: crate::project::ParentKind::Epic,
+                    },
+                    session: Some(7),
+                    children: vec![
+                        crate::session::groups::GroupChild::Session { session: 8 },
+                        crate::session::groups::GroupChild::Group {
+                            group: Box::new(crate::session::groups::SessionGroup {
+                                parent: crate::session::groups::GroupParent {
+                                    id: "github:me/app#13".into(),
+                                    reference: Some("#13".into()),
+                                    title: "Sessions API".into(),
+                                    kind: crate::project::ParentKind::Task,
+                                },
+                                session: Some(9),
+                                children: vec![crate::session::groups::GroupChild::Session { session: 10 }],
+                            }),
+                        },
+                    ],
                 }]})
                 .to_string(),
             ),

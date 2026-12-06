@@ -670,6 +670,12 @@ pub static TOKENS: &[Token] = &[
         "The bar at the selected tile's leading edge: its only accent.",
     ),
     token("tile.selected.indicator.width", Length, "3", "That bar's width."),
+    token(
+        "tile.nested.background",
+        Color,
+        "\"lighten({color.surface.base}, 1.5%)\"",
+        "A parent's tile in the session list, holding its children's cards: a step deeper than a card.",
+    ),
     // Text fields.
     token(
         "field.background",

@@ -133,6 +133,49 @@ struct DraftCard: View {
     }
 }
 
+/// A parent's group in the session list: a larger tile on a deeper fill holding its sessions' cards. On top, the
+/// parent's own session's card when it has one (`top`, drawn by the list so it selects as any card does), else a header
+/// with the parent's kind, reference, and title that selects nothing; then its children's cards.
+struct ParentCard<Top: View, Children: View>: View {
+    let parent: SessionGroup.Parent
+    let hasSession: Bool
+    @ViewBuilder var top: () -> Top
+    @ViewBuilder var children: () -> Children
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var typography
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.space.xs) {
+            HStack(spacing: theme.space.s) {
+                PitonBadge(parent.kind.label, role: .info)
+                if !hasSession {
+                    Text([parent.reference, parent.title].compactMap { $0 }.joined(separator: "  "))
+                        .font(typography.content(.callout).weight(.semibold))
+                        .foregroundStyle(theme.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, theme.space.s)
+            .padding(.top, theme.space.xs + 2)
+            top()
+            children()
+        }
+        .padding(theme.space.xs)
+        .pitonTile(.nested)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(parent.kind.label) \(parent.reference ?? "") \(parent.title)")
+    }
+}
+
+extension SessionGroup.Kind {
+    var label: String {
+        switch self {
+        case .epic: "Epic"
+        case .task: "Parent Task"
+        }
+    }
+}
+
 /// A symbol on a card's line. It takes no height of its own: some symbols are taller than the line's text in some fonts
 /// (`square.and.pencil` in Berkeley Mono at 12 pt is 15 pt over the text's 14), and a mark appearing must never change
 /// the card's height. The line keeps its text's height with `marksKeepLineHeight()`.

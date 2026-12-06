@@ -19,7 +19,7 @@ use std::{
 };
 
 pub use self::{
-    work::work_for,
+    work::{ParentKind, ParentRecord, parents as work_parents, same_item, work_for},
     worker::{
         Base, CreateRequest, Mise, WorkerInfo, WorkerItem, WorkerRefusal, clone as clone_worker,
         containing as worker_containing, info as worker_info, items as worker_items, leftovers as worker_leftovers,

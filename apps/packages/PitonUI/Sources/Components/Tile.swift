@@ -3,6 +3,8 @@ import SwiftUI
 /// How a tile stands out from the ones around it.
 enum TileEmphasis: Equatable {
     case plain
+    /// A container holding other tiles (a parent's card in the session list): a deeper fill, never lightened.
+    case nested
     /// The selected one: a stronger fill, square leading corners, and the accent bar down its whole leading edge.
     case selected
 }
@@ -29,7 +31,7 @@ struct PitonTile: ViewModifier {
                     Rectangle()
                         .fill(theme.color("tile.selected.indicator.color"))
                         .frame(width: theme.length("tile.selected.indicator.width"))
-                case .plain:
+                case .plain, .nested:
                     EmptyView()
                 }
             }
@@ -43,13 +45,14 @@ struct PitonTile: ViewModifier {
         let shape = PitonShape(.l, in: theme)
         return switch emphasis {
         case .selected: shape.squaredLeading()
-        case .plain: shape
+        case .plain, .nested: shape
         }
     }
 
     private var background: Color {
         switch emphasis {
         case .selected: theme.color("tile.selected.background")
+        case .nested: theme.color("tile.nested.background")
         case .plain: theme.color(hovered ? "tile.hover.background" : "tile.background")
         }
     }
