@@ -643,12 +643,13 @@ impl SessionTask {
         }
     }
 
-    /// Tells the daemon pi's file and name when either changed.
+    /// Tells the daemon pi's file, name, and newest message time when any changed.
     fn report_identity(&mut self) {
         let file = lock(&self.shared).file.clone().map(PathBuf::from);
         let identity = Identity {
             file,
             name: self.view.session_name().map(str::to_string),
+            message_at: self.view.last_message_at(),
         };
         if self.identity.as_ref() != Some(&identity) {
             self.identity = Some(identity.clone());

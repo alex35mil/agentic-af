@@ -110,6 +110,10 @@ impl SessionTask {
         }
         let changes = self.view.apply(&kind, &record);
         self.broadcast(changes);
+        if kind == "message_end" {
+            // A message joined the conversation: its time is the session's last activity.
+            self.report_identity();
+        }
         match kind.as_str() {
             // The name changed: the title follows, and a kept session saves it. The thinking level is the state's too.
             "session_info_changed" | "thinking_level_changed" => self.publish_view_state(),

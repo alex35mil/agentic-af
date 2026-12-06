@@ -1,8 +1,8 @@
 import PitonKit
 import SwiftUI
 
-/// What's around a session: its tracker item, pull requests, changes, and so on (#514). Until then, a placeholder
-/// card at the very top of the panel's column, where the conversation's visible area starts under the toolbar.
+/// What's around a session: its tracker item, pull requests, changes, and so on (#514's next part). Until then, a
+/// placeholder tile at the very top of the panel's column, where the conversation's visible area starts under the toolbar.
 struct ContextPanel: View {
     let session: SessionKey
     @Environment(\.theme) private var theme
@@ -15,8 +15,8 @@ struct ContextPanel: View {
                 .foregroundStyle(theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .pitonCard()
+        .padding(theme.space.m)
+        .pitonTile()
         // No inset above: it starts where the conversation's area does. The history's inset on the far side; its own
         // cards' inset is the gap on this side.
         .padding(.trailing, theme.space.l)

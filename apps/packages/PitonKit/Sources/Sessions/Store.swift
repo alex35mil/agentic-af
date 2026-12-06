@@ -842,23 +842,43 @@ public struct ProjectGroup: Sendable, Hashable, Identifiable {
     public var name: String { URL(fileURLWithPath: path).lastPathComponent }
     public var sessionCount: Int { checkouts.reduce(0) { $0 + $1.sessions.count } + drafts.count }
 
-    /// Sessions waiting on the user (needing input, or failed): its header's badge, since the order doesn't show them.
-    public var attention: Int {
-        checkouts.flatMap(\.sessions).filter(\.needsAttention).count
+    /// Its sessions waiting on the user, by why: its header's badges, since the order doesn't show them.
+    public var waiting: Waiting {
+        checkouts.flatMap(\.sessions).reduce(into: Waiting()) { counts, session in
+            switch session.waitReason {
+            case .needsInput?: counts.needsInput += 1
+            case .failed?: counts.failed += 1
+            case nil: break
+            }
+        }
+    }
+
+    /// How many of a project's sessions wait on the user, per reason.
+    public struct Waiting: Sendable, Hashable {
+        public var needsInput = 0
+        public var failed = 0
     }
 }
 
+/// Why a session waits on the user.
+public enum WaitReason: Sendable, Hashable {
+    /// Its agent asks something.
+    case needsInput
+    /// A run failed.
+    case failed
+}
+
 extension SessionEntry {
-    /// Whether it waits on the user: it needs input, or a run failed.
-    public var needsAttention: Bool {
+    /// Why it waits on the user, or nil when it doesn't.
+    public var waitReason: WaitReason? {
         switch state {
         case .live(let live):
             switch live.status {
-            case .needsInput: true
-            case .idle, .working, .stopping: false
+            case .needsInput: .needsInput
+            case .idle, .working, .stopping: nil
             }
-        case .failed: true
-        case .creating, .stopped: false
+        case .failed: .failed
+        case .creating, .stopped: nil
         }
     }
 }

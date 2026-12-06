@@ -484,6 +484,7 @@ impl Daemon {
             placement: Placement::created(&checkout, session::first_step(needs), choice),
             created_at: now,
             updated_at: now,
+            message_at: None,
         };
         let held = self.records.lock_of(key).lock_owned().await;
         self.insert(&record)?;
@@ -619,6 +620,7 @@ impl Daemon {
             placement,
             created_at: now,
             updated_at: now,
+            message_at: None,
         };
         let key = record.key;
         self.insert(&record)?;
@@ -884,6 +886,19 @@ impl Daemon {
             match saved {
                 Ok(_) | Err(RouteError::Unknown { .. }) => {}
                 Err(e) => crate::log!("session {key}: can't save pi's name: {e}"),
+            }
+        }
+        if let Some(at) = identity.message_at {
+            // It follows the conversation on screen: after `switch_session` to an older file, its newest message is
+            // older, and that's the conversation's last activity now.
+            let saved = self.update(key, |record| {
+                let changed = record.message_at != Some(at);
+                record.message_at = Some(at);
+                changed
+            });
+            match saved {
+                Ok(_) | Err(RouteError::Unknown { .. }) => {}
+                Err(e) => crate::log!("session {key}: can't save its last message's time: {e}"),
             }
         }
     }

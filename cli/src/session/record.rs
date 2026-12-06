@@ -36,6 +36,9 @@ pub struct Record {
     /// Unix milliseconds.
     pub created_at: u64,
     pub updated_at: u64,
+    /// Unix milliseconds of its conversation's newest message, as its live pi last reported it; `None` until it has one.
+    /// Kept here so a restart or a stop doesn't lose when the conversation last moved.
+    pub message_at: Option<u64>,
 }
 
 impl Record {
@@ -145,6 +148,9 @@ pub struct SessionEntry {
     pub draft: Option<ListedDraft>,
     /// Unix milliseconds of its last change.
     pub updated_at: u64,
+    /// Unix milliseconds of its conversation's newest message; absent until it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_at: Option<u64>,
 }
 
 /// A draft as the list carries it: its key (the client saves under it) and text, and when it was typed.
@@ -224,6 +230,7 @@ impl SessionEntry {
             choice: record.placement.choice().filter(|c| !c.is_empty()).cloned(),
             draft,
             updated_at: record.updated_at,
+            message_at: record.message_at,
         })
     }
 }
@@ -264,6 +271,7 @@ mod tests {
             placement,
             created_at: 0,
             updated_at: 0,
+            message_at: None,
         }
     }
 

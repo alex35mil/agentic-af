@@ -6,7 +6,8 @@ import SwiftUI
 #endif
 
 /// Every session grouped by project (its workers under it), in an order that never follows state (`Store.projects`), with
-/// a button to start one. Each project's header counts its sessions needing the user. A project's stopped sessions fold
+/// a button to start one. Each project's header counts its sessions waiting on the user, per reason. Cards are normal or
+/// compact as `[layout] session_cards` says for this device. A project's stopped sessions fold
 /// under one row; its history (every stopped conversation, pi's own files included) is in the project's menu.
 struct SessionListView: View {
     @Bindable var store: Store
@@ -20,6 +21,9 @@ struct SessionListView: View {
         self.store = store
         self._selected = selected
     }
+
+    /// How much each card shows on this device.
+    private var cards: SessionCards { LayoutPreferences().sessionCards(store.daemon) }
 
     /// The selected session's key.
     private var selection: SessionKey? {
@@ -147,11 +151,11 @@ struct SessionListView: View {
                 Button {
                     if let prompt = NewPrompt(draft: draft) { selected = .newSession(prompt) }
                 } label: {
-                    DraftRow(draft: draft, selected: isSelected).contentShape(Rectangle())
+                    DraftCard(draft: draft, selected: isSelected, cards: cards)
                 }
                 .buttonStyle(.plain)
             #else
-                DraftRow(draft: draft, selected: isSelected).tag(RowKey.draft(draft.key))
+                DraftCard(draft: draft, selected: isSelected, cards: cards).tag(RowKey.draft(draft.key))
             #endif
         }
         .listRowStyle()
@@ -172,13 +176,12 @@ struct SessionListView: View {
                 Button {
                     selected = .session(session.key)
                 } label: {
-                    SessionRow(session: session, selected: selection == session.key)
-                        .contentShape(Rectangle())
+                    SessionCard(session: session, selected: selection == session.key, cards: cards)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selection == session.key ? .isSelected : [])
             #else
-                SessionRow(session: session, selected: selection == session.key)
+                SessionCard(session: session, selected: selection == session.key, cards: cards)
                     .tag(RowKey.session(session.key))
             #endif
         }
@@ -283,10 +286,15 @@ struct ProjectHeader: View {
         HStack(spacing: 8) {
             Rectangle().fill(theme.accent.fg).frame(width: theme.markerWidth, height: theme.space.m)
             SectionLabel(project.name, color: theme.text)
-            // The order doesn't show what needs the user: this does.
-            if project.attention > 0 {
-                PitonBadge("\(project.attention)", role: .danger)
-                    .accessibilityLabel("\(project.attention) need you")
+            // The order doesn't show what waits on the user: these do, one per reason, in its status dot's color.
+            let waiting = project.waiting
+            if waiting.needsInput > 0 {
+                PitonBadge("\(waiting.needsInput)", role: .warning)
+                    .accessibilityLabel("\(waiting.needsInput) need input")
+            }
+            if waiting.failed > 0 {
+                PitonBadge("\(waiting.failed)", role: .danger)
+                    .accessibilityLabel("\(waiting.failed) failed")
             }
             Rectangle().fill(theme.hairline).frame(height: 1)
             Text("\(project.sessionCount)")
@@ -305,6 +313,7 @@ struct ProjectHeader: View {
             } action: {
                 frame = $0
             }
+            .glyphEdge()
         }
         .padding(.top, 16)
         .padding(.bottom, 4)
@@ -334,46 +343,6 @@ struct StoppedToggle: View {
     }
 }
 
-struct SessionRow: View {
-    @Environment(\.theme) private var theme
-    let session: SessionEntry
-    let selected: Bool
-    @Environment(\.typography) private var typography
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                SectionLabel(session.checkout.label, color: theme.secondary)
-                    .layoutPriority(1)
-                Spacer(minLength: 8)
-                StatusDot(state: session.state)
-                SectionLabel(session.state.label, color: theme.state(session.state))
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            Text(session.displayTitle)
-                .font(typography.content())
-                .foregroundStyle(session.isStopped ? theme.secondary : theme.text)
-                .lineLimit(1)
-            HStack(spacing: 10) {
-                switch session.mode {
-                case .sandbox: Text("sandbox")
-                case .host: Text("host").foregroundStyle(theme.warning.fg)
-                }
-                if let clients = session.live?.clients, clients > 0 {
-                    Label("\(clients)", systemImage: "macbook.and.iphone")
-                        .labelStyle(.titleAndIcon)
-                }
-                if let reference = session.item?.reference {
-                    Text(reference)
-                }
-            }
-            .font(typography.data(.caption))
-            .foregroundStyle(theme.dim)
-        }
-        .pitonCard(border: selected ? theme.accent.fg : theme.hairline)
-    }
-}
-
 struct StatusDot: View {
     @Environment(\.theme) private var theme
     let state: SessionState
@@ -395,56 +364,6 @@ extension SessionEntry {
     var displayTitle: String {
         if let title { return title }
         return draft.flatMap { $0.text.split(separator: "\n").first.map(String.init) } ?? "New session"
-    }
-}
-
-/// A session not created yet, in the sidebar: where it'll run and its first line.
-struct DraftRow: View {
-    @Environment(\.theme) private var theme
-    let draft: Draft
-    let selected: Bool
-    @Environment(\.typography) private var typography
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                SectionLabel(checkoutLabel, color: theme.secondary)
-                Spacer(minLength: 8)
-                SectionLabel("Draft", color: theme.secondary)
-            }
-            Text(draft.text.split(separator: "\n").first.map(String.init) ?? "")
-                .font(typography.content())
-                .foregroundStyle(theme.text)
-                .lineLimit(1)
-        }
-        .pitonCard(border: selected ? theme.accent.fg : theme.hairline)
-    }
-
-    private var checkoutLabel: String {
-        guard case .newSession(let session) = draft.target else { return "" }
-        return session.checkout.label
-    }
-}
-
-extension Checkout {
-    /// How a row names where the session runs.
-    var label: String {
-        switch self {
-        case .source: "source"
-        case .newWorker: "new worker"
-        case .worker(let name): name
-        }
-    }
-}
-
-extension CheckoutChoice {
-    /// How a row names where a session not created yet will run, as `Checkout.label` does for one that exists.
-    var label: String {
-        switch self {
-        case .source: "source"
-        case .newWorker: "new worker"
-        case .worker(let name): name
-        }
     }
 }
 

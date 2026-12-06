@@ -567,8 +567,9 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 `session/lifecycle.rs`, `daemon/route.rs`).
 
 - **The record:** piton's session `key` (the identity everywhere: the list, watch, send, stop), the project (its
-  source checkout), the mode, the title, the tracker item it was created for, its placement, and when it was created
-  and last changed. Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
+  source checkout), the mode, the title, the tracker item it was created for, its placement, when it was created
+  and last changed, and its conversation's newest message's time (`message_at`, from its live pi's view, so it outlives
+  a restart). Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
   largest saved one. A project has any number of sessions, in its source checkout and in each of its workers, at once.
   A session exists from its submit on: until then its prompt is a draft (below).
 - **The placement** says where the session runs, and so which states it can have, as one sum type changed only by
@@ -840,7 +841,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
+| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `message_at` is Unix ms of its conversation's newest message, absent until it has one. See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -888,10 +889,27 @@ apps group the session list by project, in an order that never follows state, so
 added or removed: projects by name; under each, its drafts (sessions not created yet), then the project's own
 checkout, then new workers, then its workers by name; within each, sessions newest first by creation (session keys
 increase with creation time). Its stopped sessions fold under one row. Since the order doesn't show what needs the
-user, each project's header has a danger badge with its sessions needing input or failed, then its session count and
-its menu (New Session, History) under a `…` whose hit area is an icon button's, past the symbol. Cards
-share one alignment and spacing, with `source` or the worker's name at top left and the state at top right; there are
-no separate worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
+user, each project's header has one pill per reason, each in its status dot's color and shown only above zero: the
+sessions needing input (warning) and the failed ones (danger); then its session count and its menu (New Session,
+History) under a `…`. An icon-only control (`PitonButton`'s `.glyph`) has the same hit room on all four sides of its
+symbol; at a row's trailing end (`glyphEdge()`) that room reaches past the row's edge, so the symbol lines up with the
+cards under it. Cards are tiles (`PitonTile`): solid fills without an outline, lighter under the pointer; selection
+is the selected fill, square leading corners in every corner style (`PitonShape.squaredLeading`), and a straight
+accent bar the card's full height at its leading edge, without the native Mac row highlight. A card's symbols (draft,
+host, clients) take no height of their own and each line keeps its text's height, so a mark appearing never changes a
+card's height (some symbols are taller than the text in some fonts). Their density is `[layout] session_cards` (per
+device; Settings > Appearance > Layout):
+
+- **Normal:** `SOURCE` or the worker's name, uppercase, at top left and the state at top right; the title; then the
+  item's reference, a shield in the warning color when it runs on the host (sandbox, the default, shows nothing), and
+  the devices symbol and the count of attached clients; at the trailing end, `square.and.pencil` when the session's
+  prompt box holds an unsent draft (the host's, so every device shows it), then when the conversation last moved
+  (`now`, `4m`, `2h`, `3d`, `5w`: `RelativeAge`): its newest message's time, the entry's `message_at`, kept in the session's record as its live
+  pi reports it, so a restart or a stop doesn't change it. A session with no message yet shows none.
+- **Compact:** one line: the state's dot, the title, and the draft mark.
+
+There are no separate worker headers. The conversation's own cards (errors, dialogs, questions, tool calls) keep their
+role outlines (`PitonCard`).
 
 Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a selector over the live sessions
 and the drafts of sessions not created yet, where the order does follow state: needing input first, then drafts, then

@@ -400,6 +400,8 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Identity {
     pub file: Option<PathBuf>,
     pub name: Option<String>,
+    /// Unix milliseconds of the conversation's newest message, once it has one.
+    pub message_at: Option<u64>,
 }
 
 /// Called by a session task when it ends, and when its status changes.

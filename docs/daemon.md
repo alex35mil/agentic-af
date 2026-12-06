@@ -220,6 +220,8 @@ dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's de
 [layout]
 column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the widest the history and prompt box get;
                                                  # unset: 860
+session_cards = { default = "normal", iphone = "compact" }  # normal, compact: how much a session list card shows;
+                                                         # unset: normal
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }

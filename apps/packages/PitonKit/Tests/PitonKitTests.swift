@@ -341,8 +341,8 @@ private let decoder = JSONDecoder()
     #expect(app.checkouts.map(\.checkout) == [.source, .worker(name: "add"), .worker(name: "fix")])
     #expect(app.checkouts[0].sessions.map(\.key) == [6, 5, 1], "newest first, whatever their states")
     #expect(app.sessionCount == 5)
-    #expect(app.attention == 0)
-    #expect(groups[2].attention == 1, "a session needing input")
+    #expect(app.waiting == ProjectGroup.Waiting())
+    #expect(groups[2].waiting == ProjectGroup.Waiting(needsInput: 1, failed: 0), "a session needing input")
     #expect(groups[1].drafts.map(\.text) == ["later"])
     #expect(groups[1].sessionCount == 1)
     // States changing move nothing: the same sessions, every one now needing input or stopped, keep their places.
@@ -352,10 +352,18 @@ private let decoder = JSONDecoder()
         try session(6, "/p/app", nil, live("working")),
         try session(4, "/p/site.workers", nil, live("idle")),
         try session(7, "/p/zed", nil, live("needs_input")),
+        try session(
+            8, "/p/zed", nil,
+            [
+                "state": .string("failed"), "run": .string("first"), "step": .string("launch"),
+                "error": .object(["kind": .string("launch")]), "message": .string("no pi"),
+            ]),
     ])
+    #expect(later[2].waiting == ProjectGroup.Waiting(needsInput: 1, failed: 1), "each reason counted apart")
     #expect(later.map(\.name) == ["app", "site.workers", "zed"])
     #expect(later[0].checkouts[0].sessions.map(\.key) == [6, 5, 1])
-    #expect(later[0].attention == 1)
+    #expect(later[0].waiting.needsInput == 1)
+    #expect(later[0].waiting.failed == 0)
 
     // The session picker: needing input, drafts, working, then idle; the latest
     // activity first in each (a session's last status change, a draft's last edit, whatever their keys); stopped and
@@ -411,6 +419,8 @@ private let decoder = JSONDecoder()
     #expect(live.checkout == .worker(name: "fix-login"))
     #expect(live.project == "/Users/me/Projects/app")
     #expect(live.draft?.text == "and then")
+    #expect(live.messageAt == 1_700_000_000_500, "when its conversation last moved")
+    #expect(sessions[1].messageAt == nil, "none before its first message")
     #expect(sessions[1].state == .creating(run: .first, step: .title))
     #expect(sessions[1].draft?.text == "/task #12 Fix login ")
     #expect(sessions[1].checkout == .newWorker)

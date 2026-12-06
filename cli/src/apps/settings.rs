@@ -201,6 +201,16 @@ pub static CATALOG: &[Entry] = &[
     entry_of(Scope::Client, CORNER_CHAMFER_L, Integer, Live, null),
     // Unset (`null`): the apps' default width. The range is the file's check (`ColumnWidth::RANGE`).
     entry_of(Scope::Client, COLUMN_MAX_WIDTH, Integer, Live, null),
+    entry_of(
+        Scope::Client,
+        SESSION_CARDS,
+        ValueType::Choice {
+            options: &crate::config::SessionCards::NAMES,
+        },
+        Live,
+        // Unset (`null`): the apps' normal cards.
+        null,
+    ),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -261,6 +271,8 @@ pub const CORNER_CHAMFER_L: &str = "appearance.tokens.\"corner.chamfer.l\"";
 
 /// The conversation column's maximum width.
 pub const COLUMN_MAX_WIDTH: &str = "layout.column_max_width";
+/// The session list's card density.
+pub const SESSION_CARDS: &str = "layout.session_cards";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -1386,5 +1398,40 @@ mod tests {
             text,
             "left as it was"
         );
+    }
+
+    /// The card density is a client setting per device; unset is the apps' default, and only its options are taken.
+    #[test]
+    fn session_cards_are_a_choice_per_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let set = |value: Value| {
+            write(
+                &paths,
+                &validate(
+                    Scope::Client,
+                    SESSION_CARDS,
+                    &value,
+                    section(DeviceSection::Iphone, Device::Iphone),
+                )
+                .unwrap(),
+            )
+        };
+        assert!(
+            validate(
+                Scope::Client,
+                SESSION_CARDS,
+                &json!("tiny"),
+                section(DeviceSection::Iphone, Device::Iphone)
+            )
+            .is_err()
+        );
+        set(json!("compact")).unwrap();
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(snapshot.error, None);
+        let cards = |device| info(&snapshot.info(device), Scope::Client, SESSION_CARDS).value.clone();
+        assert_eq!(cards(Device::Iphone), json!("compact"));
+        assert_eq!(cards(Device::Mac), Value::Null, "the apps' default");
     }
 }

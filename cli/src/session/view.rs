@@ -274,6 +274,17 @@ impl View {
         self.session_name.as_deref()
     }
 
+    /// Unix milliseconds of the conversation's newest message (pi's `timestamp` on user, assistant, and passed-through
+    /// messages): when it last moved, whatever the daemon or pi did since.
+    pub fn last_message_at(&self) -> Option<u64> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::User { timestamp, .. } | Item::Assistant { timestamp, .. } | Item::Other { timestamp, .. } => {
+                timestamp.and_then(|t| u64::try_from(t).ok())
+            }
+            Item::Tool { .. } | Item::Summary { .. } | Item::Notice { .. } => None,
+        })
+    }
+
     pub fn title(&self) -> Option<String> {
         self.session_name.clone().or_else(|| {
             self.items.iter().find_map(|item| match item {
@@ -1236,6 +1247,20 @@ mod tests {
         assert_eq!(items[2]["args"]["command"], "ls");
         assert_eq!(view.tool_output("c1").unwrap()["content"][0]["text"], "a\nb");
         assert_eq!(view.title().as_deref(), Some("run it"));
+        // The newest message's time: the assistant's (the tool result is a tool item, which carries none).
+        assert_eq!(view.last_message_at(), Some(3));
+    }
+
+    #[test]
+    fn an_empty_conversation_has_no_last_message() {
+        let mut view = View::new(1);
+        assert_eq!(view.last_message_at(), None);
+        view.add_notice("started".into());
+        assert_eq!(
+            view.last_message_at(),
+            None,
+            "the daemon's notices aren't the conversation's"
+        );
     }
 
     #[test]
@@ -1618,6 +1643,7 @@ mod tests {
                 placement,
                 created_at: 1,
                 updated_at: 2,
+                message_at: None,
             };
             let worker = |name: &str, lifecycle| Placement::Worker {
                 worker: WorkerPlacement::Active {
@@ -1640,11 +1666,9 @@ mod tests {
                     updated_at: 4,
                 })
             };
-            let live = SessionEntry::of(
-                &record(7, worker("fix-login", Lifecycle::Live { file: file() })),
-                Some(info.clone()),
-                typed("composer-7", "and then"),
-            );
+            let mut talked = record(7, worker("fix-login", Lifecycle::Live { file: file() }));
+            talked.message_at = Some(1_700_000_000_500);
+            let live = SessionEntry::of(&talked, Some(info.clone()), typed("composer-7", "and then"));
             let mut drafted = record(8, pending(PendingWorkerStatus::Creating { step: Step::Title }));
             drafted.title = None;
             drafted.item = Some(TrackerItem {

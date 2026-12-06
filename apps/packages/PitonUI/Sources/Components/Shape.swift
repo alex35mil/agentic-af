@@ -50,6 +50,8 @@ struct PitonShape: InsettableShape {
     let size: CGFloat
     /// How far in from the rect it's drawn: `strokeBorder` insets by half the line, so the line sits inside the edge.
     var inset: CGFloat = 0
+    /// Its leading corners square, whatever the style: an edge something sits flush against (a selected tile's bar).
+    var squareLeading = false
 
     init(_ size: CornerSize, in theme: Theme) {
         style = theme.cornerStyle
@@ -68,25 +70,38 @@ struct PitonShape: InsettableShape {
         return shape
     }
 
+    /// The same shape with its leading corners square.
+    func squaredLeading() -> PitonShape {
+        var shape = self
+        shape.squareLeading = true
+        return shape
+    }
+
     func path(in rect: CGRect) -> Path {
         let rect = rect.insetBy(dx: inset, dy: inset)
         let size = max(self.size - inset, 0)
+        let leading = squareLeading ? 0 : size
         return switch style {
-        case .chamfer: Self.chamfer(in: rect, cut: size)
-        case .round: RoundedRectangle(cornerRadius: size, style: .continuous).path(in: rect)
+        case .chamfer: Self.chamfer(in: rect, cut: size, leadingCut: leading)
+        case .round:
+            UnevenRoundedRectangle(
+                topLeadingRadius: leading, bottomLeadingRadius: leading, bottomTrailingRadius: size,
+                topTrailingRadius: size, style: .continuous
+            ).path(in: rect)
         }
     }
 
-    /// The top-trailing and bottom-leading corners cut at 45°.
-    private static func chamfer(in rect: CGRect, cut: CGFloat) -> Path {
+    /// The top-trailing corner cut at 45° by `cut`, and the bottom-leading one by `leadingCut`.
+    private static func chamfer(in rect: CGRect, cut: CGFloat, leadingCut: CGFloat) -> Path {
         let c = min(cut, rect.width / 2, rect.height / 2)
+        let l = min(leadingCut, rect.width / 2, rect.height / 2)
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX - c, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + c))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + c, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - c))
+        path.addLine(to: CGPoint(x: rect.minX + l, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - l))
         path.closeSubpath()
         return path
     }
