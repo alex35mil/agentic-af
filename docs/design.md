@@ -1042,8 +1042,11 @@ picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the 
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
-when the last modal (the palette, a selector, a sheet, a dialog) closes, and when a click on the session list's empty
-area moves focus to the list; on iOS the keyboard comes up on a tap.
+when the last modal (the palette, a selector, a sheet, a dialog) closes, when a click on the session list's empty
+area moves focus to the list, and when its window becomes key again (back from another app or window), unless a menu
+is open or another field (a question's pattern) is being edited; on iOS the keyboard comes up on a tap. A prompt
+longer than the box's line limit scrolls with the trackpad and the mouse wheel while the pointer is over it, and a
+scroll over a prompt that fits goes on to the history.
 
 Window layout (`SessionLayout`): the session list is the split view's sidebar at the window's left edge. Beside it,
 the history and the prompt box keep to one conversation column, at most `[layout] column_max_width` wide (the host's
