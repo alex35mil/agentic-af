@@ -17,3 +17,14 @@ import Testing
     #expect(ago(7 * 86_400) == "1w")
     #expect(ago(-30) == "now", "a clock ahead of the host's never shows a negative age")
 }
+
+@Test func headerAgesSayAgoAndTheirTooltipTheTime() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC")!
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    #expect(RelativeAge.ago(since: now.addingTimeInterval(-10), now: now) == "now")
+    #expect(RelativeAge.ago(since: now.addingTimeInterval(-120), now: now) == "2m ago")
+    let today = RelativeAge.updated(now.addingTimeInterval(-120), now: now, calendar: calendar)
+    #expect(today.hasPrefix("Updated "))
+    #expect(today != RelativeAge.updated(now.addingTimeInterval(-3 * 86_400), now: now, calendar: calendar))
+}

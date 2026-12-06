@@ -16,4 +16,21 @@ public enum RelativeAge {
         default: return "\(days / 7)w"
         }
     }
+
+    /// A box header's age: "now", else "4m ago".
+    public static func ago(since date: Date, now: Date) -> String {
+        switch short(since: date, now: now) {
+        case "now": "now"
+        case let age: "\(age) ago"
+        }
+    }
+
+    /// What a header's age means, for its tooltip: "Updated 10:42", with the day when it isn't today.
+    public static func updated(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let time =
+            calendar.isDate(date, inSameDayAs: now)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        return "Updated \(time)"
+    }
 }

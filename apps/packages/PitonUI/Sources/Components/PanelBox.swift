@@ -4,10 +4,12 @@ import SwiftUI
 /// A context panel box: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
 /// and a mode mark when the box has an extended form) over rows separated by hairlines. Built from `PitonTile`, so it
 /// shares the session cards' look. A box with two modes switches on a click anywhere in its header: the mark is a
-/// chevron down while it's Default and turns into a minus when Extended.
+/// chevron down while it's Default and bends into a flat line when Extended.
 struct PitonBox<Content: View>: View {
     let title: String
     var note: String?
+    /// What the note means, in its tooltip; without one, a cut note shows in full there.
+    var noteDetails: String?
     /// Why the box's facts are old (a failed read): a warning mark beside the title, the details in its tooltip (a tap
     /// on touch).
     var problem: String?
@@ -38,7 +40,7 @@ struct PitonBox<Content: View>: View {
                     .font(theme.typography.data(.label))
                     .foregroundStyle(theme.dim)
                     .lineLimit(1)
-                    .tooltipWhenCut(note)
+                    .modifier(NoteTooltip(note: note, details: noteDetails))
             }
             if let extended {
                 // The size of the `chevron.down` symbol it replaced at the label's size: about 0.7 of the size wide,
@@ -68,6 +70,19 @@ struct PitonBox<Content: View>: View {
                 .accessibilityHint(extended.wrappedValue ? "Shows less" : "Shows more")
         } else {
             row
+        }
+    }
+}
+
+/// A header note's tooltip: what it means when the box says, else its full text while it's cut.
+private struct NoteTooltip: ViewModifier {
+    let note: String
+    let details: String?
+
+    func body(content: Content) -> some View {
+        switch details {
+        case let details?: content.pitonTooltip(details)
+        case nil: content.tooltipWhenCut(note)
         }
     }
 }
