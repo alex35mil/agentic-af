@@ -1,4 +1,4 @@
-//! What a checkout's work changes: the total diff of what would ship, against the merge base of `HEAD` and the remote's
+//! A checkout's diff: the total of what its work would ship, against the merge base of `HEAD` and the remote's
 //! base branch, with the checkout's uncommitted and untracked (not ignored) files counted in; and how far its branch is
 //! ahead of and behind that base. Read with the daemon's read-only Git ([`super::git`]), on the host, so the checkout's
 //! hooks and fsmonitor never run, and nothing in it changes.
@@ -14,7 +14,7 @@ const FILES_LISTED: usize = 20;
 
 /// The change against the base.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Changes {
+pub struct Diff {
     /// The branch it's measured against (`main`), as `origin/<base>`'s name.
     pub base: String,
     pub added: u64,
@@ -24,14 +24,14 @@ pub struct Changes {
     /// Of those, changed in the working tree or index (not committed yet), or untracked.
     pub uncommitted: u64,
     /// The biggest changes first, at most [`FILES_LISTED`].
-    pub listed: Vec<FileChange>,
+    pub listed: Vec<FileDiff>,
     /// The branch's commits the base lacks, and the base's commits the branch lacks.
     pub ahead: u64,
     pub behind: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FileChange {
+pub struct FileDiff {
     /// Relative to the checkout.
     pub path: String,
     pub added: u64,
@@ -40,7 +40,7 @@ pub struct FileChange {
 
 /// Why changes couldn't be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ChangesError {
+pub enum DiffError {
     /// The checkout has no `origin/<base>` to measure against (no remote, never fetched).
     #[error("no origin/{base} to compare with")]
     NoBase { base: String },
@@ -49,19 +49,18 @@ pub enum ChangesError {
 }
 
 /// The changes in `checkout` against `origin/<base>`.
-pub fn read(checkout: &Path, base: &str) -> Result<Changes, ChangesError> {
+pub fn read(checkout: &Path, base: &str) -> Result<Diff, DiffError> {
     let remote = format!("origin/{base}");
     let merge_base = git::read(checkout, &["merge-base", "HEAD", &remote])
-        .map_err(|_| ChangesError::NoBase { base: base.to_string() })?;
+        .map_err(|_| DiffError::NoBase { base: base.to_string() })?;
     // The working tree (staged and unstaged together) against the merge base: what's committed and what isn't.
-    let numstat =
-        git::read(checkout, &["diff", "--numstat", "--no-renames", &merge_base]).map_err(ChangesError::Git)?;
+    let numstat = git::read(checkout, &["diff", "--numstat", "--no-renames", &merge_base]).map_err(DiffError::Git)?;
     let mut files = parse_numstat(&numstat);
     let uncommitted_tracked =
-        git::read(checkout, &["diff", "--name-only", "--no-renames", "HEAD"]).map_err(ChangesError::Git)?;
+        git::read(checkout, &["diff", "--name-only", "--no-renames", "HEAD"]).map_err(DiffError::Git)?;
     let mut uncommitted: std::collections::BTreeSet<String> = uncommitted_tracked.lines().map(str::to_string).collect();
     // Untracked files aren't in a diff: each counts its lines as added.
-    let untracked = git::read(checkout, &["ls-files", "--others", "--exclude-standard"]).map_err(ChangesError::Git)?;
+    let untracked = git::read(checkout, &["ls-files", "--others", "--exclude-standard"]).map_err(DiffError::Git)?;
     for path in untracked.lines().filter(|l| !l.is_empty()) {
         let added = std::fs::read(checkout.join(path))
             .map(|bytes| match bytes.contains(&0) {
@@ -70,7 +69,7 @@ pub fn read(checkout: &Path, base: &str) -> Result<Changes, ChangesError> {
                 false => bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count() as u64,
             })
             .unwrap_or(0);
-        files.push(FileChange {
+        files.push(FileDiff {
             path: path.to_string(),
             added,
             removed: 0,
@@ -81,7 +80,7 @@ pub fn read(checkout: &Path, base: &str) -> Result<Changes, ChangesError> {
         checkout,
         &["rev-list", "--left-right", "--count", &format!("HEAD...{remote}")],
     )
-    .map_err(ChangesError::Git)?;
+    .map_err(DiffError::Git)?;
     let (ahead, behind) = parse_counts(&counts);
     let added = files.iter().map(|f| f.added).sum();
     let removed = files.iter().map(|f| f.removed).sum();
@@ -93,7 +92,7 @@ pub fn read(checkout: &Path, base: &str) -> Result<Changes, ChangesError> {
             .then(a.path.cmp(&b.path))
     });
     files.truncate(FILES_LISTED);
-    Ok(Changes {
+    Ok(Diff {
         base: base.to_string(),
         added,
         removed,
@@ -121,7 +120,7 @@ pub fn default_branch(checkout: &Path) -> Option<String> {
 }
 
 /// `git diff --numstat` lines: `<added>\t<removed>\t<path>`, `-` for a binary file's counts.
-fn parse_numstat(text: &str) -> Vec<FileChange> {
+fn parse_numstat(text: &str) -> Vec<FileDiff> {
     text.lines()
         .filter_map(|line| {
             let mut parts = line.splitn(3, '\t');
@@ -129,7 +128,7 @@ fn parse_numstat(text: &str) -> Vec<FileChange> {
             let removed = parts.next()?;
             let path = parts.next()?;
             let count = |n: &str| n.parse().unwrap_or(0);
-            Some(FileChange {
+            Some(FileDiff {
                 path: path.to_string(),
                 added: count(added),
                 removed: count(removed),
@@ -217,17 +216,17 @@ mod tests {
         run(&seed, &["push", "-q", remote.to_str().unwrap(), "main"]);
         run(&work, &["fetch", "-q"]);
 
-        let changes = read(&work, "main").unwrap();
+        let diff = read(&work, "main").unwrap();
         // a.txt: +1 (3 -> 4 lines); b.txt: +2 -1; new.txt: +4; .gitignore: +1. c.txt is main's, not the branch's.
-        assert_eq!((changes.added, changes.removed), (8, 1));
-        assert_eq!(changes.files, 4);
+        assert_eq!((diff.added, diff.removed), (8, 1));
+        assert_eq!(diff.files, 4);
         assert_eq!(
-            changes.uncommitted, 4,
+            diff.uncommitted, 4,
             "a.txt, b.txt, and the untracked new.txt and .gitignore"
         );
-        assert_eq!((changes.ahead, changes.behind), (1, 1));
-        assert_eq!(changes.listed[0].path, "new.txt");
-        assert!(!changes.listed.iter().any(|f| f.path.starts_with("build")));
+        assert_eq!((diff.ahead, diff.behind), (1, 1));
+        assert_eq!(diff.listed[0].path, "new.txt");
+        assert!(!diff.listed.iter().any(|f| f.path.starts_with("build")));
     }
 
     #[test]
@@ -237,10 +236,7 @@ mod tests {
         std::fs::write(dir.path().join("a"), "a\n").unwrap();
         run(dir.path(), &["add", "."]);
         run(dir.path(), &["commit", "-qm", "a"]);
-        assert_eq!(
-            read(dir.path(), "main"),
-            Err(ChangesError::NoBase { base: "main".into() })
-        );
+        assert_eq!(read(dir.path(), "main"), Err(DiffError::NoBase { base: "main".into() }));
     }
 
     #[test]
@@ -248,12 +244,12 @@ mod tests {
         assert_eq!(
             parse_numstat("3\t1\tsrc/a.rs\n-\t-\timg.png\n"),
             [
-                FileChange {
+                FileDiff {
                     path: "src/a.rs".into(),
                     added: 3,
                     removed: 1
                 },
-                FileChange {
+                FileDiff {
                     path: "img.png".into(),
                     added: 0,
                     removed: 0

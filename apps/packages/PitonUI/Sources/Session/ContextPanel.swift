@@ -43,8 +43,8 @@ struct ContextPanel: View {
                 WorkBox(
                     work: work, checkedAt: context.checkedAt, problems: context.problems, extended: extended(.work))
             }
-        case .changes:
-            if let changes = context.changes { ChangesBox(changes: changes, extended: extended(.changes)) }
+        case .diff:
+            if let diff = context.diff { DiffBox(diff: diff, extended: extended(.diff)) }
         case .context:
             if let usage = context.context { ContextUseBox(usage: usage, extended: extended(.context)) }
         case .limits:

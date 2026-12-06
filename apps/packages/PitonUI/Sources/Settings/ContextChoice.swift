@@ -84,7 +84,7 @@ extension ContextBox {
     var title: String {
         switch self {
         case .work: "Work"
-        case .changes: "Changes"
+        case .diff: "Diff"
         case .context: "Context"
         case .limits: "Limits"
         case .environment: "Environment"
@@ -94,7 +94,7 @@ extension ContextBox {
     var detail: String {
         switch self {
         case .work: "The tracker item, its plan, and its pull requests."
-        case .changes: "What the checkout changes against its base."
+        case .diff: "What the checkout changes against its base."
         case .context: "How full the context window is."
         case .limits: "The account's 5-hour and weekly limits."
         case .environment: "Sandbox or host, clients, and fnox."

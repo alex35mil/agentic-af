@@ -22,8 +22,8 @@ import Testing
     #expect(context.work?.pullRequests.last?.checks == .passing)
     #expect(context.work?.pullRequests.map(\.child) == [nil, "#531"], "a child's PR names its child")
     #expect(context.work?.branch?.target == "main")
-    #expect(context.changes?.added == 412)
-    #expect(context.changes?.listed.first?.path == "src/a.rs")
+    #expect(context.diff?.added == 412)
+    #expect(context.diff?.listed.first?.path == "src/a.rs")
     #expect(context.context?.percent == 41.2)
     #expect(context.context?.zone == .normal, "the host's zone, decoded")
     #expect(context.limits?.fiveHour == .reset(at: 1_793_359_800))
@@ -73,12 +73,12 @@ private func state(panels: JSON, extended: JSON) throws -> DaemonState {
 
     let set = try state(
         panels: .array([.string("limits"), .string("work"), .string("future"), .string("limits")]),
-        extended: .array([.string("changes")]))
+        extended: .array([.string("diff")]))
     #expect(context.panels(set) == [.limits, .work], "in order, each once, unknown names skipped")
-    #expect(context.extended(set) == [.changes])
+    #expect(context.extended(set) == [.diff])
     context.cache(set)
     #expect(context.panels(nil) == [.limits, .work])
-    #expect(context.extended(nil) == [.changes])
+    #expect(context.extended(nil) == [.diff])
 
     let unset = try state(panels: .null, extended: .null)
     #expect(context.panels(unset) == ContextBox.allCases)
@@ -87,23 +87,23 @@ private func state(panels: JSON, extended: JSON) throws -> DaemonState {
 
 @Test func settingsSwitchesABoxsStartingModeInTheExtendedList() {
     #expect(ContextPreferences.toggled(.work, in: []) == .array([.string("work")]))
-    #expect(ContextPreferences.toggled(.work, in: [.work, .changes]) == .array([.string("changes")]))
+    #expect(ContextPreferences.toggled(.work, in: [.work, .diff]) == .array([.string("diff")]))
     #expect(
-        ContextPreferences.toggled(.environment, in: [.changes])
-            == .array([.string("changes"), .string("environment")]),
+        ContextPreferences.toggled(.environment, in: [.diff])
+            == .array([.string("diff"), .string("environment")]),
         "the boxes' order")
 }
 
 @Test func switchingABoxsModeChangesItInThatSessionAlone() {
     var modes = ContextBoxModes()
-    #expect(modes.extended(.work, in: 1, defaults: [.changes]) == false, "the setting's mode until switched")
-    #expect(modes.extended(.changes, in: 1, defaults: [.changes]))
-    modes.toggle(.work, in: 1, defaults: [.changes])
-    modes.toggle(.changes, in: 1, defaults: [.changes])
-    #expect(modes.extended(.work, in: 1, defaults: [.changes]))
-    #expect(modes.extended(.changes, in: 1, defaults: [.changes]) == false)
-    #expect(modes.extended(.work, in: 2, defaults: [.changes]) == false, "another session keeps the setting's")
-    #expect(modes.extended(.changes, in: 2, defaults: [.changes]))
+    #expect(modes.extended(.work, in: 1, defaults: [.diff]) == false, "the setting's mode until switched")
+    #expect(modes.extended(.diff, in: 1, defaults: [.diff]))
+    modes.toggle(.work, in: 1, defaults: [.diff])
+    modes.toggle(.diff, in: 1, defaults: [.diff])
+    #expect(modes.extended(.work, in: 1, defaults: [.diff]))
+    #expect(modes.extended(.diff, in: 1, defaults: [.diff]) == false)
+    #expect(modes.extended(.work, in: 2, defaults: [.diff]) == false, "another session keeps the setting's")
+    #expect(modes.extended(.diff, in: 2, defaults: [.diff]))
     // A switched box keeps its session's mode when the setting changes; the others follow the setting.
     #expect(modes.extended(.work, in: 1, defaults: []))
     #expect(modes.extended(.environment, in: 1, defaults: [.environment]))

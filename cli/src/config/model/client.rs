@@ -230,8 +230,8 @@ pub struct ClientFile {
 ///
 /// ```toml
 /// [context]
-/// panels = ["work", "changes", "limits"]   # which boxes, in order; unset: all five
-/// extended = ["changes"]                   # the boxes that start extended; unset: none
+/// panels = ["work", "diff", "limits"]   # which boxes, in order; unset: all five
+/// extended = ["diff"]                   # the boxes that start extended; unset: none
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -249,7 +249,7 @@ pub enum ContextPanel {
     /// The work item, its plan, pull requests, and branch.
     Work,
     /// What the checkout changes against its base.
-    Changes,
+    Diff,
     /// The context window's use and the session's totals.
     Context,
     /// The account's 5-hour and weekly limits.
@@ -259,7 +259,7 @@ pub enum ContextPanel {
 }
 
 impl ContextPanel {
-    pub const NAMES: [&'static str; 5] = ["work", "changes", "context", "limits", "environment"];
+    pub const NAMES: [&'static str; 5] = ["work", "diff", "context", "limits", "environment"];
 }
 
 /// `[layout]`: how the apps arrange a session's window:

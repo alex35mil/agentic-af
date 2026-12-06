@@ -12,7 +12,7 @@ pub struct SessionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub changes: Option<crate::project::changes::Changes>,
+    pub diff: Option<crate::project::diff::Diff>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUse>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,7 +232,7 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Facts {
     pub work: Option<Work>,
-    pub changes: Option<crate::project::changes::Changes>,
+    pub diff: Option<crate::project::diff::Diff>,
     pub checked_at: Option<u64>,
     pub problems: Vec<Problem>,
 }
@@ -250,7 +250,7 @@ impl Parts {
     pub fn context(&self) -> SessionContext {
         SessionContext {
             work: self.facts.work.clone(),
-            changes: self.facts.changes.clone(),
+            diff: self.facts.diff.clone(),
             context: self.stats.clone(),
             limits: self.limits.clone(),
             environment: self.environment.clone(),

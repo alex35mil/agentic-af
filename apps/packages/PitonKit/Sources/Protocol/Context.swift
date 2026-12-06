@@ -11,7 +11,7 @@ public struct ContextLine: Decodable, Sendable, Hashable {
 /// What's around a live session. Each box is nil when there's nothing to show: the panel hides it.
 public struct SessionContext: Decodable, Sendable, Hashable {
     public let work: Work?
-    public let changes: Changes?
+    public let diff: Diff?
     public let context: ContextUse?
     public let limits: LimitsBox?
     public let environment: Environment
@@ -20,14 +20,14 @@ public struct SessionContext: Decodable, Sendable, Hashable {
     public let problems: [Problem]
 
     enum CodingKeys: String, CodingKey {
-        case work, changes, context, limits, environment, problems
+        case work, diff, context, limits, environment, problems
         case checkedAt = "checked_at"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         work = try c.decodeIfPresent(Work.self, forKey: .work)
-        changes = try c.decodeIfPresent(Changes.self, forKey: .changes)
+        diff = try c.decodeIfPresent(Diff.self, forKey: .diff)
         context = try c.decodeIfPresent(ContextUse.self, forKey: .context)
         limits = try c.decodeIfPresent(LimitsBox.self, forKey: .limits)
         environment = try c.decode(Environment.self, forKey: .environment)
@@ -86,18 +86,18 @@ public struct SessionContext: Decodable, Sendable, Hashable {
         public let target: String
     }
 
-    public struct Changes: Decodable, Sendable, Hashable {
+    public struct Diff: Decodable, Sendable, Hashable {
         public let base: String
         public let added: UInt64
         public let removed: UInt64
         public let files: UInt64
         public let uncommitted: UInt64
-        public let listed: [FileChange]
+        public let listed: [FileDiff]
         public let ahead: UInt64
         public let behind: UInt64
     }
 
-    public struct FileChange: Decodable, Sendable, Hashable, Identifiable {
+    public struct FileDiff: Decodable, Sendable, Hashable, Identifiable {
         public let path: String
         public let added: UInt64
         public let removed: UInt64

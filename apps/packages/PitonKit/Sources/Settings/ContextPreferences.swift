@@ -2,14 +2,14 @@ import Foundation
 
 /// A box of the context panel (`[context] panels`).
 public enum ContextBox: String, Sendable, CaseIterable, Identifiable {
-    case work, changes, context, limits, environment
+    case work, diff, context, limits, environment
 
     public var id: String { rawValue }
 
     /// Whether the box has an extended form.
     public var extends: Bool {
         switch self {
-        case .work, .changes, .context, .environment: true
+        case .work, .diff, .context, .environment: true
         case .limits: false
         }
     }

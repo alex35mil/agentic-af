@@ -1759,7 +1759,7 @@ mod tests {
             ("changes.jsonl", lines.join("\n")),
             ("context.json", {
                 use crate::session::{context::*, limits::WindowNow};
-                // A full context: a Task with two PRs, changes, stats, limits from another session, a sandbox with
+                // A full context: a Task with two PRs, a diff, stats, limits from another session, a sandbox with
                 // fnox, two apps and an attached client, and a failed forge read.
                 let full = SessionContext {
                     work: Some(Work {
@@ -1792,13 +1792,13 @@ mod tests {
                             target: "main".into(),
                         }),
                     }),
-                    changes: Some(crate::project::changes::Changes {
+                    diff: Some(crate::project::diff::Diff {
                         base: "main".into(),
                         added: 412,
                         removed: 88,
                         files: 12,
                         uncommitted: 3,
-                        listed: vec![crate::project::changes::FileChange {
+                        listed: vec![crate::project::diff::FileDiff {
                             path: "src/a.rs".into(),
                             added: 201,
                             removed: 20,

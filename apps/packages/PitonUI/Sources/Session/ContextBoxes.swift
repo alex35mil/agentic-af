@@ -137,18 +137,18 @@ extension SessionContext.PullState {
 }
 
 /// The total diff against the base; extended, the biggest files and how many are uncommitted.
-struct ChangesBox: View {
-    let changes: SessionContext.Changes
+struct DiffBox: View {
+    let diff: SessionContext.Diff
     @Binding var extended: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(title: "Changes vs \(changes.base)", extended: $extended) {
+        PitonBox(title: "Diff vs \(diff.base)", extended: $extended) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space.m) {
-                Text("+\(changes.added)").foregroundStyle(theme.success.fg)
-                Text("−\(changes.removed)").foregroundStyle(theme.danger.fg)
+                Text("+\(diff.added)").foregroundStyle(theme.success.fg)
+                Text("−\(diff.removed)").foregroundStyle(theme.danger.fg)
                 Spacer(minLength: theme.space.s)
-                Text(changes.files == 1 ? "1 file" : "\(changes.files) files")
+                Text(diff.files == 1 ? "1 file" : "\(diff.files) files")
                     .font(theme.typography.data(.caption))
                     .foregroundStyle(theme.dim)
             }
@@ -158,7 +158,7 @@ struct ChangesBox: View {
             if extended {
                 PitonBoxDivider()
                 VStack(alignment: .leading, spacing: theme.space.xs) {
-                    ForEach(changes.listed) { file in
+                    ForEach(diff.listed) { file in
                         HStack(spacing: theme.space.s) {
                             Text(file.path).lineLimit(1).truncationMode(.head).tooltipWhenCut(file.path)
                             Spacer(minLength: theme.space.s)
@@ -166,11 +166,11 @@ struct ChangesBox: View {
                             Text("−\(file.removed)").foregroundStyle(theme.danger.fg)
                         }
                     }
-                    let more = changes.files - UInt64(changes.listed.count)
+                    let more = diff.files - UInt64(diff.listed.count)
                     let footer = [
                         more > 0 ? "+ \(more) more" : nil,
-                        changes.uncommitted > 0 ? "\(changes.uncommitted) uncommitted" : nil,
-                        changes.ahead > 0 || changes.behind > 0 ? "↑\(changes.ahead) ↓\(changes.behind)" : nil,
+                        diff.uncommitted > 0 ? "\(diff.uncommitted) uncommitted" : nil,
+                        diff.ahead > 0 || diff.behind > 0 ? "↑\(diff.ahead) ↓\(diff.behind)" : nil,
                     ].compactMap { $0 }
                     if !footer.isEmpty {
                         Text(footer.joined(separator: " · ")).foregroundStyle(theme.dim)

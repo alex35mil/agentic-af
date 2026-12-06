@@ -1083,7 +1083,7 @@ app's memory until it quits; the setting is never written from there. A box with
   parent Task's list is its children's PRs (its Tasks', and their subtasks'), each naming its child, after its own;
   with several, the default shows the open ones, and the count says how many are merged (`8/10 merged`). Extended shows them all, and adds the
   published plan and each PR's checks.
-- **Changes:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
+- **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
   recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
   `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
   commits ahead and behind.
@@ -1120,7 +1120,7 @@ whenever it changes; a session nobody watches costs nothing. Facts come from whe
 - **Local** (read when a watcher comes and when a run settles, debounced 2 s, off the session's task): the workflow's
   records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts,
   and a parent's children's from the folders under its `tasks/`),
-  Git (`project/changes.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
+  Git (`project/diff.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
   session's own state.
 - **Live** (only while some app watches, at most once a minute per session, with the tracker's and forge's MCP
   credentials as the creation route reads them, `tracker/live.rs`): the item's Status and Phase, each PR's state and

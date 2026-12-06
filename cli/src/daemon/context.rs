@@ -260,18 +260,18 @@ impl Daemon {
                 let work = item
                     .as_ref()
                     .and_then(|item| crate::project::work_for(&source, &item.id));
-                let branch = crate::project::changes::branch(&workspace);
-                let changes = base.as_deref().and_then(|base| {
-                    crate::project::changes::read(&workspace, base)
-                        .map_err(|e| crate::debug!("context of {}: changes: {e}", workspace.display()))
+                let branch = crate::project::diff::branch(&workspace);
+                let diff = base.as_deref().and_then(|base| {
+                    crate::project::diff::read(&workspace, base)
+                        .map_err(|e| crate::debug!("context of {}: diff: {e}", workspace.display()))
                         .ok()
                 });
-                (work, branch, changes)
+                (work, branch, diff)
             })
             .await
             .unwrap_or_default()
         };
-        let (work_record, branch, changes) = local;
+        let (work_record, branch, diff) = local;
         let pulls: Vec<u64> = work_record
             .as_ref()
             .map(|w| w.pull_requests.iter().map(|p| p.number).collect())
@@ -324,7 +324,7 @@ impl Daemon {
         });
         let facts = Facts {
             work,
-            changes,
+            diff,
             checked_at: (live.at > 0).then_some(live.at),
             problems: live.problems.clone(),
         };
@@ -366,7 +366,7 @@ impl Daemon {
 fn worker_base(workspace: &std::path::Path, source: &std::path::Path) -> Option<String> {
     match crate::project::worker_info(workspace) {
         Ok(info) => Some(info.base.branch().to_string()),
-        Err(_) => crate::project::changes::default_branch(source),
+        Err(_) => crate::project::diff::default_branch(source),
     }
 }
 

@@ -232,9 +232,9 @@ session_cards = { default = "normal", iphone = "compact" }  # normal, compact: h
                                                          # unset: normal
 
 [context]                                 # the session's context panel
-panels = { default = ["work", "changes", "context", "limits", "environment"], iphone = ["work", "limits"] }
+panels = { default = ["work", "diff", "context", "limits", "environment"], iphone = ["work", "limits"] }
                                           # which boxes, in order; unset: all five
-extended = ["changes"]                    # the boxes that start extended; unset: none
+extended = ["diff"]                       # the boxes that start extended; unset: none
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
