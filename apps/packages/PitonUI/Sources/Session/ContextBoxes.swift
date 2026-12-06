@@ -50,8 +50,7 @@ struct WorkBox: View {
             }
             if let branch = work.branch {
                 PitonBoxDivider()
-                PitonBoxRow(
-                    branch.name, detail: "→ \(branch.target)", systemImage: "arrow.branch", labelKind: .code)
+                PitonBoxRow(.flow(from: branch.name, to: branch.target), systemImage: "arrow.branch")
             }
         }
     }
@@ -217,10 +216,11 @@ struct ContextUseBox: View {
     }
 
     private func stat(_ value: String, _ label: String) -> some View {
+        // The label first, as the box's other labels read (the header, the meters'): what it is, then the number.
         VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(theme.typography.content(.footnote)).foregroundStyle(theme.dim)
             Text(value).font(theme.typography.data(.body).weight(.semibold)).foregroundStyle(theme.text)
                 .lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(theme.typography.content(.footnote)).foregroundStyle(theme.dim)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, theme.space.m)

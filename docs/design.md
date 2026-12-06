@@ -1079,7 +1079,7 @@ the ones `[context] panels` lists for the device, in that order (unset: all five
 app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
 
 - **Work:** the session's tracker item (reference, Status; a click opens it), its Phase, its pull requests (one as a
-  row, several as a sublist), each with its state, and its branch with its target (in the code font). An Epic's or
+  row, several as a sublist), each with its state, and its branch with its target (two badges, names as written). An Epic's or
   parent Task's list is its children's PRs (its Tasks', and their subtasks'), each naming its child, after its own;
   with several, the default shows the open ones, and the count says how many are merged (`8/10 merged`). Extended shows them all, and adds the
   published plan and each PR's checks.

@@ -123,20 +123,28 @@ private struct ProblemMark: View {
     }
 }
 
-/// What a row's label is: text in the body font, or code (a branch, a path) in the code font.
+/// What a row says: text with an optional dim detail, or a flow from one name to another as two badges (a branch into
+/// its target), names kept as written.
 enum PitonBoxLabel {
-    case text, code
+    case text(String, detail: String?)
+    case flow(from: String, to: String)
+
+    /// The whole of it, for the tooltip when it's cut.
+    var full: String {
+        switch self {
+        case .text(let label, let detail): [label, detail].compactMap { $0 }.joined(separator: " ")
+        case .flow(let from, let to): "\(from) → \(to)"
+        }
+    }
 }
 
 /// A row of a box: an optional leading symbol, its label, and trailing content. A link row opens its page; on the Mac
 /// the pointer turns into a hand over it. A label cut off with … shows in full in a tooltip.
 struct PitonBoxRow<Trailing: View>: View {
-    let label: String
-    var detail: String?
+    let label: PitonBoxLabel
     var systemImage: String?
     var link: String?
     var indent = false
-    var labelKind: PitonBoxLabel = .text
     @ViewBuilder var trailing: () -> Trailing
     @Environment(\.theme) private var theme
 
@@ -149,22 +157,10 @@ struct PitonBoxRow<Trailing: View>: View {
             } else if indent {
                 Color.clear.frame(width: theme.length("font.body.size"))
             }
-            HStack(spacing: theme.space.xs + 2) {
-                Text(label)
-                    .font(labelFont)
-                    .foregroundStyle(theme.text)
-                if let detail {
-                    Text(detail)
-                        .font(theme.typography.data(.caption))
-                        .foregroundStyle(theme.dim)
-                }
-            }
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .tooltipWhenCut(
-                [label, detail].compactMap { $0 }.joined(separator: " "),
-                tap: link == nil ? .showsFullText : .belongsToRow
-            )
+            labelView
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .tooltipWhenCut(label.full, tap: link == nil ? .showsFullText : .belongsToRow)
             Spacer(minLength: theme.space.s)
             // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
             trailing()
@@ -182,36 +178,61 @@ struct PitonBoxRow<Trailing: View>: View {
         .accessibilityAddTraits(link != nil ? .isLink : [])
     }
 
-    private var labelFont: Font {
-        switch labelKind {
-        case .text: theme.typography.content(.callout)
-        case .code: theme.typography.data(.callout)
+    @ViewBuilder
+    private var labelView: some View {
+        switch label {
+        case .text(let text, let detail):
+            HStack(spacing: theme.space.xs + 2) {
+                Text(text)
+                    .font(theme.typography.content(.callout))
+                    .foregroundStyle(theme.text)
+                if let detail {
+                    Text(detail)
+                        .font(theme.typography.data(.caption))
+                        .foregroundStyle(theme.dim)
+                }
+            }
+        case .flow(let from, let to):
+            // The target (`main`) keeps its width; a long source is what's cut.
+            HStack(spacing: theme.space.xs) {
+                PitonBadge(from, lettering: .verbatim)
+                Image(systemName: "arrow.right")
+                    .font(theme.typography.data(.label))
+                    .foregroundStyle(theme.dim)
+                PitonBadge(to, lettering: .verbatim).fixedSize()
+            }
         }
     }
 }
 
 extension PitonBoxRow where Trailing == EmptyView {
     init(
-        _ label: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
-        labelKind: PitonBoxLabel = .text
+        _ text: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false
     ) {
-        self.init(
-            label: label, detail: detail, systemImage: systemImage, link: link, indent: indent, labelKind: labelKind
-        ) { EmptyView() }
+        self.init(.text(text, detail: detail), systemImage: systemImage, link: link, indent: indent) { EmptyView() }
+    }
+
+    init(_ label: PitonBoxLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false) {
+        self.init(label, systemImage: systemImage, link: link, indent: indent) { EmptyView() }
     }
 }
 
 extension PitonBoxRow {
     init(
-        _ label: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
-        labelKind: PitonBoxLabel = .text, @ViewBuilder trailing: @escaping () -> Trailing
+        _ text: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.init(.text(text, detail: detail), systemImage: systemImage, link: link, indent: indent, trailing: trailing)
+    }
+
+    init(
+        _ label: PitonBoxLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
+        @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.label = label
-        self.detail = detail
         self.systemImage = systemImage
         self.link = link
         self.indent = indent
-        self.labelKind = labelKind
         self.trailing = trailing
     }
 }
