@@ -32,6 +32,8 @@ public final class ActionHandler {
     var dialog: WindowDialog?
     /// A picker's open menu, over the whole window (`.windowMenu` draws it).
     var menu: WindowMenu?
+    /// The tooltip shown, over the whole window (`.windowTooltip` draws it).
+    var tooltip: WindowTooltip?
     /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
     private(set) var promptRequests = PromptRequests()
     /// Projects whose stopped sessions the session list shows: the rows ⌥↓ and ⌥↑ move through follow it.

@@ -1100,7 +1100,10 @@ app's memory until it quits; the setting is never written from there. A box with
   sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact:
   the sandbox's profile, its presets, each client by name with its kind, the proxy and each secret it injects.
 
-A box's mode switch is a small chevron in its header. A box whose facts are old (the Work box after a failed tracker or
+A click anywhere on a box's header switches its mode; its mark is a chevron that bends into a flat line when Extended.
+Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
+pointer rests briefly, on touch for a few seconds after a tap; a text cut off with … shows in full in one, only while
+it's cut. On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
 forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
 cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
 which the panel shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read

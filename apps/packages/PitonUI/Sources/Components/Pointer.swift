@@ -11,7 +11,7 @@ extension View {
     func pointingCursor(_ active: Bool = true) -> some View {
         #if os(macOS)
             if active {
-                overlay(HandCursorArea().allowsHitTesting(false))
+                overlay(HandCursorArea())
             } else {
                 self
             }
@@ -22,28 +22,34 @@ extension View {
 }
 
 #if os(macOS)
-    /// An AppKit cursor rect over the view's frame. SwiftUI's `pointerStyle` lost track inside a `List` (an
-    /// `NSTableView` that sets the cursor itself): the hand didn't appear over a card, or stayed after the pointer left
-    /// it. A cursor rect is the window's own mechanism; AppKit recomputes it whenever the view moves or resizes, and
-    /// scrolling a list moves its rows.
+    /// A tracking area over the view's frame whose owner sets the pointer on entering and on every move inside, and
+    /// gives the arrow back on leaving. Its events go to the owner whatever is hit-tested, so it works under SwiftUI's
+    /// hosting view and a `List`'s table, which set the cursor themselves (SwiftUI's `pointerStyle` lost track there; a
+    /// cursor rect was overridden and never showed; a cursor update goes to the hit-tested view, which this isn't). The
+    /// area follows the view's visible rect, so scrolling and resizing keep it right.
     private struct HandCursorArea: NSViewRepresentable {
         func makeNSView(context: Context) -> CursorView { CursorView() }
-        func updateNSView(_ view: CursorView, context: Context) {
-            view.window?.invalidateCursorRects(for: view)
-        }
+        func updateNSView(_ view: CursorView, context: Context) {}
 
         final class CursorView: NSView {
-            override func resetCursorRects() {
-                addCursorRect(bounds, cursor: .pointingHand)
+            override init(frame: NSRect) {
+                super.init(frame: frame)
+                addTrackingArea(
+                    NSTrackingArea(
+                        rect: .zero,
+                        options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                        owner: self))
             }
 
-            /// Clicks pass through to the view below: the rect only shapes the pointer.
+            required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+            override func mouseEntered(with event: NSEvent) { NSCursor.pointingHand.set() }
+            /// Again on every move: a list under it resets the cursor as the pointer moves.
+            override func mouseMoved(with event: NSEvent) { NSCursor.pointingHand.set() }
+            override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+
+            /// Clicks pass through to the view below: the area only shapes the pointer.
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-            override func setFrameSize(_ newSize: NSSize) {
-                super.setFrameSize(newSize)
-                window?.invalidateCursorRects(for: self)
-            }
         }
     }
 #endif

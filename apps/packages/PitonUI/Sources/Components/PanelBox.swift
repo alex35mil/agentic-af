@@ -41,10 +41,9 @@ struct PitonBox<Content: View>: View {
                     .tooltipWhenCut(note)
             }
             if let extended {
-                Image(systemName: extended.wrappedValue ? "minus" : "chevron.down")
-                    .contentTransition(.symbolEffect(.replace.downUp))
-                    .font(theme.typography.data(.label))
-                    .foregroundStyle(theme.dim)
+                ModeMark(flat: extended.wrappedValue ? 1 : 0)
+                    .stroke(theme.dim, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: 10, height: 6)
                     .frame(width: theme.length("font.body.size"))
             }
         }
@@ -65,6 +64,28 @@ struct PitonBox<Content: View>: View {
         } else {
             row
         }
+    }
+}
+
+/// A box's mode mark: a chevron pointing down (`flat` 0) whose arms straighten into a flat line (`flat` 1). Animating
+/// `flat` bends one into the other, so it never disappears and reappears.
+private struct ModeMark: Shape {
+    var flat: CGFloat
+
+    var animatableData: CGFloat {
+        get { flat }
+        set { flat = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        // The ends come down from the top and the tip up from the bottom, meeting at the middle.
+        let ends = rect.minY + (rect.midY - rect.minY) * flat
+        let tip = rect.maxY + (rect.midY - rect.maxY) * flat
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: ends))
+        path.addLine(to: CGPoint(x: rect.midX, y: tip))
+        path.addLine(to: CGPoint(x: rect.maxX, y: ends))
+        return path
     }
 }
 
@@ -118,9 +139,11 @@ struct PitonBoxRow<Trailing: View>: View {
                 [label, detail].compactMap { $0 }.joined(separator: " "),
                 tap: link == nil ? .showsFullText : .belongsToRow
             )
-            .layoutPriority(1)
             Spacer(minLength: theme.space.s)
+            // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
             trailing()
+                .fixedSize()
+                .layoutPriority(1)
         }
         .padding(.horizontal, theme.space.m)
         .padding(.vertical, theme.space.s)
