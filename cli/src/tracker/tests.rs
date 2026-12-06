@@ -625,6 +625,19 @@ async fn workspaces_without_a_tracker_read_nothing() {
     let (absent, timings) = list(&context, &repo, List::Priority).await;
     assert_eq!(absent.unwrap(), Listing::NoTracker(crate::config::RoleOff::Absent));
     assert!(timings.config.is_some() && timings.credential.is_none() && timings.tracker.is_none());
+    assert_eq!(
+        role_servers(&context, &repo).unwrap(),
+        Vec::<String>::new(),
+        "no role, no server"
+    );
+
+    // The servers a write may change the context through: the forge's when only it is on.
+    std::fs::write(
+        repo.join(".piton/config.toml"),
+        "[tracker]\nprovider = \"none\"\n[forge]\nprovider = \"github\"\nmcp_server = \"gh-work\"\nrepository = { owner = \"o\", repo = \"r\" }\n",
+    )
+    .unwrap();
+    assert_eq!(role_servers(&context, &repo).unwrap(), vec!["gh-work".to_string()]);
 
     std::fs::write(repo.join(".piton/config.toml"), "[tracker]\nprovider = \"none\"\n").unwrap();
     assert_eq!(

@@ -480,6 +480,10 @@ pub enum Request {
     /// pi's stream of grants and revocations for blocks in its own process (`session/lifts.rs`), held open while the
     /// session lives. A struct variant, so a stray field is refused (serde ignores them on a unit variant).
     Lifts {},
+    /// A call through MCP server `server` that may have changed something succeeded (the pi package's MCP extension):
+    /// when it's the project's tracker or forge server, the session's context panel reads its facts again
+    /// (`daemon/context.rs`).
+    Changed { server: String },
 }
 
 impl Request {
@@ -496,6 +500,7 @@ impl Request {
             Request::WorkerDelete { .. } => "worker_delete",
             Request::Lift { .. } => "lift",
             Request::Lifts {} => "lifts",
+            Request::Changed { .. } => "changed",
         }
     }
 
@@ -519,6 +524,7 @@ impl Request {
             // Not when a session approval already covers every target.
             Request::Lift { .. } => Asks::When(super::lift::LiftAnswer::OFFERED),
             Request::Lifts {} => Asks::Never,
+            Request::Changed { .. } => Asks::Never,
         }
     }
 }
@@ -551,6 +557,10 @@ pub enum Authorized {
     },
     Lifts {
         session: SessionKey,
+    },
+    Changed {
+        session: SessionKey,
+        server: String,
     },
 }
 
@@ -614,6 +624,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
             request: super::lift::LiftRequest { targets, reason },
         }),
         (Request::Lifts {}, Caller::Pi { session }) => Ok(Authorized::Lifts { session }),
+        (Request::Changed { server }, Caller::Pi { session }) => Ok(Authorized::Changed { session, server }),
         (
             request @ (Request::Write { .. }
             | Request::Delete { .. }
@@ -621,6 +632,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
             | Request::Run { .. }
             | Request::Lift { .. }
             | Request::Lifts {}
+            | Request::Changed { .. }
             | Request::WorkerCreate { .. }
             | Request::WorkerList {}
             | Request::WorkerDelete { .. }),
@@ -830,6 +842,7 @@ mod tests {
             r#"{"token":"t","request":{"type":"worker_create","name":"x","item_id":"github:1"}}"#,
             r#"{"token":"t","request":{"type":"worker_list"}}"#,
             r#"{"token":"t","request":{"type":"worker_delete","path":"/p/r.workers/x"}}"#,
+            r#"{"token":"t","request":{"type":"changed","server":"github"}}"#,
         ];
         let allowed = |line: &str, caller| {
             let request = serde_json::from_str::<Envelope>(line).unwrap().request;
@@ -867,6 +880,8 @@ mod tests {
                 // Only pi's process asks for worker operations.
                 [true, false, false, false],
                 [true, false, false, false],
+                [true, false, false, false],
+                // Only pi's process reports its MCP writes: its MCP calls run there.
                 [true, false, false, false],
             ]
         );
