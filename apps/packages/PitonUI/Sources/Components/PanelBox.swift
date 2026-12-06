@@ -42,11 +42,11 @@ struct PitonBox<Content: View>: View {
             }
             if let extended {
                 // The size of the `chevron.down` symbol it replaced at the label's size: about 0.7 of the size wide,
-                // 0.4 tall, a regular weight's stroke.
+                // 0.4 tall, a stroke as light as the label's text beside it (heavier read brighter in the same color).
                 let size = theme.length("font.label.size")
                 ModeMark(flat: extended.wrappedValue ? 1 : 0)
                     .stroke(
-                        theme.dim, style: StrokeStyle(lineWidth: size * 0.1, lineCap: .round, lineJoin: .round)
+                        theme.dim, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round, lineJoin: .round)
                     )
                     .frame(width: size * 0.7, height: size * 0.4)
                     .frame(width: theme.length("font.body.size"))
