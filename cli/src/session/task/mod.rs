@@ -315,8 +315,9 @@ struct SessionTask {
 
 struct Watcher {
     tx: WatchTx,
-    /// The app's device, for the context's client list.
+    /// The app's device and name, for the context's client list.
     device: crate::config::Device,
+    name: Option<String>,
     limit: usize,
     /// Waiting for the rebuild to finish before getting a snapshot.
     awaiting_snapshot: bool,
@@ -569,7 +570,8 @@ impl SessionTask {
                 tx,
                 from,
                 device,
-            } => self.watch(watcher, tx, from, device),
+                name,
+            } => self.watch(watcher, tx, from, device, name),
             SessionCmd::Unwatch { watcher } => {
                 self.watchers.remove(&watcher);
                 self.sync_shared();

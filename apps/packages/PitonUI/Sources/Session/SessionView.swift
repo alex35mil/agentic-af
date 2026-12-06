@@ -26,6 +26,11 @@ public struct SessionView: View {
             }
         }
         .navigationTitle(entry?.displayTitle ?? "Session")
+        #if os(iOS)
+            // Inline: a large title stays over the history's top and never collapses, since the history's scroll view
+            // isn't the one the navigation bar tracks.
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
             // Everything that can be done to the session, in one menu.
             ToolbarItem(placement: .primaryAction) {
@@ -127,8 +132,11 @@ struct ConversationView: View {
                     OutgoingView(message: message, store: store)
                 }
             }
-            // The same inset as the box's band, so the cards and the box line up.
-            .padding(theme.space.l)
+            // The same inset as the box's band on the sides and below, so the cards and the box line up. None above: the
+            // first card starts where the conversation's area does, level with the context panel's first box, which
+            // has none either; a top inset inside the scroll content scrolled away and left them misaligned.
+            .padding(.horizontal, theme.space.l)
+            .padding(.bottom, theme.space.l)
             // The scroll view spans the conversation's area, so it scrolls with the pointer anywhere in it; the cards
             // keep to the column, as the box does.
             .inConversationColumn()

@@ -4,7 +4,14 @@
 use super::*;
 
 impl SessionTask {
-    pub(super) fn watch(&mut self, watcher: ClientId, tx: WatchTx, from: WatchFrom, device: crate::config::Device) {
+    pub(super) fn watch(
+        &mut self,
+        watcher: ClientId,
+        tx: WatchTx,
+        from: WatchFrom,
+        device: crate::config::Device,
+        name: Option<String>,
+    ) {
         let limit = match from {
             WatchFrom::Snapshot { limit } | WatchFrom::Seq { limit, .. } => limit,
         };
@@ -36,6 +43,7 @@ impl SessionTask {
             Watcher {
                 tx,
                 device,
+                name,
                 limit,
                 awaiting_snapshot,
             },

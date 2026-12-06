@@ -165,8 +165,13 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClientKind {
-    /// An app, on its device.
-    App { device: crate::config::Device },
+    /// An app, on its device, with the name its hello gave (`client`: the Mac app sends its computer name; iOS reports a
+    /// generic "iPhone" without Apple's device-name entitlement), when it gave one.
+    App {
+        device: crate::config::Device,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// An attached client over pi's RPC (pi.nvim through `piton attach`, a terminal).
     Attached,
 }

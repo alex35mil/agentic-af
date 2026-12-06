@@ -652,12 +652,6 @@ pub static TOKENS: &[Token] = &[
         "A tile's fill: a session card, a context panel box.",
     ),
     token(
-        "tile.hover.background",
-        Color,
-        "\"lighten({color.surface.base}, 6%)\"",
-        "A tile's fill under the pointer.",
-    ),
-    token(
         "tile.selected.background",
         Color,
         "\"lighten({color.surface.base}, 8%)\"",
@@ -670,6 +664,13 @@ pub static TOKENS: &[Token] = &[
         "The bar at the selected tile's leading edge: its only accent.",
     ),
     token("tile.selected.indicator.width", Length, "3", "That bar's width."),
+    token(
+        "meter.normal.color",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A context panel meter's bar while its value is in no warning or danger zone: neutral, so a colored bar means \
+         look here.",
+    ),
     token(
         "tile.nested.background",
         Color,

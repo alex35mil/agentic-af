@@ -37,11 +37,12 @@ use crate::{
     session::{ClientId, DEFAULT_VIEW_WINDOW, SendMode, SessionCmd, SessionHandle, StopReason, ViewCommand, WatchFrom},
 };
 
-/// Serves one view connection from a client on `device`: `lines` are its requests, `out` its outgoing lines. Returns
-/// when `lines` ends.
+/// Serves one view connection from a client on `device`, named `name` in its hello (the device's own name: the context
+/// panel lists watchers by it): `lines` are its requests, `out` its outgoing lines. Returns when `lines` ends.
 pub async fn serve(
     daemon: Arc<Daemon>,
     device: crate::config::Device,
+    name: Option<String>,
     mut lines: mpsc::UnboundedReceiver<String>,
     out: mpsc::UnboundedSender<Arc<str>>,
 ) {
@@ -66,7 +67,7 @@ pub async fn serve(
                 };
                 let id = envelope.id.clone();
                 let subscribes = matches!(envelope.request, ViewRequest::SessionsSubscribe);
-                match handle(&daemon, device, watcher, &mut watching, &out, envelope.request) {
+                match handle(&daemon, device, name.as_deref(), watcher, &mut watching, &out, envelope.request) {
                     Handled::Now(result) => {
                         let _ = out.send(reply(&id, result));
                     }
@@ -118,6 +119,7 @@ impl From<Result<Value, String>> for Handled {
 fn handle(
     daemon: &Arc<Daemon>,
     device: crate::config::Device,
+    name: Option<&str>,
     watcher: ClientId,
     watching: &mut BTreeMap<u64, SessionHandle>,
     out: &mpsc::UnboundedSender<Arc<str>>,
@@ -543,6 +545,7 @@ fn handle(
                     tx,
                     from,
                     device,
+                    name: name.map(str::to_string),
                 })
                 .is_err()
             {

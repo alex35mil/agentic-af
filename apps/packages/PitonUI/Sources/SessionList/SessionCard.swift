@@ -22,7 +22,7 @@ struct SessionCard: View {
         .padding(.vertical, padding.vertical)
         .padding(.leading, padding.leading)
         .padding(.trailing, padding.trailing)
-        .pitonTile(selected ? .selected : .plain, hoverable: true)
+        .pitonTile(selected ? .selected : .plain, clickable: true)
     }
 
     private var normal: some View {
@@ -115,7 +115,7 @@ struct DraftCard: View {
                 .padding(.trailing, theme.space.s + 2)
             }
         }
-        .pitonTile(selected ? .selected : .plain, hoverable: true)
+        .pitonTile(selected ? .selected : .plain, clickable: true)
     }
 
     private var title: some View {

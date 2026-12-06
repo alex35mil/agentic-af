@@ -9,10 +9,12 @@ import SwiftUI
 struct WorkBox: View {
     let work: SessionContext.Work
     let checkedAt: UInt64?
+    /// Failed tracker or forge reads: the live facts shown are the last good ones. A warning mark in the header says so.
+    let problems: [SessionContext.Problem]
     @Binding var extended: Bool
 
     var body: some View {
-        PitonBox(title: "Work", note: checkedAt.map(age), extended: $extended) {
+        PitonBox(title: "Work", note: checkedAt.map(age), problem: problem, extended: $extended) {
             PitonBoxRow(
                 work.item.reference ?? work.item.title, detail: work.item.reference == nil ? nil : work.item.title,
                 systemImage: "smallcircle.filled.circle", link: work.item.url
@@ -84,6 +86,21 @@ struct WorkBox: View {
         case .failing: "checks failing"
         case .pending: "checks running"
         }
+    }
+
+    /// What failed, said for a tooltip: each role's message, and that what's shown is the last good read.
+    private var problem: String? {
+        guard !problems.isEmpty else { return nil }
+        let lines = problems.map { problem in
+            let role =
+                switch problem.role {
+                case "tracker": "The tracker"
+                case "forge": "The forge"
+                default: problem.role
+                }
+            return "\(role) couldn't be read: \(problem.message)"
+        }
+        return (lines + ["Status and pull requests are as of the last read that worked."]).joined(separator: "\n")
     }
 
     private func age(_ at: UInt64) -> String {
@@ -172,7 +189,7 @@ struct ContextUseBox: View {
                 PitonBoxDivider()
                 HStack(spacing: 0) {
                     stat(Self.compact(usage.totalTokens), "tokens")
-                    stat(usage.cost.formatted(.currency(code: "USD")), "cost")
+                    stat(Self.dollars(usage.cost), "cost")
                     stat("\(usage.toolCalls)", "tool calls")
                 }
             }
@@ -190,11 +207,18 @@ struct ContextUseBox: View {
     private func stat(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value).font(theme.typography.data(.body).weight(.semibold)).foregroundStyle(theme.text)
+                .lineLimit(1).minimumScaleFactor(0.7)
             Text(label).font(theme.typography.content(.footnote)).foregroundStyle(theme.dim)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, theme.space.m)
         .padding(.vertical, theme.space.s)
+    }
+
+    /// pi's cost, in US dollars: `$104.53`, the symbol leading and a point for decimals whatever the device's region
+    /// (the region's own format put `104,53 US$` on two lines).
+    static func dollars(_ amount: Double) -> String {
+        amount.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
     }
 
     /// 1900000 → "1.9M", 412000 → "412k".
@@ -238,15 +262,15 @@ struct LimitsBox: View {
     private func meter(_ label: String, _ window: SessionContext.Window, now: Date) -> some View {
         switch window {
         case .used(let percent, let resetsAt):
-            let role: Role =
+            let zone: MeterZone =
                 switch percent {
                 case 90...: .danger
                 case 70..<90: .warning
-                default: .success
+                default: .normal
                 }
             PitonMeter(
                 label: label, value: ["\(percent)%", resetsAt.map(resets)].compactMap { $0 }.joined(separator: " · "),
-                fraction: Double(percent) / 100, role: role)
+                fraction: Double(percent) / 100, zone: zone)
         case .reset(let at):
             PitonMeter(label: label, value: "reset at \(time(at))", fraction: 0)
         }
@@ -280,13 +304,15 @@ struct EnvironmentBox: View {
     var body: some View {
         PitonBox(title: "Environment", extended: $extended) {
             if extended {
-                ForEach(Array(tags.enumerated()), id: \.element.id) { index, tag in
+                // One fact per row, named, its value on the right: nothing cut off mid-list.
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                     if index > 0 { PitonBoxDivider() }
-                    PitonBoxRow(tag.title, systemImage: tag.symbol) {
-                        Text(tag.details.replacingOccurrences(of: "\n", with: " · "))
+                    PitonBoxRow(row.label, systemImage: row.symbol, indent: row.symbol == nil) {
+                        Text(row.value)
                             .font(theme.typography.data(.caption))
-                            .foregroundStyle(theme.dim)
+                            .foregroundStyle(row.tint ?? theme.dim)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
             } else {
@@ -294,6 +320,37 @@ struct EnvironmentBox: View {
                     tags: tags, symbol: \.symbol, title: \.title, details: \.details, tint: \.tint)
             }
         }
+    }
+
+    /// The extended form: where it runs and with what, each client by name, and the proxy with each secret.
+    private var rows: [(symbol: String?, label: String, value: String, tint: Color?)] {
+        var rows: [(symbol: String?, label: String, value: String, tint: Color?)] = []
+        switch environment.mode {
+        case .host:
+            rows.append(("exclamationmark.shield", "Host", "outside the sandbox", theme.warning.fg))
+        case .sandbox(let profile, let presets):
+            rows.append(("checkmark.shield", "Sandbox", "\(profile) profile", nil))
+            if !presets.isEmpty {
+                rows.append((nil, "Presets", presets.joined(separator: ", "), nil))
+            }
+        }
+        if environment.clients.isEmpty {
+            rows.append(("macbook.and.iphone", "Clients", "none", nil))
+        } else {
+            for (index, client) in environment.clients.enumerated() {
+                rows.append((index == 0 ? "macbook.and.iphone" : nil, client.label, client.kindLabel, nil))
+            }
+        }
+        switch environment.fnox {
+        case .off:
+            rows.append(("key", "Credential proxy", "off", nil))
+        case .on(let secrets):
+            rows.append(("key.fill", "Credential proxy", "fnox", nil))
+            for secret in secrets {
+                rows.append((nil, secret, "injected", nil))
+            }
+        }
+        return rows
     }
 
     private var tags: [Tag] {
@@ -330,16 +387,25 @@ struct EnvironmentBox: View {
 }
 
 extension SessionContext.ClientKind {
+    /// The client by name: the device's own name when it sent one, else its kind.
     var label: String {
         switch self {
-        case .app(let device):
+        case .app(_, let name?): name
+        case .app, .attached: kindLabel
+        }
+    }
+
+    /// What kind of client it is.
+    var kindLabel: String {
+        switch self {
+        case .app(let device, _):
             switch device {
             case "mac": "Mac"
             case "iphone": "iPhone"
             case "ipad": "iPad"
             default: device
             }
-        case .attached: "Attached (Neovim, terminal)"
+        case .attached: "Neovim or terminal"
         }
     }
 }

@@ -1833,9 +1833,11 @@ mod tests {
                         clients: vec![
                             ClientKind::App {
                                 device: crate::config::Device::Mac,
+                                name: Some("Studio".into()),
                             },
                             ClientKind::App {
                                 device: crate::config::Device::Iphone,
+                                name: None,
                             },
                             ClientKind::Attached,
                         ],

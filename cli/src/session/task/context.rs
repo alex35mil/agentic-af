@@ -48,7 +48,10 @@ impl SessionTask {
         let mut clients: Vec<ClientKind> = self
             .watchers
             .values()
-            .map(|w| ClientKind::App { device: w.device })
+            .map(|w| ClientKind::App {
+                device: w.device,
+                name: w.name.clone().filter(|n| !n.trim().is_empty()),
+            })
             .collect();
         clients.extend(self.clients.keys().map(|_| ClientKind::Attached));
         self.context.environment.clients = clients;

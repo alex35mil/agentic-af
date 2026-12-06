@@ -894,7 +894,8 @@ user, each project's header has one pill per reason, each in its status dot's co
 sessions needing input (warning) and the failed ones (danger); then its session count and its menu (New Session,
 History) under a `…`. An icon-only control (`PitonButton`'s `.glyph`) has the same hit room on all four sides of its
 symbol; at a row's trailing end (`glyphEdge()`) that room reaches past the row's edge, so the symbol lines up with the
-cards under it. Cards are tiles (`PitonTile`): solid fills without an outline, lighter under the pointer; selection
+cards under it. Cards are tiles (`PitonTile`): solid fills without an outline; nothing lightens under the pointer, the
+Mac's pointer becomes a hand over what's clickable (`pointingCursor`), a card or a panel link; selection
 is the selected fill, square leading corners in every corner style (`PitonShape.squaredLeading`), and a straight
 accent bar the card's full height at its leading edge, without the native Mac row highlight. A card's symbols (draft,
 host, clients) take no height of their own and each line keeps its text's height, so a mark appearing never changes a
@@ -1088,9 +1089,19 @@ effect. A box with nothing to show is left out.
   commits ahead and behind.
 - **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
   calls.
-- **Limits:** the account's 5-hour and weekly use (below), with when the report came.
-- **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (by device, and attached
-  RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a row each.
+- **Limits:** the account's 5-hour and weekly use (below), with when the report came. A meter's bar is neutral
+  (`meter.normal.color`) below its warning zone, yellow from 70%, red from 90%.
+- **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (each by the name its app
+  sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact:
+  the sandbox's profile, its presets, each client by name with its kind, the proxy and each secret it injects.
+
+A box's mode switch is a small chevron in its header. A box whose facts are old (the Work box after a failed tracker or
+forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
+cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
+which the panel shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read
+differently. The iPhone app sends `UIDevice.current.name`, which iOS reports as the model's generic name ("iPhone")
+unless the app has Apple's user-assigned device name entitlement, which it doesn't; there's no separate label
+setting.
 
 The daemon builds it (`session/context.rs`, `daemon/context.rs`) and sends `context` lines to the session's watchers
 whenever it changes; a session nobody watches costs nothing. Facts come from where they live:
@@ -1102,7 +1113,7 @@ whenever it changes; a session nobody watches costs nothing. Facts come from whe
   session's own state.
 - **Live** (only while some app watches, at most once a minute per session, with the tracker's and forge's MCP
   credentials as the creation route reads them, `tracker/live.rs`): the item's Status and Phase, each PR's state and
-  checks. A failed read keeps the last good values and shows the problem under the boxes.
+  checks. A failed read keeps the last good values and marks the Work box with the problem.
 
 **Limits** come only from the turns sessions already make: the pi package's status extension publishes
 `status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on

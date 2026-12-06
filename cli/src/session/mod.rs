@@ -193,8 +193,10 @@ pub enum SessionCmd {
         watcher: ClientId,
         tx: WatchTx,
         from: WatchFrom,
-        /// The device of the app watching: the context panel lists watchers by it.
+        /// The device of the app watching, and its name (the device's own, from the hello): the context panel lists
+        /// watchers by them.
         device: crate::config::Device,
+        name: Option<String>,
     },
     /// The daemon read the session's context facts that need Git, the workflow's records, or the tracker: the task
     /// keeps them and sends watchers the context when it changed.

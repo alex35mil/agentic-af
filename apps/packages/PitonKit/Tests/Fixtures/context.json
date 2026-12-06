@@ -82,7 +82,8 @@
         "clients": [
           {
             "kind": "app",
-            "device": "mac"
+            "device": "mac",
+            "name": "Studio"
           },
           {
             "kind": "app",

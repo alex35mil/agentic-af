@@ -186,15 +186,20 @@ public struct SessionContext: Decodable, Sendable, Hashable {
     }
 
     public enum ClientKind: Decodable, Sendable, Hashable {
-        case app(device: String)
+        /// An app on its device, with the name its hello gave (the Mac app sends its computer name; an iPhone's is
+        /// usually the generic "iPhone").
+        case app(device: String, name: String?)
         case attached
 
-        private enum Keys: String, CodingKey { case kind, device }
+        private enum Keys: String, CodingKey { case kind, device, name }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
             switch try c.decode(String.self, forKey: .kind) {
-            case "app": self = .app(device: try c.decode(String.self, forKey: .device))
+            case "app":
+                self = .app(
+                    device: try c.decode(String.self, forKey: .device),
+                    name: try c.decodeIfPresent(String.self, forKey: .name))
             case "attached": self = .attached
             case let kind: throw UnknownVariant(kind: "client", value: kind)
             }

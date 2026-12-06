@@ -268,7 +268,7 @@ async fn serve(
         stop_reading.abort();
         let _ = sink.close().await;
     });
-    crate::apps::serve(daemon, device, in_rx, out_tx).await;
+    crate::apps::serve(daemon, device, client, in_rx, out_tx).await;
     reader.abort();
     let _ = writer.await;
     crate::log!("view client disconnected from the tailnet: {}", who.name);

@@ -1,11 +1,15 @@
 import SwiftUI
 
-/// A context panel box: a tile with a small uppercase header (a trailing note, and a mode button when the box has an
-/// extended form) over rows separated by hairlines. Built from `PitonTile`, so it shares the session cards' look.
+/// A context panel box: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
+/// and a mode chevron when the box has an extended form) over rows separated by hairlines. Built from `PitonTile`, so
+/// it shares the session cards' look.
 struct PitonBox<Content: View>: View {
     let title: String
     var note: String?
-    /// The box's mode, when it has two: the header's button switches it.
+    /// Why the box's facts are old (a failed read): a warning mark beside the title, the details in its tooltip (a tap
+    /// on touch).
+    var problem: String?
+    /// The box's mode, when it has two: the header's chevron switches it.
     var extended: Binding<Bool>?
     @ViewBuilder var content: () -> Content
     @Environment(\.theme) private var theme
@@ -14,6 +18,7 @@ struct PitonBox<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: theme.space.s) {
                 SectionLabel(title)
+                if let problem { ProblemMark(details: problem) }
                 Spacer(minLength: theme.space.s)
                 if let note {
                     Text(note)
@@ -27,12 +32,13 @@ struct PitonBox<Content: View>: View {
                     } label: {
                         Label(
                             extended.wrappedValue ? "Show less" : "Show more",
-                            systemImage: extended.wrappedValue
-                                ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
-                        )
+                            systemImage: extended.wrappedValue ? "chevron.up" : "chevron.down")
                     }
                     .buttonStyle(PitonButton(.glyph, role: .quiet))
+                    .font(theme.typography.data(.label))
+                    .foregroundStyle(theme.dim)
                     .help(extended.wrappedValue ? "Show less" : "Show more")
+                    .pointingCursor()
                     .glyphEdge()
                 }
             }
@@ -48,8 +54,33 @@ struct PitonBox<Content: View>: View {
     }
 }
 
+/// A box's warning: a small mark in the warning color whose tooltip (a tap on touch) holds the details.
+private struct ProblemMark: View {
+    let details: String
+    @State private var shown = false
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .font(theme.typography.data(.label))
+            .foregroundStyle(theme.warning.fg)
+            .help(details)
+            .contentShape(Rectangle())
+            .onTapGesture { shown.toggle() }
+            .popover(isPresented: $shown) {
+                Text(details)
+                    .font(theme.typography.data(.caption))
+                    .foregroundStyle(theme.text)
+                    .padding(theme.space.m)
+                    .frame(maxWidth: 320)
+                    .presentationCompactAdaptation(.popover)
+            }
+            .accessibilityLabel("Out of date: \(details)")
+    }
+}
+
 /// A row of a box: an optional leading symbol, its label, and trailing content; a hairline above every row but the
-/// first in its box (`PitonBoxRows`). A link row opens its page and lightens under the pointer.
+/// first in its box (`PitonBoxRows`). A link row opens its page; on the Mac the pointer turns into a hand over it.
 struct PitonBoxRow<Trailing: View>: View {
     let label: String
     var detail: String?
@@ -57,7 +88,6 @@ struct PitonBoxRow<Trailing: View>: View {
     var link: String?
     var indent = false
     @ViewBuilder var trailing: () -> Trailing
-    @State private var hovered = false
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -87,14 +117,11 @@ struct PitonBoxRow<Trailing: View>: View {
         .padding(.horizontal, theme.space.m)
         .padding(.vertical, theme.space.s)
         .frame(minHeight: theme.length("control.icon.size"))
-        .background(hovered && link != nil ? theme.color("tile.hover.background") : .clear)
         .contentShape(Rectangle())
         .onTapGesture {
             if let link { Browser.open(link) }
         }
-        #if os(macOS)
-            .onHover { hovered = $0 }
-        #endif
+        .pointingCursor(link != nil)
         .accessibilityAddTraits(link != nil ? .isLink : [])
     }
 }
@@ -150,7 +177,7 @@ struct PitonMeter: View {
     let value: String
     /// 0...1; nil: no bar (nothing known).
     let fraction: Double?
-    var role: Role = .accent
+    var zone: MeterZone = .normal
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -165,7 +192,7 @@ struct PitonMeter: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(theme.hairline)
                         Capsule()
-                            .fill(role.colors(theme).fg)
+                            .fill(zone.color(theme))
                             .frame(width: geometry.size.width * min(max(fraction, 0), 1))
                     }
                 }
@@ -174,6 +201,20 @@ struct PitonMeter: View {
         }
         .padding(.horizontal, theme.space.m)
         .padding(.vertical, theme.space.s)
+    }
+}
+
+/// Where a meter's value stands: normal draws the bar neutral (`meter.normal.color`), so only a warning or danger zone
+/// gets a color.
+enum MeterZone: Equatable {
+    case normal, warning, danger
+
+    func color(_ theme: Theme) -> Color {
+        switch self {
+        case .normal: theme.color("meter.normal.color")
+        case .warning: theme.warning.fg
+        case .danger: theme.danger.fg
+        }
     }
 }
 

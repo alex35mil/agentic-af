@@ -18,12 +18,6 @@ struct ContextPanel: View {
                     ForEach(panels, id: \.self) { panel in
                         box(panel, context)
                     }
-                    if !context.problems.isEmpty {
-                        Text(context.problems.map { "\($0.role): \($0.message)" }.joined(separator: "\n"))
-                            .font(theme.typography.data(.caption))
-                            .foregroundStyle(theme.dim)
-                            .padding(.horizontal, theme.space.xs)
-                    }
                 } else {
                     PitonProgressBar(active: true)
                 }
@@ -43,7 +37,11 @@ struct ContextPanel: View {
     private func box(_ panel: ContextBox, _ context: SessionContext) -> some View {
         switch panel {
         case .work:
-            if let work = context.work { WorkBox(work: work, checkedAt: context.checkedAt, extended: extended(.work)) }
+            if let work = context.work {
+                // The tracker and forge feed this box alone: their failed reads are its warning mark.
+                WorkBox(
+                    work: work, checkedAt: context.checkedAt, problems: context.problems, extended: extended(.work))
+            }
         case .changes:
             if let changes = context.changes { ChangesBox(changes: changes, extended: extended(.changes)) }
         case .context:
