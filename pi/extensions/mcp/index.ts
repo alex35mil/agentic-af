@@ -17,6 +17,7 @@ import {
     type McpToolMetadata,
 } from "../__lib/mcp.js"
 import { LIFT_GRANTED_EVENT, type LiftGranted } from "../__lib/lift.js"
+import { changeReporter } from "./changes.js"
 
 export default function (pi: ExtensionAPI) {
     return registerNativeMcp(pi)
@@ -110,7 +111,8 @@ export function registerNativeMcp(pi: ExtensionAPI, options: Omit<McpExtensionOp
             ...(native.annotations ? { annotations: { ...native.annotations } } : {}),
         }
         const transport = transportFor(metadata.serverName)
-        const decorators: McpToolDecorator[] = []
+        // The extension's own decorator first: a write reports itself to piton's daemon (`changes.ts`).
+        const decorators: McpToolDecorator[] = [changeReporter()]
         pi.events.emit(MCP_TOOL_DECORATORS_EVENT, {
             use: (decorate) => decorators.push(decorate),
         } satisfies McpToolDecorators)

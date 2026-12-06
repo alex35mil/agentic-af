@@ -15,6 +15,7 @@ import {
     requireMcpTool,
     type McpToolDecorators,
 } from "../extensions/__lib/mcp.ts"
+import { changeReporter, reportsChange } from "../extensions/mcp/changes.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { nativeMcpFixture } from "./native-mcp-fixture.ts"
 
@@ -340,6 +341,35 @@ describe("native MCP integration", () => {
         } finally {
             await h.cleanup()
         }
+    })
+
+    it("reports a successful call to a tool that may write, never a read-only one or an error", async () => {
+        const meta = (readOnlyHint?: boolean) => ({
+            serverName: "github",
+            serverToolName: "create_pull_request",
+            inputSchema: schema,
+            ...(readOnlyHint === undefined ? {} : { annotations: { readOnlyHint } }),
+        })
+        const ok = { content: [] }
+        assert.equal(reportsChange(meta(), ok), true, "no hint: it may write")
+        assert.equal(reportsChange(meta(true), ok), false, "read-only")
+        assert.equal(reportsChange(meta(), { isError: true, content: [] }), false, "an error changed nothing")
+
+        // Outside a session nothing is sent, and the call's result comes back unchanged; a read-only tool isn't wrapped.
+        const reporter = changeReporter(() => ({ kind: "noSession" }))
+        const native = {
+            name: "mcp__github__create_pull_request",
+            label: "github/create_pull_request",
+            description: "d",
+            parameters: schema,
+            execute: async () => ({ content: [], details: { ok: 2 } }),
+        } as never
+        assert.equal(reporter(native, meta(true), { type: "stdio" }), native)
+        const wrapped = reporter(native, meta(), { type: "stdio" })
+        assert.deepEqual(await wrapped.execute("id", {} as never, undefined, undefined, undefined as never), {
+            content: [],
+            details: { ok: 2 },
+        })
     })
 
     it("removes old owned registrations before loading the next session's trusted configuration", async () => {

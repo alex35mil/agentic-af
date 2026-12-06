@@ -1082,14 +1082,16 @@ the ones `[context] panels` lists for the device, in that order (unset: all five
 app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
 
 - **Work:** the session's tracker item (reference, Status; a click opens it), its Phase, its pull requests (one as a
-  row, several as a sublist), each with its state, and its branch with its target (two badges, names as written). An Epic's or
+  row, several as a sublist), each with its state, and its branch with its target (two badges, names as written; no row
+  on a detached HEAD or for a branch that is its own target, such as a worker back on `main` after shipping). An Epic's or
   parent Task's list is its children's PRs (its Tasks', and their subtasks'), each naming its child, after its own;
   with several, the default shows the open ones, and the count says how many are merged (`8/10 merged`). Extended shows them all, and adds the
   published plan and each PR's checks.
 - **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
   recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
   `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
-  commits ahead and behind.
+  commits ahead and behind. With nothing to ship (no changed file, committed or not) the daemon sends no diff, so the
+  box is left out.
 - **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
   calls.
 - **Limits:** the account's 5-hour and weekly use (below), with when the report came.
@@ -1120,14 +1122,31 @@ setting.
 The daemon builds it (`session/context.rs`, `daemon/context.rs`) and sends `context` lines to the session's watchers
 whenever it changes; a session nobody watches costs nothing. Facts come from where they live:
 
-- **Local** (read when a watcher comes and when a run settles, debounced 2 s, off the session's task): the workflow's
+Every read follows an event, never a timer:
+
+- a watcher comes, or a run settles;
+- while some app watches, a change to the files the facts come from: the source's workflow records (`.piton/.local/`)
+  and the checkout's Git state (`HEAD` and the index in its Git directory, refs and `packed-refs` in the common one,
+  from `git rev-parse`, so a linked worktree works). Git's lock files are ignored, and the daemon's read-only Git runs
+  with `GIT_OPTIONAL_LOCKS=0`, so its own reads never set the watch off;
+- a write through the project's tracker or forge MCP server: the pi package's MCP extension sends `changed` with the
+  server's name on `agent.sock` after a call to a tool not marked `readOnlyHint` succeeds, and when that server is the
+  tracker's or forge's (`tracker::role_servers`), the daemon drops their cached answer and reads again. Writes to other
+  servers change nothing.
+
+Reads are debounced 2 s per session and run off the session's task. Changes made elsewhere (CI checks finishing, a
+merge on github.com) show at the next of these events.
+
+- **Local** (on every read): the workflow's
   records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts,
   and a parent's children's from the folders under its `tasks/`),
   Git (`project/diff.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
   session's own state.
-- **Live** (only while some app watches, at most once a minute per session, with the tracker's and forge's MCP
-  credentials as the creation route reads them, `tracker/live.rs`): the item's Status and Phase, each PR's state and
-  checks. A failed read keeps the last good values and marks the Work box with the problem.
+- **Live** (only while some app watches, with the tracker's and forge's MCP credentials as the creation route reads
+  them, `tracker/live.rs`): the item's Status and Phase, each PR's state and checks. An answer is reused for a minute
+  while it covers every PR listed; a newly listed PR, or a write through the tracker or forge, reads again (a read
+  already running when the write lands doesn't keep its answer). A failed read keeps the last good values and marks the
+  Work box with the problem.
 
 **Limits** come only from the turns sessions already make: the pi package's status extension publishes
 `status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on
@@ -2085,6 +2104,7 @@ adds `reason`: `unknown_token`, `wrong_process`, or `not_yet`; `not_allowed` add
 | `lifts` | pi | no (a stream) | — |
 | `worker_create`, `worker_delete` | pi | as `[workers.permissions]` says | once |
 | `worker_list` | pi | no | — |
+| `changed` | pi | no | — |
 
 The socket server (`agent/socket.rs`) only reads the peer, parses, accepts the token, authorizes the request for its
 caller (`channel::authorize`, exhaustive), and dispatches to the request's handler (`facts.rs`, `write.rs`, `run.rs`,

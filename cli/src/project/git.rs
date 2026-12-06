@@ -26,6 +26,9 @@ pub fn command(dir: &Path, args: &[&str]) -> Command {
         .arg(dir)
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
         .args(args)
-        .env("GIT_PAGER", "cat");
+        .env("GIT_PAGER", "cat")
+        // A read never takes the index's lock to refresh it, so it never changes the checkout (and never sets off the
+        // daemon's own watch of it, `daemon/context.rs`).
+        .env("GIT_OPTIONAL_LOCKS", "0");
     command
 }

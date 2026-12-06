@@ -109,6 +109,20 @@ pub fn branch(checkout: &Path) -> Option<String> {
     git::read(checkout, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
 
+/// Where `checkout`'s diff and branch come from in Git: its Git directory (`HEAD`, the index) and the common directory
+/// (refs), both absolute. They differ in a linked worktree, whose `.git` is a file.
+pub fn git_dirs(checkout: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let out = git::read(checkout, &["rev-parse", "--absolute-git-dir", "--git-common-dir"]).ok()?;
+    let mut lines = out.lines();
+    let git_dir = std::path::PathBuf::from(lines.next()?);
+    let common = std::path::PathBuf::from(lines.next()?);
+    let common = match common.is_absolute() {
+        true => common,
+        false => checkout.join(common),
+    };
+    Some((git_dir, common.canonicalize().ok()?))
+}
+
 /// The default branch of `checkout`'s remote, from `refs/remotes/origin/HEAD`.
 pub fn default_branch(checkout: &Path) -> Option<String> {
     let head = git::read(
