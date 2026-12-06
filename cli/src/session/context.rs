@@ -62,6 +62,9 @@ pub struct WorkItem {
 pub struct PullRequest {
     pub number: u64,
     pub url: String,
+    /// The child item whose PR it is (`#531`), in a parent's list; absent for the item's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
     /// Live; absent until the forge was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<PullState>,

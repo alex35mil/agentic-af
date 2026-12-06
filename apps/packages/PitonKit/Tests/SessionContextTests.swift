@@ -20,6 +20,7 @@ import Testing
     #expect(context.work?.item.status == "In Progress")
     #expect(context.work?.pullRequests.map(\.number) == [560, 563])
     #expect(context.work?.pullRequests.last?.checks == .passing)
+    #expect(context.work?.pullRequests.map(\.child) == [nil, "#531"], "a child's PR names its child")
     #expect(context.work?.branch?.target == "main")
     #expect(context.changes?.added == 412)
     #expect(context.changes?.listed.first?.path == "src/a.rs")

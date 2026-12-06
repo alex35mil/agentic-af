@@ -291,6 +291,7 @@ impl Daemon {
                             PullRequest {
                                 number: p.number,
                                 url: p.url.clone(),
+                                child: p.child.clone(),
                                 state: now.map(|s| s.state),
                                 checks: now.and_then(|s| s.checks),
                             }

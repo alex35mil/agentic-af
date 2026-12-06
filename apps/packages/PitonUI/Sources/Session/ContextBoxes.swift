@@ -38,9 +38,9 @@ struct WorkBox: View {
             default:
                 PitonBoxDivider()
                 PitonBoxRow("Pull requests", systemImage: "arrow.triangle.pull") {
-                    Text("\(work.pullRequests.count)").font(.caption).monospacedDigit()
+                    Text(countLabel).font(.caption).monospacedDigit()
                 }
-                ForEach(work.pullRequests) { pull($0, systemImage: nil, indent: true) }
+                ForEach(listedPulls) { pull($0, systemImage: nil, indent: true) }
             }
             if extended, let branch = work.branch {
                 PitonBoxDivider()
@@ -49,9 +49,29 @@ struct WorkBox: View {
         }
     }
 
+    /// The sublist's rows: all of them when extended; otherwise the open ones (open or draft, or not read yet), since a
+    /// parent's finished children's PRs can be many.
+    private var listedPulls: [SessionContext.PullRequest] {
+        guard !extended else { return work.pullRequests }
+        return work.pullRequests.filter { pull in
+            switch pull.state {
+            case .open?, .draft?, nil: true
+            case .merged?, .closed?: false
+            }
+        }
+    }
+
+    /// The count, and how many are open when the sublist shows only those.
+    private var countLabel: String {
+        let open = listedPulls.count
+        return extended || open == work.pullRequests.count
+            ? "\(work.pullRequests.count)" : "\(open) open of \(work.pullRequests.count)"
+    }
+
     private func pull(_ pull: SessionContext.PullRequest, systemImage: String?, indent: Bool) -> some View {
-        PitonBoxRow(
-            "#\(pull.number)", detail: extended ? pull.checks.map(checks) : nil, systemImage: systemImage,
+        let detail = [pull.child, extended ? pull.checks.map(checks) : nil].compactMap { $0 }.joined(separator: " · ")
+        return PitonBoxRow(
+            "#\(pull.number)", detail: detail.isEmpty ? nil : detail, systemImage: systemImage,
             link: pull.url, indent: indent
         ) {
             if let state = pull.state { PitonChip(state.label, role: state.role) }

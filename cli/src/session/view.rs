@@ -1775,12 +1775,14 @@ mod tests {
                             PullRequest {
                                 number: 560,
                                 url: "https://github.com/me/app/pull/560".into(),
+                                child: None,
                                 state: Some(PullState::Merged),
                                 checks: None,
                             },
                             PullRequest {
                                 number: 563,
                                 url: "https://github.com/me/app/pull/563".into(),
+                                child: Some("#531".into()),
                                 state: Some(PullState::Open),
                                 checks: Some(Checks::Passing),
                             },

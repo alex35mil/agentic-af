@@ -66,6 +66,8 @@ public struct SessionContext: Decodable, Sendable, Hashable {
     public struct PullRequest: Decodable, Sendable, Hashable, Identifiable {
         public let number: UInt64
         public let url: String
+        /// The child item whose PR it is (`#531`), in a parent's list; nil for the item's own.
+        public let child: String?
         public let state: PullState?
         public let checks: Checks?
         public var id: UInt64 { number }

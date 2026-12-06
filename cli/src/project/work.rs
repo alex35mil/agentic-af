@@ -99,7 +99,8 @@ pub struct WorkRecord {
     /// The published plan's page (a GitHub issue comment, a Linear document).
     pub plan: Option<String>,
     /// Its pull requests, oldest first: a Task's PR (`resource-ids.json`), or each finished part's then the current
-    /// part's, for a Task in parts.
+    /// part's, for a Task in parts; for an Epic or a parent Task, its own (an umbrella branch's) and then each child's
+    /// (its Tasks', and their subtasks'), each naming its child.
     pub pull_requests: Vec<RecordedPull>,
 }
 
@@ -107,6 +108,8 @@ pub struct WorkRecord {
 pub struct RecordedPull {
     pub number: u64,
     pub url: String,
+    /// The child whose PR it is (`#531`), for a parent's list; none for the entity's own.
+    pub child: Option<String>,
 }
 
 /// The work record of the entity `item_id` names, from its `metadata.json` and `resource-ids.json` under `source`'s
@@ -118,18 +121,20 @@ pub fn work_for(source: &Path, item_id: &str) -> Option<WorkRecord> {
         if !record.tracker.is(&item) {
             return None;
         }
-        let mut pull_requests: Vec<RecordedPull> = record
-            .parts
-            .iter()
-            .flat_map(|parts| parts.shipped.iter())
-            .map(|part| RecordedPull {
-                number: part.pull_request.number,
-                url: part.pull_request.url.clone(),
-            })
-            .collect();
-        for pull in recorded_pulls(dir) {
-            if !pull_requests.iter().any(|p| p.number == pull.number) {
-                pull_requests.push(pull);
+        let mut pull_requests = own_pulls(dir, &record, None);
+        // A parent's children: its Tasks (and their subtasks), each folder under its `tasks/`, each PR once.
+        for child in child_dirs(dir) {
+            let Some(child_record) = std::fs::read(child.join("metadata.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            else {
+                continue;
+            };
+            let reference = child_record.tracker.reference();
+            for pull in own_pulls(&child, &child_record, reference) {
+                if !pull_requests.iter().any(|p| p.number == pull.number) {
+                    pull_requests.push(pull);
+                }
             }
         }
         Some(WorkRecord {
@@ -137,6 +142,58 @@ pub fn work_for(source: &Path, item_id: &str) -> Option<WorkRecord> {
             pull_requests,
         })
     })
+}
+
+/// An entity's own PRs: its finished parts', then those its `resource-ids.json` records, each once.
+fn own_pulls(dir: &Path, record: &Record, child: Option<String>) -> Vec<RecordedPull> {
+    let mut pulls: Vec<RecordedPull> = record
+        .parts
+        .iter()
+        .flat_map(|parts| parts.shipped.iter())
+        .map(|part| RecordedPull {
+            number: part.pull_request.number,
+            url: part.pull_request.url.clone(),
+            child: child.clone(),
+        })
+        .collect();
+    for pull in recorded_pulls(dir) {
+        if !pulls.iter().any(|p| p.number == pull.number) {
+            pulls.push(RecordedPull {
+                child: child.clone(),
+                ..pull
+            });
+        }
+    }
+    pulls
+}
+
+/// The entity folders under `dir`'s `tasks/`, and one level below them (a parent Task's subtasks under an Epic), each
+/// child followed by its own children.
+fn child_dirs(dir: &Path) -> Vec<PathBuf> {
+    subfolders(&dir.join("tasks"))
+        .into_iter()
+        .flat_map(|child| {
+            let grandchildren = subfolders(&child.join("tasks"));
+            std::iter::once(child).chain(grandchildren)
+        })
+        .collect()
+}
+
+/// The folders in `dir`, in the order their issues were made: by the number an entity folder starts with
+/// (`<number>-<slug>`, or a dated `<YYYYMMDD>-<slug>`), then by name. The one listing every walk over the records uses.
+fn subfolders(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default();
+    let number = |path: &PathBuf| -> u64 {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.split('-').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(u64::MAX)
+    };
+    dirs.sort_by(|a, b| number(a).cmp(&number(b)).then_with(|| a.cmp(b)));
+    dirs
 }
 
 /// A parent of work in the workflow's records: an Epic or a parent Task, with the items of its Tasks or subtasks.
@@ -164,11 +221,7 @@ pub enum ParentKind {
 /// local entities (no tracker item) are skipped.
 pub fn parents(source: &Path) -> Vec<ParentRecord> {
     let local = source.join(SHARED_PATH);
-    let children_dirs = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir.join("tasks"))
-            .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
-            .unwrap_or_default()
-    };
+    let children_dirs = |dir: &Path| subfolders(&dir.join("tasks"));
     let mut out = Vec::new();
     let mut visit = |dir: &Path| {
         let Some(entity) = read_entity(dir) else { return };
@@ -269,6 +322,7 @@ fn recorded_pulls(dir: &Path) -> Vec<RecordedPull> {
             Some(RecordedPull {
                 number: entry.value.get("number")?.as_u64()?,
                 url: entry.value.get("url")?.as_str()?.to_string(),
+                child: None,
             })
         })
         .collect();
@@ -536,24 +590,13 @@ struct LinearProject {
 
 /// Every entity directory: Epics and standalone Tasks, their Tasks, and one subtask level below those.
 fn entity_dirs(local: &Path) -> Vec<PathBuf> {
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.is_dir())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     let mut dirs = Vec::new();
     for top in [local.join("epics"), local.join("tasks")]
         .iter()
-        .flat_map(|root| children(root))
+        .flat_map(|root| subfolders(root))
     {
-        for child in children(&top.join("tasks")) {
-            dirs.extend(children(&child.join("tasks")));
+        for child in subfolders(&top.join("tasks")) {
+            dirs.extend(subfolders(&child.join("tasks")));
             dirs.push(child);
         }
         dirs.push(top);
@@ -759,6 +802,50 @@ mod tests {
             "each once, the finished part first"
         );
         assert_eq!(work_for(dir.path(), "github:acme/app#99"), None);
+    }
+
+    /// Entity folders in issue order: by their number, not their name (`100-x` after `99-y`).
+    #[test]
+    fn folders_are_in_issue_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["100-later", "99-first", "20261001-local", "notes"] {
+            std::fs::create_dir_all(dir.path().join(name)).unwrap();
+        }
+        let names: Vec<String> = subfolders(dir.path())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["99-first", "100-later", "20261001-local", "notes"]);
+    }
+
+    /// A parent's Work lists its children's PRs, each naming its child, after its own (none here: no umbrella branch).
+    #[test]
+    fn a_parents_pull_requests_are_its_childrens() {
+        let (dir, _) = project();
+        let epic = dir.path().join(SHARED_PATH).join("epics/10-rollout");
+        let pulls = |entity: &str, number: u64| {
+            serde_json::json!({"entity": entity, "resourceIds": [
+                {"scope": {"kind": "github-pull-request"},
+                 "value": {"number": number, "url": format!("https://github.com/acme/app/pull/{number}")}}
+            ]})
+            .to_string()
+        };
+        std::fs::write(epic.join("tasks/12-cli/resource-ids.json"), pulls("12-cli", 41)).unwrap();
+        std::fs::write(epic.join("tasks/13-docs/resource-ids.json"), pulls("13-docs", 42)).unwrap();
+        let record = work_for(dir.path(), "github:acme/app#10").unwrap();
+        assert_eq!(
+            record
+                .pull_requests
+                .iter()
+                .map(|p| (p.number, p.child.as_deref()))
+                .collect::<Vec<_>>(),
+            [(41, Some("#12")), (42, Some("#13"))]
+        );
+        assert_eq!(
+            work_for(dir.path(), "github:acme/app#12").unwrap().pull_requests[0].child,
+            None,
+            "a Task's own PR names no child"
+        );
     }
 
     /// The fixture's Epic lists its three planned Tasks and has two started under it; the started Task's own record is

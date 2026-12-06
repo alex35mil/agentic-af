@@ -1078,7 +1078,9 @@ the ones `[context] panels` lists for the device, in that order (unset: all five
 effect. A box with nothing to show is left out.
 
 - **Work:** the session's tracker item (reference, Status; a click opens it), its published plan, and its pull requests
-  (one as a row, several as a sublist), each with its state. Extended adds the Phase, each PR's checks, and the branch
+  (one as a row, several as a sublist), each with its state. An Epic's or parent Task's list is its children's PRs
+  (its Tasks', and their subtasks'), each naming its child, after its own; with several, the default shows the open
+  ones and the count (`2 open of 10`). Extended shows them all, and adds the Phase, each PR's checks, and the branch
   with its target.
 - **Changes:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
   recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
@@ -1094,7 +1096,8 @@ The daemon builds it (`session/context.rs`, `daemon/context.rs`) and sends `cont
 whenever it changes; a session nobody watches costs nothing. Facts come from where they live:
 
 - **Local** (read when a watcher comes and when a run settles, debounced 2 s, off the session's task): the workflow's
-  records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts),
+  records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts,
+  and a parent's children's from the folders under its `tasks/`),
   Git (`project/changes.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
   session's own state.
 - **Live** (only while some app watches, at most once a minute per session, with the tracker's and forge's MCP

@@ -21,6 +21,7 @@
           {
             "number": 563,
             "url": "https://github.com/me/app/pull/563",
+            "child": "#531",
             "state": "open",
             "checks": "passing"
           }
