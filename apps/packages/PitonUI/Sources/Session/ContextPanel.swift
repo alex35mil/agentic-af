@@ -3,7 +3,8 @@ import SwiftUI
 
 /// What's around a session: its work item and pull requests, what its checkout changes, how full its context is, its
 /// account's limits, and where it runs. The boxes and their order are `[context] panels` for this device, each Default
-/// or Extended as `[context] extended` says; a box's header button switches its mode and saves it. A box with nothing
+/// or Extended as `[context] extended` says; a box's header button switches it in this session alone, until the app
+/// quits, without touching the setting. A box with nothing
 /// to show (no item, no changes, no stats, no limits) is left out. Starts at the very top of the panel's column, where
 /// the conversation's visible area starts under the toolbar.
 struct ContextPanel: View {
@@ -53,14 +54,16 @@ struct ContextPanel: View {
         }
     }
 
-    /// A box's mode, as the host keeps it for this device; switching it saves the extended list in the device section
-    /// in effect here (every device when none is set yet).
+    /// A box's mode in this session: switched here, or the setting's.
     private func extended(_ panel: ContextBox) -> Binding<Bool> {
         Binding(
-            get: { ContextPreferences().extended(store.daemon).contains(panel) },
+            get: {
+                store.contextModes.extended(
+                    panel, in: session, defaults: ContextPreferences().extended(store.daemon))
+            },
             set: { _ in
-                let value = ContextPreferences.toggled(panel, in: ContextPreferences().extended(store.daemon))
-                Task { await store.setClientSetting(ContextPreferences.extendedKey, to: value) }
+                store.contextModes.toggle(
+                    panel, in: session, defaults: ContextPreferences().extended(store.daemon))
             })
     }
 }

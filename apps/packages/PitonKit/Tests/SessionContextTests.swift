@@ -84,11 +84,28 @@ private func state(panels: JSON, extended: JSON) throws -> DaemonState {
     #expect(context.extended(unset).isEmpty)
 }
 
-@Test func switchingABoxsModeTogglesItInTheExtendedList() {
+@Test func settingsSwitchesABoxsStartingModeInTheExtendedList() {
     #expect(ContextPreferences.toggled(.work, in: []) == .array([.string("work")]))
     #expect(ContextPreferences.toggled(.work, in: [.work, .changes]) == .array([.string("changes")]))
     #expect(
         ContextPreferences.toggled(.environment, in: [.changes])
             == .array([.string("changes"), .string("environment")]),
         "the boxes' order")
+}
+
+@Test func switchingABoxsModeChangesItInThatSessionAlone() {
+    var modes = ContextBoxModes()
+    #expect(modes.extended(.work, in: 1, defaults: [.changes]) == false, "the setting's mode until switched")
+    #expect(modes.extended(.changes, in: 1, defaults: [.changes]))
+    modes.toggle(.work, in: 1, defaults: [.changes])
+    modes.toggle(.changes, in: 1, defaults: [.changes])
+    #expect(modes.extended(.work, in: 1, defaults: [.changes]))
+    #expect(modes.extended(.changes, in: 1, defaults: [.changes]) == false)
+    #expect(modes.extended(.work, in: 2, defaults: [.changes]) == false, "another session keeps the setting's")
+    #expect(modes.extended(.changes, in: 2, defaults: [.changes]))
+    // A switched box keeps its session's mode when the setting changes; the others follow the setting.
+    #expect(modes.extended(.work, in: 1, defaults: []))
+    #expect(modes.extended(.environment, in: 1, defaults: [.environment]))
+    modes.toggle(.work, in: 1, defaults: [])
+    #expect(modes.extended(.work, in: 1, defaults: [.work]) == false, "switched back, it's the session's still")
 }

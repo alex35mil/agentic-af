@@ -16,7 +16,8 @@ public enum ContextBox: String, Sendable, CaseIterable, Identifiable {
 }
 
 /// The host's `[context]` values for this device (`config.client.toml`): which boxes the panel shows, in order, and
-/// which are extended; this device's copy of them for starting offline. An unset value is the app's default.
+/// which start extended; this device's copy of them for starting offline. An unset value is the app's default. A box
+/// switched in one session is that session's alone (`ContextBoxModes`), never saved here.
 public struct ContextPreferences {
     let defaults: UserDefaults
 
@@ -73,17 +74,35 @@ public struct ContextPreferences {
         return (cached ?? nil) ?? ContextBox.allCases
     }
 
-    /// The extended boxes in effect: the host's for this device, else the last cached, else none.
+    /// The boxes that start extended: the host's for this device, else the last cached, else none.
     public func extended(_ state: DaemonState?) -> Set<ContextBox> {
         if let state { return Self.extended(in: state) ?? [] }
         let names = defaults.stringArray(forKey: Self.extendedCacheKey) ?? []
         return Set(names.compactMap(ContextBox.init(rawValue:)))
     }
 
-    /// The extended list after `panel` switched mode: what the box's header button saves.
+    /// The `[context] extended` list with `panel` switched: what Settings saves when a box's starting mode changes.
     public static func toggled(_ panel: ContextBox, in extended: Set<ContextBox>) -> JSON {
         var next = extended
         if next.contains(panel) { next.remove(panel) } else { next.insert(panel) }
         return .array(ContextBox.allCases.filter(next.contains).map { .string($0.rawValue) })
+    }
+}
+
+/// The boxes switched in each session by their header button: that session's mode for them, for as long as the app
+/// runs. A box not switched there follows `[context] extended`, so a changed setting still reaches it.
+public struct ContextBoxModes: Equatable, Sendable {
+    private var switched: [SessionKey: [ContextBox: Bool]] = [:]
+
+    public init() {}
+
+    /// Whether `box` is extended in `session`: its own mode when switched there, else the setting's.
+    public func extended(_ box: ContextBox, in session: SessionKey, defaults: Set<ContextBox>) -> Bool {
+        switched[session]?[box] ?? defaults.contains(box)
+    }
+
+    /// Switches `box` in `session` alone.
+    public mutating func toggle(_ box: ContextBox, in session: SessionKey, defaults: Set<ContextBox>) {
+        switched[session, default: [:]][box] = !extended(box, in: session, defaults: defaults)
     }
 }

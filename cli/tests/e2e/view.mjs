@@ -424,6 +424,35 @@ const tests = {
         c.close();
     },
 
+    async "the context panel: a watched live session gets context lines, after a daemon restart too"(ctx) {
+        let c = viewClient(ctx, "mac");
+        await c.req("sessions.subscribe");
+        const key = await settled(c, ctx.ws);
+        await c.req("session.watch", { session: key });
+        const first = await c.wait((m) => m.type === "context" && m.session === key, 20000);
+        assert.ok(first.context.environment, "every context has its environment");
+        assert.deepEqual(first.context.environment.clients, [{ kind: "app", device: "mac", name: "mac" }]);
+        // The daemon restarts: the session resumes; a new watcher (the app reconnecting) gets its context again.
+        c.close();
+        ctx.daemon.kill("SIGTERM");
+        await ctx.daemon.exited;
+        ctx.daemon = await startDaemon(ctx);
+        c = viewClient(ctx, "mac");
+        // Watched as soon as it's live, while its view still rebuilds from pi's entries (what an app reconnecting after
+        // the restart does): its context comes after its snapshot, with pi's stats, without waiting for a new run.
+        for (let i = 0; i < 400; i++) {
+            const s = (await c.req("sessions.list")).sessions.find((s) => s.key === key);
+            if (s?.state === "live") break;
+            await sleep(20);
+        }
+        await c.req("session.watch", { session: key });
+        const snapshot = await c.wait((m) => m.type === "snapshot" && m.session === key, 20000);
+        const withStats = await c.wait((m) => m.type === "context" && m.session === key && m.context.context, 20000);
+        assert.ok(c.lines.indexOf(withStats) > c.lines.indexOf(snapshot), "after the snapshot");
+        assert.ok(withStats.context.context.window > 0, JSON.stringify(withStats.context));
+        c.close();
+    },
+
     async "tools and dialogs; answering from the view"(ctx) {
         const c = viewClient(ctx, "phone");
         const key = await settled(c, ctx.ws);

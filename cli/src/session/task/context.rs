@@ -11,6 +11,8 @@ impl SessionTask {
         self.refresh_clients();
         self.context_sent = None;
         self.publish_context();
+        // pi's stats now, not at the next settled run: a session resumed after a restart has had no run yet.
+        self.internal(Internal::SessionStats);
         self.want_context();
         let _ = watcher;
     }
@@ -72,9 +74,20 @@ impl SessionTask {
         if self.context_sent.as_ref() == Some(&line) {
             return;
         }
-        for w in self.watchers.values() {
+        // Only to watchers that have their snapshot: one waiting for the view's rebuild (every session right after a
+        // daemon restart) gets it with its snapshot (`send_waiting_snapshots`), after the session view it belongs to.
+        for w in self.watchers.values().filter(|w| !w.awaiting_snapshot) {
             let _ = w.tx.send(line.clone());
         }
         self.context_sent = Some(line);
+    }
+
+    /// The context as it is now, to a watcher that just got its snapshot.
+    pub(super) fn context_line(&mut self) -> Arc<str> {
+        self.refresh_clients();
+        let key = lock(&self.shared).key;
+        json!({"type": "context", "session": key, "context": self.context.context()})
+            .to_string()
+            .into()
     }
 }

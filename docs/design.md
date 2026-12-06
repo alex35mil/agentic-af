@@ -1075,8 +1075,8 @@ it:
 
 What's around a live session, in boxes (`ContextPanel`, `ContextBoxes`; `PitonBox` tiles in the session cards' style),
 the ones `[context] panels` lists for the device, in that order (unset: all five), each Default or Extended as
-`[context] extended` says (unset: none); a box's header button switches its mode and saves it to the device section in
-effect. A box with nothing to show is left out.
+`[context] extended` says (unset: none). A box's header button switches its mode in that session alone, kept in the
+app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
 
 - **Work:** the session's tracker item (reference, Status; a click opens it), its published plan, and its pull requests
   (one as a row, several as a sublist), each with its state. An Epic's or parent Task's list is its children's PRs

@@ -69,6 +69,8 @@ public final class Store {
     public private(set) var models: [SessionKey: SessionModel] = [:]
     /// Watched live sessions' context panels, by key: the daemon's latest.
     public private(set) var contexts: [SessionKey: SessionContext] = [:]
+    /// The context boxes switched in each session, kept while the app runs; a session's switches outlive its watch.
+    public var contextModes = ContextBoxModes()
     /// The last failed request, for the UI to show.
     public var lastError: String?
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it

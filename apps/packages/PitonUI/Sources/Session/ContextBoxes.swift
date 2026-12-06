@@ -151,7 +151,7 @@ struct ChangesBox: View {
                 VStack(alignment: .leading, spacing: theme.space.xs) {
                     ForEach(changes.listed) { file in
                         HStack(spacing: theme.space.s) {
-                            Text(file.path).lineLimit(1).truncationMode(.head)
+                            Text(file.path).lineLimit(1).truncationMode(.head).tooltipWhenCut(file.path)
                             Spacer(minLength: theme.space.s)
                             Text("+\(file.added)").foregroundStyle(theme.success.fg)
                             Text("−\(file.removed)").foregroundStyle(theme.danger.fg)
@@ -304,15 +304,19 @@ struct EnvironmentBox: View {
     var body: some View {
         PitonBox(title: "Environment", extended: $extended) {
             if extended {
-                // One fact per row, named, its value on the right: nothing cut off mid-list.
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                // One fact per row, named, its value on the right. A fact's sublist (presets, clients, secrets) sits
+                // under it without hairlines, like the pull requests' list; hairlines only between facts.
+                ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                     if index > 0 { PitonBoxDivider() }
-                    PitonBoxRow(row.label, systemImage: row.symbol, indent: row.symbol == nil) {
-                        Text(row.value)
-                            .font(theme.typography.data(.caption))
-                            .foregroundStyle(row.tint ?? theme.dim)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    ForEach(Array(group.enumerated()), id: \.offset) { _, row in
+                        PitonBoxRow(row.label, systemImage: row.symbol, indent: row.symbol == nil) {
+                            Text(row.value)
+                                .font(theme.typography.data(.caption))
+                                .foregroundStyle(row.tint ?? theme.dim)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .tooltipWhenCut(row.value)
+                        }
                     }
                 }
             } else {
@@ -322,35 +326,36 @@ struct EnvironmentBox: View {
         }
     }
 
-    /// The extended form: where it runs and with what, each client by name, and the proxy with each secret.
-    private var rows: [(symbol: String?, label: String, value: String, tint: Color?)] {
-        var rows: [(symbol: String?, label: String, value: String, tint: Color?)] = []
+    typealias Row = (symbol: String?, label: String, value: String, tint: Color?)
+
+    /// The extended form, one group per fact: its row, then its sublist. Where it runs and with what, the clients by
+    /// name, and the proxy with each secret.
+    private var groups: [[Row]] {
+        var groups: [[Row]] = []
         switch environment.mode {
         case .host:
-            rows.append(("exclamationmark.shield", "Host", "outside the sandbox", theme.warning.fg))
+            groups.append([("exclamationmark.shield", "Host", "outside the sandbox", theme.warning.fg)])
         case .sandbox(let profile, let presets):
-            rows.append(("checkmark.shield", "Sandbox", "\(profile) profile", nil))
-            if !presets.isEmpty {
-                rows.append((nil, "Presets", presets.joined(separator: ", "), nil))
-            }
+            groups.append(
+                [("checkmark.shield", "Sandbox", "\(profile) profile", nil)]
+                    + presets.map { (nil, $0, "preset", nil) })
         }
-        if environment.clients.isEmpty {
-            rows.append(("macbook.and.iphone", "Clients", "none", nil))
-        } else {
-            for (index, client) in environment.clients.enumerated() {
-                rows.append((index == 0 ? "macbook.and.iphone" : nil, client.label, client.kindLabel, nil))
-            }
-        }
+        groups.append(
+            [
+                (
+                    "macbook.and.iphone", "Clients",
+                    environment.clients.isEmpty ? "none" : "\(environment.clients.count)", nil
+                )
+            ]
+                + environment.clients.map { (nil, $0.label, $0.kindLabel, nil) })
         switch environment.fnox {
         case .off:
-            rows.append(("key", "Credential proxy", "off", nil))
+            groups.append([("key", "Credential proxy", "off", nil)])
         case .on(let secrets):
-            rows.append(("key.fill", "Credential proxy", "fnox", nil))
-            for secret in secrets {
-                rows.append((nil, secret, "injected", nil))
-            }
+            groups.append(
+                [("key.fill", "Credential proxy", "fnox", nil)] + secrets.map { (nil, $0, "injected", nil) })
         }
-        return rows
+        return groups
     }
 
     private var tags: [Tag] {

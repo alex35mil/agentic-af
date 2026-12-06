@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// A context panel box: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
-/// and a mode chevron when the box has an extended form) over rows separated by hairlines. Built from `PitonTile`, so
-/// it shares the session cards' look.
+/// and a mode mark when the box has an extended form) over rows separated by hairlines. Built from `PitonTile`, so it
+/// shares the session cards' look. A box with two modes switches on a click anywhere in its header: the mark is a
+/// chevron down while it's Default and turns into a minus when Extended.
 struct PitonBox<Content: View>: View {
     let title: String
     var note: String?
@@ -16,35 +17,7 @@ struct PitonBox<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: theme.space.s) {
-                SectionLabel(title)
-                if let problem { ProblemMark(details: problem) }
-                Spacer(minLength: theme.space.s)
-                if let note {
-                    Text(note)
-                        .font(theme.typography.data(.label))
-                        .foregroundStyle(theme.dim)
-                        .lineLimit(1)
-                }
-                if let extended {
-                    Button {
-                        extended.wrappedValue.toggle()
-                    } label: {
-                        Label(
-                            extended.wrappedValue ? "Show less" : "Show more",
-                            systemImage: extended.wrappedValue ? "chevron.up" : "chevron.down")
-                    }
-                    .buttonStyle(PitonButton(.glyph, role: .quiet))
-                    .font(theme.typography.data(.label))
-                    .foregroundStyle(theme.dim)
-                    .help(extended.wrappedValue ? "Show less" : "Show more")
-                    .pointingCursor()
-                    .glyphEdge()
-                }
-            }
-            .padding(.leading, theme.space.m)
-            .padding(.trailing, theme.space.s)
-            .padding(.top, theme.space.xs)
+            header
             VStack(alignment: .leading, spacing: 0) {
                 content()
             }
@@ -52,35 +25,64 @@ struct PitonBox<Content: View>: View {
         }
         .pitonTile()
     }
+
+    @ViewBuilder
+    private var header: some View {
+        let row = HStack(spacing: theme.space.s) {
+            SectionLabel(title)
+            if let problem { ProblemMark(details: problem) }
+            Spacer(minLength: theme.space.s)
+            if let note {
+                Text(note)
+                    .font(theme.typography.data(.label))
+                    .foregroundStyle(theme.dim)
+                    .lineLimit(1)
+                    .tooltipWhenCut(note)
+            }
+            if let extended {
+                Image(systemName: extended.wrappedValue ? "minus" : "chevron.down")
+                    .contentTransition(.symbolEffect(.replace.downUp))
+                    .font(theme.typography.data(.label))
+                    .foregroundStyle(theme.dim)
+                    .frame(width: theme.length("font.body.size"))
+            }
+        }
+        .padding(.leading, theme.space.m)
+        .padding(.trailing, theme.space.s + 2)
+        .padding(.vertical, theme.space.xs)
+        .frame(minHeight: theme.length("control.icon.size"))
+        if let extended {
+            row
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.snappy(duration: 0.2)) { extended.wrappedValue.toggle() }
+                }
+                .pointingCursor()
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(extended.wrappedValue ? "Shows less" : "Shows more")
+        } else {
+            row
+        }
+    }
 }
 
-/// A box's warning: a small mark in the warning color whose tooltip (a tap on touch) holds the details.
+/// A box's warning: a small mark in the warning color whose tooltip holds the details.
 private struct ProblemMark: View {
     let details: String
-    @State private var shown = false
     @Environment(\.theme) private var theme
 
     var body: some View {
         Image(systemName: "exclamationmark.triangle.fill")
             .font(theme.typography.data(.label))
             .foregroundStyle(theme.warning.fg)
-            .help(details)
-            .contentShape(Rectangle())
-            .onTapGesture { shown.toggle() }
-            .popover(isPresented: $shown) {
-                Text(details)
-                    .font(theme.typography.data(.caption))
-                    .foregroundStyle(theme.text)
-                    .padding(theme.space.m)
-                    .frame(maxWidth: 320)
-                    .presentationCompactAdaptation(.popover)
-            }
+            .pitonTooltip(details)
             .accessibilityLabel("Out of date: \(details)")
     }
 }
 
-/// A row of a box: an optional leading symbol, its label, and trailing content; a hairline above every row but the
-/// first in its box (`PitonBoxRows`). A link row opens its page; on the Mac the pointer turns into a hand over it.
+/// A row of a box: an optional leading symbol, its label, and trailing content. A link row opens its page; on the Mac
+/// the pointer turns into a hand over it. A label cut off with … shows in full in a tooltip.
 struct PitonBoxRow<Trailing: View>: View {
     let label: String
     var detail: String?
@@ -111,6 +113,11 @@ struct PitonBoxRow<Trailing: View>: View {
             }
             .lineLimit(1)
             .truncationMode(.middle)
+            .tooltipWhenCut(
+                [label, detail].compactMap { $0 }.joined(separator: " "),
+                tap: link == nil ? .showsFullText : .belongsToRow
+            )
+            .layoutPriority(1)
             Spacer(minLength: theme.space.s)
             trailing()
         }
@@ -218,7 +225,7 @@ enum MeterZone: Equatable {
     }
 }
 
-/// A row of equal tags, each a symbol and a short value, with its details on hover (a tap on touch).
+/// A row of equal tags, each a symbol and a short value, with its details in a tooltip.
 struct PitonTags<Tag: Identifiable>: View {
     let tags: [Tag]
     let symbol: (Tag) -> String
@@ -242,7 +249,6 @@ struct PitonTags<Tag: Identifiable>: View {
         let title: String
         let details: String
         let tint: Color?
-        @State private var shown = false
         @Environment(\.theme) private var theme
 
         var body: some View {
@@ -255,16 +261,7 @@ struct PitonTags<Tag: Identifiable>: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, theme.space.s)
             .pitonShape(.m, fill: theme.base, border: .clear, borderWidth: 0)
-            .contentShape(Rectangle())
-            .help(details)
-            .onTapGesture { shown.toggle() }
-            .popover(isPresented: $shown) {
-                Text(details)
-                    .font(theme.typography.data(.caption))
-                    .foregroundStyle(theme.text)
-                    .padding(theme.space.m)
-                    .presentationCompactAdaptation(.popover)
-            }
+            .pitonTooltip(details)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(title): \(details)")
         }

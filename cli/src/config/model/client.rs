@@ -231,7 +231,7 @@ pub struct ClientFile {
 /// ```toml
 /// [context]
 /// panels = ["work", "changes", "limits"]   # which boxes, in order; unset: all five
-/// extended = ["changes"]                   # the boxes shown extended; unset: none
+/// extended = ["changes"]                   # the boxes that start extended; unset: none
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
