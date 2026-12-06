@@ -4,8 +4,8 @@ import SwiftUI
 /// The context panel's boxes, one view each. Each takes its slice of the session's context and whether it's extended;
 /// the panel (`ContextPanel`) orders them and hides the ones with nothing to show.
 
-/// The work item, its plan, its pull requests (one flat, several as a sublist), and, extended, its Phase, each pull
-/// request's checks, and the branch.
+/// The work item, its Phase, its pull requests (one flat, several as a sublist), and its branch; extended, its plan and
+/// each pull request's checks.
 struct WorkBox: View {
     let work: SessionContext.Work
     let checkedAt: UInt64?
@@ -25,11 +25,11 @@ struct WorkBox: View {
             ) {
                 if let status = work.item.status { PitonChip(status, role: .accent) }
             }
-            if extended, let phase = work.item.phase {
+            if let phase = work.item.phase {
                 PitonBoxDivider()
                 PitonBoxRow("Phase", systemImage: "circle.lefthalf.filled") { PitonChip(phase) }
             }
-            if let plan = work.plan {
+            if extended, let plan = work.plan {
                 PitonBoxDivider()
                 PitonBoxRow("Plan", systemImage: "list.bullet", link: plan) {
                     Image(systemName: "arrow.up.right").font(.caption)
@@ -48,9 +48,10 @@ struct WorkBox: View {
                 }
                 ForEach(listedPulls) { pull($0, systemImage: nil, indent: true) }
             }
-            if extended, let branch = work.branch {
+            if let branch = work.branch {
                 PitonBoxDivider()
-                PitonBoxRow(branch.name, detail: "→ \(branch.target)", systemImage: "arrow.branch")
+                PitonBoxRow(
+                    branch.name, detail: "→ \(branch.target)", systemImage: "arrow.branch", labelKind: .code)
             }
         }
     }

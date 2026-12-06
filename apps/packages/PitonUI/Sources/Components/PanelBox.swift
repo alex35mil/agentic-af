@@ -123,6 +123,11 @@ private struct ProblemMark: View {
     }
 }
 
+/// What a row's label is: text in the body font, or code (a branch, a path) in the code font.
+enum PitonBoxLabel {
+    case text, code
+}
+
 /// A row of a box: an optional leading symbol, its label, and trailing content. A link row opens its page; on the Mac
 /// the pointer turns into a hand over it. A label cut off with … shows in full in a tooltip.
 struct PitonBoxRow<Trailing: View>: View {
@@ -131,6 +136,7 @@ struct PitonBoxRow<Trailing: View>: View {
     var systemImage: String?
     var link: String?
     var indent = false
+    var labelKind: PitonBoxLabel = .text
     @ViewBuilder var trailing: () -> Trailing
     @Environment(\.theme) private var theme
 
@@ -145,7 +151,7 @@ struct PitonBoxRow<Trailing: View>: View {
             }
             HStack(spacing: theme.space.xs + 2) {
                 Text(label)
-                    .font(theme.typography.content(.callout))
+                    .font(labelFont)
                     .foregroundStyle(theme.text)
                 if let detail {
                     Text(detail)
@@ -175,25 +181,37 @@ struct PitonBoxRow<Trailing: View>: View {
         .pointingCursor(link != nil)
         .accessibilityAddTraits(link != nil ? .isLink : [])
     }
+
+    private var labelFont: Font {
+        switch labelKind {
+        case .text: theme.typography.content(.callout)
+        case .code: theme.typography.data(.callout)
+        }
+    }
 }
 
 extension PitonBoxRow where Trailing == EmptyView {
-    init(_ label: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false)
-    {
-        self.init(label: label, detail: detail, systemImage: systemImage, link: link, indent: indent) { EmptyView() }
+    init(
+        _ label: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
+        labelKind: PitonBoxLabel = .text
+    ) {
+        self.init(
+            label: label, detail: detail, systemImage: systemImage, link: link, indent: indent, labelKind: labelKind
+        ) { EmptyView() }
     }
 }
 
 extension PitonBoxRow {
     init(
         _ label: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
-        @ViewBuilder trailing: @escaping () -> Trailing
+        labelKind: PitonBoxLabel = .text, @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.label = label
         self.detail = detail
         self.systemImage = systemImage
         self.link = link
         self.indent = indent
+        self.labelKind = labelKind
         self.trailing = trailing
     }
 }
