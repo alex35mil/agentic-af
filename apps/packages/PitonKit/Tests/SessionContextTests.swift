@@ -25,8 +25,9 @@ import Testing
     #expect(context.changes?.added == 412)
     #expect(context.changes?.listed.first?.path == "src/a.rs")
     #expect(context.context?.percent == 41.2)
+    #expect(context.context?.zone == .normal, "the host's zone, decoded")
     #expect(context.limits?.fiveHour == .reset(at: 1_793_359_800))
-    #expect(context.limits?.weekly == .used(percent: 81, resetsAt: 1_793_588_400))
+    #expect(context.limits?.weekly == .used(percent: 81, resetsAt: 1_793_588_400, zone: .warning))
     #expect(context.limits?.scope != nil)
     #expect(context.environment.mode == .sandbox(profile: "standard", presets: ["swift", "rust"]))
     #expect(

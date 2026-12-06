@@ -108,21 +108,56 @@ pub struct ContextUse {
     pub total_tokens: u64,
     pub cost: f64,
     pub tool_calls: u64,
+    /// Where `percent` stands against `[zones.window]`; absent with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<Zone>,
 }
 
 impl ContextUse {
-    /// pi's `get_session_stats` data; `None` when it has no context window (no model).
-    pub fn from_stats(data: &serde_json::Value) -> Option<Self> {
+    /// pi's `get_session_stats` data, its zone by `zones`; `None` when it has no context window (no model).
+    pub fn from_stats(data: &serde_json::Value, zones: crate::config::Zones) -> Option<Self> {
         let usage = data.get("contextUsage")?;
         let int = |v: Option<&serde_json::Value>| v.and_then(serde_json::Value::as_u64);
+        let percent = usage.get("percent").and_then(serde_json::Value::as_f64);
         Some(ContextUse {
             tokens: int(usage.get("tokens")),
             window: int(usage.get("contextWindow"))?,
-            percent: usage.get("percent").and_then(serde_json::Value::as_f64),
+            percent,
             total_tokens: int(data.pointer("/tokens/total")).unwrap_or(0),
             cost: data.get("cost").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
             tool_calls: int(data.get("toolCalls")).unwrap_or(0),
+            zone: percent.map(|percent| Zone::of(percent, zones)),
         })
+    }
+
+    /// The same use with its zone by other thresholds (`[zones]` changed).
+    pub fn rezoned(self, zones: crate::config::Zones) -> Self {
+        Self {
+            zone: self.percent.map(|percent| Zone::of(percent, zones)),
+            ..self
+        }
+    }
+}
+
+/// Where a bar's value stands against its thresholds (`[zones]`): the apps color it by this alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Zone {
+    Normal,
+    Warning,
+    Danger,
+}
+
+impl Zone {
+    /// `percent`'s zone: danger from `danger`, warning from `warning`, normal below.
+    pub fn of(percent: f64, zones: crate::config::Zones) -> Self {
+        if percent >= f64::from(zones.danger) {
+            Zone::Danger
+        } else if percent >= f64::from(zones.warning) {
+            Zone::Warning
+        } else {
+            Zone::Normal
+        }
     }
 }
 
@@ -237,26 +272,55 @@ mod tests {
             "cost": 0.45, "toolCalls": 12,
             "contextUsage": {"tokens": 60000, "contextWindow": 200000, "percent": 30}
         });
+        let zones = crate::config::ZonesConfig::default().window;
         assert_eq!(
-            ContextUse::from_stats(&data),
+            ContextUse::from_stats(&data, zones),
             Some(ContextUse {
                 tokens: Some(60000),
                 window: 200000,
                 percent: Some(30.0),
                 total_tokens: 105000,
                 cost: 0.45,
-                tool_calls: 12
+                tool_calls: 12,
+                zone: Some(Zone::Normal),
             })
         );
         let compacted = serde_json::json!({"contextUsage": {"tokens": null, "contextWindow": 200000, "percent": null}});
         assert_eq!(
-            ContextUse::from_stats(&compacted).map(|c| (c.tokens, c.percent)),
-            Some((None, None))
+            ContextUse::from_stats(&compacted, zones).map(|c| (c.tokens, c.percent, c.zone)),
+            Some((None, None, None)),
+            "no percent, no zone"
         );
         assert_eq!(
-            ContextUse::from_stats(&serde_json::json!({"cost": 1})),
+            ContextUse::from_stats(&serde_json::json!({"cost": 1}), zones),
             None,
             "no model: no window"
+        );
+    }
+
+    #[test]
+    fn zones_start_at_their_thresholds() {
+        let zones = crate::config::Zones {
+            warning: 80,
+            danger: 90,
+        };
+        assert_eq!(Zone::of(79.9, zones), Zone::Normal);
+        assert_eq!(Zone::of(80.0, zones), Zone::Warning);
+        assert_eq!(Zone::of(89.9, zones), Zone::Warning);
+        assert_eq!(Zone::of(90.0, zones), Zone::Danger);
+        assert_eq!(Zone::of(100.0, zones), Zone::Danger);
+        let data = serde_json::json!({"contextUsage": {"tokens": 850000, "contextWindow": 1000000, "percent": 85}});
+        let usage = ContextUse::from_stats(&data, zones).unwrap();
+        assert_eq!(usage.zone, Some(Zone::Warning));
+        assert_eq!(
+            usage
+                .rezoned(crate::config::Zones {
+                    warning: 60,
+                    danger: 85
+                })
+                .zone,
+            Some(Zone::Danger),
+            "a changed [zones] applies to the use already read"
         );
     }
 

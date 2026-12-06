@@ -176,6 +176,14 @@ login_shell = true        # base environment from `$SHELL -l`
 terminate_after = "15s"   # after closing stdin, before SIGTERM
 kill_after = "3s"         # after SIGTERM, before SIGKILL
 
+[zones.window]            # the context panel's window bar, in percent: yellow from warning, red from danger
+warning = 80              # defaults tuned for 1M-token windows (pi compacts at about 98%)
+danger = 90
+
+[zones.limits]            # the 5-hour and weekly limits bars
+warning = 70
+danger = 90
+
 [integrations.mise]       # `mise env -C <workspace>` for every launch, trust for workers
 enabled = true            # unset: used when installed, off otherwise
 command = ["mise"]        # found through the login shell's PATH

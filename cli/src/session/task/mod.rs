@@ -154,8 +154,10 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         levels: spec.levels.clone(),
         session_grants: HashMap::new(),
     });
+    let window_zones = config.zones.window;
     let task = SessionTask {
         config,
+        window_zones,
         identity: None,
         protected: spec.facts.protected,
         questions: Questions::default(),
@@ -311,6 +313,8 @@ struct SessionTask {
     /// What the context panel shows, and the context last sent to watchers (sent again only when it changed).
     context: crate::session::context::Parts,
     context_sent: Option<Arc<str>>,
+    /// `[zones.window]` as last handed (`WindowZones`): the task's `config` is the one it started with.
+    window_zones: crate::config::Zones,
 }
 
 struct Watcher {
@@ -587,6 +591,11 @@ impl SessionTask {
             }
             SessionCmd::ContextLimits(limits) => {
                 self.context.limits = limits;
+                self.publish_context();
+            }
+            SessionCmd::WindowZones(zones) => {
+                self.window_zones = zones;
+                self.context.stats = self.context.stats.take().map(|stats| stats.rezoned(zones));
                 self.publish_context();
             }
             SessionCmd::History { before, limit, reply } => {

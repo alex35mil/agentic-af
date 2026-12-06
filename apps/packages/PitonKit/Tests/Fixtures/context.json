@@ -53,7 +53,8 @@
         "percent": 41.2,
         "total_tokens": 1900000,
         "cost": 4.12,
-        "tool_calls": 86
+        "tool_calls": 86,
+        "zone": "normal"
       },
       "limits": {
         "provider": "claude-code",
@@ -64,7 +65,8 @@
         "weekly": {
           "state": "used",
           "used": 81,
-          "resets_at": 1793588400
+          "resets_at": 1793588400,
+          "zone": "warning"
         },
         "at": 1793350000000,
         "from_session": 9,

@@ -331,6 +331,10 @@ pub trait GlobalFile: serde::de::DeserializeOwned + Default {
     }
     /// Folds the local file in.
     fn merge(&mut self, local: Self);
+    /// Values only wrong together, once the files are merged.
+    fn check_merged(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl GlobalFile for HostFile {
@@ -340,6 +344,9 @@ impl GlobalFile for HostFile {
     }
     fn merge(&mut self, local: Self) {
         HostFile::merge(self, local);
+    }
+    fn check_merged(&self) -> Result<(), String> {
+        HostFile::check_merged(self)
     }
 }
 

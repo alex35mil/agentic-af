@@ -78,6 +78,8 @@ pub enum WindowNow {
         used: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         resets_at: Option<u64>,
+        /// Where `used` stands against `[zones.limits]`.
+        zone: super::context::Zone,
     },
     Reset {
         /// When it reset (Unix seconds).
@@ -86,13 +88,14 @@ pub enum WindowNow {
 }
 
 impl Window {
-    /// The window at `now_ms`.
-    pub fn at(self, now_ms: u64) -> WindowNow {
+    /// The window at `now_ms`, its use zoned by `zones`.
+    pub fn at(self, now_ms: u64, zones: crate::config::Zones) -> WindowNow {
         match self.resets_at {
             Some(reset) if reset.saturating_mul(1000) <= now_ms => WindowNow::Reset { at: reset },
             Some(_) | None => WindowNow::Used {
                 used: self.used,
                 resets_at: self.resets_at,
+                zone: super::context::Zone::of(f64::from(self.used), zones),
             },
         }
     }
@@ -216,24 +219,40 @@ mod tests {
             used: 92,
             resets_at: Some(1_000),
         };
+        let zones = crate::config::ZonesConfig::default().limits;
         assert_eq!(
-            window.at(999_999),
+            window.at(999_999, zones),
             WindowNow::Used {
                 used: 92,
-                resets_at: Some(1_000)
+                resets_at: Some(1_000),
+                zone: super::super::context::Zone::Danger,
             }
         );
-        assert_eq!(window.at(1_000_000), WindowNow::Reset { at: 1_000 });
+        assert_eq!(window.at(1_000_000, zones), WindowNow::Reset { at: 1_000 });
         let unknown = Window {
             used: 5,
             resets_at: None,
         };
         assert_eq!(
-            unknown.at(u64::MAX),
+            unknown.at(u64::MAX, zones),
             WindowNow::Used {
                 used: 5,
+                resets_at: None,
+                zone: super::super::context::Zone::Normal,
+            }
+        );
+        assert_eq!(
+            Window {
+                used: 75,
                 resets_at: None
             }
+            .at(0, zones),
+            WindowNow::Used {
+                used: 75,
+                resets_at: None,
+                zone: super::super::context::Zone::Warning
+            },
+            "the default limits' warning from 70"
         );
     }
 }

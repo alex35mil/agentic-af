@@ -428,14 +428,14 @@ impl Daemon {
     /// Rereads the global files after a change (from the apps or by hand). A valid result replaces the configuration
     /// (the socket stays the running one) and is pushed to the apps; an invalid one keeps the last good values and
     /// tells the apps why.
-    pub fn reload_config(&self) {
+    pub fn reload_config(self: &Arc<Self>) {
         let mut snapshot = lock(&self.app_settings);
         self.reload_locked(&mut snapshot);
     }
 
     /// Rereads with the app settings lock held, so a write and the reload after it never interleave with another
     /// writer or the watcher, and an older read never replaces a newer configuration.
-    fn reload_locked(&self, snapshot: &mut crate::apps::SettingsSnapshot) {
+    fn reload_locked(self: &Arc<Self>, snapshot: &mut crate::apps::SettingsSnapshot) {
         let current = self.config();
         // The daemon's options from the host file alone: a broken client file stops only the apps' list.
         match crate::config::host(&current.paths) {
@@ -448,6 +448,7 @@ impl Daemon {
                 new.integrations = current.integrations.clone();
                 let mode = new.logging.mode;
                 let keep_awake = new.keep_awake;
+                let zones = new.zones;
                 *self.config.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(new);
                 if mode != current.logging.mode {
                     let mut state = crate::logging::current_policy();
@@ -458,6 +459,9 @@ impl Daemon {
                 if keep_awake != current.keep_awake {
                     crate::log!("keep-awake turned {}", if keep_awake { "on" } else { "off" });
                     self.status_changed.notify_one();
+                }
+                if zones != current.zones {
+                    self.zones_changed(zones);
                 }
                 crate::log!("config: reloaded the global files");
             }
@@ -470,7 +474,10 @@ impl Daemon {
     }
 
     /// Applies a change from the apps to its global file, then rereads the files.
-    pub fn set_app_setting(&self, change: crate::apps::SettingChange) -> Result<(), crate::apps::SettingError> {
+    pub fn set_app_setting(
+        self: &Arc<Self>,
+        change: crate::apps::SettingChange,
+    ) -> Result<(), crate::apps::SettingError> {
         let mut snapshot = lock(&self.app_settings);
         // A value the apps show read-only (a preset with options) is edited in the file: saving the list control's
         // names would drop the options.
@@ -483,7 +490,7 @@ impl Daemon {
 
     /// Changes bindings in the client file's keymap block for `context` and `device`, then rereads the files.
     pub fn edit_keymap(
-        &self,
+        self: &Arc<Self>,
         context: &[crate::config::ContextName],
         device: Option<crate::config::BlockDevice>,
         target: crate::config::BlockTarget,

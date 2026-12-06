@@ -184,7 +184,9 @@ struct ContextUseBox: View {
 
     var body: some View {
         PitonBox(title: "Context", extended: $extended) {
-            PitonMeter(label: "Window", value: windowValue, fraction: usage.percent.map { $0 / 100 })
+            PitonMeter(
+                label: "Window", value: windowValue, fraction: usage.percent.map { $0 / 100 },
+                zone: usage.zone ?? .normal)
             if extended {
                 PitonBoxDivider()
                 HStack(spacing: 0) {
@@ -261,13 +263,7 @@ struct LimitsBox: View {
     @ViewBuilder
     private func meter(_ label: String, _ window: SessionContext.Window, now: Date) -> some View {
         switch window {
-        case .used(let percent, let resetsAt):
-            let zone: MeterZone =
-                switch percent {
-                case 90...: .danger
-                case 70..<90: .warning
-                default: .normal
-                }
+        case .used(let percent, let resetsAt, let zone):
             PitonMeter(
                 label: label, value: ["\(percent)%", resetsAt.map(resets)].compactMap { $0 }.joined(separator: " · "),
                 fraction: Double(percent) / 100, zone: zone)

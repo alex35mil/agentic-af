@@ -137,6 +137,23 @@ impl Daemon {
         lock(&self.context_reads).sessions.remove(&key);
     }
 
+    /// `[zones]` changed: every live session zones its context window by the new thresholds, and every watched one
+    /// gets its limits zoned again.
+    pub(super) fn zones_changed(self: &Arc<Self>, zones: crate::config::ZonesConfig) {
+        for session in lock(&self.sessions).values() {
+            let _ = session.tx.send(SessionCmd::WindowZones(zones.window));
+        }
+        let watched: Vec<SessionKey> = lock(&self.context_reads)
+            .sessions
+            .iter()
+            .filter(|(_, r)| r.watched)
+            .map(|(k, _)| *k)
+            .collect();
+        for session in watched {
+            self.send_limits(session);
+        }
+    }
+
     /// A session's report of its account's limits: kept, and every watched session of that account gets them.
     pub(super) fn limits_reported(self: &Arc<Self>, key: SessionKey, report: crate::session::limits::Report) {
         let changed = lock(&self.limits).report(key, report);
@@ -160,15 +177,17 @@ impl Daemon {
             .sessions
             .get(&key)
             .map_or((None, false), |r| (r.provider.clone(), r.watched));
-        let home = self.config().paths.home.clone();
+        let config = self.config();
+        let home = config.paths.home.clone();
+        let zones = config.zones.limits;
         let now = crate::session::now_ms();
         let limits = provider.and_then(|provider| {
             let store = lock(&self.limits);
             let (kept, scope) = store.for_session(key, &provider)?;
             Some(LimitsBox {
                 provider: kept.report.provider.clone(),
-                five_hour: kept.report.five_hour.map(|w| w.at(now)),
-                weekly: kept.report.weekly.map(|w| w.at(now)),
+                five_hour: kept.report.five_hour.map(|w| w.at(now, zones)),
+                weekly: kept.report.weekly.map(|w| w.at(now, zones)),
                 at: kept.report.at,
                 from_session: kept.session,
                 scope: scope.map(|s| s.label(&home)),

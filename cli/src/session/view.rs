@@ -1813,6 +1813,7 @@ mod tests {
                         total_tokens: 1_900_000,
                         cost: 4.12,
                         tool_calls: 86,
+                        zone: Some(Zone::Normal),
                     }),
                     limits: Some(LimitsBox {
                         provider: "claude-code".into(),
@@ -1820,6 +1821,7 @@ mod tests {
                         weekly: Some(WindowNow::Used {
                             used: 81,
                             resets_at: Some(1_793_588_400),
+                            zone: Zone::Warning,
                         }),
                         at: 1_793_350_000_000,
                         from_session: 9,

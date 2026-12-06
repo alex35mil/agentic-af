@@ -112,12 +112,19 @@ public struct SessionContext: Decodable, Sendable, Hashable {
         public let totalTokens: UInt64
         public let cost: Double
         public let toolCalls: UInt64
+        /// Where `percent` stands (the host's `[zones.window]`); nil with it.
+        public let zone: Zone?
 
         enum CodingKeys: String, CodingKey {
-            case tokens, window, percent, cost
+            case tokens, window, percent, cost, zone
             case totalTokens = "total_tokens"
             case toolCalls = "tool_calls"
         }
+    }
+
+    /// Where a bar's value stands against the host's thresholds (`[zones]`): the apps color it by this alone.
+    public enum Zone: String, Decodable, Sendable, Hashable {
+        case normal, warning, danger
     }
 
     public struct LimitsBox: Decodable, Sendable, Hashable {
@@ -139,11 +146,12 @@ public struct SessionContext: Decodable, Sendable, Hashable {
 
     /// A limits window as of the report, or reset since (its reset time passed).
     public enum Window: Decodable, Sendable, Hashable {
-        case used(percent: UInt32, resetsAt: UInt64?)
+        /// Its use, and where it stands (the host's `[zones.limits]`).
+        case used(percent: UInt32, resetsAt: UInt64?, zone: Zone)
         case reset(at: UInt64)
 
         private enum Keys: String, CodingKey {
-            case state, used, at
+            case state, used, at, zone
             case resetsAt = "resets_at"
         }
 
@@ -153,7 +161,8 @@ public struct SessionContext: Decodable, Sendable, Hashable {
             case "used":
                 self = .used(
                     percent: try c.decode(UInt32.self, forKey: .used),
-                    resetsAt: try c.decodeIfPresent(UInt64.self, forKey: .resetsAt))
+                    resetsAt: try c.decodeIfPresent(UInt64.self, forKey: .resetsAt),
+                    zone: try c.decode(Zone.self, forKey: .zone))
             case "reset": self = .reset(at: try c.decode(UInt64.self, forKey: .at))
             case let state: throw UnknownVariant(kind: "limits window", value: state)
             }

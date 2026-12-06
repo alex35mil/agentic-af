@@ -25,10 +25,24 @@ use crate::config::{
 /// A global file read as a whole, with its own file and its local one merged (the local one wins per key).
 pub fn read_scope<T: GlobalFile>(paths: &Paths) -> Result<T, ConfigError> {
     let mut merged = T::default();
+    let mut read = Vec::new();
     for (_, path) in paths.global_files(T::SCOPE).paths() {
         if let Some(value) = read_global::<T>(path)? {
             merged.merge(value);
+            read.push(path.to_path_buf());
         }
+    }
+    // A value only wrong with the other file's: named by the nearest file read, saying which files were merged.
+    if let Err(reason) = merged.check_merged() {
+        let path = read
+            .last()
+            .cloned()
+            .unwrap_or_else(|| paths.global_files(T::SCOPE).shared);
+        let reason = match read.as_slice() {
+            [shared, local] => format!("{reason} ({} with {} merged)", shared.display(), local.display()),
+            [] | [_] | [_, _, ..] => reason,
+        };
+        return Err(ConfigError::invalid(&path, reason));
     }
     Ok(merged)
 }
@@ -235,6 +249,45 @@ mod tests {
             crate::config::Timeout::After(ConfigDuration::from_millis(600_000))
         );
         assert_eq!(config.integrations.tailnet.port, 7357);
+    }
+
+    /// `[zones]`' pair is checked once the local file is folded in: one of the pair in each file is fine, a merged pair
+    /// with warning over danger is refused, naming both files.
+    #[test]
+    fn zones_are_checked_after_the_local_file_merges() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("piton");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::write(global.join("config.host.toml"), "[zones.window]\nwarning = 60\n").unwrap();
+        std::fs::write(global.join("config.host.local.toml"), "[zones.window]\ndanger = 75\n").unwrap();
+        let config = daemon(Some(&global)).unwrap();
+        assert_eq!(
+            config.zones.window,
+            crate::config::Zones {
+                warning: 60,
+                danger: 75
+            }
+        );
+        assert_eq!(
+            config.zones.limits,
+            crate::config::Zones {
+                warning: 70,
+                danger: 90
+            }
+        );
+        std::fs::write(
+            global.join("config.host.toml"),
+            "[zones.window]\nwarning = 95\ndanger = 99\n",
+        )
+        .unwrap();
+        std::fs::write(global.join("config.host.local.toml"), "[zones.window]\ndanger = 90\n").unwrap();
+        let error = daemon(Some(&global)).unwrap_err().to_string();
+        assert!(
+            error.contains("zones.window: warning (95) must be below danger (90)")
+                && error.contains("config.host.toml with")
+                && error.contains("config.host.local.toml merged"),
+            "{error}"
+        );
     }
 
     /// Each global file stands alone: a broken client file or global `config.toml` doesn't stop the daemon.

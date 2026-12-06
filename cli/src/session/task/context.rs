@@ -40,7 +40,7 @@ impl SessionTask {
 
     /// pi's `get_session_stats` answered.
     pub(super) fn on_session_stats(&mut self, data: &Value) {
-        self.context.stats = crate::session::context::ContextUse::from_stats(data);
+        self.context.stats = crate::session::context::ContextUse::from_stats(data, self.window_zones);
         self.publish_context();
     }
 

@@ -1,3 +1,4 @@
+import PitonKit
 import SwiftUI
 
 /// A context panel box: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
@@ -184,7 +185,7 @@ struct PitonMeter: View {
     let value: String
     /// 0...1; nil: no bar (nothing known).
     let fraction: Double?
-    var zone: MeterZone = .normal
+    var zone: SessionContext.Zone = .normal
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -199,7 +200,7 @@ struct PitonMeter: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(theme.hairline)
                         Capsule()
-                            .fill(zone.color(theme))
+                            .fill(color)
                             .frame(width: geometry.size.width * min(max(fraction, 0), 1))
                     }
                 }
@@ -209,15 +210,11 @@ struct PitonMeter: View {
         .padding(.horizontal, theme.space.m)
         .padding(.vertical, theme.space.s)
     }
-}
 
-/// Where a meter's value stands: normal draws the bar neutral (`meter.normal.color`), so only a warning or danger zone
-/// gets a color.
-enum MeterZone: Equatable {
-    case normal, warning, danger
-
-    func color(_ theme: Theme) -> Color {
-        switch self {
+    /// The host's zone for the value (`[zones]`): normal draws the bar neutral (`meter.normal.color`), so only a
+    /// warning or danger zone gets a color.
+    private var color: Color {
+        switch zone {
         case .normal: theme.color("meter.normal.color")
         case .warning: theme.warning.fg
         case .danger: theme.danger.fg

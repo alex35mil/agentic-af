@@ -137,6 +137,11 @@ pub static CATALOG: &[Entry] = &[
         json!(c.stop.terminate_after)
     }),
     host("stop.kill_after", DURATION, Live, |c| json!(c.stop.kill_after)),
+    // The context panel's bars, in percent; the file's check keeps each in 1...100 and warning below danger.
+    host("zones.window.warning", Integer, Live, |c| json!(c.zones.window.warning)),
+    host("zones.window.danger", Integer, Live, |c| json!(c.zones.window.danger)),
+    host("zones.limits.warning", Integer, Live, |c| json!(c.zones.limits.warning)),
+    host("zones.limits.danger", Integer, Live, |c| json!(c.zones.limits.danger)),
     // Unset (`null`): used when installed. See `crate::integrations`.
     host("integrations.mise.enabled", Bool, Restart, null),
     host("integrations.mise.command", TextList, Restart, |c| {

@@ -1089,8 +1089,13 @@ app's memory until it quits; the setting is never written from there. A box with
   commits ahead and behind.
 - **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
   calls.
-- **Limits:** the account's 5-hour and weekly use (below), with when the report came. A meter's bar is neutral
-  (`meter.normal.color`) below its warning zone, yellow from 70%, red from 90%.
+- **Limits:** the account's 5-hour and weekly use (below), with when the report came.
+- **Zones:** a meter's bar is neutral (`meter.normal.color`) in its normal zone, yellow in warning, red in danger. The
+  daemon decides each bar's zone from the host's `[zones]` (in percent, `warning` below `danger`) and sends it with
+  the value; the apps only color it. The window defaults to 80 and 90, tuned for 1M-token windows where pi compacts
+  at about 98% (16k reserve): yellow at 800k, red with about 84k left. The limits default to 70 and 90. A changed
+  `[zones]` applies at once: live sessions re-zone their window, watched ones get their limits again. Zones by model
+  or by tokens are for later.
 - **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (each by the name its app
   sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact:
   the sandbox's profile, its presets, each client by name with its kind, the proxy and each secret it injects.

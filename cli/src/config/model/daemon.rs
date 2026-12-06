@@ -37,8 +37,48 @@ pub struct DaemonConfig {
     pub roots: Vec<String>,
     /// Projects the apps offer first when creating a session, in order, as written (`~/` expanded where they're read).
     pub favorites: Vec<String>,
+    /// Where the context panel's bars turn yellow and red.
+    pub zones: ZonesConfig,
     /// Where configuration lives: home and the global tier.
     pub paths: Paths,
+}
+
+/// `[zones]` with its defaults: each bar's thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZonesConfig {
+    /// The context window. Tuned for 1M-token windows, where pi compacts at about 98% (its 16k reserve): 80% is 800k
+    /// tokens, time to wrap up; 90% leaves about 84k before compaction.
+    pub window: Zones,
+    /// The account's 5-hour and weekly limits.
+    pub limits: Zones,
+}
+
+impl Default for ZonesConfig {
+    fn default() -> Self {
+        Self::new(&super::host::ZonesTable::default())
+    }
+}
+
+impl ZonesConfig {
+    pub fn new(table: &super::host::ZonesTable) -> Self {
+        Self {
+            window: Zones {
+                warning: table.window.warning.unwrap_or(80),
+                danger: table.window.danger.unwrap_or(90),
+            },
+            limits: Zones {
+                warning: table.limits.warning.unwrap_or(70),
+                danger: table.limits.danger.unwrap_or(90),
+            },
+        }
+    }
+}
+
+/// One bar's thresholds in percent: yellow from `warning`, red from `danger` (`HostFile::check`: `warning < danger`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zones {
+    pub warning: u8,
+    pub danger: u8,
 }
 
 /// The `view` protocol over WebSocket on this Mac's tailnet addresses, for the owner's other devices: served while
@@ -208,6 +248,7 @@ impl DaemonConfig {
             },
             roots: host.roots.unwrap_or_default(),
             favorites: host.favorites.unwrap_or_default(),
+            zones: ZonesConfig::new(&host.zones),
             paths,
         }
     }
