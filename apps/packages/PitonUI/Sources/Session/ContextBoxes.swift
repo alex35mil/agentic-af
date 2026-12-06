@@ -316,19 +316,28 @@ struct EnvironmentBox: View {
     var body: some View {
         PitonBox(title: "Environment", extended: $extended) {
             if extended {
-                // One fact per row, named, its value on the right. A fact's sublist (presets, clients, secrets) sits
-                // under it without hairlines, like the pull requests' list; hairlines only between facts.
+                // One fact per row, named, its value on the right; its items (presets, clients, secrets) as a cloud of
+                // badges under it, lined up with its label, so they read apart from the facts' names. Hairlines only
+                // between facts.
                 ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                     if index > 0 { PitonBoxDivider() }
-                    ForEach(Array(group.enumerated()), id: \.offset) { _, row in
-                        PitonBoxRow(row.label, systemImage: row.symbol, indent: row.symbol == nil) {
-                            Text(row.value)
-                                .font(theme.typography.data(.caption))
-                                .foregroundStyle(row.tint ?? theme.dim)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .tooltipWhenCut(row.value)
+                    PitonBoxRow(group.label, systemImage: group.symbol) {
+                        Text(group.value)
+                            .font(theme.typography.data(.caption))
+                            .foregroundStyle(group.tint ?? theme.dim)
+                            .lineLimit(1)
+                    }
+                    if !group.items.isEmpty {
+                        PitonFlow(spacing: theme.space.xs + 2, lineSpacing: theme.space.xs + 2) {
+                            ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in
+                                PitonBadge(item.text, systemImage: item.symbol, lettering: .verbatim)
+                                    .pitonTooltip(item.details)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, theme.space.m + theme.length("font.body.size") + theme.space.s + 2)
+                        .padding(.trailing, theme.space.m)
+                        .padding(.bottom, theme.space.s)
                     }
                 }
             } else {
@@ -338,36 +347,48 @@ struct EnvironmentBox: View {
         }
     }
 
-    typealias Row = (symbol: String?, label: String, value: String, tint: Color?)
+    /// One fact of the extended form: its row (symbol, name, value) and its items.
+    struct Group {
+        let symbol: String
+        let label: String
+        let value: String
+        var tint: Color?
+        var items: [Item] = []
+    }
 
-    /// The extended form, one group per fact: its row, then its sublist. Where it runs and with what, the clients by
-    /// name, and the proxy with each secret.
-    private var groups: [[Row]] {
-        var groups: [[Row]] = []
-        switch environment.mode {
-        case .host:
-            groups.append([("exclamationmark.shield", "Host", "outside the sandbox", theme.warning.fg)])
-        case .sandbox(let profile, let presets):
-            groups.append(
-                [("checkmark.shield", "Sandbox", "\(profile) profile", nil)]
-                    + presets.map { (nil, $0, "preset", nil) })
-        }
-        groups.append(
-            [
-                (
-                    "macbook.and.iphone", "Clients",
-                    environment.clients.isEmpty ? "none" : "\(environment.clients.count)", nil
-                )
-            ]
-                + environment.clients.map { (nil, $0.label, $0.kindLabel, nil) })
-        switch environment.fnox {
-        case .off:
-            groups.append([("key", "Credential proxy", "off", nil)])
-        case .on(let secrets):
-            groups.append(
-                [("key.fill", "Credential proxy", "fnox", nil)] + secrets.map { (nil, $0, "injected", nil) })
-        }
-        return groups
+    /// An item under a fact, as a badge: a preset, a client (its kind's symbol, the kind in its tooltip), a secret.
+    struct Item {
+        let text: String
+        var symbol: String?
+        var details: String?
+    }
+
+    /// The extended form: where it runs and with what presets, the clients by name, and the proxy with its secrets.
+    private var groups: [Group] {
+        let mode =
+            switch environment.mode {
+            case .host:
+                Group(
+                    symbol: "exclamationmark.shield", label: "Host", value: "outside the sandbox",
+                    tint: theme.warning.fg)
+            case .sandbox(let profile, let presets):
+                Group(
+                    symbol: "checkmark.shield", label: "Sandbox", value: "\(profile) profile",
+                    items: presets.map { Item(text: $0) })
+            }
+        let clients = Group(
+            symbol: "macbook.and.iphone", label: "Clients",
+            value: environment.clients.isEmpty ? "none" : "\(environment.clients.count)",
+            items: environment.clients.map { Item(text: $0.label, symbol: $0.symbol, details: $0.kindLabel) })
+        let proxy =
+            switch environment.fnox {
+            case .off: Group(symbol: "key", label: "Credential proxy", value: "off")
+            case .on(let secrets):
+                Group(
+                    symbol: "key.fill", label: "Credential proxy", value: "fnox",
+                    items: secrets.map { Item(text: $0) })
+            }
+        return [mode, clients, proxy]
     }
 
     private var tags: [Tag] {
@@ -409,6 +430,19 @@ extension SessionContext.ClientKind {
         switch self {
         case .app(_, let name?): name
         case .app, .attached: kindLabel
+        }
+    }
+
+    /// Its kind's symbol, on its badge.
+    var symbol: String {
+        switch self {
+        case .app(let device, _):
+            switch device {
+            case "iphone": "iphone"
+            case "ipad": "ipad"
+            default: "laptopcomputer"
+            }
+        case .attached: "terminal"
         }
     }
 

@@ -1097,8 +1097,10 @@ app's memory until it quits; the setting is never written from there. A box with
   `[zones]` applies at once: live sessions re-zone their window, watched ones get their limits again. Zones by model
   or by tokens are for later.
 - **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (each by the name its app
-  sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact:
-  the sandbox's profile, its presets, each client by name with its kind, the proxy and each secret it injects.
+  sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact
+  (the sandbox and its profile, the clients and their count, the proxy), each fact's items under it as a wrapping cloud
+  of badges (`PitonFlow`): the presets, each client by name with its kind's symbol (the kind in its tooltip), each
+  secret the proxy injects.
 
 A click anywhere on a box's header switches its mode; its mark is a chevron that bends into a flat line when Extended.
 Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
