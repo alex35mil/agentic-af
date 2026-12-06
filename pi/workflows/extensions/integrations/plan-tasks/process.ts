@@ -182,7 +182,11 @@ function githubChildren(
     }
     const lastFull = pages.length > 0 && (mcpResponseValue(pages.at(-1)!.response) as unknown[]).length === PAGE
     if (pages.length === 0 || lastFull)
-        first.push({ ...call(server, "issue_read", { ...subIssues, page: pages.length + 1 }, tools), as: "children" })
+        first.push({
+            ...call(server, "issue_read", { ...subIssues, page: pages.length + 1 }, tools),
+            as: "children",
+            list: true,
+        })
     if (first.length) return { state: "readRequired", reads: first }
 
     const parent = issueProjectItem(tracker, reads.parent!, parentNumber, tools)
@@ -198,6 +202,7 @@ function githubChildren(
             reads: subs.slice(items.length).map((sub) => ({
                 ...call(server, "projects_list", issueProjectItemQuery(tracker, number(sub)), tools),
                 as: "items" as const,
+                list: true as const,
             })),
         }
     const issues: GitHubPlanChild[] = subs.map((sub, index) => {
@@ -265,6 +270,7 @@ function linearChildren(
         first.push({
             ...call(server, "list_issues", { ...listing, ...(cursor ? { cursor } : {}) }, tools),
             as: "children",
+            list: true,
         })
     if (first.length) return { state: "readRequired", reads: first }
 

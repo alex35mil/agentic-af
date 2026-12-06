@@ -38,7 +38,10 @@ import { githubPublication, pinPlanComment } from "./github.js"
 import { linearPublication } from "./linear.js"
 
 const common = { entityDir: Type.String({ minLength: 1 }) }
-const source = Type.String({ minLength: 1 })
+const source = Type.String({
+    minLength: 1,
+    description: "The plan's full text (the contents of epic.md or plan.md), not its path",
+})
 const evidencePages = Type.Array(EvidenceSchema, { minItems: 1 })
 export const TrackerPublicationSchema = Type.Union([
     Type.Object({ ...common, action: Type.Literal("prepare"), source }, { additionalProperties: false }),
@@ -340,7 +343,9 @@ export function registerTrackerPublication(pi: ExtensionAPI, tools: McpToolCatal
         ],
     ] as const
     for (const [name, action, schema, description] of operations) {
-        const parameters = Type.Omit(schema, ["action"])
+        // Omit drops `additionalProperties: false`; keep it, so an input this tool doesn't take fails here, naming only
+        // this tool's inputs, instead of in the check over every operation.
+        const parameters = Type.Object(Type.Omit(schema, ["action"]).properties, { additionalProperties: false })
         const validator = compile(parameters)
         toolsApi.registerTool({
             name,

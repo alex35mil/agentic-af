@@ -156,8 +156,9 @@ export interface StartFacts {
     comments: DiscussionComment[]
 }
 
-const THEN =
-    "Run next in order, in one script. On read_blockers blocked, name each open blocker and ask whether to continue anyway. Then report the start in one line and switch to the branch before implementation."
+/** What follows a start: the board and blockers, then the branch, which the start already created. */
+const then = (branch: string) =>
+    `Run next in order, in one script. On read_blockers blocked, name each open blocker and ask whether to continue anyway. Then report the start in one line and run \`git switch ${branch}\` before implementation: start_task created the branch.`
 
 export async function startTask(cwd: string, input: StartTaskInput, tools: McpToolCatalog): Promise<StartTask> {
     const root = project.resolveRootDir(cwd)
@@ -231,7 +232,16 @@ function route(
     ).facts
     switch (decided.route) {
         case "readRequired":
-            return { state: "readRequired", reads: [{ ...asCall(decided.call, tools), as: decided.as }] }
+            return {
+                state: "readRequired",
+                reads: [
+                    {
+                        ...asCall(decided.call, tools),
+                        as: decided.as,
+                        ...(decided.as === "parentPlan" ? { list: true as const } : {}),
+                    },
+                ],
+            }
         case "standalone":
         case "planTask":
             break
@@ -364,7 +374,8 @@ async function startGitHub(
             as: "projectItem",
         })
     const discussion = githubComments(server, address, input.reads.comments ?? [], tools, { next: true })
-    if (discussion.state === "readRequired") reads.push({ ...asCall(discussion.read, tools), as: "comments" })
+    if (discussion.state === "readRequired")
+        reads.push({ ...asCall(discussion.read, tools), as: "comments", list: true })
     // get_me is asked for with the first batch only, so a start whose get_me failed isn't asked again.
     const meTool = resolveMcpTool(server, "get_me", tools)
     if (!input.reads.me && meTool.state === "available" && !input.reads.projectItem)
@@ -450,7 +461,8 @@ async function startLinear(
     const reads: Read[] = []
     const also: string[] = []
     const discussion = linearComments(server, { issueId }, input.reads.comments ?? [], tools, { next: true })
-    if (discussion.state === "readRequired") reads.push({ ...asCall(discussion.read, tools), as: "comments" })
+    if (discussion.state === "readRequired")
+        reads.push({ ...asCall(discussion.read, tools), as: "comments", list: true })
     if (!input.status) also.push("status: the issue's status name")
     if ((tracker.labels || tracker.phase) && !input.labels)
         also.push("labels: the issue label catalog and the issue's applied label IDs, with complete pagination")
@@ -539,7 +551,7 @@ function started(
         branch: { name: status.branch.name, start: status.branch.start, target: status.branch.target },
         facts,
         next,
-        then: THEN,
+        then: then(status.branch.name),
         ...(skipped.length ? { skipped } : {}),
     }
 }
