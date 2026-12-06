@@ -9,8 +9,13 @@ import SwiftUI
 @Observable
 public final class ActionHandler {
     let store: Store
-    /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt.
-    var selected: Selected?
+    /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt. Changing it closes the
+    /// touch context panel: it was the old session's.
+    var selected: Selected? {
+        didSet { if selected != oldValue { contextShown = false } }
+    }
+    /// On touch, the context panel is slid in over the conversation (`SessionLayout`). The Mac's is always shown.
+    var contextShown = false
     /// The new-session flow's picker, while it's shown: the project it starts on.
     var picking: PickerStart?
     /// The session the stop confirmation asks about.
@@ -27,12 +32,16 @@ public final class ActionHandler {
     var dialog: WindowDialog?
     /// A picker's open menu, over the whole window (`.windowMenu` draws it).
     var menu: WindowMenu?
+    /// The tooltip shown, over the whole window (`.windowTooltip` draws it).
+    var tooltip: WindowTooltip?
     /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
     private(set) var promptRequests = PromptRequests()
     /// Projects whose stopped sessions the session list shows: the rows ⌥↓ and ⌥↑ move through follow it.
     private(set) var unfoldedProjects: Set<String> = []
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
     var palette: [KeymapContext]?
+    /// The session picker (⌘T) is open.
+    var switchingSession = false
     /// The innermost context keyboard focus is in (`app` when it's in none).
     var focused: KeymapContext = .app {
         didSet { if focused != oldValue { matcher.cancel() } }
@@ -99,12 +108,14 @@ public final class ActionHandler {
         case .stopSession: return activeSession != nil
         case .refreshCredentials: return store.link == .connected
         case .commandPalette: return palette == nil
+        case .switchSession: return !switchingSession && !store.switchable.isEmpty
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
         // The open selector's: it runs them while it's the topmost modal.
         case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
             return activeSelector != nil
-        // A selector row's own action (the new-session project's existing worker), when the selected row has it.
-        case .newSessionExistingWorker:
+        // A selector row's own action (the new-session project's existing worker), when the selected row has it; a
+        // page's own (the new-session flow's Change Project), when the page has it.
+        case .newSessionExistingWorker, .changeProject:
             return activeSelector?.model.action(for: action) != nil
         // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
@@ -118,11 +129,12 @@ public final class ActionHandler {
         case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
         case .newSessionFromTracker: picking = PickerStart(entry: .tracker(.priority), project: shownProject)
         case .newSessionFromRecent: picking = PickerStart(entry: .tracker(.recent), project: shownProject)
-        case .newSessionExistingWorker: activeSelector?.model.run(action)
+        case .newSessionExistingWorker, .changeProject: activeSelector?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
         case .refreshCredentials: refreshingCredentials = true
         case .commandPalette: palette = path
+        case .switchSession: switchingSession = true
         case .nextSession: moveSelection(by: 1)
         case .previousSession: moveSelection(by: -1)
         case .selectorSecondary: activeSelector?.model.run(.secondary)
@@ -249,17 +261,24 @@ public final class ActionHandler {
     private var sessionOrder: [SessionListRow] {
         store.projects.flatMap { project in
             let drafts = project.drafts.compactMap { draft in NewPrompt(draft: draft).map(SessionListRow.draft) }
-            let sessions = project.checkouts.flatMap { shownSessions($0, in: project) }.map {
-                SessionListRow.session($0.key)
-            }
+            let sessions = shownRows(in: project).flatMap(\.sessions).map { SessionListRow.session($0.key) }
             return drafts + sessions
         }
     }
 
-    /// A checkout's sessions the list shows: its stopped ones only while their project is unfolded.
-    func shownSessions(_ checkout: ProjectGroup.CheckoutGroup, in project: ProjectGroup) -> [SessionEntry] {
+    /// A project's rows the list shows, top to bottom: its stopped sessions only while it's unfolded, in a group too;
+    /// a group with none of its sessions shown is left out.
+    func shownRows(in project: ProjectGroup) -> [ProjectRow] {
         let unfolded = unfoldedProjects.contains(project.path)
-        return checkout.sessions.filter { !$0.isStopped || unfolded }
+        let shown = { (session: SessionEntry) in !session.isStopped || unfolded }
+        return project.rows.compactMap { row -> ProjectRow? in
+            switch row {
+            case .session(let session):
+                return shown(session) ? row : nil
+            case .group(let group):
+                return group.filtered(shown).map(ProjectRow.group)
+            }
+        }
     }
 
     /// Shows or hides a project's stopped sessions in the list.
@@ -366,6 +385,15 @@ struct PickerStart: Identifiable, Hashable {
     let entry: NewSessionEntry
     var project: String?
     let id = UUID()
+
+    /// Whether the flow starts on the projects: New Session does (the project on screen preselected), and so does any
+    /// entry with no project on screen; New Empty Session and the tracker entries skip ahead to the project on screen.
+    var startsOnProjects: Bool {
+        switch (entry, project) {
+        case (.steps, _), (.emptySession, nil), (.tracker, nil): true
+        case (.emptySession, .some), (.tracker, .some): false
+        }
+    }
 }
 
 /// How the new-session flow was entered (its keymap action): what it does with the project on screen, and what ↩ does on

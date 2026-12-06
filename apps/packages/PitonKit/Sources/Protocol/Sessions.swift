@@ -35,6 +35,8 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     public let choice: ModelChoice
     /// Unix milliseconds of its last change.
     public let updatedAt: UInt64
+    /// Unix milliseconds of its conversation's newest message: when it last moved. Nil until it has one.
+    public let messageAt: UInt64?
 
     public var id: SessionKey { key }
 
@@ -49,6 +51,7 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
     private enum Keys: String, CodingKey {
         case key, project, checkout, workspace, mode, title, item, draft, choice
         case updatedAt = "updated_at"
+        case messageAt = "message_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +66,7 @@ public struct SessionEntry: Decodable, Sendable, Hashable, Identifiable {
         item = try c.decodeIfPresent(SessionItem.self, forKey: .item)
         draft = try c.decodeIfPresent(SessionDraft.self, forKey: .draft)
         updatedAt = try c.decode(UInt64.self, forKey: .updatedAt)
+        messageAt = try c.decodeIfPresent(UInt64.self, forKey: .messageAt)
         state = try SessionState(from: decoder)
     }
 }
@@ -262,6 +266,8 @@ public enum SessionState: Sendable, Hashable, Decodable {
 /// A live session's pi.
 public struct LiveSession: Decodable, Sendable, Hashable {
     public let status: SessionStatus
+    /// Unix milliseconds of the status's last change, or the launch: its last activity.
+    public let activeAt: UInt64
     public let clients: Int
     public let pid: UInt32?
     /// pi's current session id and file; they change on `switch_session` / `new_session`.
@@ -270,6 +276,7 @@ public struct LiveSession: Decodable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case status, clients, pid
+        case activeAt = "active_at"
         case piID = "pi_id"
         case piFile = "pi_file"
     }

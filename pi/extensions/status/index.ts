@@ -3,7 +3,8 @@
  *
  * - `status:runtime`: where Pi runs, `host` or `sandbox`.
  * - `status:limits`: the current model provider's latest rate-limit usage as JSON with the windows it reported
- *   and their reset times, such as `{"h5":26,"h5Reset":1793359800,"wk":61,"wkReset":1793588400}` or `{"wk":61}`,
+ *   and their reset times, the provider, and when the report arrived, such as
+ *   `{"h5":26,"h5Reset":1793359800,"wk":61,"wkReset":1793588400,"provider":"claude-code","at":1793350000000}`,
  *   cleared while that provider has reported nothing.
  */
 
@@ -29,21 +30,26 @@ export type LimitWindow = { used: number; resetsAt?: number }
  */
 export type Limits = { h5?: LimitWindow; wk?: LimitWindow }
 
+/** One provider's report: its windows, and when it arrived (Unix ms), kept when the report is re-published. */
+export type LimitsReport = { provider: string; limits: Limits; at: number }
+
 type StatusContext = Pick<ExtensionContext, "model" | "ui">
 
-export default function (pi: ExtensionAPI) {
-    const limitsByProvider = new Map<string, Limits>()
+export default function (pi: ExtensionAPI, now: () => number = Date.now) {
+    const reports = new Map<string, LimitsReport>()
 
     const publishLimits = (ctx: StatusContext, provider: string | undefined): void => {
-        const limits = provider === undefined ? undefined : limitsByProvider.get(provider)
-        ctx.ui.setStatus(LIMITS_STATUS, limits === undefined ? undefined : formatLimits(limits))
+        const report = provider === undefined ? undefined : reports.get(provider)
+        ctx.ui.setStatus(LIMITS_STATUS, report === undefined ? undefined : formatLimits(report))
     }
 
     // The latest payload replaces the stored one, so a window or reset time the provider stopped reporting
     // disappears instead of showing an old value that looks current. A payload with neither window changes nothing.
+    // `at` is when the payload arrived, and stays with it when it's published again (a session start, a model
+    // switch): readers that merge reports from several sessions keep the newest by it, not by when they saw it.
     const recordLimits = (ctx: StatusContext, provider: string, limits: Limits | undefined): void => {
         if (limits === undefined) return
-        limitsByProvider.set(provider, limits)
+        reports.set(provider, { provider, limits, at: now() })
         publishLimits(ctx, ctx.model?.provider)
     }
 
@@ -100,14 +106,17 @@ export function codexLimits(data: unknown): Limits | undefined {
     return limitsFrom(codexWindow("primary"), codexWindow("secondary"))
 }
 
-/** Flat status text with only the present fields, in `h5`, `h5Reset`, `wk`, `wkReset` order. */
-export function formatLimits(limits: Limits): string {
+/** Flat status text with only the present fields, in `h5`, `h5Reset`, `wk`, `wkReset`, `provider`, `at` order. */
+export function formatLimits(report: LimitsReport): string {
+    const { limits } = report
     // JSON.stringify drops undefined fields, so absent windows and reset times are left out.
     return JSON.stringify({
         h5: limits.h5?.used,
         h5Reset: limits.h5?.resetsAt,
         wk: limits.wk?.used,
         wkReset: limits.wk?.resetsAt,
+        provider: report.provider,
+        at: report.at,
     })
 }
 

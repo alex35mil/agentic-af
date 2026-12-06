@@ -41,6 +41,30 @@ pub struct Proxy {
     pub env: Env,
     /// The proxy's rules (`fnox proxy rules`): each sets a placeholder variable in pi's environment.
     pub rules: Vec<ProxyRule>,
+    /// Where each secret of the active profile is defined (`fnox list --sources --full`): what a limits scope keys on
+    /// (`session/scope.rs`). Never a value.
+    pub secrets: Vec<SecretDefinition>,
+}
+
+/// Where one fnox secret is defined, without its value: its name, how it's stored (`fnox list`'s type: `provider (op)`,
+/// `default value`), and the config file. fnox's provider-key column isn't kept: for a `plain` provider it holds the
+/// value itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretDefinition {
+    pub name: String,
+    pub kind: String,
+    pub file: PathBuf,
+}
+
+impl SecretDefinition {
+    /// The limits scope's source for a credential behind this secret.
+    pub fn source(&self) -> crate::session::scope::Source {
+        crate::session::scope::Source::Fnox {
+            secret: self.name.clone(),
+            kind: self.kind.clone(),
+            file: self.file.clone(),
+        }
+    }
 }
 
 /// One `[[proxy.rules]]` entry: what fnox puts in the requests to `domain`, and the variable that holds its placeholder.
@@ -405,12 +429,67 @@ pub async fn prepare(program: &Program, env: &Env, workspace: &Path) -> Result<O
         .filter(|l| !l.is_empty())
         .map(PathBuf::from)
         .collect();
+    // Only for telling accounts' limits apart: a failure leaves the secrets unknown (login directories decide), never
+    // the launch.
+    let secrets = match run(&["list", "--sources", "--no-color"]).await {
+        Ok(out) if out.status.success() => parse_secrets(&strip_ansi(&String::from_utf8_lossy(&out.stdout))),
+        Ok(out) => {
+            crate::log!(
+                "fnox list in {}: {}",
+                workspace.display(),
+                strip_ansi(&String::from_utf8_lossy(&out.stderr)).trim()
+            );
+            Vec::new()
+        }
+        Err(e) => {
+            crate::log!("fnox list in {}: {e}", workspace.display());
+            Vec::new()
+        }
+    };
     Ok(Some(Proxy {
         program: program.clone(),
         files,
         env: env.clone(),
         rules: parse_rules(&strip_ansi(&String::from_utf8_lossy(&rules.stdout))),
+        secrets,
     }))
+}
+
+/// The secrets `fnox list --sources` prints (fnox 1.50), a table with a header row: `Key`, `Type`, `Source File`, then
+/// `Provider Key` and `Description`, each column starting where its header does. Only the first three columns are read:
+/// the provider key can be the value itself (a `plain` provider). A row without a key or file is skipped; output
+/// without that header is nothing.
+fn parse_secrets(output: &str) -> Vec<SecretDefinition> {
+    let mut lines = output.lines();
+    let Some(header) = lines.find(|line| line.trim_start().starts_with("Key ")) else {
+        return Vec::new();
+    };
+    let (Some(key), Some(kind), Some(file), Some(after)) = (
+        header.find("Key"),
+        header.find("Type"),
+        header.find("Source File"),
+        header.find("Provider Key"),
+    ) else {
+        return Vec::new();
+    };
+    let cell = |line: &str, from: usize, to: usize| -> String {
+        let end = to.min(line.len());
+        line.get(from.min(end)..end).unwrap_or_default().trim().to_string()
+    };
+    lines
+        .filter_map(|line| {
+            let name = cell(line, key, kind);
+            let path = cell(line, file, after);
+            if name.is_empty() || path.is_empty() {
+                return None;
+            }
+            Some(SecretDefinition {
+                name,
+                kind: cell(line, kind, file),
+                file: PathBuf::from(path),
+            })
+        })
+        .collect()
 }
 
 /// The rules `fnox proxy rules` prints (fnox 1.48 to 1.50), one line each after the `egress:` and `audit:` lines:
@@ -651,6 +730,7 @@ mod tests {
             files: vec![],
             env: Env::new(),
             rules: vec![],
+            secrets: vec![],
         };
         assert_eq!(
             proxy.wrap(vec!["pi".into(), "--mode".into(), "rpc".into()]),
@@ -668,6 +748,39 @@ mod tests {
                 "rpc"
             ]
         );
+    }
+
+    /// `fnox list --sources` as fnox 1.50 prints it (captured, paths shortened): each secret's name, type, and file.
+    /// A `plain` provider prints its value in the provider-key column; that column is never read.
+    #[test]
+    fn reads_the_secrets_definitions_never_a_value() {
+        let output = " Key                      Type                 Source File                   Provider Key                Description    \n \
+             CLAUDE_CODE_OAUTH_TOKEN  provider (op)        /h/.config/fnox/config.toml   op://Agent/personal-claude  \n \
+             LINEAR_API_KEY           default value        /h/.config/fnox/config.toml                               Linear API key \n \
+             B                        provider (plain)     /p/fnox.toml                  SENTINEL-secret-value       \n";
+        let secrets = parse_secrets(output);
+        assert_eq!(
+            secrets,
+            [
+                SecretDefinition {
+                    name: "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                    kind: "provider (op)".into(),
+                    file: "/h/.config/fnox/config.toml".into()
+                },
+                SecretDefinition {
+                    name: "LINEAR_API_KEY".into(),
+                    kind: "default value".into(),
+                    file: "/h/.config/fnox/config.toml".into()
+                },
+                SecretDefinition {
+                    name: "B".into(),
+                    kind: "provider (plain)".into(),
+                    file: "/p/fnox.toml".into()
+                },
+            ]
+        );
+        assert!(!format!("{secrets:?}").contains("SENTINEL"));
+        assert!(parse_secrets("No secrets defined\n").is_empty());
     }
 
     /// `fnox proxy rules` as fnox 1.50 prints it (captured): a secret rule, one whose `env` renames the variable, and
@@ -713,6 +826,7 @@ mod tests {
             files: vec![],
             env: Env::new(),
             rules,
+            secrets: vec![],
         };
         assert_eq!(
             proxy.variables().collect::<Vec<_>>(),
@@ -790,6 +904,7 @@ mod tests {
             files: vec!["/w/shared/secrets.toml".into(), "/h/.config/fnox/config.toml".into()],
             env: Env::new(),
             rules: vec![],
+            secrets: vec![],
         };
         let home = Path::new("/h");
         // Reads are open by default; deny the keychain as the built-in policy does.

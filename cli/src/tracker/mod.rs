@@ -12,6 +12,7 @@ mod forge;
 mod github;
 mod http;
 mod linear;
+pub mod live;
 mod query;
 mod rank;
 
@@ -319,6 +320,45 @@ struct ForgeConnection {
     client: http::Client,
 }
 
+/// The MCP server a tracker is read and written through.
+fn tracker_server(tracker: &TrackerProvider) -> &str {
+    match tracker {
+        TrackerProvider::GitHub(github) => github.mcp_server.as_str(),
+        TrackerProvider::Linear(linear) => linear.mcp_server.as_str(),
+    }
+}
+
+/// The MCP servers the workspace's tracker and forge go through (their `mcp_server`), for the roles that are on: a
+/// write through one of them may change its item or pull requests. Empty when workflows are off or neither role is.
+pub fn role_servers(context: &Context<'_>, workspace: &std::path::Path) -> Result<Vec<String>, TrackerError> {
+    let workspace = crate::launch::resolve_workspace(workspace)?;
+    let trust = (context.trust)(&workspace)?;
+    let resolved = crate::config::resolve(
+        &workspace,
+        &context.config.paths,
+        crate::config::Runtime::Host,
+        &trust.filter(),
+    )?;
+    match resolved.workflows? {
+        Workflows::Off { .. } => return Ok(Vec::new()),
+        Workflows::On => {}
+    }
+    let mut servers = Vec::new();
+    match resolved.tracker? {
+        Role::On { config, .. } => servers.push(tracker_server(&config).to_string()),
+        Role::Off(_) => {}
+    }
+    match resolved.forge? {
+        Role::On {
+            config: crate::config::tables::forge::ForgeProvider::GitHub(github),
+            ..
+        } => servers.push(github.mcp_server.as_str().to_string()),
+        Role::Off(_) => {}
+    }
+    servers.dedup();
+    Ok(servers)
+}
+
 /// Runs `step`, adding its time to `slot`.
 async fn timed<T>(slot: &mut Option<std::time::Duration>, step: impl std::future::Future<Output = T>) -> T {
     let started = std::time::Instant::now();
@@ -380,10 +420,11 @@ async fn target(
         None => None,
         Some(tracker) => Some(
             async {
-                let (host, server) = match &tracker {
-                    TrackerProvider::GitHub(github) => (github::HOST, github.mcp_server.as_str()),
-                    TrackerProvider::Linear(linear) => (linear::HOST, linear.mcp_server.as_str()),
+                let host = match &tracker {
+                    TrackerProvider::GitHub(_) => github::HOST,
+                    TrackerProvider::Linear(_) => linear::HOST,
                 };
+                let server = tracker_server(&tracker);
                 let secret = timed(
                     &mut timings.credential,
                     credential::resolve(context, &workspace, &trust.filter(), &servers, server, host),

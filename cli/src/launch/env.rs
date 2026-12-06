@@ -157,6 +157,10 @@ impl Widening {
     }
 }
 
+/// Where each variable of pi's environment was set, by name, without the values: what decides an account's limits scope
+/// (`session/scope.rs`) and needs no credential.
+pub type Origins = BTreeMap<String, Origin>;
+
 /// Variables of pi's environment set by one file the agent could write (`None`: a tool named no file).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WritableVars {
@@ -224,6 +228,14 @@ impl SandboxEnv {
             }
         }
         groups
+    }
+
+    /// Where each variable was set, without its value.
+    pub fn origins(&self) -> Origins {
+        self.vars
+            .iter()
+            .map(|(name, (_, origin))| (name.clone(), origin.clone()))
+            .collect()
     }
 
     /// The plain environment pi is started with.
@@ -304,15 +316,24 @@ async fn run(
     tool.tool.parse(&out.stdout).map_err(failed)
 }
 
-/// pi's environment for a host launch: the base environment, then each tool's, run on the host.
-pub async fn host(tools: &[Enabled], base: &Env, workspace: &Path) -> Result<Env, LaunchError> {
+/// pi's environment for a host launch: the base environment, then each tool's, run on the host, and where each value
+/// was set.
+pub async fn host(tools: &[Enabled], base: &Env, workspace: &Path) -> Result<(Env, Origins), LaunchError> {
     let mut env = base.clone();
+    let mut origins: Origins = base.keys().map(|name| (name.clone(), Origin::Daemon)).collect();
     for tool in tools {
-        for (name, value, _) in run(tool, base, workspace, &Runner::Host).await? {
+        for (name, value, source) in run(tool, base, workspace, &Runner::Host).await? {
+            origins.insert(
+                name.clone(),
+                Origin::Tool {
+                    tool: tool.tool,
+                    source,
+                },
+            );
             env.insert(name, value);
         }
     }
-    Ok(env)
+    Ok((env, origins))
 }
 
 /// pi's environment for a sandboxed launch: the base environment, then each tool's, run inside `policy` (or the

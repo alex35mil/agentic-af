@@ -27,7 +27,8 @@ The daemon keeps every session the apps or `piton start` create, in its state da
 failed step (retry or discard it), live, and stopped. Until a session is created, its prompt is a draft, which every
 client shows; so is each prompt box's unsent text (a live session's composer), kept while it has text. Stopping a session stops its pi; the session
 stays listed and resumes from the apps. Restarting the daemon ends every pi, and the daemon resumes the sessions that
-were live when it starts again. A project's history in the apps also lists pi's own session files there that Piton
+were live when it starts again. That includes restarting the Mac or logging out: the sessions that were running come
+back at the next login. A project's history in the apps also lists pi's own session files there that Piton
 never recorded.
 
 Deleting a worker, from any client, archives its sessions: they leave the list, and their conversations stay in the
@@ -131,7 +132,7 @@ for tests). Inside a session, `piton` uses the session's (it asks the daemon). E
 
 - **`config.host.toml`** (and `config.host.local.toml`, not committed): how the daemon runs on this host and this
   host's preferences. Only this file can stop the daemon from starting; a typo in it does.
-- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, and `[keyboard]` for the keymap), each for every device or per device
+- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, `[layout]`, and `[keyboard]` for the keymap), each for every device or per device
   (below); the host serves each client the values for its device.
 - **`config.toml`** (and `config.local.toml`): the defaults every project inherits, the chain's farthest level. The
   daemon reads its `[sandbox]` and `[workers]` for each launch, and its `[models]` (below) for its own model runs.
@@ -176,6 +177,14 @@ login_shell = true        # base environment from `$SHELL -l`
 terminate_after = "15s"   # after closing stdin, before SIGTERM
 kill_after = "3s"         # after SIGTERM, before SIGKILL
 
+[zones.window]            # the context panel's window bar, in percent: yellow from warning, red from danger
+warning = 80              # defaults tuned for 1M-token windows (pi compacts at about 98%)
+danger = 90
+
+[zones.limits]            # the 5-hour and weekly limits bars
+warning = 70
+danger = 90
+
 [integrations.mise]       # `mise env -C <workspace>` for every launch, trust for workers
 enabled = true            # unset: used when installed, off otherwise
 command = ["mise"]        # found through the login shell's PATH
@@ -217,6 +226,17 @@ dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's de
 [appearance.overrides.neon.palettes.night]    # one theme's palette: colors
 "color.accent.fg" = "#7AE7FF"
 
+[layout]
+column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the widest the history and prompt box get;
+                                                 # unset: 860
+session_cards = { default = "normal", iphone = "compact" }  # normal, compact: how much a session list card shows;
+                                                         # unset: normal
+
+[context]                                 # the session's context panel
+panels = { default = ["work", "diff", "context", "limits", "environment"], iphone = ["work", "limits"] }
+                                          # which boxes, in order; unset: all five
+extended = ["diff"]                       # the boxes that start extended; unset: none
+
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
 
@@ -238,9 +258,10 @@ bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
 `conversation`, `selector`, `prompt`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
-`rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `next_session`,
+`rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `switch_session`, `next_session`,
 `previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
-`selector_menu`, and the new-session project row's `new_session_existing_worker`; in `prompt`, a prompt box's
+`selector_menu`, the new-session project row's `new_session_existing_worker`, and the new-session flow's
+`change_project` (⌘O); in `prompt`, a prompt box's
 `change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), and `focus_images` (⇧⌘I)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
@@ -269,7 +290,7 @@ extends = "piton"              # optional; every theme ends at the built-in "pit
 "font.mono.family" = ["Berkeley Mono", "system-mono"]   # in order of preference; system, system-mono: the device's
 "font.body.size" = { default = 15, iphone = 17 }         # most sizes and spacing follow it
 "shape.corner" = "chamfer"    # round (all four, the built-in) or chamfer (two corners cut at 45°)
-"corner.l" = 9                 # a panel's cut; corner.m an overlay's, corner.s a control's
+"corner.chamfer.l" = 10        # a panel's cut; .m an overlay's, .s a control's; corner.round.* the radii
 
 [palettes.night]
 name = "Night"
@@ -288,7 +309,13 @@ family lists, weights `regular`, `medium`, `semibold`, `bold`, and a keyword tok
 `"{font.body.size} * 0.75"`, `"{color.ink} @ 0.58"` (alpha), `"lighten({color.surface.base}, 6%)"`, `darken`,
 `"mix({color.accent.fg}, {color.surface.base}, 25%)"`, and for lengths and numbers `+`, `-`, `max(a, b)`, `min(a, b)`
 (a length never goes below zero): `row.radius` is `"max({corner.m} - {row.inset}, {corner.m} * 0.5)"`, concentric with
-its overlay when the gap allows. Palettes and the theme don't reference each other. The tokens, their types, and
+its overlay when the gap allows. Palettes and the theme don't reference each other.
+
+Each corner style has its own sizes: `corner.round.{s,m,l}` (radii; 4, 4, 4 built in) and `corner.chamfer.{s,m,l}`
+(cuts; 6, 8, 9), for controls, overlays, and panels. A theme or an override sets either set, and switching
+`shape.corner` switches which applies. `corner.{s,m,l}` are the sizes in effect: they follow `shape.corner`, so
+reference them (`{corner.m}`) for a value that follows the style, as `row.radius` does. Nothing sets them; a theme
+or an override that does is refused, naming the two tokens to set instead. The tokens, their types, and
 defaults are in `cli/src/config/model/theme/tokens.rs`. The daemon watches `themes/` and resolves the theme for each
 device; an unknown token, a value of the wrong type, a color outside a palette, a cycle, or an unknown theme or palette
 is reported in Settings and the apps keep the last good theme.

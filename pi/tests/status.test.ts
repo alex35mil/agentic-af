@@ -94,15 +94,23 @@ describe("status limits parsing", () => {
         assert.equal(codexLimits(null), undefined)
     })
 
-    it("formats only the present fields, in order", () => {
+    it("formats only the present fields, in order, with the provider and when it arrived", () => {
+        const report = (limits: Parameters<typeof formatLimits>[0]["limits"]) =>
+            formatLimits({ provider: "claude-code", limits, at: 5 })
         assert.equal(
-            formatLimits({ h5: { used: 26, resetsAt: H5_RESET }, wk: { used: 61, resetsAt: WK_RESET } }),
-            `{"h5":26,"h5Reset":${H5_RESET},"wk":61,"wkReset":${WK_RESET}}`,
+            report({ h5: { used: 26, resetsAt: H5_RESET }, wk: { used: 61, resetsAt: WK_RESET } }),
+            `{"h5":26,"h5Reset":${H5_RESET},"wk":61,"wkReset":${WK_RESET},"provider":"claude-code","at":5}`,
         )
-        assert.equal(formatLimits({ h5: { used: 26 } }), '{"h5":26}')
-        assert.equal(formatLimits({ wk: { used: 61, resetsAt: WK_RESET } }), `{"wk":61,"wkReset":${WK_RESET}}`)
+        assert.equal(report({ h5: { used: 26 } }), '{"h5":26,"provider":"claude-code","at":5}')
     })
 })
+
+/** The published limits without their arrival time, and that time. */
+function published(text: string | undefined): { windows: Record<string, unknown>; at: unknown } {
+    assert.ok(text !== undefined, "limits published")
+    const { at, provider: _provider, ...windows } = JSON.parse(text) as Record<string, unknown>
+    return { windows, at }
+}
 
 describe("status extension", () => {
     // In a session, the session's runtime: tests/sockets/status.test.ts.
@@ -132,54 +140,75 @@ describe("status extension", () => {
     it("publishes Claude limits with reset times from message_end", () => {
         const h = harness("claude-code")
         h.claudeMessage([claudeBoth(0.22, 0.6)])
-        assert.equal(h.statuses.get(LIMITS_STATUS), `{"h5":22,"h5Reset":${H5_RESET},"wk":60,"wkReset":${WK_RESET}}`)
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, {
+            h5: 22,
+            h5Reset: H5_RESET,
+            wk: 60,
+            wkReset: WK_RESET,
+        })
+        assert.equal(JSON.parse(h.statuses.get(LIMITS_STATUS) ?? "{}").provider, "claude-code")
         h.claudeMessage([claudeDiagnostic({ seven_day: claudeWindow(0.61, WK_RESET) })])
-        assert.equal(h.statuses.get(LIMITS_STATUS), `{"wk":61,"wkReset":${WK_RESET}}`)
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { wk: 61, wkReset: WK_RESET })
+    })
+
+    it("stamps a report with when it arrived and keeps that stamp when it's published again", () => {
+        const h = harness("claude-code")
+        h.clock.now = 2000
+        h.claudeMessage([claudeBoth(0.22, 0.6)])
+        assert.equal(published(h.statuses.get(LIMITS_STATUS)).at, 2000)
+        // An hour later, a session start or model switch re-publishes the same report: its time stays.
+        h.clock.now = 3_602_000
+        h.selectModel("openai-codex")
+        h.selectModel("claude-code")
+        assert.equal(published(h.statuses.get(LIMITS_STATUS)).at, 2000)
+        h.claudeMessage([claudeBoth(0.3, 0.6)])
+        assert.equal(published(h.statuses.get(LIMITS_STATUS)).at, 3_602_000, "a new report, a new time")
     })
 
     it("publishes Codex limits while Codex is current and ignores unrelated events", () => {
         const h = harness("openai-codex")
         h.codexEvent(codexEvent(codexWindow(26, H5_RESET), codexWindow(61, WK_RESET)))
-        const both = `{"h5":26,"h5Reset":${H5_RESET},"wk":61,"wkReset":${WK_RESET}}`
-        assert.equal(h.statuses.get(LIMITS_STATUS), both)
+        const both = { h5: 26, h5Reset: H5_RESET, wk: 61, wkReset: WK_RESET }
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, both)
         h.codexEvent({ type: "response.output_text.delta" })
-        assert.equal(h.statuses.get(LIMITS_STATUS), both)
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, both)
         h.codexEvent(codexEvent(codexWindow(30, H5_RESET), null))
-        assert.equal(h.statuses.get(LIMITS_STATUS), `{"h5":30,"h5Reset":${H5_RESET}}`)
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { h5: 30, h5Reset: H5_RESET })
     })
 
     it("leaves the status unchanged when a payload has neither window", () => {
         const h = harness("openai-codex")
         h.codexEvent(codexEvent(codexWindow(26), codexWindow(61)))
         h.codexEvent(codexEvent(null, null))
-        assert.equal(h.statuses.get(LIMITS_STATUS), '{"h5":26,"wk":61}')
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { h5: 26, wk: 61 })
     })
 
     it("replaces stored values with a one-window update, so the unreported window and its reset disappear", () => {
         const h = harness("claude-code")
         h.claudeMessage([claudeBoth(0.22, 0.6)])
         h.claudeMessage([claudeDiagnostic({ seven_day: claudeWindow(0.65) })])
-        assert.equal(h.statuses.get(LIMITS_STATUS), '{"wk":65}')
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { wk: 65 })
 
         h.selectModel("openai-codex")
         h.selectModel("claude-code")
-        assert.equal(h.statuses.get(LIMITS_STATUS), '{"wk":65}')
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { wk: 65 })
     })
 
     it("keeps each provider's values and shows the current provider's on model_select", () => {
         const h = harness("claude-code")
         h.claudeMessage([claudeDiagnostic({ five_hour: claudeWindow(0.22), seven_day: claudeWindow(0.6) })])
         h.codexEvent(codexEvent(codexWindow(10), codexWindow(40)))
-        assert.equal(h.statuses.get(LIMITS_STATUS), '{"h5":22,"wk":60}')
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { h5: 22, wk: 60 })
 
         h.selectModel("openai-codex")
-        assert.equal(h.statuses.get(LIMITS_STATUS), '{"h5":10,"wk":40}')
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { h5: 10, wk: 40 })
+        assert.equal(JSON.parse(h.statuses.get(LIMITS_STATUS) ?? "{}").provider, "openai-codex")
 
         h.selectModel("anthropic")
         assert.ok(h.statuses.has(LIMITS_STATUS))
         assert.equal(h.statuses.get(LIMITS_STATUS), undefined)
 
         h.selectModel("claude-code")
-        assert.equal(h.statuses.get(LIMITS_STATUS), '{"h5":22,"wk":60}')
+        assert.deepEqual(published(h.statuses.get(LIMITS_STATUS)).windows, { h5: 22, wk: 60 })
     })
 })

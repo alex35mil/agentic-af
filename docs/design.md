@@ -567,8 +567,9 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 `session/lifecycle.rs`, `daemon/route.rs`).
 
 - **The record:** piton's session `key` (the identity everywhere: the list, watch, send, stop), the project (its
-  source checkout), the mode, the title, the tracker item it was created for, its placement, and when it was created
-  and last changed. Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
+  source checkout), the mode, the title, the tracker item it was created for, its placement, when it was created
+  and last changed, and its conversation's newest message's time (`message_at`, from its live pi's view, so it outlives
+  a restart). Saved in the state database (`sessions`). Keys are never reused: the daemon starts above the
   largest saved one. A project has any number of sessions, in its source checkout and in each of its workers, at once.
   A session exists from its submit on: until then its prompt is a draft (below).
 - **The placement** says where the session runs, and so which states it can have, as one sum type changed only by
@@ -636,7 +637,10 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
 - **The daemon shuts down:** its pis end, but each record keeps its state. At the next start, a `live` session resumes
   on its own (a resume run on its pi file; a failure shows as a failed resume), and a `creating` one is `failed`
   (`interrupted`) at its step, so a retry continues it. So a restart brings back what was running, and what was
-  stopped stays stopped.
+  stopped stays stopped. At a macOS restart or logout every process is signalled, pi often a moment before the
+  daemon, so a pi that exits by itself counts as ending with the daemon when the shutdown begins within 10 s of it
+  (`EndedWithDaemon` takes it from `stopped` back to `live`, unless it was resumed meanwhile), or after the shutdown
+  began. A stop a client asked for is never kept this way.
 - **Stopped isn't dead:** listed under its project, and `session.resume` runs `launch` again on its pi file, in its
   mode, keeping its key and title. A resume whose file another session's pi holds (pi switched to it there) is refused
   (`file_in_use`), so two pis never write one file.
@@ -831,7 +835,8 @@ One JSON object per line after the hello `{"protocol":"view","version":1,"client
 (`device` required: it decides which client settings the connection sees). Requests carry an
 `id` and get exactly one `{"type":"reply","id","ok":true,"data"}` or `{"type":"reply","id","ok":false,"error"}`.
 Pushed lines have no id: `sessions {sessions}` (after `sessions.subscribe`, then on every change),
-`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`.
+`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`, `context {session, context}` (a
+watched live session's context panel, see "Context panel").
 
 Requests are taken in the order they arrive: what one does to a session (a message queued for pi, a watch) happens
 before the next is read, so a client's messages reach pi in the order it sent them. Replies come when each request's
@@ -840,7 +845,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. See "Sessions" |
+| `sessions.list` | `{sessions, drafts, groups}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `message_at` is Unix ms of its conversation's newest message, absent until it has one. `groups` is `[{parent: {id, reference?, title, kind: "epic" \| "task"}, session?, children}]`, each child `{kind: "session", session}` or `{kind: "group", group}` (a parent Task's group nested in its Epic's): sessions under their Epic or parent Task, each session once (see the session list). See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -868,7 +873,7 @@ arrive out of request order.
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |
-| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change |
+| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change, and for a live session its `context` lines |
 | `session.unwatch {session}` | `{}` |
 | `session.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
@@ -884,11 +889,54 @@ arrive out of request order.
 A session's `project` is its source checkout, and its `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (not createdyet), or `{kind: "worker", name}` for a worker `<repo>.workers/<name>`. The daemon decides it the way it does for the
 sandbox (the worker's `agent.source` git config, accepted only for the `<repo>.workers/<name>` layout next to
 `<repo>`), so clients never parse folder names: a repository whose own name ends in `.workers` stays a project. The
-apps group the session list by project: projects ordered by their most urgent session (needs input and failed first),
-the project's own checkout first, then new workers, then its workers by name; a project's drafts (sessions not created
-yet) come first under it, its stopped sessions fold under one row, and its menu has New Session and its history. Cards
-share one alignment and spacing, with `source` or the worker's name at top left and the state at top right; there are
-no separate worker headers. Selection changes only the card border to cyan, without the native Mac row highlight.
+apps group the session list by project, in an order that never follows state, so a row moves only when sessions are
+added or removed: projects by name; under each, its drafts (sessions not created yet), then the project's own
+checkout, then new workers, then its workers by name; within each, sessions newest first by creation (session keys
+increase with creation time). Its stopped sessions fold under one row. Since the order doesn't show what needs the
+user, each project's header has one pill per reason, each in its status dot's color and shown only above zero: the
+sessions needing input (warning) and the failed ones (danger); then its session count and its menu (New Session,
+History) under a `…`. An icon-only control (`PitonButton`'s `.glyph`) has the same hit room on all four sides of its
+symbol; at a row's trailing end (`glyphEdge()`) that room reaches past the row's edge, so the symbol lines up with the
+cards under it. Cards are tiles (`PitonTile`): solid fills without an outline; nothing lightens under the pointer, the
+Mac's pointer becomes a hand over what's clickable (`pointingCursor`), a card or a panel link; selection
+is the selected fill, square leading corners in every corner style (`PitonShape.squaredLeading`), and a straight
+accent bar the card's full height at its leading edge, without the native Mac row highlight. A card's symbols (draft,
+host, clients) take no height of their own and each line keeps its text's height, so a mark appearing never changes a
+card's height (some symbols are taller than the text in some fonts). Their density is `[layout] session_cards` (per
+device; Settings > Appearance > Layout):
+
+- **Normal:** `SOURCE` or the worker's name, uppercase, at top left and the state at top right; the title; then the
+  item's reference, a shield in the warning color when it runs on the host (sandbox, the default, shows nothing), and
+  the devices symbol and the count of attached clients; at the trailing end, `square.and.pencil` when the session's
+  prompt box holds an unsent draft (the host's, so every device shows it), then when the conversation last moved
+  (`now`, `4m`, `2h`, `3d`, `5w`: `RelativeAge`): its newest message's time, the entry's `message_at`, kept in the session's record as its live
+  pi reports it, so a restart or a stop doesn't change it. A session with no message yet shows none.
+- **Compact:** one line: the state's dot, the title, and the draft mark.
+
+There are no separate worker headers. The conversation's own cards (errors, dialogs, questions, tool calls) keep their
+role outlines (`PitonCard`).
+
+**Nesting.** Sessions whose work item is an Epic's Task or a parent Task's subtask sit under that parent: one larger
+tile on a deeper fill (`tile.nested.background`, `ParentCard`) with the parent's kind, its own session's card on top
+(its latest, live first) or, without one, a header with its reference and title that selects nothing, then its
+children's cards, each selected on its own. Groups mirror the work as a tree: a parent Task under an Epic is its own
+group nested in the Epic's tile (its session on top, its subtasks inside), so every session appears once. The daemon
+decides the groups and sends them with the list (`groups`, `session/groups.rs`): from each project's workflow records
+(`project::work_parents`: Epics and parent Tasks with their planned Tasks' issues and the Tasks started under them,
+read at most every 5 s per project), a session goes to its nearest parent (a subtask's parent Task, not that Task's
+Epic), and a parent holding no other session isn't a group (a parent Task without subtask sessions is an ordinary child
+of its Epic). The apps place a top-level group where its first session would be (`ProjectRow`, `GroupedSessions`) and
+decide nothing else; a group is one list row, so a grouped card stops through its context menu (no swipe of its own on
+touch); a project's stopped sessions fold inside groups too, and the next and previous session actions move through the cards in the order drawn.
+
+Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a selector over the live sessions
+and the drafts of sessions not created yet, where the order does follow state: needing input first, then drafts, then
+working, then idle; within each, the latest activity first (a live session's `active_at`, a draft's last edit)
+(`Store.switchable`). Stopping, creating, failed, and stopped sessions aren't offered. Each row is the session's title
+(a draft's first line) over its project and, when it's for a tracker item, the item's reference (`app · #12`), with
+its status (or Draft) on the right in the status's color; a search matches the title, then the project, the checkout,
+and the reference. ↩ shows the session or opens the draft. The list is taken as the picker opens, so rows don't move
+while choosing.
 
 New Session (⌘N) opens the new-session flow, built for a new worker, as a selector: favorites and recent projects (the
 project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
@@ -902,7 +950,11 @@ and ⌘K lists them all. Two more entries skip ahead for the project on screen: 
 `new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
 `next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step, on
 Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with ↩
-doing that instead of Continue. The tracker step has two tabs next to its field, Priority and Recent (with incoming
+doing that instead of Continue. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
+step the user took, and on the root closes the flow, so a flow that skipped ahead never shows the projects on Esc
+(cancelling the trust question there closes it too). Change Project (⌘O in the `selector` context, `change_project`,
+also in a step's ⇧⌘K menu) shows the projects over the current step; choosing one goes on as the entry does, and Esc
+returns to the step below. The tracker step has two tabs next to its field, Priority and Recent (with incoming
 pull requests), both fetched at once: → and ← switch them while the field is empty. Its menu (⇧⌘K) offers New
 Empty Session for the project, and an item's ⌘K its links: open or copy its page, and its board pane when it's on the
 GitHub Project board. Typing hides the tabs and filters both lists' items at once, each once;
@@ -925,31 +977,66 @@ photo picker, which needs no access to the library, or Files), by ⌘V with an i
 files on the box. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are,
 another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. An image over the
 host's 20 MB limit (a large camera photo once converted) is scaled down until it fits; one within it goes at full size,
-and pi resizes it as its settings say. Send takes images without text.
+and pi resizes it as its settings say. Send takes images without text. A click on an attached image opens the box's
+images in the same viewer as the conversation's (below), at that image; ← and → step through them there.
 By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the
-selection, ⌘A selects all, and d, ⌫, or ⌦ remove what's selected (`ImageSelection.press`). While there's a selection
+selection, ⌘A selects all, d, ⌫, or ⌦ remove what's selected, and Space opens the cursor's image in the viewer
+(`ImageSelection.press`). The viewer fetches a draft's images as it does a session's (`ImageLibrary`, by
+`ImageSource`). While there's a selection
 its keys come first: on the Mac a window key monitor (`ImageKeyMonitor`) takes them before the text field, which keeps
 its focus. Esc, any other key, removing the last image, a click in the box, a menu or modal opening, or the box losing
 focus ends the selection, and the keys are the text's (or whatever has them) again. The
 keys are logged (`prompt` category) when app logging is on.
 
-The conversation sits above the box, not under it: as the box grows or shrinks, the history's frame shrinks or grows,
-and the history scrolls by as much, so its bottom edge's content stays where it was, wherever it's scrolled. (A bottom
-scroll anchor for size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) On touch with
+The box floats over the history's bottom (a bottom safe-area inset) with nothing behind it but the screen's canvas, so
+the history shows through around it. A band behind it, tinted or frosted, never matched the canvas and its grid
+lines. A new or failed session's box sits on its screen's canvas. The history's visible part ends at the box's top:
+as the box grows or shrinks, it shrinks or grows. The history's cards and the box share one inset (`space.l`) and one
+conversation column (`inConversationColumn`, below), so their edges line up. Every
+surface's outline is drawn inside its edge (`pitonShape` uses `strokeBorder`): centered on the edge, the outer half of
+a translucent outline sat outside the fill, and a card's outline showed through it under the box.
+One state decides who moves the history (`HistoryScroll`), and the view applies its commands to one scroll position:
+
+- **Opening:** a session's history is hidden while it settles at its end (the snapshot arriving, items measuring
+  themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly scrolls there
+  on opening or on switching back. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames
+  short of the end on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at
+  most 1 s after its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the
+  split view cancels the detail's view tasks while it stays on screen, which left the history hidden for good. Until
+  the snapshot arrives, a spinner shows over the hidden history.
+  A change of mode is logged (`scroll` category, debug).
+- **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
+  after they show (markdown, images), and the box resizes.
+- **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
+  else moves it.
+- **Reading:** the user left it away from its end. New content arrives below without moving it, and when the box
+  resizes the history scrolls by as much, so its bottom edge's content stays where it was. (A bottom scroll anchor for
+  size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) A ↓ button above the box, as far
+  above it as the send button is inside it (`prompt.padding`): in a regular-width window (the Mac, an iPad) its
+  trailing edge in line with the send button's, in a compact one (the iPhone, a narrow iPad window) centered. It's on
+  the box's own surface and outline (`PromptControl`'s
+  `floatingIcon`), goes back to the end and follows again, as do scrolling back to the end and sending a message.
+
+Only the user's scroll changes the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
+bar, and a page key alike (checked in an AppKit probe), and where that movement leaves the history decides. Geometry
+alone never does: a lazy history shifts its own offset as items measure themselves, and content that grows under the
+end as a scroll comes to rest would otherwise leave it short. The end is `content − containerSize`: SwiftUI's container
+size is already without the toolbar's inset. A history shorter than its frame is never scrolled: scrolling it anyway
+fed back into layout until AppKit gave up on the window. On touch with
 no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a picker)
 doesn't take focus, so the keyboard stays as it was while it's open; with a hardware keyboard (an iPad's), menus take
 the arrows and ↩ as on the Mac.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
-each model with `provider/id` under its name; the thinking picker offers the levels the model supports, and is
-disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
-`PitonPicker`s. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
+each model with `provider/id` under its name; the thinking picker, under the `ellipsis.bubble` that marks thinking in
+the history, offers the levels the model supports, and is disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
+`PitonPicker`s, each symbol muted like its chevron so the label reads first. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
 symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
 the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
 (`prompt.control.background`, `.text`); only Send and Steer are filled with the accent, Abort is in the danger color,
 and Host in the warning color. A disabled control is neutral and muted whatever it is, its symbol in the tertiary text
 color, so it reads (a faded accent didn't). The box's outline is neutral (`prompt.border.color`), focused or not; its
 spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, text, and controls, thumbnails
-`prompt.image.size`), and a conversation's box lines up with its history's cards, a scroll bar's width included. A
+`prompt.image.size`), and a conversation's box lines up with its history's cards in the conversation column. A
 picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
 (`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
@@ -958,8 +1045,129 @@ takes it as its screen appears (switching to a session, a new session with or wi
 when the last modal (the palette, a selector, a sheet, a dialog) closes, and when a click on the session list's empty
 area moves focus to the list; on iOS the keyboard comes up on a tap.
 
-Creating a session keeps one layout from the submit until the session is live: its project at the top, what's
-happening centered where the history will be, the prompt box at the bottom (`CreationProgress`, `SessionStateView`).
+Window layout (`SessionLayout`): the session list is the split view's sidebar at the window's left edge. Beside it,
+the history and the prompt box keep to one conversation column, at most `[layout] column_max_width` wide (the host's
+`config.client.toml`, per device; unset 860 pt; Settings > Appearance > Layout), so a wide window leaves room around
+it instead of stretching lines. The column is centered on the window, not on the area beside the sidebar, so the
+sidebar never pushes it off center (`ConversationLayout` in PitonKit places it from the window's width and the
+detail's, never the detail's position: a navigation transition slides the detail, and a column read from its moving
+position re-wrapped its text on every point of a slow back swipe, so the history jumped under the finger): when the
+area can't hold it centered, it moves only as far as it must, and only then narrows. The history's scroll
+view still spans the whole area, so it scrolls with the pointer anywhere; only its content keeps to the column. It
+shows no scroll bar (`.never`): with a mouse connected, the Mac's scroll bars are always shown and take room, a bar
+down the middle of the window beside a centered column; the ↓ button above the box goes back to the end. A new
+session's screen and a session that isn't live keep to the same column. The selected session's context panel (below,
+"Context panel"; at the very top of its column, where the conversation's area starts under the toolbar) goes with
+it:
+
+- **Mac:** docked to the column's right edge, `layout.panel.width` wide; the column stays centered on the window and
+  the panel hangs off its right. When the window can't hold both, the column moves left as far as it must, then
+  narrows; when it would get narrower than `layout.column.min.width`, the panel isn't shown. It's shown only beside a
+  history: a live session. A centered screen (a new session, a session being created, failed, or stopped) or no
+  selection has none, on touch too.
+- **Touch (iPhone, iPad):** the column is centered alone, and the panel slides in over it from the right edge, at
+  most 85% of the width, over the scrim: a leftward swipe starting anywhere over the conversation pulls it in
+  following the finger (past half or flicked, it opens), as a rightward one anywhere goes back to the list; a
+  rightward swipe anywhere or a tap on the scrim puts it away. The swipe begins only once the finger moves mostly
+  sideways that way, so the history's vertical scroll and the back swipe keep theirs (`PanelSwipe`, a UIKit pan); it
+  never begins over something that scrolls sideways (tool output, an image strip), and while the panel is open its
+  push comes before the back swipe, so closing it never also goes back to the list. The session's "…" menu has Context to open it (not the list rows' menu, which acts on
+  sessions that may not be shown). Changing the selection puts it away. Esc and ⌘W close it as a modal.
+
+#### Context panel
+
+What's around a live session, in boxes (`ContextPanel`, `ContextBoxes`; `PitonBox` tiles in the session cards' style),
+the ones `[context] panels` lists for the device, in that order (unset: all five), each Default or Extended as
+`[context] extended` says (unset: none). A box's header button switches its mode in that session alone, kept in the
+app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
+
+- **Work:** the session's tracker item (reference, Status; a click opens it), its Phase, its pull requests (one as a
+  row, several as a sublist), each with its state, and its branch with its target (two badges, names as written; no row
+  on a detached HEAD or for a branch that is its own target, such as a worker back on `main` after shipping). An Epic's or
+  parent Task's list is its children's PRs (its Tasks', and their subtasks'), each naming its child, after its own;
+  with several, the default shows the open ones, and the count says how many are merged (`8/10 merged`). Extended shows them all, and adds the
+  published plan and each PR's checks.
+- **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
+  recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
+  `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
+  commits ahead and behind. With nothing to ship (no changed file, committed or not) the daemon sends no diff, so the
+  box is left out.
+- **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
+  calls.
+- **Limits:** the account's 5-hour and weekly use (below), with when the report came.
+- **Zones:** a meter's bar is neutral (`meter.normal.color`) in its normal zone, yellow in warning, red in danger. The
+  daemon decides each bar's zone from the host's `[zones]` (in percent, `warning` below `danger`) and sends it with
+  the value; the apps only color it. The window defaults to 80 and 90, tuned for 1M-token windows where pi compacts
+  at about 98% (16k reserve): yellow at 800k, red with about 84k left. The limits default to 70 and 90. A changed
+  `[zones]` applies at once: live sessions re-zone their window, watched ones get their limits again. Zones by model
+  or by tokens are for later.
+- **Environment:** three tags, Sandbox (profile and presets on hover) or Host, the clients (each by the name its app
+  sends, and attached RPC clients), and fnox (the secrets this session's proxy uses). Extended shows a named row per fact
+  (the sandbox and its profile, the clients and their count, the proxy), each fact's items under it as a wrapping cloud
+  of badges (`PitonFlow`): the presets, each client by name with its kind's symbol (the kind in its tooltip), each
+  secret the proxy injects.
+
+A click anywhere on a box's header switches its mode; its mark is a chevron that bends into a flat line when Extended.
+Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
+pointer rests briefly, on touch for a few seconds after a tap; a text cut off with … shows in full in one, only while
+it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
+(`Updated 10:42`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
+forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
+cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
+which the panel shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read
+differently. The iPhone app sends `UIDevice.current.name`, which iOS reports as the model's generic name ("iPhone")
+unless the app has Apple's user-assigned device name entitlement, which it doesn't; there's no separate label
+setting.
+
+The daemon builds it (`session/context.rs`, `daemon/context.rs`) and sends `context` lines to the session's watchers
+whenever it changes; a session nobody watches costs nothing. Facts come from where they live:
+
+Every read follows an event, never a timer:
+
+- a watcher comes, or a run settles;
+- while some app watches, a change to the files the facts come from: the source's workflow records (`.piton/.local/`)
+  and the checkout's Git state (`HEAD` and the index in its Git directory, refs and `packed-refs` in the common one,
+  from `git rev-parse`, so a linked worktree works). Git's lock files are ignored, and the daemon's read-only Git runs
+  with `GIT_OPTIONAL_LOCKS=0`, so its own reads never set the watch off;
+- a write through the project's tracker or forge MCP server: the pi package's MCP extension sends `changed` with the
+  server's name on `agent.sock` after a call to a tool not marked `readOnlyHint` succeeds, and when that server is the
+  tracker's or forge's (`tracker::role_servers`), the daemon drops their cached answer and reads again. Writes to other
+  servers change nothing.
+
+Reads are debounced 2 s per session and run off the session's task. Changes made elsewhere (CI checks finishing, a
+merge on github.com) show at the next of these events.
+
+- **Local** (on every read): the workflow's
+  records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts,
+  and a parent's children's from the folders under its `tasks/`),
+  Git (`project/diff.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
+  session's own state.
+- **Live** (only while some app watches, with the tracker's and forge's MCP credentials as the creation route reads
+  them, `tracker/live.rs`): the item's Status and Phase, each PR's state and checks. An answer is reused for a minute
+  while it covers every PR listed; a newly listed PR, or a write through the tracker or forge, reads again (a read
+  already running when the write lands doesn't keep its answer). A failed read keeps the last good values and marks the
+  Work box with the problem.
+
+**Limits** come only from the turns sessions already make: the pi package's status extension publishes
+`status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on
+a session start or model switch). The daemon keeps the newest report by `at` per account (`session/limits.rs`), so
+spending in one session updates every panel of that account, and an old report re-sent never replaces a newer one. A
+window past its reset time shows as reset; a report older than 15 minutes is dimmed. Nothing asks a vendor for usage:
+there's no usage request, and no credential is read.
+
+An **account** is where the session's credential comes from (`session/scope.rs`), decided at launch: a fnox secret (its
+name, type, and defining file, as `fnox list --sources` prints them; proxy rules copied into another file name the one
+secret: one account), else a credential variable in pi's environment (its name and the file that set it), else the
+provider's login directory (`claude-code`: `PI_CLAUDE_CODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR`, `~/.claude`;
+`openai-codex`: pi's agent directory). Never a value: nothing reads, hashes, or stores a credential. When sources can't
+tell two accounts are one they stay apart (less fresh, never wrong); with more than one account for a provider, the box
+names which. Left out: an account re-logged in the same directory shares the old one's numbers until its next turn.
+
+Creating a session keeps one layout from the submit until the session is live: centered where the history will be,
+its project, checkout, its item's reference, and "host" when it runs outside the sandbox, on one line (`SessionHeader`;
+sandbox, the default, isn't named; the window's title has the item's title),
+then what's happening under them, and the prompt box at the bottom (`CreationProgress`, `SessionStateView`). A new
+session's prompt shows the same header centered alone, so submitting only adds the status under it.
 Submitting disables the box, keeping its text, and shows the progress at once, before the host answers: an
 indeterminate `PitonProgressBar` under the running step's status, "Generating title…", "Preparing the worker…", then
 "Starting the agent…" for both launching it and sending it the prompt (a step the session doesn't need isn't run, so
@@ -972,7 +1180,12 @@ session shows Resume there. The trust question is that dialog wherever it's aske
 new-session flow, a new session's submit, and a failed run's retry. Every prompt box (a new session's, a live one's, a failed run's) saves its draft after a pause in
 typing. Text typed in a box and not saved yet (a save in flight, a failed one) is never replaced by the host's copy: the
 box follows the host's copy (another device's text, the draft sent or deleted) only while it shows what was last saved,
-and another device's later save wins only when this box's save reaches the host. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
+and another device's later save wins only when this box's save reaches the host. A session has one draft on the host,
+under the key of whichever box made it, and another key for it replaces it (images and all). A session's box that
+opened before another device made its draft joins that draft when it shows up (`PromptDraft.follow(session:)`): it
+takes its key, so its next save and image go to the same draft, and text typed here stays and saves into it. Before,
+the box kept its own key: attaching an image on the iPad to a draft started on the Mac made a new draft that replaced
+the Mac's, its text gone and the Mac's thumbnails asking for images no longer there. The session view's toolbar menu and the list's context menu offer what applies to the session: Rename; Stop,
 Resume, Discard, or Cancel Resume; Delete Session (confirmed); and for a session in a worker, New Session in This
 Worker and Delete Worker. That opens a confirmation from
 `worker.delete_check`: plain when only the asking session is affected, otherwise naming the running sessions that will
@@ -1146,8 +1359,9 @@ Names follow one scheme, shared with the author's other apps: `color.surface.bas
 from the background), `color.text.primary/secondary/tertiary`, `color.border`, and a role per meaning,
 `color.<role>.fg/fill/on-fill` for accent, success, info, warning, and danger (on regular surfaces; behind a filled
 element; on that fill; `fill` follows `fg`). Type is `font.body.*` and `font.mono.*` plus a size per Dynamic Type
-style, spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) and its sizes `corner.*`, and
-controls `control.<part or state>.<property>`
+style, spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) with each style's sizes
+`corner.chamfer.*` and `corner.round.*` and the sizes in effect `corner.*` (they follow the style and are never set),
+and controls `control.<part or state>.<property>`
 (`control.disabled.opacity`). Components add `<component>.<part>.<state>.<property>`.
 
 - **A theme is the whole look:** a file in `~/.config/piton/themes/<id>.toml` that sets any tokens (fonts, sizes,
@@ -1160,14 +1374,15 @@ controls `control.<part or state>.<property>`
   canvas #E8EBEE with lighter panels, the accent and status colors deepened to about 5:1 against the canvas (cyan
   #006E86), white text on an accent fill, and no glow on status dots. With no choice the apps follow the system:
   Light, or Graphite. Its corners are rounded: 4 pt on controls, overlays, and panels (`chamfer` brings back
-  the cut-corner look).
+  the cut-corner look, cut 6, 8, and 9 pt).
 - **Choosing** (`config.client.toml` `[appearance]`, each per device): `theme`, `mode` (`system`, `light`, `dark`),
   and `light_palette` / `dark_palette` (unset: the theme's default). A theme with palettes of one appearance only uses
   them for both, so a dark-only theme stays dark.
 - **Overrides** in the same file: `[appearance.tokens]` for every theme (no colors), `[appearance.overrides.<theme>]`
   `tokens` and `palettes.<palette>` for one theme. The text and code fonts are the every-theme overrides of the two
   font family tokens, and Settings > Appearance's Shape section (corners chamfered or rounded, and each size: controls,
-  overlays, panels) the every-theme overrides of `shape.corner` and `corner.*`; unset, the theme's apply.
+  overlays, panels) the every-theme overrides of `shape.corner` and the sizes of the style in effect
+  (`corner.chamfer.*` or `corner.round.*`); switching style shows that style's sizes. Unset, the theme's apply.
 - **Resolution** is the daemon's: per token, the user's override for the theme (or palette), the every-theme override,
   the theme's chain, the default; references, functions, types, and cycles checked. Each client gets its device's
   resolved theme (both palettes) in `daemon.state` and caches it for offline start; the app picks the palette for the
@@ -1216,7 +1431,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   specific device (`ipad` over `mobile` over none), then the later block (the file's after the defaults).
   One resolution (`Keymap.resolve`) decides every key.
 - **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
-  one selected and shown, after a confirmation), Command Palette ⌘P, in the window (Refresh Credentials has none: it
+  one selected and shown, after a confirmation), Command Palette ⌘P, Switch Session ⌘T, in the window; Change Project ⌘O in the
+  new-session flow (Refresh Credentials has none: it
   clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
   the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
   sessions, a project's stopped sessions only while they're unfolded. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
@@ -1888,6 +2104,7 @@ adds `reason`: `unknown_token`, `wrong_process`, or `not_yet`; `not_allowed` add
 | `lifts` | pi | no (a stream) | — |
 | `worker_create`, `worker_delete` | pi | as `[workers.permissions]` says | once |
 | `worker_list` | pi | no | — |
+| `changed` | pi | no | — |
 
 The socket server (`agent/socket.rs`) only reads the peer, parses, accepts the token, authorizes the request for its
 caller (`channel::authorize`, exhaustive), and dispatches to the request's handler (`facts.rs`, `write.rs`, `run.rs`,

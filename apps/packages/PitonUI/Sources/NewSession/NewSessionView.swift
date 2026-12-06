@@ -41,21 +41,19 @@ struct NewSessionView: View {
     private var project: String { prompt.session.project }
 
     var body: some View {
-        // The layout a session keeps until it's live (`SessionStateView`): its project at the top, what's happening in
-        // the middle, the box at the bottom. Submitting shows the progress at once, before the host answers.
+        // The layout a session keeps until it's live (`SessionStateView`): its project, checkout, and item centered with
+        // what's happening under them, the box at the bottom. Submitting adds the progress under the header at once,
+        // before the host answers, in the block `CreationProgress` shows next.
         VStack(alignment: .leading, spacing: 0) {
-            SessionHeader(
-                project: project, checkout: checkoutLabel, mode: prompt.session.mode, item: prompt.session.item
-            )
-            .padding()
-            Group {
+            VStack(spacing: theme.space.m) {
+                SessionHeader(
+                    project: project, checkout: checkoutLabel, mode: prompt.session.mode, item: prompt.session.item
+                )
                 if busy {
-                    VStack(spacing: theme.space.m) {
-                        Text(SessionStep.title.status)
-                            .font(typography.content())
-                            .foregroundStyle(theme.secondary)
-                        PitonProgressBar(active: true).frame(maxWidth: 280)
-                    }
+                    Text(SessionStep.title.status)
+                        .font(typography.content())
+                        .foregroundStyle(theme.secondary)
+                    PitonProgressBar(active: true).frame(maxWidth: 280)
                 } else if let error {
                     Text(error)
                         .font(typography.content())
@@ -67,6 +65,7 @@ struct NewSessionView: View {
                 }
             }
             .padding(theme.space.l)
+            .inConversationColumn()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -86,8 +85,8 @@ struct NewSessionView: View {
                 mode
             }
             .padding(.horizontal)
+            .inConversationColumn()
             .padding(.vertical, theme.space.s)
-            .background(theme.base.opacity(0.94))
         }
         .navigationTitle("New session")
         .task { workers = (try? await store.projectWorkers(project)) ?? [] }
@@ -135,13 +134,7 @@ struct NewSessionView: View {
         }
     }
 
-    private var checkoutLabel: String {
-        switch prompt.session.checkout {
-        case .source: "source"
-        case .newWorker: "new worker"
-        case .worker(let name): name
-        }
-    }
+    private var checkoutLabel: String { prompt.session.checkout.label }
 
     /// Where the model list comes from: the project and where it runs, whatever's chosen (a choice doesn't change the
     /// list, so the list isn't fetched again for one).

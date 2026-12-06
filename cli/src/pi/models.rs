@@ -473,6 +473,7 @@ mod tests {
             &crate::config::DaemonConfig::for_tests(),
             crate::launch::Prepared::Host {
                 env: env.clone(),
+                origins: Default::default(),
                 proxy: None,
             },
             &[],

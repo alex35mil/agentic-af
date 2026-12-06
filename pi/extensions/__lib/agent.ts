@@ -169,6 +169,15 @@ export function clearFactsCache(): void {
     cached = undefined
 }
 
+/**
+ * Tells the daemon that a call through MCP server `server` that may have changed something succeeded. When it's the
+ * project's tracker or forge server, the session's context panel reads its facts again. The daemon answers `ok`
+ * whether or not it reads anything.
+ */
+export function reportChanged(session: SessionChannel, server: string, signal?: AbortSignal): Promise<void> {
+    return send<{ type: "ok" }, void>(session, { type: "changed", server }, () => ({ done: undefined }), signal)
+}
+
 /** What the daemon did with a protected write. */
 export type ProtectedOutcome =
     | { outcome: "approved"; modified: boolean; content: string; notes: unknown[] }

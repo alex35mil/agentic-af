@@ -13,7 +13,7 @@ struct ItemView: View {
     var body: some View {
         switch item {
         case .user(let user):
-            UserView(blocks: user.blocks, images: images)
+            UserView(blocks: user.blocks, session: session, images: images)
         case .assistant(let message):
             AssistantView(message: message)
         case .tool(let tool):
@@ -36,6 +36,7 @@ struct ItemView: View {
 struct UserView: View {
     @Environment(\.theme) private var theme
     let blocks: [ContentBlock]
+    let session: SessionKey
     let images: ImageLibrary
     @Environment(\.typography) private var typography
 
@@ -51,7 +52,7 @@ struct UserView: View {
             }
             let refs = blocks.images
             if !refs.isEmpty {
-                ImageStrip(refs: refs, library: images)
+                ImageStrip(session: session, refs: refs, library: images)
             }
         }
         .pitonCard(border: theme.accent.fg.opacity(0.45), fill: theme.overlay)
@@ -191,7 +192,7 @@ struct ToolView: View {
                     .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
                 }
                 if let refs = full?.images, !refs.isEmpty {
-                    ImageStrip(refs: refs, library: images)
+                    ImageStrip(session: session, refs: refs, library: images)
                 }
                 if tool.truncated && full == nil {
                     Button("Show full output") {

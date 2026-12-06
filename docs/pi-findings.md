@@ -13,6 +13,15 @@ The probes are `cli/tests/probe/probe.mjs`: real `pi --mode rpc` with the faux e
 works in RPC mode: `pi --mode rpc -e cli/tests/fixtures/faux-extension.ts --model faux/faux-1`. Replies are scripted per
 prompt (`slow <n>`, `tool`, `ask`, otherwise an echo). `PITON_FAUX_TPS` sets the streaming speed.
 
+## Session stats (`session-stats`)
+
+Verified on pi 1.5.2 (2026-12-06). `get_session_stats` answers at once, before and after a turn, with `tokens` (`input`,
+`output`, `cacheRead`, `cacheWrite`, `total`), `cost`, `toolCalls`, message counts, and `contextUsage {tokens,
+contextWindow, percent}`. Before any turn `contextUsage` is zeros (`tokens: 0`, `percent: 0`); after one with the faux
+model: `{tokens: 1755, contextWindow: 100000, percent: 1.755}` (a fraction of a percent, not rounded). pi's RPC docs say
+`tokens` and `percent` are `null` right after a compaction until the next response, and `contextUsage` is absent without
+a model; the context panel shows no window then (`session/context.rs`).
+
 ## Session files (`session-file`, `resume`)
 
 - `get_state` reports `sessionId` and `sessionFile` immediately, but the file doesn't exist until the first run

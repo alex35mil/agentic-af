@@ -3253,6 +3253,7 @@ mod tests {
             files,
             env: Env::new(),
             rules: vec![],
+            secrets: vec![],
         };
         let f = fixture("", "");
         let global = f.home.join(".config/fnox/config.toml");

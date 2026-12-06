@@ -39,6 +39,37 @@ pub struct HostFile {
     pub integrations: IntegrationsTable,
     #[serde(default, skip_serializing_if = "DebuggingTable::is_empty")]
     pub debugging: DebuggingTable,
+    #[serde(default, skip_serializing_if = "ZonesTable::is_empty")]
+    pub zones: ZonesTable,
+}
+
+/// `[zones]`: where the context panel's bars turn yellow and red, in percent of what they measure:
+///
+/// ```toml
+/// [zones.window]                  # the context window; unset: 80 and 90
+/// warning = 80
+/// danger = 90
+/// [zones.limits]                  # the account's 5-hour and weekly limits; unset: 70 and 90
+/// warning = 70
+/// danger = 90
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZonesTable {
+    #[serde(default, skip_serializing_if = "ZoneTable::is_empty")]
+    pub window: ZoneTable,
+    #[serde(default, skip_serializing_if = "ZoneTable::is_empty")]
+    pub limits: ZoneTable,
+}
+
+/// One bar's thresholds: from `warning` percent it's yellow, from `danger` red.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneTable {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -169,7 +200,9 @@ is_empty!(
     IntegrationsTable,
     IntegrationTable,
     TailscaleTable,
-    DebuggingTable
+    DebuggingTable,
+    ZonesTable,
+    ZoneTable
 );
 
 impl HostFile {
@@ -185,6 +218,34 @@ impl HostFile {
         ] {
             if integration.command.as_ref().is_some_and(Vec::is_empty) {
                 return Err(format!("integrations.{name}.command must not be empty"));
+            }
+        }
+        // Each value alone; how warning and danger relate is the merged files' (`check_merged`): a local file may set
+        // one of the pair.
+        for (name, zone) in [("window", &self.zones.window), ("limits", &self.zones.limits)] {
+            if [zone.warning, zone.danger]
+                .into_iter()
+                .flatten()
+                .any(|p| !(1..=100).contains(&p))
+            {
+                return Err(format!(
+                    "zones.{name}: warning and danger are percentages from 1 to 100"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Values that are only wrong together, checked once the local file is folded in: each bar's warning must be
+    /// below its danger (the defaults filling what neither file sets).
+    pub fn check_merged(&self) -> Result<(), String> {
+        let zones = super::daemon::ZonesConfig::new(&self.zones);
+        for (name, zones) in [("window", zones.window), ("limits", zones.limits)] {
+            if zones.warning >= zones.danger {
+                return Err(format!(
+                    "zones.{name}: warning ({}) must be below danger ({})",
+                    zones.warning, zones.danger
+                ));
             }
         }
         Ok(())
@@ -209,6 +270,10 @@ impl HostFile {
         self.integrations.tailscale.merge(n.integrations.tailscale);
         nearer(&mut self.debugging.log_level, n.debugging.log_level);
         nearer(&mut self.debugging.session_analysis, n.debugging.session_analysis);
+        nearer(&mut self.zones.window.warning, n.zones.window.warning);
+        nearer(&mut self.zones.window.danger, n.zones.window.danger);
+        nearer(&mut self.zones.limits.warning, n.zones.limits.warning);
+        nearer(&mut self.zones.limits.danger, n.zones.limits.danger);
     }
 }
 
@@ -240,6 +305,39 @@ mod tests {
         assert!(file.check().unwrap_err().contains("integrations.mise.command"));
         let file: HostFile = toml::from_str("[integrations.tailscale]\ncommand = []\n").unwrap();
         assert!(file.check().unwrap_err().contains("integrations.tailscale.command"));
+    }
+
+    #[test]
+    fn zones_are_checked_alone_then_together() {
+        let file: HostFile = toml::from_str("[zones.window]\nwarning = 60\n").unwrap();
+        assert_eq!((file.check(), file.check_merged()), (Ok(()), Ok(())));
+        // Alone, against the defaults: warning 95 over the default danger 90.
+        let file: HostFile = toml::from_str("[zones.window]\nwarning = 95\n").unwrap();
+        assert_eq!(file.check(), Ok(()), "one of the pair is fine in one file");
+        assert!(
+            file.check_merged()
+                .unwrap_err()
+                .contains("zones.window: warning (95) must be below danger (90)")
+        );
+        // The local file sets one of the pair: the merged pair is what's checked.
+        let mut shared: HostFile = toml::from_str("[zones.window]\nwarning = 95\ndanger = 99\n").unwrap();
+        shared.merge(toml::from_str("[zones.window]\ndanger = 90\n").unwrap());
+        assert!(shared.check_merged().is_err(), "95 over the local 90");
+        let mut shared: HostFile = toml::from_str("[zones.window]\nwarning = 60\n").unwrap();
+        shared.merge(toml::from_str("[zones.window]\ndanger = 75\n").unwrap());
+        assert_eq!(
+            shared.check_merged(),
+            Ok(()),
+            "75 over the shared 60, not the default 80"
+        );
+        let file: HostFile = toml::from_str("[zones.limits]\ndanger = 0\n").unwrap();
+        assert!(file.check().unwrap_err().contains("zones.limits"));
+        let file: HostFile = toml::from_str("[zones.limits]\ndanger = 101\n").unwrap();
+        assert!(file.check().is_err());
+        assert!(
+            toml::from_str::<HostFile>("[zones.window]\nwarning = 300\n").is_err(),
+            "not a percentage"
+        );
     }
 
     #[test]

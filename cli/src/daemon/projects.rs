@@ -262,7 +262,7 @@ impl Daemon {
     /// against the roots like every project the apps name, and written from the home folder (`~/…`) when it's under
     /// it. An entry is the project when it expands to it, so a hand-written spelling (`$HOME/…`, a symlink) is
     /// removed too. Adding a favorite twice, or removing one that isn't, changes nothing.
-    pub fn set_favorite(&self, project: &Path, favorite: bool) -> Result<(), RouteError> {
+    pub fn set_favorite(self: &std::sync::Arc<Self>, project: &Path, favorite: bool) -> Result<(), RouteError> {
         let config = self.config();
         let roots = crate::apps::workspace_roots(&config.roots);
         let project = crate::apps::check_workspace(&roots, project)

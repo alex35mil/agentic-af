@@ -215,6 +215,9 @@ pub enum Event {
     /// pi ended for a restart (new credentials): a live session resumes on its file at once, so a client reconnecting
     /// meanwhile finds it starting, never stopped.
     PiRestarting,
+    /// pi exited by itself just before the daemon shut down (macOS signals every process at a restart or logout): it
+    /// ended with the daemon, so the session is live again and resumes at the next start.
+    EndedWithDaemon,
     Discard,
     /// The worker is gone (deleted through Piton, or found missing).
     CheckoutDeleted,
@@ -250,6 +253,7 @@ fn refusal(state: &'static str, event: &Event) -> TransitionError {
             Event::FileChanged { .. } => "change its file",
             Event::PiEnded => "end its pi",
             Event::PiRestarting => "restart its pi",
+            Event::EndedWithDaemon => "end with the daemon",
             Event::Discard => "be discarded",
             Event::CheckoutDeleted => "lose its checkout",
             Event::Choose(_) => "change its model",
@@ -369,6 +373,9 @@ impl Lifecycle {
                 error: error.clone(),
             })),
             (Lifecycle::Live { file }, Event::PiEnded) => Ok(Moved::To(Lifecycle::Stopped { file: file.clone() })),
+            (Lifecycle::Stopped { file }, Event::EndedWithDaemon) => {
+                Ok(Moved::To(Lifecycle::Live { file: file.clone() }))
+            }
             (Lifecycle::Live { file }, Event::PiRestarting) => Ok(Moved::To(Lifecycle::Creating {
                 run: Run::Resume { file: file.clone() },
                 step: Step::Launch,
@@ -393,6 +400,7 @@ impl Lifecycle {
                 | Event::FileChanged { .. }
                 | Event::PiEnded
                 | Event::PiRestarting
+                | Event::EndedWithDaemon
                 | Event::Discard
                 | Event::CheckoutDeleted
                 | Event::Choose(_)),
@@ -479,6 +487,7 @@ impl PendingWorkerStatus {
                 | Event::FileChanged { .. }
                 | Event::PiEnded
                 | Event::PiRestarting
+                | Event::EndedWithDaemon
                 | Event::Discard
                 | Event::CheckoutDeleted
                 | Event::Choose(_)),
@@ -1093,6 +1102,26 @@ mod tests {
                 .is_err()
         );
         assert!(resuming.next(Event::PiRestarting).is_err());
+    }
+
+    /// pi exited just before the daemon's shutdown: a stopped session is live again on its file, so the next start
+    /// resumes it; nothing else takes it.
+    #[test]
+    fn ending_with_the_daemon_makes_a_stopped_session_live() {
+        let live = source(Lifecycle::Live { file: file() });
+        assert_eq!(
+            source(Lifecycle::Stopped { file: file() }).next(Event::EndedWithDaemon),
+            Ok(Next::State(live.clone()))
+        );
+        assert!(live.next(Event::EndedWithDaemon).is_err());
+        assert!(
+            source(Lifecycle::Creating {
+                run: Run::Resume { file: file() },
+                step: Step::Launch,
+            })
+            .next(Event::EndedWithDaemon)
+            .is_err()
+        );
     }
 
     #[test]

@@ -20,6 +20,8 @@ public struct RootView: View {
     @State private var section: SettingsSection?
     /// The image viewer, for every image strip in the app.
     @State private var viewer: ImageViewerModel
+    /// The window's width: the conversation column is centered on it (`SessionLayout`).
+    @State private var windowWidth: CGFloat = 0
 
     /// What the iPad's settings mode needs: the Mac's address, a device setting.
     public struct DeviceSettings {
@@ -80,6 +82,12 @@ public struct RootView: View {
             detail
         }
         .readingType()
+        .environment(\.windowWidth, windowWidth)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            windowWidth = $0
+        }
         // Every modal joins the window's modal stack, so Esc and ⌘W close the topmost one. Inside `.environment` below:
         // they read the handler from it.
         // The new-session flow, a selector over the window like the palette: it joins the modal stack itself.
@@ -121,8 +129,16 @@ public struct RootView: View {
                 CommandPalette(handler: actions, path: path)
             }
         }
+        .overlay {
+            // The session picker (⌘T), a selector like the palette: it joins the modal stack itself.
+            if actions.switchingSession {
+                SessionPicker(handler: actions)
+            }
+        }
         // A picker's menu (the prompt box's model, thinking, where it runs), over everything.
         .windowMenu(actions.menu) { actions.menu = nil }
+        // A tooltip, over everything but never in the way of a click.
+        .windowTooltip(actions.tooltip)
         // A question over everything (the trust question, a new worker's protected files): over the sidebar and any
         // selector too.
         .windowDialog(actions.dialog)
@@ -192,7 +208,16 @@ public struct RootView: View {
         }
     }
 
-    @ViewBuilder private var sessionDetail: some View {
+    /// The selected session in the conversation column, with its context panel (`SessionLayout`).
+    private var sessionDetail: some View {
+        SessionLayout(store: store, session: shownSession) { selectedDetail }
+    }
+
+    /// The session whose context the panel shows: the selected one while its history shows (it's live). A session
+    /// being created, failed, or stopped shows a centered screen instead, with no panel, as a new session does.
+    private var shownSession: SessionKey? { watched }
+
+    @ViewBuilder private var selectedDetail: some View {
         if case .newSession(let prompt) = actions.selected {
             NewSessionView(store: store, prompt: prompt) {
                 if case .newSession(let shown) = actions.selected, shown.id == prompt.id {

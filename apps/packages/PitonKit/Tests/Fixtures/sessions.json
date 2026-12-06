@@ -13,6 +13,7 @@
       "title": "Fix login",
       "state": "live",
       "status": "working",
+      "active_at": 1700000000000,
       "clients": 2,
       "pid": 4242,
       "pi_id": "01a1-session",
@@ -22,7 +23,8 @@
         "text": "and then",
         "updated_at": 4
       },
-      "updated_at": 2
+      "updated_at": 2,
+      "message_at": 1700000000500
     },
     {
       "key": 8,
@@ -166,6 +168,41 @@
         }
       },
       "updated_at": 6
+    }
+  ],
+  "groups": [
+    {
+      "parent": {
+        "id": "github:me/app#10",
+        "reference": "#10",
+        "title": "Login rework",
+        "kind": "epic"
+      },
+      "session": 7,
+      "children": [
+        {
+          "kind": "session",
+          "session": 8
+        },
+        {
+          "kind": "group",
+          "group": {
+            "parent": {
+              "id": "github:me/app#13",
+              "reference": "#13",
+              "title": "Sessions API",
+              "kind": "task"
+            },
+            "session": 9,
+            "children": [
+              {
+                "kind": "session",
+                "session": 10
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

@@ -137,6 +137,11 @@ pub static CATALOG: &[Entry] = &[
         json!(c.stop.terminate_after)
     }),
     host("stop.kill_after", DURATION, Live, |c| json!(c.stop.kill_after)),
+    // The context panel's bars, in percent; the file's check keeps each in 1...100 and warning below danger.
+    host("zones.window.warning", Integer, Live, |c| json!(c.zones.window.warning)),
+    host("zones.window.danger", Integer, Live, |c| json!(c.zones.window.danger)),
+    host("zones.limits.warning", Integer, Live, |c| json!(c.zones.limits.warning)),
+    host("zones.limits.danger", Integer, Live, |c| json!(c.zones.limits.danger)),
     // Unset (`null`): used when installed. See `crate::integrations`.
     host("integrations.mise.enabled", Bool, Restart, null),
     host("integrations.mise.command", TextList, Restart, |c| {
@@ -183,19 +188,53 @@ pub static CATALOG: &[Entry] = &[
     // The user's fonts: overrides of the font tokens for every theme.
     entry_of(Scope::Client, TEXT_FONT, Text, Live, null),
     entry_of(Scope::Client, CODE_FONT, Text, Live, null),
-    // The corner style and sizes: overrides of the shape tokens for every theme. Unset: the theme's.
+    // The corner style and each style's sizes: overrides of the shape tokens for every theme. Unset: the theme's.
     entry_of(
         Scope::Client,
         CORNER_STYLE,
         ValueType::Choice {
-            options: crate::config::CORNER_STYLES,
+            options: &crate::config::CornerStyle::NAMES,
         },
         Live,
         null,
     ),
-    entry_of(Scope::Client, CORNER_S, Integer, Live, null),
-    entry_of(Scope::Client, CORNER_M, Integer, Live, null),
-    entry_of(Scope::Client, CORNER_L, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_ROUND_S, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_ROUND_M, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_ROUND_L, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_CHAMFER_S, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_CHAMFER_M, Integer, Live, null),
+    entry_of(Scope::Client, CORNER_CHAMFER_L, Integer, Live, null),
+    // Unset (`null`): the apps' default width. The range is the file's check (`ColumnWidth::RANGE`).
+    entry_of(Scope::Client, COLUMN_MAX_WIDTH, Integer, Live, null),
+    entry_of(
+        Scope::Client,
+        SESSION_CARDS,
+        ValueType::Choice {
+            options: &crate::config::SessionCards::NAMES,
+        },
+        Live,
+        // Unset (`null`): the apps' normal cards.
+        null,
+    ),
+    // Unset (`null`): every box, in the apps' order; none extended.
+    entry_of(
+        Scope::Client,
+        CONTEXT_PANELS,
+        ValueType::ChoiceList {
+            options: &crate::config::ContextPanel::NAMES,
+        },
+        Live,
+        null,
+    ),
+    entry_of(
+        Scope::Client,
+        CONTEXT_EXTENDED,
+        ValueType::ChoiceList {
+            options: &crate::config::ContextPanel::NAMES,
+        },
+        Live,
+        null,
+    ),
     project(
         "sandbox.presets",
         ValueType::ChoiceList {
@@ -246,10 +285,21 @@ pub const TEXT_FONT: &str = "appearance.tokens.\"font.body.family\"";
 pub const CODE_FONT: &str = "appearance.tokens.\"font.mono.family\"";
 /// The corner style override's key.
 pub const CORNER_STYLE: &str = "appearance.tokens.\"shape.corner\"";
-/// The corner size overrides' keys: a control's, an overlay's, a panel's.
-pub const CORNER_S: &str = "appearance.tokens.\"corner.s\"";
-pub const CORNER_M: &str = "appearance.tokens.\"corner.m\"";
-pub const CORNER_L: &str = "appearance.tokens.\"corner.l\"";
+/// Each corner style's size overrides' keys: a control's, an overlay's, a panel's.
+pub const CORNER_ROUND_S: &str = "appearance.tokens.\"corner.round.s\"";
+pub const CORNER_ROUND_M: &str = "appearance.tokens.\"corner.round.m\"";
+pub const CORNER_ROUND_L: &str = "appearance.tokens.\"corner.round.l\"";
+pub const CORNER_CHAMFER_S: &str = "appearance.tokens.\"corner.chamfer.s\"";
+pub const CORNER_CHAMFER_M: &str = "appearance.tokens.\"corner.chamfer.m\"";
+pub const CORNER_CHAMFER_L: &str = "appearance.tokens.\"corner.chamfer.l\"";
+
+/// The conversation column's maximum width.
+pub const COLUMN_MAX_WIDTH: &str = "layout.column_max_width";
+/// The session list's card density.
+pub const SESSION_CARDS: &str = "layout.session_cards";
+/// The context panel's boxes, in order, and those shown extended.
+pub const CONTEXT_PANELS: &str = "context.panels";
+pub const CONTEXT_EXTENDED: &str = "context.extended";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -855,6 +905,8 @@ mod tests {
                     json!({ "com.example.agent": values[0] })
                 }
                 ValueType::Map { values } => json!({ "~/x": values[0] }),
+                // In its range: the file's check refuses the others.
+                Integer if entry.key == COLUMN_MAX_WIDTH => json!(crate::config::ColumnWidth::RANGE.start() + 1),
                 Integer => json!(default.as_u64().unwrap_or(0) + 1),
                 // Not the default of any duration key.
                 ValueType::Duration { .. } => json!("42s"),
@@ -1231,8 +1283,9 @@ mod tests {
         assert!(theme.resolved.unwrap_err().contains("gone"));
     }
 
-    /// The corner style and sizes are written under `[appearance.tokens]` and change the theme the device draws with;
-    /// a style the token doesn't take is refused before anything is written.
+    /// The corner style and each style's sizes are written under `[appearance.tokens]` and change the theme the device
+    /// draws with: a style's size applies while corners are in that style. A style the token doesn't take, and the sizes
+    /// that follow the style, are refused before anything is written.
     #[test]
     fn the_corner_style_is_set_from_the_apps() {
         let dir = tempfile::tempdir().unwrap();
@@ -1244,18 +1297,32 @@ mod tests {
             &validate(Scope::Client, CORNER_STYLE, &json!("round"), every).unwrap(),
         )
         .unwrap();
-        write(&paths, &validate(Scope::Client, CORNER_L, &json!(12), every).unwrap()).unwrap();
+        write(
+            &paths,
+            &validate(Scope::Client, CORNER_CHAMFER_L, &json!(12), every).unwrap(),
+        )
+        .unwrap();
         let text = std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap();
         assert!(text.contains("\"shape.corner\" = \"round\""), "{text}");
+        let number = |n: f64| crate::config::theme_value::ValueWire::Number(n);
         let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac).resolved.unwrap();
         assert_eq!(
             theme.tokens["shape.corner"],
             crate::config::theme_value::ValueWire::Keyword("round")
         );
-        assert_eq!(
-            theme.tokens["corner.l"],
-            crate::config::theme_value::ValueWire::Number(12.0)
-        );
+        assert_eq!(theme.tokens["corner.chamfer.l"], number(12.0));
+        assert_eq!(theme.tokens["corner.l"], number(4.0), "round: the chamfer's size waits");
+        write(
+            &paths,
+            &validate(Scope::Client, CORNER_STYLE, &json!("chamfer"), every).unwrap(),
+        )
+        .unwrap();
+        let theme = Snapshot::new(&paths, &no_tools()).theme(Device::Mac).resolved.unwrap();
+        assert_eq!(theme.tokens["corner.l"], number(12.0));
+        assert!(matches!(
+            validate(Scope::Client, "appearance.tokens.\"corner.l\"", &json!(3), every),
+            Err(SetError::Unknown { .. })
+        ));
         assert!(matches!(
             validate(Scope::Client, CORNER_STYLE, &json!("rund"), every),
             Err(SetError::WrongType { .. })
@@ -1320,5 +1387,78 @@ mod tests {
         assert!(set(json!("--help")).is_err());
         let text = std::fs::read_to_string(paths.global.join("config.toml")).unwrap();
         assert!(text.contains("titles = \"claude-code/haiku\""), "{text}");
+    }
+
+    /// The column width is set per device under `[layout]`; a width outside its range never reaches the file.
+    #[test]
+    fn the_column_width_is_a_checked_client_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let set = |value: Value| {
+            write(
+                &paths,
+                &validate(
+                    Scope::Client,
+                    COLUMN_MAX_WIDTH,
+                    &value,
+                    section(DeviceSection::Mac, Device::Mac),
+                )
+                .unwrap(),
+            )
+        };
+        set(json!(960)).unwrap();
+        let text = std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap();
+        assert!(text.contains("[layout]\ncolumn_max_width = { mac = 960 }"), "{text}");
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(snapshot.error, None);
+        let width = |device| {
+            info(&snapshot.info(device), Scope::Client, COLUMN_MAX_WIDTH)
+                .value
+                .clone()
+        };
+        assert_eq!(width(Device::Mac), json!(960));
+        assert_eq!(width(Device::Iphone), Value::Null, "the apps' default");
+        assert!(set(json!(100)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(paths.global.join("config.client.toml")).unwrap(),
+            text,
+            "left as it was"
+        );
+    }
+
+    /// The card density is a client setting per device; unset is the apps' default, and only its options are taken.
+    #[test]
+    fn session_cards_are_a_choice_per_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let set = |value: Value| {
+            write(
+                &paths,
+                &validate(
+                    Scope::Client,
+                    SESSION_CARDS,
+                    &value,
+                    section(DeviceSection::Iphone, Device::Iphone),
+                )
+                .unwrap(),
+            )
+        };
+        assert!(
+            validate(
+                Scope::Client,
+                SESSION_CARDS,
+                &json!("tiny"),
+                section(DeviceSection::Iphone, Device::Iphone)
+            )
+            .is_err()
+        );
+        set(json!("compact")).unwrap();
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(snapshot.error, None);
+        let cards = |device| info(&snapshot.info(device), Scope::Client, SESSION_CARDS).value.clone();
+        assert_eq!(cards(Device::Iphone), json!("compact"));
+        assert_eq!(cards(Device::Mac), Value::Null, "the apps' default");
     }
 }

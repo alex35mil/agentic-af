@@ -52,10 +52,12 @@ public struct ClientPreferences {
     }
 
     /// Keeps the host's values for this device from a pushed daemon state, for the next offline start: the fonts here,
-    /// the keymap in `KeymapCache`, the theme in `ThemeCache`.
+    /// the keymap in `KeymapCache`, the theme in `ThemeCache`, the layout in `LayoutPreferences`.
     public func cache(_ state: DaemonState) {
         KeymapCache(defaults: defaults).cache(state)
         ThemeCache(defaults: defaults).cache(state)
+        LayoutPreferences(defaults: defaults).cache(state)
+        ContextPreferences(defaults: defaults).cache(state)
         for preference in ClientPreference.allCases {
             guard let setting = state.setting(.client, preference.key) else { continue }
             switch setting.value {

@@ -4,9 +4,12 @@
 
 pub mod attachments;
 mod commands;
+pub mod context;
 mod draft;
+pub mod groups;
 mod lifecycle;
 mod lifts;
+pub mod limits;
 mod live;
 mod network;
 mod notice;
@@ -14,6 +17,7 @@ mod prompts;
 mod questions;
 mod record;
 mod replay;
+pub mod scope;
 mod task;
 mod view;
 
@@ -143,23 +147,28 @@ pub struct Outstanding {
 #[derive(Debug, Clone)]
 pub enum Internal {
     /// The session's identity (id, file, name, model): at launch and after the conversation changes.
-    GetState,
+    State,
     /// The conversation, to (re)build the session view.
-    GetEntries,
+    Entries,
+    /// The context window's use and the session's totals, for its context panel.
+    SessionStats,
 }
 
 impl Internal {
     /// pi's name for the command, as in its responses.
     fn kind(&self) -> &'static str {
         match self {
-            Internal::GetState => "get_state",
-            Internal::GetEntries => "get_entries",
+            Internal::State => "get_state",
+            Internal::Entries => "get_entries",
+            Internal::SessionStats => "get_session_stats",
         }
     }
 
     fn rpc(&self, id: String) -> Value {
         match self {
-            Internal::GetState | Internal::GetEntries => json!({"id": id, "type": self.kind()}),
+            Internal::State | Internal::Entries | Internal::SessionStats => {
+                json!({"id": id, "type": self.kind()})
+            }
         }
     }
 }
@@ -184,7 +193,18 @@ pub enum SessionCmd {
         watcher: ClientId,
         tx: WatchTx,
         from: WatchFrom,
+        /// The device of the app watching, and its name (the device's own, from the hello): the context panel lists
+        /// watchers by them.
+        device: crate::config::Device,
+        name: Option<String>,
     },
+    /// The daemon read the session's context facts that need Git, the workflow's records, or the tracker: the task
+    /// keeps them and sends watchers the context when it changed.
+    ContextFacts(Box<context::Facts>),
+    /// The account's rate limits changed: the task sends watchers the context when it changed.
+    ContextLimits(Option<context::LimitsBox>),
+    /// `[zones.window]` changed: the context window's use is zoned by these from now on.
+    WindowZones(crate::config::Zones),
     Unwatch {
         watcher: ClientId,
     },
@@ -302,6 +322,27 @@ pub enum StopReason {
     Restart,
 }
 
+/// How a session's pi ended, as the session task tells the daemon.
+#[derive(Debug, Clone, Copy)]
+pub enum PiEnd {
+    /// It was stopped, for this reason (the first stop's).
+    Stopped(StopReason),
+    /// It exited with no stop asked for: it quit, crashed, or was signalled from outside (macOS ending every process at
+    /// a restart or logout).
+    Exited,
+}
+
+impl PiEnd {
+    /// What attached clients are told: a requested stop and an exit both end the session for them.
+    pub fn client_reason(self) -> EndReason {
+        match self {
+            PiEnd::Stopped(StopReason::Requested) | PiEnd::Exited => EndReason::PiExited,
+            PiEnd::Stopped(StopReason::DaemonShutdown) => EndReason::DaemonShutdown,
+            PiEnd::Stopped(StopReason::Restart) => EndReason::Restart,
+        }
+    }
+}
+
 /// The refusal of a prompt sent to a session the daemon is restarting.
 pub const RESTARTING: &str = "this session is restarting for new credentials; send again in a moment";
 
@@ -320,6 +361,8 @@ pub struct Shared {
     pub id: Option<String>,
     pub file: Option<String>,
     pub status: SessionStatus,
+    /// Unix milliseconds of `status`'s last change, or the launch.
+    pub active_at: u64,
     pub clients: usize,
     pub pid: Option<u32>,
     pub title: Option<String>,
@@ -335,6 +378,7 @@ impl Shared {
             relation: self.relation.clone(),
             mode: self.mode,
             status: self.status,
+            active_at: self.active_at,
             clients: self.clients,
             pid: self.pid,
             title: self.title.clone(),
@@ -397,12 +441,14 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Identity {
     pub file: Option<PathBuf>,
     pub name: Option<String>,
+    /// Unix milliseconds of the conversation's newest message, once it has one.
+    pub message_at: Option<u64>,
 }
 
 /// Called by a session task when it ends, and when its status changes.
 pub struct Hooks {
-    /// pi ended, and why: the daemon's shutdown leaves a kept session to resume at the next start.
-    pub ended: Box<dyn Fn(SessionKey, EndReason) + Send + Sync>,
+    /// pi ended, and how: the daemon's shutdown leaves a kept session to resume at the next start.
+    pub ended: Box<dyn Fn(SessionKey, PiEnd) + Send + Sync>,
     /// pi's session file or name changed (a kept session saves them).
     pub identity: Box<dyn Fn(SessionKey, Identity) + Send + Sync>,
     pub status_changed: Arc<Notify>,
@@ -410,6 +456,21 @@ pub struct Hooks {
     pub list_changed: tokio::sync::broadcast::Sender<()>,
     /// A `[sandbox.network.connections]` entry was saved from a network question: the daemon tells every live session.
     pub network_entry_saved: Box<dyn Fn(crate::config::NetworkTarget, PathBuf) + Send + Sync>,
+    /// pi published its provider's rate limits (`status:limits`): the daemon keeps the newest per account.
+    pub limits: Box<dyn Fn(SessionKey, limits::Report) + Send + Sync>,
+    /// The session's context facts may have changed (a watcher came, a run settled), or nobody watches any more
+    /// (`watched: false`): the daemon reads them off the task, debounced, and hands them back (`ContextFacts`). It also
+    /// says the provider the session uses now, for its limits.
+    pub context_wanted: Box<dyn Fn(SessionKey, ContextWanted) + Send + Sync>,
+}
+
+/// What a session asks the daemon for its context.
+#[derive(Debug, Clone)]
+pub struct ContextWanted {
+    /// Whether some app watches the session: live reads (tracker, forge) happen only then.
+    pub watched: bool,
+    /// The session's current model provider, for its limits.
+    pub provider: Option<String>,
 }
 
 pub struct LaunchSpec {
@@ -449,6 +510,8 @@ pub struct LaunchSpec {
     pub package: launch::package::PackageLoad,
     /// pi's initial session name (`--name`): the session's title.
     pub name: Option<String>,
+    /// How the context panel names where it runs: host, or the sandbox's profile and presets.
+    pub context_mode: context::Mode,
 }
 
 /// What a session with a filtered network starts its gate with.

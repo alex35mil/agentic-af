@@ -1,0 +1,348 @@
+import PitonKit
+import SwiftUI
+
+/// A context panel box: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
+/// and a mode mark when the box has an extended form) over rows separated by hairlines. Built from `PitonTile`, so it
+/// shares the session cards' look. A box with two modes switches on a click anywhere in its header: the mark is a
+/// chevron down while it's Default and bends into a flat line when Extended.
+struct PitonBox<Content: View>: View {
+    let title: String
+    var note: String?
+    /// What the note means, in its tooltip; without one, a cut note shows in full there.
+    var noteDetails: String?
+    /// Why the box's facts are old (a failed read): a warning mark beside the title, the details in its tooltip (a tap
+    /// on touch).
+    var problem: String?
+    /// The box's mode, when it has two: the header's chevron switches it.
+    var extended: Binding<Bool>?
+    @ViewBuilder var content: () -> Content
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .padding(.bottom, theme.space.xs)
+        }
+        .pitonTile()
+    }
+
+    @ViewBuilder
+    private var header: some View {
+        let row = HStack(spacing: theme.space.s) {
+            SectionLabel(title)
+            if let problem { ProblemMark(details: problem) }
+            Spacer(minLength: theme.space.s)
+            if let note {
+                Text(note)
+                    .font(theme.typography.data(.label))
+                    .foregroundStyle(theme.dim)
+                    .lineLimit(1)
+                    .modifier(NoteTooltip(note: note, details: noteDetails))
+            }
+            if let extended {
+                // The size of the `chevron.down` symbol it replaced at the label's size: about 0.7 of the size wide,
+                // 0.4 tall, a stroke as light as the label's text beside it (heavier read brighter in the same color).
+                let size = theme.length("font.label.size")
+                ModeMark(flat: extended.wrappedValue ? 1 : 0)
+                    .stroke(
+                        theme.dim, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round, lineJoin: .round)
+                    )
+                    .frame(width: size * 0.7, height: size * 0.4)
+                    .frame(width: theme.length("font.body.size"))
+            }
+        }
+        .padding(.leading, theme.space.m)
+        .padding(.trailing, theme.space.s + 2)
+        .padding(.vertical, theme.space.xs)
+        .frame(minHeight: theme.length("control.icon.size"))
+        if let extended {
+            row
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.snappy(duration: 0.2)) { extended.wrappedValue.toggle() }
+                }
+                .pointingCursor()
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(extended.wrappedValue ? "Shows less" : "Shows more")
+        } else {
+            row
+        }
+    }
+}
+
+/// A header note's tooltip: what it means when the box says, else its full text while it's cut.
+private struct NoteTooltip: ViewModifier {
+    let note: String
+    let details: String?
+
+    func body(content: Content) -> some View {
+        switch details {
+        case let details?: content.pitonTooltip(details)
+        case nil: content.tooltipWhenCut(note)
+        }
+    }
+}
+
+/// A box's mode mark: a chevron pointing down (`flat` 0) whose arms straighten into a flat line (`flat` 1). Animating
+/// `flat` bends one into the other, so it never disappears and reappears.
+private struct ModeMark: Shape {
+    var flat: CGFloat
+
+    var animatableData: CGFloat {
+        get { flat }
+        set { flat = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        // The ends come down from the top and the tip up from the bottom, meeting at the middle.
+        let ends = rect.minY + (rect.midY - rect.minY) * flat
+        let tip = rect.maxY + (rect.midY - rect.maxY) * flat
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: ends))
+        path.addLine(to: CGPoint(x: rect.midX, y: tip))
+        path.addLine(to: CGPoint(x: rect.maxX, y: ends))
+        return path
+    }
+}
+
+/// A box's warning: a small mark in the warning color whose tooltip holds the details.
+private struct ProblemMark: View {
+    let details: String
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .font(theme.typography.data(.label))
+            .foregroundStyle(theme.warning.fg)
+            .pitonTooltip(details)
+            .accessibilityLabel("Out of date: \(details)")
+    }
+}
+
+/// What a row says: text with an optional dim detail, or a flow from one name to another as two badges (a branch into
+/// its target), names kept as written.
+enum PitonBoxLabel {
+    case text(String, detail: String?)
+    case flow(from: String, to: String)
+
+    /// The whole of it, for the tooltip when it's cut.
+    var full: String {
+        switch self {
+        case .text(let label, let detail): [label, detail].compactMap { $0 }.joined(separator: " ")
+        case .flow(let from, let to): "\(from) → \(to)"
+        }
+    }
+}
+
+/// A row of a box: an optional leading symbol, its label, and trailing content. A link row opens its page; on the Mac
+/// the pointer turns into a hand over it. A label cut off with … shows in full in a tooltip.
+struct PitonBoxRow<Trailing: View>: View {
+    let label: PitonBoxLabel
+    var systemImage: String?
+    var link: String?
+    var indent = false
+    @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.space.s + 2) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .foregroundStyle(theme.secondary)
+                    .frame(width: theme.length("font.body.size"))
+            } else if indent {
+                Color.clear.frame(width: theme.length("font.body.size"))
+            }
+            labelView
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .tooltipWhenCut(label.full, tap: link == nil ? .showsFullText : .belongsToRow)
+            Spacer(minLength: theme.space.s)
+            // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
+            trailing()
+                .fixedSize()
+                .layoutPriority(1)
+        }
+        .padding(.horizontal, theme.space.m)
+        .padding(.vertical, theme.space.s)
+        .frame(minHeight: theme.length("control.icon.size"))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let link { Browser.open(link) }
+        }
+        .pointingCursor(link != nil)
+        .accessibilityAddTraits(link != nil ? .isLink : [])
+    }
+
+    @ViewBuilder
+    private var labelView: some View {
+        switch label {
+        case .text(let text, let detail):
+            HStack(spacing: theme.space.xs + 2) {
+                Text(text)
+                    .font(theme.typography.content(.callout))
+                    .foregroundStyle(theme.text)
+                if let detail {
+                    Text(detail)
+                        .font(theme.typography.data(.caption))
+                        .foregroundStyle(theme.dim)
+                }
+            }
+        case .flow(let from, let to):
+            // The target (`main`) keeps its width; a long source is what's cut.
+            HStack(spacing: theme.space.xs) {
+                PitonBadge(from, lettering: .verbatim)
+                Image(systemName: "arrow.right")
+                    .font(theme.typography.data(.label))
+                    .foregroundStyle(theme.dim)
+                PitonBadge(to, lettering: .verbatim).fixedSize()
+            }
+        }
+    }
+}
+
+extension PitonBoxRow where Trailing == EmptyView {
+    init(
+        _ text: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false
+    ) {
+        self.init(.text(text, detail: detail), systemImage: systemImage, link: link, indent: indent) { EmptyView() }
+    }
+
+    init(_ label: PitonBoxLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false) {
+        self.init(label, systemImage: systemImage, link: link, indent: indent) { EmptyView() }
+    }
+}
+
+extension PitonBoxRow {
+    init(
+        _ text: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.init(.text(text, detail: detail), systemImage: systemImage, link: link, indent: indent, trailing: trailing)
+    }
+
+    init(
+        _ label: PitonBoxLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.label = label
+        self.systemImage = systemImage
+        self.link = link
+        self.indent = indent
+        self.trailing = trailing
+    }
+}
+
+/// A hairline between a box's rows.
+struct PitonBoxDivider: View {
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Rectangle().fill(theme.hairline).frame(height: theme.borderWidth)
+    }
+}
+
+/// A box's value in a small rounded chip, in a role's tint: a status, a state.
+struct PitonChip: View {
+    let text: String
+    var role: Role = .quiet
+
+    init(_ text: String, role: Role = .quiet) {
+        self.text = text
+        self.role = role
+    }
+
+    var body: some View {
+        PitonBadge(text, role: role)
+    }
+}
+
+/// A labeled bar: what's used of something, with its value on the right.
+struct PitonMeter: View {
+    let label: String
+    let value: String
+    /// 0...1; nil: no bar (nothing known).
+    let fraction: Double?
+    var zone: SessionContext.Zone = .normal
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.space.xs + 2) {
+            HStack {
+                Text(label).font(theme.typography.content(.callout)).foregroundStyle(theme.secondary)
+                Spacer(minLength: theme.space.s)
+                Text(value).font(theme.typography.data(.caption)).foregroundStyle(theme.text).lineLimit(1)
+            }
+            if let fraction {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(theme.hairline)
+                        Capsule()
+                            .fill(color)
+                            .frame(width: geometry.size.width * min(max(fraction, 0), 1))
+                    }
+                }
+                .frame(height: theme.space.xs + 1)
+            }
+        }
+        .padding(.horizontal, theme.space.m)
+        .padding(.vertical, theme.space.s)
+    }
+
+    /// The host's zone for the value (`[zones]`): normal draws the bar neutral (`meter.normal.color`), so only a
+    /// warning or danger zone gets a color.
+    private var color: Color {
+        switch zone {
+        case .normal: theme.color("meter.normal.color")
+        case .warning: theme.warning.fg
+        case .danger: theme.danger.fg
+        }
+    }
+}
+
+/// A row of equal tags, each a symbol and a short value, with its details in a tooltip.
+struct PitonTags<Tag: Identifiable>: View {
+    let tags: [Tag]
+    let symbol: (Tag) -> String
+    let title: (Tag) -> String
+    let details: (Tag) -> String
+    var tint: (Tag) -> Color? = { _ in nil }
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.space.s) {
+            ForEach(tags) { tag in
+                TagView(symbol: symbol(tag), title: title(tag), details: details(tag), tint: tint(tag))
+            }
+        }
+        .padding(.horizontal, theme.space.s + 2)
+        .padding(.vertical, theme.space.s)
+    }
+
+    private struct TagView: View {
+        let symbol: String
+        let title: String
+        let details: String
+        let tint: Color?
+        @Environment(\.theme) private var theme
+
+        var body: some View {
+            HStack(spacing: theme.space.xs + 2) {
+                Image(systemName: symbol)
+                Text(title).lineLimit(1)
+            }
+            .font(theme.typography.content(.footnote))
+            .foregroundStyle(tint ?? theme.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, theme.space.s)
+            .pitonShape(.m, fill: theme.base, border: .clear, borderWidth: 0)
+            .pitonTooltip(details)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title): \(details)")
+        }
+    }
+}

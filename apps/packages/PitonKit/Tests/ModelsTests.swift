@@ -39,7 +39,7 @@ import UniformTypeIdentifiers
     var hosted: [DraftImage] = []
     var refuse = false
     let images = DraftImages(
-        key: "d1", target: .session(7),
+        key: { "d1" }, target: .session(7),
         attach: { key, target, mimeType, data in
             if refuse { throw Connection.RequestError.refused("no") }
             hosted.append(DraftImage(id: "i\(hosted.count)", mimeType: mimeType, size: data.count))
@@ -119,7 +119,7 @@ import UniformTypeIdentifiers
 @MainActor @Test func removingSeveralImages() async {
     var hosted = ["a", "b", "c"].map { DraftImage(id: $0, mimeType: "image/png", size: 1) }
     let images = DraftImages(
-        key: "d1", target: .session(7), attached: hosted,
+        key: { "d1" }, target: .session(7), attached: hosted,
         attach: { _, _, _, _ in throw Connection.RequestError.refused("no") },
         detach: { _, image in
             hosted.removeAll { $0.id == image }
@@ -140,15 +140,24 @@ import UniformTypeIdentifiers
 /// the selection and goes to the text.
 @Test func imageKeysWorkOnTheWholeSelection() throws {
     let all = try #require(ImageSelection.all(count: 4))
-    #expect(all.press(.remove, count: 4) == ImageKeyOutcome(selection: nil, remove: 0...3, handled: true))
+    #expect(all.press(.remove, count: 4) == ImageKeyOutcome(selection: nil, action: .remove(0...3), handled: true))
     var selection = try #require(ImageSelection(count: 5))
     for _ in 0..<3 { selection = try #require(selection.press(.shiftRight, count: 5).selection) }
     #expect(selection.range == 0...3, "extends past two")
     let removed = selection.press(.remove, count: 5)
-    #expect(removed.remove == 0...3)
+    #expect(removed.action == .remove(0...3))
     #expect(removed.selection?.range == 0...0, "the one left")
-    #expect(selection.press(.escape, count: 5) == ImageKeyOutcome(selection: nil, remove: nil, handled: true))
-    #expect(selection.press(.other, count: 5) == ImageKeyOutcome(selection: nil, remove: nil, handled: false))
+    #expect(selection.press(.escape, count: 5) == ImageKeyOutcome(selection: nil, action: nil, handled: true))
+    #expect(selection.press(.other, count: 5) == ImageKeyOutcome(selection: nil, action: nil, handled: false))
+}
+
+/// Space opens the cursor's image in the viewer and keeps the selection, so closing the viewer comes back to it.
+@Test func spacePreviewsTheCursorsImage() throws {
+    let second = try #require(ImageSelection(count: 3)).moved(by: 1, count: 3)
+    #expect(second.press(.preview, count: 3) == ImageKeyOutcome(selection: second, action: .preview(1), handled: true))
+    let extended = second.extended(by: 1, count: 3)
+    #expect(extended.press(.preview, count: 3).action == .preview(2), "the cursor's, in a selection of several")
+    #expect(extended.press(.preview, count: 3).selection == extended)
 }
 
 /// An image's bytes decide its type: a JPEG listed as HEIC goes as JPEG, untouched; another format converts, an opaque

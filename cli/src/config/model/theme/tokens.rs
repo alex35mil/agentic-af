@@ -6,8 +6,10 @@
 //! breaks a link.
 //!
 //! Names: `color.<group>.<name>` for surfaces and text, `color.<role>.<variant>` for the roles (accent, success, info,
-//! warning, danger; `fg`, `fill`, `on-fill`), `font.<voice>.<property>` (`body`, `mono`), `space.*`, `shape.corner` and `corner.*`,
-//! `control.<part or state>.<property>`; components add `<component>.<part>.<state>.<property>`.
+//! warning, danger; `fg`, `fill`, `on-fill`), `font.<voice>.<property>` (`body`, `mono`), `space.*`, `shape.corner` with
+//! each style's sizes `corner.<style>.<size>` (`corner.round.m`) and the sizes in effect `corner.<size>`, which follow
+//! the style and are never set, `control.<part or state>.<property>`; components add
+//! `<component>.<part>.<state>.<property>`.
 //!
 //! Color tokens belong to palettes (a theme's light and dark looks); every other token belongs to the theme itself, so
 //! switching between light and dark changes only colors.
@@ -82,8 +84,29 @@ impl TokenType {
     }
 }
 
-/// How surfaces' corners are drawn.
-pub const CORNER_STYLES: &[&str] = &["chamfer", "round"];
+/// How surfaces' corners are drawn (`shape.corner`). Each style has its own sizes (`corner.<style>.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CornerStyle {
+    /// Two corners cut at 45°.
+    Chamfer,
+    /// All four rounded.
+    Round,
+}
+
+/// The corner style's token.
+pub const CORNER_STYLE: &str = "shape.corner";
+
+impl CornerStyle {
+    pub const NAMES: [&'static str; 2] = ["chamfer", "round"];
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "chamfer" => Some(CornerStyle::Chamfer),
+            "round" => Some(CornerStyle::Round),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -108,13 +131,38 @@ impl FontWeight {
     }
 }
 
+/// Where a token's value comes from.
+#[derive(Debug, Clone, Copy)]
+pub enum TokenSource {
+    /// Set by a palette, a theme, or the user; else `default`, as a theme file would write it: TOML.
+    Set { default: &'static str },
+    /// Never set: the token named for the resolved corner style (`corner.m` is `corner.round.m` while corners are
+    /// round), so references to it follow the style.
+    ByCornerStyle(PerCornerStyle),
+}
+
+/// A token key for each corner style.
+#[derive(Debug, Clone, Copy)]
+pub struct PerCornerStyle {
+    pub chamfer: &'static str,
+    pub round: &'static str,
+}
+
+impl PerCornerStyle {
+    pub fn get(self, style: CornerStyle) -> &'static str {
+        match style {
+            CornerStyle::Chamfer => self.chamfer,
+            CornerStyle::Round => self.round,
+        }
+    }
+}
+
 /// A token's definition.
 #[derive(Debug, Clone, Copy)]
 pub struct Token {
     pub key: &'static str,
     pub token_type: TokenType,
-    /// As a theme file would write it: TOML.
-    pub default: &'static str,
+    pub source: TokenSource,
     #[expect(
         dead_code,
         reason = "the token editor in Settings shows it; it comes in a later change"
@@ -126,7 +174,17 @@ const fn token(key: &'static str, token_type: TokenType, default: &'static str, 
     Token {
         key,
         token_type,
-        default,
+        source: TokenSource::Set { default },
+        summary,
+    }
+}
+
+/// A corner size that follows the style: `corner.<size>` is `corner.chamfer.<size>` or `corner.round.<size>`.
+const fn corner(key: &'static str, chamfer: &'static str, round: &'static str, summary: &'static str) -> Token {
+    Token {
+        key,
+        token_type: Length,
+        source: TokenSource::ByCornerStyle(PerCornerStyle { chamfer, round }),
         summary,
     }
 }
@@ -387,28 +445,64 @@ pub static TOKENS: &[Token] = &[
     ),
     // Shape.
     token(
-        "shape.corner",
-        Keyword(CORNER_STYLES),
+        CORNER_STYLE,
+        Keyword(&CornerStyle::NAMES),
         "\"round\"",
         "How surfaces' corners are drawn: `chamfer` cuts two corners at 45°, `round` rounds all four.",
     ),
     token(
+        "corner.round.l",
+        Length,
+        "4",
+        "A panel's corner radius, when corners are round.",
+    ),
+    token(
+        "corner.round.m",
+        Length,
+        "4",
+        "An overlay's corner radius (the command palette, a selector), when corners are round.",
+    ),
+    token(
+        "corner.round.s",
+        Length,
+        "4",
+        "A control's corner radius (buttons, fields, the composer), when corners are round.",
+    ),
+    token(
+        "corner.chamfer.l",
+        Length,
+        "9",
+        "A panel's corner cut, when corners are chamfered.",
+    ),
+    token(
+        "corner.chamfer.m",
+        Length,
+        "8",
+        "An overlay's corner cut (the command palette, a selector), when corners are chamfered.",
+    ),
+    token(
+        "corner.chamfer.s",
+        Length,
+        "6",
+        "A control's corner cut (buttons, fields, the composer), when corners are chamfered.",
+    ),
+    corner(
         "corner.l",
-        Length,
-        "4",
-        "A panel's corners: the cut of a chamfer, or the radius.",
+        "corner.chamfer.l",
+        "corner.round.l",
+        "A panel's corners in the style in effect: the cut of a chamfer, or the radius.",
     ),
-    token(
+    corner(
         "corner.m",
-        Length,
-        "4",
-        "An overlay's corners: the command palette, a selector.",
+        "corner.chamfer.m",
+        "corner.round.m",
+        "An overlay's corners in the style in effect.",
     ),
-    token(
+    corner(
         "corner.s",
-        Length,
-        "4",
-        "A control's corners: buttons, fields, the composer.",
+        "corner.chamfer.s",
+        "corner.round.s",
+        "A control's corners in the style in effect.",
     ),
     token("border.width", Length, "1", "Hairline width."),
     token(
@@ -550,6 +644,39 @@ pub static TOKENS: &[Token] = &[
         "The outline of the row under the pointer.",
     ),
     token("row.hover.border.width", Length, "0", "That outline's width. 0: none."),
+    // Tiles: the session list's cards and the context panel's boxes, solid surfaces without an outline.
+    token(
+        "tile.background",
+        Color,
+        "\"lighten({color.surface.base}, 4%)\"",
+        "A tile's fill: a session card, a context panel box.",
+    ),
+    token(
+        "tile.selected.background",
+        Color,
+        "\"lighten({color.surface.base}, 8%)\"",
+        "The selected tile's fill.",
+    ),
+    token(
+        "tile.selected.indicator.color",
+        Color,
+        "\"{color.accent.fg}\"",
+        "The bar at the selected tile's leading edge: its only accent.",
+    ),
+    token("tile.selected.indicator.width", Length, "3", "That bar's width."),
+    token(
+        "meter.normal.color",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A context panel meter's bar while its value is in no warning or danger zone: neutral, so a colored bar means \
+         look here.",
+    ),
+    token(
+        "tile.nested.background",
+        Color,
+        "\"lighten({color.surface.base}, 1.5%)\"",
+        "A parent's tile in the session list, holding its children's cards: a step deeper than a card.",
+    ),
     // Text fields.
     token(
         "field.background",
@@ -736,6 +863,18 @@ pub static TOKENS: &[Token] = &[
         Color,
         "\"{color.text.secondary}\"",
         "A prompt box's controls' text and symbols.",
+    ),
+    token(
+        "layout.panel.width",
+        Length,
+        "\"{font.body.size} * 20\"",
+        "The context panel beside a session's conversation column.",
+    ),
+    token(
+        "layout.column.min.width",
+        Length,
+        "\"{font.body.size} * 25\"",
+        "The narrowest the conversation column gets beside the context panel; narrower, the panel isn't shown.",
     ),
     token(
         "overlay.offset",

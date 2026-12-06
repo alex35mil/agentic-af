@@ -14,6 +14,8 @@ public actor Connection {
         case session(SessionModel)
         /// A watched session's stream had a gap or an unknown item; it's being re-watched for a snapshot.
         case resyncing(SessionKey)
+        /// A watched session's context panel changed.
+        case context(ContextLine)
     }
 
     public enum RequestError: Error, Equatable, CustomStringConvertible {
@@ -438,6 +440,9 @@ public actor Connection {
             } catch {
                 resync(snapshot.session)
             }
+        case .context(let line):
+            guard models[line.session] != nil else { return }
+            continuation.yield(.context(line))
         case .change(let line):
             guard var model = models[line.session] else { return }
             // Before its first snapshot (or after a reset) a model takes nothing but the snapshot.

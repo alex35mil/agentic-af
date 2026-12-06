@@ -2,7 +2,7 @@
 //! iPhone, iPad). Settings are grouped (`[appearance]`), and each takes one value for every device or a table of
 //! device sections (`code_font = { default = "Iosevka", ipad = "Berkeley Mono" }`); the most specific section that
 //! matches a device wins. A device keeps a value of its own in its app, never in a file. `[keyboard]` is in
-//! [`super::keyboard`].
+//! [`super::keyboard`]; `[layout]` is here.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -220,6 +220,115 @@ pub struct ClientFile {
     /// Key bindings for the apps' actions.
     #[serde(default)]
     pub keyboard: super::keyboard::KeyboardGroup,
+    #[serde(default)]
+    pub layout: LayoutGroup,
+    #[serde(default)]
+    pub context: ContextGroup,
+}
+
+/// `[context]`: the session's context panel:
+///
+/// ```toml
+/// [context]
+/// panels = ["work", "diff", "limits"]   # which boxes, in order; unset: all five
+/// extended = ["diff"]                   # the boxes that start extended; unset: none
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels: Option<PerDevice<Vec<ContextPanel>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended: Option<PerDevice<Vec<ContextPanel>>>,
+}
+
+/// A box of the context panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextPanel {
+    /// The work item, its plan, pull requests, and branch.
+    Work,
+    /// What the checkout changes against its base.
+    Diff,
+    /// The context window's use and the session's totals.
+    Context,
+    /// The account's 5-hour and weekly limits.
+    Limits,
+    /// Sandbox or host, clients, fnox.
+    Environment,
+}
+
+impl ContextPanel {
+    pub const NAMES: [&'static str; 5] = ["work", "diff", "context", "limits", "environment"];
+}
+
+/// `[layout]`: how the apps arrange a session's window:
+///
+/// ```toml
+/// [layout]
+/// column_max_width = 860          # points; unset: the apps' default
+/// session_cards = "compact"       # normal, compact; unset: normal
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutGroup {
+    /// The widest the conversation column (the history and the prompt box) gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_max_width: Option<PerDevice<ColumnWidth>>,
+    /// How much each session card in the session list shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_cards: Option<PerDevice<SessionCards>>,
+}
+
+/// How the session list draws a session: its full card, or one line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCards {
+    /// Where it runs and its state, the title, then its item, draft, mode, clients, and last activity.
+    Normal,
+    /// One line: its state's dot, the title, and the draft mark.
+    Compact,
+}
+
+impl SessionCards {
+    pub const NAMES: [&'static str; 2] = ["normal", "compact"];
+}
+
+/// The conversation column's maximum width in points, within [`ColumnWidth::RANGE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ColumnWidth(u32);
+
+impl ColumnWidth {
+    /// Narrower would leave no room for the cards; wider than any screen is a typo.
+    pub const RANGE: std::ops::RangeInclusive<u32> = 480..=2400;
+
+    #[cfg(test)]
+    pub fn points(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for ColumnWidth {
+    type Error = String;
+
+    fn try_from(points: u32) -> Result<Self, String> {
+        match Self::RANGE.contains(&points) {
+            true => Ok(Self(points)),
+            false => Err(format!(
+                "column_max_width must be {} to {} points, not {points}",
+                Self::RANGE.start(),
+                Self::RANGE.end()
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ColumnWidth {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let points = u32::deserialize(deserializer)?;
+        Self::try_from(points).map_err(serde::de::Error::custom)
+    }
 }
 
 /// `[appearance]`: the theme (see [`super::theme`]), light or dark, the palettes, and the user's token overrides:
@@ -442,6 +551,46 @@ mod tests {
         );
     }
 
+    /// The column width takes a whole number of points in its range, plainly or per device.
+    #[test]
+    fn column_width_is_checked() {
+        let width = |text: &str| {
+            parse(&format!("[layout]\ncolumn_max_width = {text}\n")).map(|file| file.layout.column_max_width.unwrap())
+        };
+        assert_eq!(
+            width("860").unwrap().resolve(Device::Mac).map(|(w, _)| w.points()),
+            Some(860)
+        );
+        let sections = width("{ default = 860, mac = 1200 }").unwrap();
+        assert_eq!(sections.resolve(Device::Mac).map(|(w, _)| w.points()), Some(1200));
+        assert_eq!(sections.resolve(Device::Ipad).map(|(w, _)| w.points()), Some(860));
+        for bad in ["479", "2401", "0", "-1", "860.5", "\"wide\"", "{ mac = 100 }"] {
+            assert!(width(bad).is_err(), "{bad}");
+        }
+        let err = width("100").unwrap_err().to_string();
+        assert!(err.contains("480 to 2400"), "{err}");
+        assert!(parse("[layout]\nsidebar = 1\n").is_err());
+    }
+
+    #[test]
+    fn session_cards_take_a_density_per_device() {
+        let cards = |text: &str| {
+            parse(&format!("[layout]\nsession_cards = {text}\n")).map(|file| file.layout.session_cards.unwrap())
+        };
+        let sections = cards("{ default = \"normal\", iphone = \"compact\" }").unwrap();
+        assert_eq!(
+            sections.resolve(Device::Mac).map(|(c, _)| *c),
+            Some(SessionCards::Normal)
+        );
+        assert_eq!(
+            sections.resolve(Device::Iphone).map(|(c, _)| *c),
+            Some(SessionCards::Compact)
+        );
+        for bad in ["\"tiny\"", "1", "true"] {
+            assert!(cards(bad).is_err(), "{bad}");
+        }
+    }
+
     /// Written back, a plain value is the value and sections are a table: what the file holds.
     #[test]
     fn serializes_as_written() {
@@ -458,6 +607,8 @@ mod tests {
                     "tokens": {"font.mono.family": "Iosevka"},
                 },
                 "keyboard": {},
+                "layout": {},
+                "context": {},
             })
         );
         // Read back from JSON, as the apps' writes are.

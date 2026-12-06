@@ -274,6 +274,17 @@ impl View {
         self.session_name.as_deref()
     }
 
+    /// Unix milliseconds of the conversation's newest message (pi's `timestamp` on user, assistant, and passed-through
+    /// messages): when it last moved, whatever the daemon or pi did since.
+    pub fn last_message_at(&self) -> Option<u64> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::User { timestamp, .. } | Item::Assistant { timestamp, .. } | Item::Other { timestamp, .. } => {
+                timestamp.and_then(|t| u64::try_from(t).ok())
+            }
+            Item::Tool { .. } | Item::Summary { .. } | Item::Notice { .. } => None,
+        })
+    }
+
     pub fn title(&self) -> Option<String> {
         self.session_name.clone().or_else(|| {
             self.items.iter().find_map(|item| match item {
@@ -389,6 +400,11 @@ impl View {
         }
         self.state = Some(state.clone());
         Some(Change::State { state })
+    }
+
+    /// The provider of the session's current model, once pi said it.
+    pub fn provider(&self) -> Option<&str> {
+        self.model.as_ref().map(|model| model.provider.as_str())
     }
 
     /// From a `get_state` response.
@@ -1236,6 +1252,20 @@ mod tests {
         assert_eq!(items[2]["args"]["command"], "ls");
         assert_eq!(view.tool_output("c1").unwrap()["content"][0]["text"], "a\nb");
         assert_eq!(view.title().as_deref(), Some("run it"));
+        // The newest message's time: the assistant's (the tool result is a tool item, which carries none).
+        assert_eq!(view.last_message_at(), Some(3));
+    }
+
+    #[test]
+    fn an_empty_conversation_has_no_last_message() {
+        let mut view = View::new(1);
+        assert_eq!(view.last_message_at(), None);
+        view.add_notice("started".into());
+        assert_eq!(
+            view.last_message_at(),
+            None,
+            "the daemon's notices aren't the conversation's"
+        );
     }
 
     #[test]
@@ -1596,6 +1626,7 @@ mod tests {
             },
             mode: LaunchMode::Sandbox,
             status: SessionStatus::Working,
+            active_at: 1_700_000_000_000,
             clients: 2,
             pid: Some(4242),
             title: Some("run it".into()),
@@ -1617,6 +1648,7 @@ mod tests {
                 placement,
                 created_at: 1,
                 updated_at: 2,
+                message_at: None,
             };
             let worker = |name: &str, lifecycle| Placement::Worker {
                 worker: WorkerPlacement::Active {
@@ -1639,11 +1671,9 @@ mod tests {
                     updated_at: 4,
                 })
             };
-            let live = SessionEntry::of(
-                &record(7, worker("fix-login", Lifecycle::Live { file: file() })),
-                Some(info.clone()),
-                typed("composer-7", "and then"),
-            );
+            let mut talked = record(7, worker("fix-login", Lifecycle::Live { file: file() }));
+            talked.message_at = Some(1_700_000_000_500);
+            let live = SessionEntry::of(&talked, Some(info.clone()), typed("composer-7", "and then"));
             let mut drafted = record(8, pending(PendingWorkerStatus::Creating { step: Step::Title }));
             drafted.title = None;
             drafted.item = Some(TrackerItem {
@@ -1727,6 +1757,108 @@ mod tests {
             ),
             ("history.json", view.history(3, 50).to_string()),
             ("changes.jsonl", lines.join("\n")),
+            ("context.json", {
+                use crate::session::{context::*, limits::WindowNow};
+                // A full context: a Task with two PRs, a diff, stats, limits from another session, a sandbox with
+                // fnox, two apps and an attached client, and a failed forge read.
+                let full = SessionContext {
+                    work: Some(Work {
+                        item: WorkItem {
+                            reference: Some("#514".into()),
+                            title: "Add a context panel".into(),
+                            url: Some("https://github.com/me/app/issues/514".into()),
+                            status: Some("In Progress".into()),
+                            phase: Some("Execution".into()),
+                        },
+                        plan: Some("https://github.com/me/app/issues/514#issuecomment-1".into()),
+                        pull_requests: vec![
+                            PullRequest {
+                                number: 560,
+                                url: "https://github.com/me/app/pull/560".into(),
+                                child: None,
+                                state: Some(PullState::Merged),
+                                checks: None,
+                            },
+                            PullRequest {
+                                number: 563,
+                                url: "https://github.com/me/app/pull/563".into(),
+                                child: Some("#531".into()),
+                                state: Some(PullState::Open),
+                                checks: Some(Checks::Passing),
+                            },
+                        ],
+                        branch: Some(BranchInfo {
+                            name: "514-context".into(),
+                            target: "main".into(),
+                        }),
+                    }),
+                    diff: Some(crate::project::diff::Diff {
+                        base: "main".into(),
+                        added: 412,
+                        removed: 88,
+                        files: 12,
+                        uncommitted: 3,
+                        listed: vec![crate::project::diff::FileDiff {
+                            path: "src/a.rs".into(),
+                            added: 201,
+                            removed: 20,
+                        }],
+                        ahead: 4,
+                        behind: 2,
+                    }),
+                    context: Some(ContextUse {
+                        tokens: Some(412_000),
+                        window: 1_000_000,
+                        percent: Some(41.2),
+                        total_tokens: 1_900_000,
+                        cost: 4.12,
+                        tool_calls: 86,
+                        zone: Some(Zone::Normal),
+                    }),
+                    limits: Some(LimitsBox {
+                        provider: "claude-code".into(),
+                        five_hour: Some(WindowNow::Reset { at: 1_793_359_800 }),
+                        weekly: Some(WindowNow::Used {
+                            used: 81,
+                            resets_at: Some(1_793_588_400),
+                            zone: Zone::Warning,
+                        }),
+                        at: 1_793_350_000_000,
+                        from_session: 9,
+                        scope: Some("CLAUDE_CODE_OAUTH_TOKEN · ~/.config/fnox/config.toml".into()),
+                    }),
+                    environment: Environment {
+                        mode: Mode::Sandbox {
+                            profile: "standard".into(),
+                            presets: vec!["swift".into(), "rust".into()],
+                        },
+                        clients: vec![
+                            ClientKind::App {
+                                device: crate::config::Device::Mac,
+                                name: Some("Studio".into()),
+                            },
+                            ClientKind::App {
+                                device: crate::config::Device::Iphone,
+                                name: None,
+                            },
+                            ClientKind::Attached,
+                        ],
+                        fnox: Fnox::On {
+                            secrets: vec!["CLAUDE_CODE_OAUTH_TOKEN".into()],
+                        },
+                    },
+                    checked_at: Some(1_793_350_060_000),
+                    problems: vec![Problem {
+                        role: crate::tracker::ListedRole::Forge,
+                        message: "timed out".into(),
+                    }],
+                };
+                json!([
+                    {"type": "context", "session": 7, "context": full},
+                    {"type": "context", "session": 8, "context": SessionContext::default()},
+                ])
+                .to_string()
+            }),
             (
                 "sessions.json",
                 json!({"type":"sessions","sessions":entries,"drafts":[crate::session::Draft {
@@ -1749,6 +1881,32 @@ mod tests {
                         choice: Default::default(),
                     },
                     updated_at: 6,
+                }],
+                // Epic #10 with its own session 7: its Task #12's session 8, and parent Task #13 (session 9) with its
+                // subtask's session 10, nested.
+                "groups": [crate::session::groups::SessionGroup {
+                    parent: crate::session::groups::GroupParent {
+                        id: "github:me/app#10".into(),
+                        reference: Some("#10".into()),
+                        title: "Login rework".into(),
+                        kind: crate::project::ParentKind::Epic,
+                    },
+                    session: Some(7),
+                    children: vec![
+                        crate::session::groups::GroupChild::Session { session: 8 },
+                        crate::session::groups::GroupChild::Group {
+                            group: Box::new(crate::session::groups::SessionGroup {
+                                parent: crate::session::groups::GroupParent {
+                                    id: "github:me/app#13".into(),
+                                    reference: Some("#13".into()),
+                                    title: "Sessions API".into(),
+                                    kind: crate::project::ParentKind::Task,
+                                },
+                                session: Some(9),
+                                children: vec![crate::session::groups::GroupChild::Session { session: 10 }],
+                            }),
+                        },
+                    ],
                 }]})
                 .to_string(),
             ),

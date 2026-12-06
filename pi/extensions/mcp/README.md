@@ -46,3 +46,7 @@ Subscribe to `MCP_TOOL_DECORATORS_EVENT` from [the shared MCP contract](../__lib
 Decorators execute outside the event emitter, before catalog publication and registration. They can wrap execution or extend the agent-facing schema and description while preserving the tool name and remaining native fields. Each native registration starts from its fresh definition, so dynamic registration does not stack wrappers. Decorator failures propagate through native registration.
 
 Install listeners during factory loading and dispose them on shutdown. There is no process-global decorator registry. Workflow publication policy remains outside this provider-neutral integration.
+
+## Reporting writes
+
+In a session piton's daemon launched, the extension's own decorator ([`changes.ts`](./changes.ts)) runs first: after a call to a tool not marked `readOnlyHint: true` resolves without `isError`, it sends `changed` with the tool's server name on the daemon's channel. When that server is the project's tracker or forge server, the session's context panel reads its facts again, so a pull request the agent opened or merged shows at once. The report is fire and forget: a failure never affects the call. Outside such a session nothing is sent.

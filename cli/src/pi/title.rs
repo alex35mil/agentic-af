@@ -269,7 +269,11 @@ mod tests {
         .into();
         let launch = oneoff::Launch::new(
             &crate::config::DaemonConfig::for_tests(),
-            crate::launch::Prepared::Host { env, proxy: None },
+            crate::launch::Prepared::Host {
+                env,
+                origins: Default::default(),
+                proxy: None,
+            },
             &[],
         );
         (dir, launch)

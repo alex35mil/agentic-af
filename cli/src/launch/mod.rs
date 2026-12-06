@@ -133,13 +133,20 @@ fn parse_env0(bytes: &[u8]) -> Env {
 
 /// A launch whose environment, credential proxy, and, for a sandboxed one, policy are resolved.
 pub enum Prepared {
-    Host { env: Env, proxy: Option<fnox::Proxy> },
+    Host {
+        env: Env,
+        /// Where each variable of `env` was set.
+        origins: env::Origins,
+        proxy: Option<fnox::Proxy>,
+    },
     Sandbox(Box<Sandboxed>),
 }
 
 /// A sandboxed launch's environment and policy, and the credential proxy it starts behind, checked against the policy.
 pub struct Sandboxed {
     pub env: Env,
+    /// Where each variable of `env` was set (Piton's own variables aren't listed).
+    pub origins: env::Origins,
     pub resolution: sandbox::Resolution,
     pub proxy: Option<fnox::Proxy>,
     /// What commands the user approves run with: `all` and each `[[sandbox.commands]]` entry's policy.
@@ -271,9 +278,9 @@ pub async fn prepare(
 ) -> Result<Prepared, LaunchError> {
     Ok(match mode {
         LaunchMode::Host => {
-            let mut env = host_env(tools, base, workspace).await?;
+            let (mut env, origins) = host_env(tools, base, workspace).await?;
             let proxy = proxy_for(tools, base, workspace, &mut env).await?;
-            Prepared::Host { env, proxy }
+            Prepared::Host { env, origins, proxy }
         }
         LaunchMode::Sandbox => Prepared::Sandbox(Box::new(
             prepare_sandbox(config, tools, resolved, base, workspace, ClaudeSockets::Session).await?,
@@ -298,9 +305,13 @@ async fn proxy_for(
 
 /// pi's environment for a host launch in `workspace`: the base environment and the environment tools' for that folder,
 /// run on the host (a host session trusts the project by choice), then Piton's own variables.
-async fn host_env(tools: &crate::integrations::Integrations, base: &Env, workspace: &Path) -> Result<Env, LaunchError> {
-    let env = env::host(&env::enabled(tools)?, base, workspace).await?;
-    Ok(with_piton_vars(env))
+async fn host_env(
+    tools: &crate::integrations::Integrations,
+    base: &Env,
+    workspace: &Path,
+) -> Result<(Env, env::Origins), LaunchError> {
+    let (env, origins) = env::host(&env::enabled(tools)?, base, workspace).await?;
+    Ok((with_piton_vars(env), origins))
 }
 
 /// A sandboxed launch's environment and policy. The environment tools run inside the sandbox, under the launch's
@@ -359,6 +370,7 @@ pub async fn prepare_sandbox(
                 .map_err(|e| e.to_string())
         })
     };
+    let origins = launch_env.origins();
     let mut env = with_piton_vars(launch_env.clone().into_env());
     if let Some(proxy) = &proxy {
         fnox::strip_workspace_variables(&mut env, base);
@@ -393,6 +405,7 @@ pub async fn prepare_sandbox(
     resolution.policy.lifts = sandbox::Lifts::Pi { credentials };
     Ok(Sandboxed {
         env,
+        origins,
         resolution,
         proxy,
         commands,
@@ -835,6 +848,7 @@ mod tests {
                     variable,
                 })
                 .collect(),
+            secrets: vec![],
         };
 
         assert!(launch_warnings(&resolution(None), &Env::new(), None).is_empty());

@@ -1,8 +1,8 @@
 import PitonKit
 import SwiftUI
 
-/// A session that isn't live: its project at the top, its state in the middle where the history will be
-/// (`CreationProgress`), and a first run's prompt box at the bottom. While a first run's steps run, its prompt stays in
+/// A session that isn't live: its project, checkout, and state centered where the history will be (`CreationProgress`,
+/// `SessionHeader` above its status), and a first run's prompt box at the bottom. While a first run's steps run, its prompt stays in
 /// the box, disabled; when they fail, it's enabled again with the text, and sending it retries, answering the failure's
 /// question (approving a new worker's protected files, trusting the project) in a dialog first. Once the session is live,
 /// its conversation takes over (`ConversationView`), with the same box in the same place.
@@ -34,15 +34,13 @@ struct SessionStateView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SessionHeader(
-                project: session.project, checkout: session.checkout.label, mode: session.mode, item: session.item
-            )
-            .padding()
             CreationProgress(store: store, session: session) { retry() }
             if let error = store.lastError {
                 Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).padding(.horizontal)
             }
         }
+        // In the conversation column, where the history will be.
+        .inConversationColumn()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(GridBackground())
         .safeAreaInset(edge: .bottom) {
@@ -56,11 +54,14 @@ struct SessionStateView: View {
                     }
                 }
                 .padding(.horizontal)
+                .inConversationColumn()
                 .padding(.vertical, theme.space.s)
-                .background(theme.base.opacity(0.94))
             }
         }
-        .onChange(of: session.draft?.text) { _, text in draft?.follow(text) }
+        // The host's draft, under whichever device's box made it: the box joins it (`PromptDraft.follow`).
+        .onChange(of: session.draft.map { HostDraft(key: $0.key, text: $0.text) }) { _, host in
+            draft?.follow(session: host)
+        }
         .onChange(of: session.draft?.images) { _, images in box?.images.follow(images) }
     }
 
@@ -138,8 +139,9 @@ struct ProtectedFilesQuestion: View {
     }
 }
 
-/// The project a session (or a new one) is in, where it runs, sandbox or host, and the item it's for: the top of a
-/// session screen before its history.
+/// The project a session (or a new one) is in, its checkout, the item it's for (`#472`), and "host" when it runs
+/// outside the sandbox, on one line, centered: what a session screen shows above its status before its history (the
+/// window's title has the item's title). Sandbox, the default, isn't named.
 struct SessionHeader: View {
     let project: String
     let checkout: String
@@ -148,15 +150,19 @@ struct SessionHeader: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.space.xs) {
-            SectionLabel(
-                "\(URL(fileURLWithPath: project).lastPathComponent) \u{00b7} \(checkout) \u{00b7} "
-                    + (mode == .host ? "host" : "sandbox"), color: theme.secondary)
-            if let item {
-                Text([item.reference, item.title].compactMap { $0 }.joined(separator: " "))
-                    .font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
-            }
+        SectionLabel(parts.joined(separator: " \u{00b7} "), color: theme.secondary)
+            .truncationMode(.middle)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+    }
+
+    private var parts: [String] {
+        var parts = [URL(fileURLWithPath: project).lastPathComponent, checkout]
+        if let reference = item?.reference { parts.append(reference) }
+        switch mode {
+        case .host: parts.append("host")
+        case .sandbox: break
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        return parts
     }
 }

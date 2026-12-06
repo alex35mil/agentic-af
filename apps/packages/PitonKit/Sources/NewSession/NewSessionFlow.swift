@@ -29,6 +29,11 @@ public struct ChosenPrompt: Equatable, Sendable {
 /// The new-session flow's steps, without any view: choosing a project (its trust question asked when it's chosen),
 /// picking a tracker item for it, or opening a prompt. Where Continue goes is the host's (`OpenedProject.next`); this
 /// only follows it. The views (PitonUI's picker) render it and run its actions.
+///
+/// The steps are a stack the user went through, its root the step the flow opened on: the projects when it starts
+/// there, else the step opening the project it skipped to leads to (the tracker, the workers, the trust question). Back pops
+/// one; on the root it's the flow's close, so a flow that skipped the projects never shows them unless the user asks
+/// (`changeProject`).
 @MainActor
 @Observable
 public final class NewSessionFlow {
@@ -86,7 +91,11 @@ public final class NewSessionFlow {
         }
     }
 
-    public private(set) var step = Step.project
+    /// The steps the user went through, root first: empty while a flow that skips the projects opens its project, and
+    /// again once its root is left (the flow closes then).
+    public private(set) var steps: [Step]
+    /// The step shown: the top of the stack.
+    public var step: Step? { steps.last }
     /// The project selected in the picker.
     public var selected: String?
     public private(set) var opening = false
@@ -98,10 +107,24 @@ public final class NewSessionFlow {
     /// The flow closed (Esc, ⌘W, a click outside): what's still in flight (an opening's reply) opens nothing.
     public private(set) var closed = false
 
-    public init(host: Host, selected: String?, open: @escaping (ChosenPrompt) -> Void) {
+    /// `startsOnProjects`: the projects are the root (New Session, or nothing on screen); else the flow opens `selected`
+    /// and its first step is the root.
+    public init(
+        host: Host, selected: String?, startsOnProjects: Bool = true, open: @escaping (ChosenPrompt) -> Void
+    ) {
         self.host = host
         self.selected = selected
+        self.steps = startsOnProjects ? [.project] : []
         self.opener = open
+    }
+
+    /// The projects over the current step (Change Project): choosing one goes on from there, and back returns to the
+    /// step below.
+    public func changeProject() {
+        switch step {
+        case .project?, .trust?: return
+        case .tracker?, .workers?, nil: steps.append(.project)
+        }
     }
 
     /// The flow is closing: no prompt opens after this, whatever finishes late.
@@ -125,24 +148,28 @@ public final class NewSessionFlow {
             switch opened {
             case .trustNeeded(let needed):
                 pendingGoal = goal
-                step = .trust(project: project, needed: needed)
+                steps.append(.trust(project: project, needed: needed))
             case .ready(let opened):
                 try await proceed(opened, goal)
             }
         } catch {
             self.error = String(describing: error)
+            // A flow that skipped the projects has nothing to show the failure on: the projects are its root then.
+            if steps.isEmpty { steps = [.project] }
         }
     }
 
-    /// The trust question's answer: decided, the flow goes on where it was going; cancelled, back to the projects.
+    /// The trust question's answer: decided, the flow goes on where it was going; cancelled, back to the step before it
+    /// (none when it was the root: the flow closes).
     public func answered(_ decision: TrustDecision?) async {
-        guard case .trust(let project, let needed) = step else { return }
-        step = .project
+        guard case .trust(let project, let needed)? = step else { return }
+        steps.removeLast()
         guard let decision else { return }
         do {
             try await host.decideTrust(project, decision, needed.grants)
         } catch {
             self.error = String(describing: error)
+            if steps.isEmpty { steps = [.project] }
             return
         }
         await go(pendingGoal)
@@ -158,11 +185,13 @@ public final class NewSessionFlow {
             }
         switch resolved {
         case .tracker:
-            step = .tracker(opened)
+            steps.append(.tracker(opened))
         case .prompt(let checkout):
             open(.empty(NewSession(project: opened.path, checkout: checkout)))
         case .existingWorker:
-            step = .workers(project: opened.path, try await host.workers(opened.path))
+            let workers = try await host.workers(opened.path)
+            guard !closed else { return }
+            steps.append(.workers(project: opened.path, workers))
         case .next, .emptyPrompt:
             break
         }
@@ -171,7 +200,7 @@ public final class NewSessionFlow {
     /// A tracker item chosen: its prompt, in a new worker, sent at once (Start) or after editing (Edit Prompt). (An
     /// empty prompt is New Empty Session's, or a project row's ⌘↩.)
     public func chose(item: TrackerItem, sending: ChosenPrompt.Sending) {
-        guard case .tracker(let opened) = step else { return }
+        guard case .tracker(let opened)? = step else { return }
         open(
             ChosenPrompt(
                 session: NewSession(project: opened.path, checkout: .newWorker, item: item.sessionItem),
@@ -180,7 +209,7 @@ public final class NewSessionFlow {
 
     /// On the tracker step, an empty session for the project instead of an item, where New Empty Session puts it.
     public func emptyPrompt() {
-        guard case .tracker(let opened) = step else { return }
+        guard case .tracker(let opened)? = step else { return }
         open(.empty(NewSession(project: opened.path, checkout: Self.emptyPromptCheckout(opened))))
     }
 
@@ -196,26 +225,21 @@ public final class NewSessionFlow {
     /// On the tracker step, a new session in the worker an item already has (named by its folder): an empty prompt
     /// there, as one more session for that work.
     public func newSession(inWorker worker: String) {
-        guard case .tracker(let opened) = step else { return }
+        guard case .tracker(let opened)? = step else { return }
         open(.empty(NewSession(project: opened.path, checkout: .worker(worker))))
     }
 
-    /// An existing worker chosen; nil goes back to the projects.
-    public func chose(worker: ProjectWorker?) {
-        guard case .workers(let project, _) = step else { return }
-        step = .project
-        if let worker { open(.empty(NewSession(project: project, checkout: .worker(worker.name)))) }
+    /// An existing worker chosen: its prompt opens.
+    public func chose(worker: ProjectWorker) {
+        guard case .workers(let project, _)? = step else { return }
+        open(.empty(NewSession(project: project, checkout: .worker(worker.name))))
     }
 
-    /// Back a step (the tracker or the workers to the projects); false on the projects (Esc then closes the flow).
+    /// Back a step; false on the root, which the flow's close leaves instead (Esc then closes it).
     @discardableResult
     public func back() -> Bool {
-        switch step {
-        case .tracker, .workers:
-            step = .project
-            return true
-        case .project, .trust:
-            return false
-        }
+        guard steps.count > 1 else { return false }
+        steps.removeLast()
+        return true
     }
 }

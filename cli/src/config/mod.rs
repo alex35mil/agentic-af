@@ -25,6 +25,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 pub use self::model::{
     client as model_client_file_for_tests,
+    client::ColumnWidth,
     keyboard::{ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier},
     level::LevelKind,
     tables::{SandboxTable, TrustTable},
@@ -35,8 +36,11 @@ pub use self::read::resolve::McpServer;
 pub use self::{
     check::portability::warnings as portability_warnings,
     model::{
-        client::{AppearanceGroup, Device, DeviceSection, PerDevice},
-        daemon::{Build, DaemonConfig, IntegrationChoice, IntegrationConfig, TailnetConfig, default_socket},
+        client::{AppearanceGroup, ContextPanel, Device, DeviceSection, PerDevice, SessionCards},
+        daemon::{
+            Build, DaemonConfig, IntegrationChoice, IntegrationConfig, TailnetConfig, Zones, ZonesConfig,
+            default_socket,
+        },
         duration::{ConfigDuration, Timeout},
         grants::{GrantEntry, GrantFilter, Grants},
         key::Location,
@@ -48,7 +52,7 @@ pub use self::{
             ServiceKey, ServiceName, Silence, SilenceTarget, WorkerPermission, WorkerPermissions, Workflows,
         },
         theme::{
-            CORNER_STYLES, Catalog as ThemeCatalog, ResolvedTheme, ThemeSummary, contrast::check as check_contrast,
+            Catalog as ThemeCatalog, CornerStyle, ResolvedTheme, ThemeSummary, contrast::check as check_contrast,
             resolve as resolve_theme,
         },
     },

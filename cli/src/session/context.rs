@@ -1,0 +1,335 @@
+//! What's around a live session, for its context panel: its work item and pull requests, what its checkout changes,
+//! how full its context window is, its account's rate limits, and where and how it runs. The daemon builds it
+//! (`daemon/context.rs`) and sends it to the session's watchers as `context` lines; the apps draw it. Each box is
+//! absent when there's nothing to show, and the panel hides it.
+
+use serde::Serialize;
+
+use super::limits::WindowNow;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct SessionContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<crate::project::diff::Diff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<LimitsBox>,
+    pub environment: Environment,
+    /// Unix ms of the tracker and forge read the live facts (status, Phase, pull request states) come from; absent
+    /// before one finished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<u64>,
+    /// Reads that failed, each with its role and message: what's shown stays the last good values.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<Problem>,
+}
+
+/// The session's work item, from the workflow's records and its tracker.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Work {
+    pub item: WorkItem,
+    /// The published plan's page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Its pull requests, in the order they were opened.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests: Vec<PullRequest>,
+    /// The checkout's branch and the one it targets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<BranchInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkItem {
+    /// `#12`, `ENG-12`; absent for a Linear Project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The tracker's Status name (live).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The workflow Phase, when the tracker shows one (live).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    /// The child item whose PR it is (`#531`), in a parent's list; absent for the item's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
+    /// Live; absent until the forge was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<PullState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Checks>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Checks {
+    Passing,
+    Failing,
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BranchInfo {
+    pub name: String,
+    pub target: String,
+}
+
+/// The context window's use and the session's totals, as pi's `get_session_stats` reports them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContextUse {
+    /// Tokens in the window now; absent right after a compaction, until the next response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    pub window: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<f64>,
+    /// The whole session's.
+    pub total_tokens: u64,
+    pub cost: f64,
+    pub tool_calls: u64,
+    /// Where `percent` stands against `[zones.window]`; absent with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<Zone>,
+}
+
+impl ContextUse {
+    /// pi's `get_session_stats` data, its zone by `zones`; `None` when it has no context window (no model).
+    pub fn from_stats(data: &serde_json::Value, zones: crate::config::Zones) -> Option<Self> {
+        let usage = data.get("contextUsage")?;
+        let int = |v: Option<&serde_json::Value>| v.and_then(serde_json::Value::as_u64);
+        let percent = usage.get("percent").and_then(serde_json::Value::as_f64);
+        Some(ContextUse {
+            tokens: int(usage.get("tokens")),
+            window: int(usage.get("contextWindow"))?,
+            percent,
+            total_tokens: int(data.pointer("/tokens/total")).unwrap_or(0),
+            cost: data.get("cost").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+            tool_calls: int(data.get("toolCalls")).unwrap_or(0),
+            zone: percent.map(|percent| Zone::of(percent, zones)),
+        })
+    }
+
+    /// The same use with its zone by other thresholds (`[zones]` changed).
+    pub fn rezoned(self, zones: crate::config::Zones) -> Self {
+        Self {
+            zone: self.percent.map(|percent| Zone::of(percent, zones)),
+            ..self
+        }
+    }
+}
+
+/// Where a bar's value stands against its thresholds (`[zones]`): the apps color it by this alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Zone {
+    Normal,
+    Warning,
+    Danger,
+}
+
+impl Zone {
+    /// `percent`'s zone: danger from `danger`, warning from `warning`, normal below.
+    pub fn of(percent: f64, zones: crate::config::Zones) -> Self {
+        if percent >= f64::from(zones.danger) {
+            Zone::Danger
+        } else if percent >= f64::from(zones.warning) {
+            Zone::Warning
+        } else {
+            Zone::Normal
+        }
+    }
+}
+
+/// The account's rate limits for the session's current provider.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LimitsBox {
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub five_hour: Option<WindowNow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<WindowNow>,
+    /// When the provider sent the report (Unix ms), and the session whose turn carried it.
+    pub at: u64,
+    pub from_session: super::SessionKey,
+    /// The account's name, when the provider has more than one with a report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct Environment {
+    pub mode: Mode,
+    /// The clients attached, by kind.
+    pub clients: Vec<ClientKind>,
+    pub fnox: Fnox,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Host,
+    Sandbox {
+        profile: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        presets: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClientKind {
+    /// An app, on its device, with the name its hello gave (`client`: the Mac app sends its computer name; iOS reports a
+    /// generic "iPhone" without Apple's device-name entitlement), when it gave one.
+    App {
+        device: crate::config::Device,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// An attached client over pi's RPC (pi.nvim through `piton attach`, a terminal).
+    Attached,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Fnox {
+    #[default]
+    Off,
+    On {
+        /// The secrets this session's proxy puts into its requests.
+        secrets: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub role: crate::tracker::ListedRole,
+    pub message: String,
+}
+
+/// The facts the daemon reads off the session task (Git, the workflow's records, the tracker and forge) and hands it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Facts {
+    pub work: Option<Work>,
+    pub diff: Option<crate::project::diff::Diff>,
+    pub checked_at: Option<u64>,
+    pub problems: Vec<Problem>,
+}
+
+/// What the session task assembles a context from: its own state (stats, watchers, mode) and what the daemon handed it.
+#[derive(Debug, Clone, Default)]
+pub struct Parts {
+    pub facts: Facts,
+    pub stats: Option<ContextUse>,
+    pub limits: Option<LimitsBox>,
+    pub environment: Environment,
+}
+
+impl Parts {
+    pub fn context(&self) -> SessionContext {
+        SessionContext {
+            work: self.facts.work.clone(),
+            diff: self.facts.diff.clone(),
+            context: self.stats.clone(),
+            limits: self.limits.clone(),
+            environment: self.environment.clone(),
+            checked_at: self.facts.checked_at,
+            problems: self.facts.problems.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// pi 1.5.2's `get_session_stats` data, as its RPC docs show it; right after a compaction its tokens are null.
+    #[test]
+    fn reads_pis_session_stats() {
+        let data = serde_json::json!({
+            "tokens": {"input": 50000, "output": 10000, "cacheRead": 40000, "cacheWrite": 5000, "total": 105000},
+            "cost": 0.45, "toolCalls": 12,
+            "contextUsage": {"tokens": 60000, "contextWindow": 200000, "percent": 30}
+        });
+        let zones = crate::config::ZonesConfig::default().window;
+        assert_eq!(
+            ContextUse::from_stats(&data, zones),
+            Some(ContextUse {
+                tokens: Some(60000),
+                window: 200000,
+                percent: Some(30.0),
+                total_tokens: 105000,
+                cost: 0.45,
+                tool_calls: 12,
+                zone: Some(Zone::Normal),
+            })
+        );
+        let compacted = serde_json::json!({"contextUsage": {"tokens": null, "contextWindow": 200000, "percent": null}});
+        assert_eq!(
+            ContextUse::from_stats(&compacted, zones).map(|c| (c.tokens, c.percent, c.zone)),
+            Some((None, None, None)),
+            "no percent, no zone"
+        );
+        assert_eq!(
+            ContextUse::from_stats(&serde_json::json!({"cost": 1}), zones),
+            None,
+            "no model: no window"
+        );
+    }
+
+    #[test]
+    fn zones_start_at_their_thresholds() {
+        let zones = crate::config::Zones {
+            warning: 80,
+            danger: 90,
+        };
+        assert_eq!(Zone::of(79.9, zones), Zone::Normal);
+        assert_eq!(Zone::of(80.0, zones), Zone::Warning);
+        assert_eq!(Zone::of(89.9, zones), Zone::Warning);
+        assert_eq!(Zone::of(90.0, zones), Zone::Danger);
+        assert_eq!(Zone::of(100.0, zones), Zone::Danger);
+        let data = serde_json::json!({"contextUsage": {"tokens": 850000, "contextWindow": 1000000, "percent": 85}});
+        let usage = ContextUse::from_stats(&data, zones).unwrap();
+        assert_eq!(usage.zone, Some(Zone::Warning));
+        assert_eq!(
+            usage
+                .rezoned(crate::config::Zones {
+                    warning: 60,
+                    danger: 85
+                })
+                .zone,
+            Some(Zone::Danger),
+            "a changed [zones] applies to the use already read"
+        );
+    }
+
+    #[test]
+    fn an_empty_context_serializes_only_its_environment() {
+        let json = serde_json::to_value(SessionContext::default()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"environment": {"mode": {"kind": "host"}, "clients": [], "fnox": {"state": "off"}}})
+        );
+    }
+}

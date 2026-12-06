@@ -4,6 +4,7 @@
 mod asking;
 mod bash_runs;
 mod clients;
+mod context;
 mod pi_io;
 mod protected_writes;
 mod sandbox_events;
@@ -112,6 +113,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
             SessionArg::Resume(file, _) => Some(file.to_string_lossy().into_owned()),
         },
         status: SessionStatus::Idle,
+        active_at: super::now_ms(),
         clients: 0,
         pid: child.id(),
         title: None,
@@ -152,8 +154,10 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         levels: spec.levels.clone(),
         session_grants: HashMap::new(),
     });
+    let window_zones = config.zones.window;
     let task = SessionTask {
         config,
+        window_zones,
         identity: None,
         protected: spec.facts.protected,
         questions: Questions::default(),
@@ -188,6 +192,20 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         lifts_out: None,
         pi_pid: None,
         next_stream: 1,
+        context: crate::session::context::Parts {
+            environment: crate::session::context::Environment {
+                mode: spec.context_mode.clone(),
+                clients: Vec::new(),
+                fnox: match &spec.proxy {
+                    Some(proxy) => crate::session::context::Fnox::On {
+                        secrets: proxy.secrets().into_iter().map(str::to_string).collect(),
+                    },
+                    None => crate::session::context::Fnox::Off,
+                },
+            },
+            ..Default::default()
+        },
+        context_sent: None,
     };
     tokio::spawn(task.run(
         child,
@@ -196,9 +214,9 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         BufReader::new(stderr).lines(),
     ));
 
-    let _ = handle.tx.send(SessionCmd::Internal(Internal::GetState));
+    let _ = handle.tx.send(SessionCmd::Internal(Internal::State));
     // Builds the view from the saved conversation (empty for a new session).
-    let _ = handle.tx.send(SessionCmd::Internal(Internal::GetEntries));
+    let _ = handle.tx.send(SessionCmd::Internal(Internal::Entries));
     Ok(handle)
 }
 
@@ -292,10 +310,18 @@ struct SessionTask {
     /// pi's pid, from its stream: a refusal of another pid is a process pi started (an MCP server).
     pi_pid: Option<i32>,
     next_stream: u64,
+    /// What the context panel shows, and the context last sent to watchers (sent again only when it changed).
+    context: crate::session::context::Parts,
+    context_sent: Option<Arc<str>>,
+    /// `[zones.window]` as last handed (`WindowZones`): the task's `config` is the one it started with.
+    window_zones: crate::config::Zones,
 }
 
 struct Watcher {
     tx: WatchTx,
+    /// The app's device and name, for the context's client list.
+    device: crate::config::Device,
+    name: Option<String>,
     limit: usize,
     /// Waiting for the rebuild to finish before getting a snapshot.
     awaiting_snapshot: bool,
@@ -460,12 +486,13 @@ impl SessionTask {
                 ..
             })
         );
-        // The first stop's reason decides: a client requested it, the daemon is shutting down, or it restarts.
-        let end_reason = match self.stopping.as_ref().map(|s| s.reason) {
-            None | Some(StopReason::Requested) => EndReason::PiExited,
-            Some(StopReason::DaemonShutdown) => EndReason::DaemonShutdown,
-            Some(StopReason::Restart) => EndReason::Restart,
+        // The first stop's reason decides: a client requested it, the daemon is shutting down, or it restarts. With no
+        // stop, pi exited by itself.
+        let pi_end = match self.stopping.as_ref().map(|s| s.reason) {
+            Some(reason) => PiEnd::Stopped(reason),
+            None => PiEnd::Exited,
         };
+        let end_reason = pi_end.client_reason();
         let stderr_lines = match end_reason {
             EndReason::PiExited => self.stderr_tail.clone(),
             EndReason::DaemonShutdown | EndReason::Restart => Vec::new(),
@@ -501,7 +528,7 @@ impl SessionTask {
                 self.stderr_tail.len()
             );
         }
-        (self.hooks.ended)(key, end_reason);
+        (self.hooks.ended)(key, pi_end);
         self.hooks.status_changed.notify_one();
     }
 
@@ -517,6 +544,7 @@ impl SessionTask {
                 }
                 self.clients.insert(client, tx);
                 self.sync_shared();
+                self.publish_context();
                 let _ = done.send(());
             }
             SessionCmd::Detach { client, done } => {
@@ -537,14 +565,39 @@ impl SessionTask {
                     self.writer = None;
                 }
                 self.sync_shared();
+                self.publish_context();
                 let _ = done.send(outstanding);
             }
             SessionCmd::FromClient { client, command } => self.handle_client_command(client, command),
             SessionCmd::Internal(command) => self.internal(command),
-            SessionCmd::Watch { watcher, tx, from } => self.watch(watcher, tx, from),
+            SessionCmd::Watch {
+                watcher,
+                tx,
+                from,
+                device,
+                name,
+            } => self.watch(watcher, tx, from, device, name),
             SessionCmd::Unwatch { watcher } => {
                 self.watchers.remove(&watcher);
                 self.sync_shared();
+                self.publish_context();
+                if self.watchers.is_empty() {
+                    // Nobody watches: the daemon stops its reads and the limits' reset timer.
+                    self.want_context();
+                }
+            }
+            SessionCmd::ContextFacts(facts) => {
+                self.context.facts = *facts;
+                self.publish_context();
+            }
+            SessionCmd::ContextLimits(limits) => {
+                self.context.limits = limits;
+                self.publish_context();
+            }
+            SessionCmd::WindowZones(zones) => {
+                self.window_zones = zones;
+                self.context.stats = self.context.stats.take().map(|stats| stats.rezoned(zones));
+                self.publish_context();
             }
             SessionCmd::History { before, limit, reply } => {
                 let _ = reply.send(Ok(self.view.history(before, limit)));
@@ -588,8 +641,8 @@ impl SessionTask {
 
     fn internal(&mut self, command: Internal) {
         match command {
-            Internal::GetEntries => self.view.begin_reset(),
-            Internal::GetState => {}
+            Internal::Entries => self.view.begin_reset(),
+            Internal::State | Internal::SessionStats => {}
         }
         self.next_internal += 1;
         let id = format!("piton:i:{}", self.next_internal);
@@ -603,6 +656,7 @@ impl SessionTask {
         // Not `agent_end`: retries, compaction, steering, and follow-ups continue after it.
         if kind == "agent_settled" {
             self.lifts_settled();
+            self.context_moved();
         }
         self.sync_shared();
     }
@@ -627,6 +681,9 @@ impl SessionTask {
             let mut shared = lock(&self.shared);
             let status_changed = shared.status != status;
             let list_changed = status_changed || shared.clients != clients;
+            if status_changed {
+                shared.active_at = super::now_ms();
+            }
             shared.status = status;
             shared.clients = clients;
             (status_changed, list_changed)
@@ -639,12 +696,13 @@ impl SessionTask {
         }
     }
 
-    /// Tells the daemon pi's file and name when either changed.
+    /// Tells the daemon pi's file, name, and newest message time when any changed.
     fn report_identity(&mut self) {
         let file = lock(&self.shared).file.clone().map(PathBuf::from);
         let identity = Identity {
             file,
             name: self.view.session_name().map(str::to_string),
+            message_at: self.view.last_message_at(),
         };
         if self.identity.as_ref() != Some(&identity) {
             self.identity = Some(identity.clone());

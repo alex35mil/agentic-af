@@ -263,7 +263,7 @@ struct PitonSelector: View {
                 .focusable(false)
             }
             if let actions = model.selected?.actions, actions.count > 1 {
-                PitonDivider().frame(width: theme.borderWidth, height: theme.space.l)
+                PitonDivider(axis: .vertical).frame(height: theme.space.l)
                 Button {
                     model.open(.actions)
                 } label: {

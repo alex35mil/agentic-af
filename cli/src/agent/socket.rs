@@ -150,7 +150,18 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) {
             }
         }
         Authorized::Lifts { session } => lifts(&daemon, session, &peer, &mut write, &mut lines).await,
+        Authorized::Changed { session, server } => {
+            daemon.context_changed(session, server);
+            send(&mut write, &ChangedResponse::Ok).await;
+        }
     }
+}
+
+/// What `changed` answers: noted, whether or not it reads anything again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ChangedResponse {
+    Ok,
 }
 
 /// One line of the `lifts` stream, daemon to pi.

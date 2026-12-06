@@ -39,56 +39,71 @@ extension Image {
     }
 }
 
-/// A session's images as the open conversation has them. The daemon sends references only; each image is fetched and
-/// decoded once, when its thumbnail first comes into view, so a session full of screenshots opens as fast as one
-/// without, and scrolling back doesn't fetch again. One per open conversation (SessionView owns it), released with it.
-/// The viewer shows the same loaded images.
+/// Where an image the app shows comes from: what it's fetched by.
+enum ImageSource: Hashable {
+    /// An image in a session's history (a message's, a tool result's).
+    case session(SessionKey, ImageID)
+    /// An image attached to a prompt box's draft, not sent yet.
+    case draft(key: String, image: String)
+}
+
+/// Images as a screen has them. The daemon sends references only; each image is fetched and decoded once, when its
+/// thumbnail first comes into view, so a session full of screenshots opens as fast as one without, and scrolling back
+/// doesn't fetch again. One per open conversation (SessionView owns it) and one per prompt box (for its attachments),
+/// released with it. The viewer shows the same loaded images.
 @MainActor @Observable final class ImageLibrary {
     @ObservationIgnored let store: Store
-    @ObservationIgnored let session: SessionKey
-    private(set) var loads: [ImageID: ImageLoad] = [:]
+    private(set) var loads: [ImageSource: ImageLoad] = [:]
 
-    init(store: Store, session: SessionKey) {
+    init(store: Store) {
         self.store = store
-        self.session = session
     }
 
-    /// Fetches `ref` unless it's loading or loaded; `again` retries a failed one.
-    func fetch(_ ref: ImageRef, again: Bool = false) async {
-        switch (loads[ref.id], again) {
+    /// Fetches `source` unless it's loading or loaded; `again` retries a failed one.
+    func fetch(_ source: ImageSource, again: Bool = false) async {
+        switch (loads[source], again) {
         case (nil, _), (.failed?, true): break
         case (.loading?, _), (.loaded?, _), (.failed?, false): return
         }
-        loads[ref.id] = .loading
-        guard let data = await store.image(session, id: ref.id)?.bytes, let image = PlatformImage(data: data) else {
-            loads[ref.id] = .failed
+        loads[source] = .loading
+        guard let data = await bytes(source), let image = PlatformImage(data: data) else {
+            loads[source] = .failed
             return
         }
-        loads[ref.id] = .loaded(image)
+        loads[source] = .loaded(image)
+    }
+
+    private func bytes(_ source: ImageSource) async -> Data? {
+        switch source {
+        case .session(let session, let id):
+            await store.image(session, id: id)?.bytes
+        case .draft(let key, let image):
+            try? await store.draftImage(key: key, image: image).bytes
+        }
     }
 }
 
-/// A message's images open in the viewer, at `index`.
+/// A row of images open in the viewer, at `index`: a message's, or a prompt box's attachments.
 @MainActor @Observable final class ImageGallery {
-    let refs: [ImageRef]
+    let images: [ImageSource]
     let library: ImageLibrary
     var index: Int
 
-    init(refs: [ImageRef], library: ImageLibrary, start: Int) {
-        self.refs = refs
+    init(images: [ImageSource], library: ImageLibrary, start: Int) {
+        self.images = images
         self.library = library
-        index = min(max(start, 0), max(refs.count - 1, 0))
+        index = min(max(start, 0), max(images.count - 1, 0))
     }
 
-    var current: ImageRef? { refs.indices.contains(index) ? refs[index] : nil }
+    var current: ImageSource? { images.indices.contains(index) ? images[index] : nil }
 
     /// "2 / 3", when there's more than one.
-    var counter: String? { refs.count > 1 ? "\(index + 1) / \(refs.count)" : nil }
+    var counter: String? { images.count > 1 ? "\(index + 1) / \(images.count)" : nil }
 
     /// Moves by `offset`, stopping at the first and last image.
     func step(_ offset: Int) {
         let next = index + offset
-        guard refs.indices.contains(next) else { return }
+        guard images.indices.contains(next) else { return }
         index = next
     }
 }
@@ -198,13 +213,33 @@ extension Image {
     #endif
 }
 
+extension ImageViewerModel {
+    /// A thumbnail asks to open `images[index]`: a loaded one opens the viewer on the row at it, a failed one is fetched
+    /// again, one still loading does nothing.
+    func open(_ images: [ImageSource], at index: Int, library: ImageLibrary) {
+        guard images.indices.contains(index) else { return }
+        let source = images[index]
+        switch library.loads[source] {
+        case .loaded?:
+            open(ImageGallery(images: images, library: library, start: index))
+        case .failed?:
+            Task { await library.fetch(source, again: true) }
+        case .loading?, nil:
+            break
+        }
+    }
+}
+
 /// A message's images, under a count.
 struct ImageStrip: View {
     @Environment(\.theme) private var theme
+    let session: SessionKey
     let refs: [ImageRef]
     let library: ImageLibrary
     @Environment(ImageViewerModel.self) private var viewer: ImageViewerModel?
     @Environment(\.typography) private var typography
+
+    private var images: [ImageSource] { refs.map { .session(session, $0.id) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -213,27 +248,17 @@ struct ImageStrip: View {
                 .foregroundStyle(theme.dim)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(Array(refs.enumerated()), id: \.element.id) { index, ref in
-                        ImageThumbnail(load: library.loads[ref.id])
-                            .onTapGesture { tap(ref, at: index) }
-                            .task(id: ref.id) { await library.fetch(ref) }
+                    let images = images
+                    ForEach(Array(images.enumerated()), id: \.element) { index, source in
+                        ImageThumbnail(load: library.loads[source])
+                            .onTapGesture { viewer?.open(images, at: index, library: library) }
+                            .task(id: source) { await library.fetch(source) }
                     }
                 }
             }
         }
         // Apart from the text above it.
         .padding(.top, 8)
-    }
-
-    private func tap(_ ref: ImageRef, at index: Int) {
-        switch library.loads[ref.id] {
-        case .loaded?:
-            viewer?.open(ImageGallery(refs: refs, library: library, start: index))
-        case .failed?:
-            Task { await library.fetch(ref, again: true) }
-        case .loading?, nil:
-            break
-        }
     }
 }
 
@@ -270,7 +295,7 @@ struct ImageThumbnail: View {
     }
 }
 
-/// The viewer's controls: the position among the message's images, and the close button.
+/// The viewer's controls: the position among the row's images, and the close button.
 struct ImageViewerBar: View {
     @Environment(\.theme) private var theme
     let counter: String?
@@ -340,7 +365,7 @@ struct ImagePlaceholder: View {
                 image
                     .frame(width: size.width, height: size.height)
                     .position(x: area.midX, y: area.minY + top + size.height / 2)
-                if gallery.refs.count > 1 {
+                if gallery.images.count > 1 {
                     // At the screen's edges, level with the image's center; dimmed at the first and last image.
                     let y = area.minY + top + size.height / 2
                     Button("Previous", systemImage: "chevron.left") { gallery.step(-1) }
@@ -349,7 +374,7 @@ struct ImagePlaceholder: View {
                         .position(x: area.minX + 44, y: y)
                     Button("Next", systemImage: "chevron.right") { gallery.step(1) }
                         .buttonStyle(PitonButton(.icon))
-                        .disabled(gallery.index == gallery.refs.count - 1)
+                        .disabled(gallery.index == gallery.images.count - 1)
                         .position(x: area.maxX - 44, y: y)
                 }
                 ImageViewerBar(counter: gallery.counter, close: close)
@@ -360,12 +385,12 @@ struct ImagePlaceholder: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
             .task(id: gallery.index) {
-                if let ref = gallery.current { await gallery.library.fetch(ref) }
+                if let source = gallery.current { await gallery.library.fetch(source) }
             }
         }
 
         private var load: ImageLoad? {
-            gallery.current.flatMap { gallery.library.loads[$0.id] }
+            gallery.current.flatMap { gallery.library.loads[$0] }
         }
 
         @ViewBuilder private var image: some View {
@@ -380,8 +405,8 @@ struct ImagePlaceholder: View {
         }
 
         private func retry() {
-            guard let ref = gallery.current else { return }
-            Task { await gallery.library.fetch(ref, again: true) }
+            guard let source = gallery.current else { return }
+            Task { await gallery.library.fetch(source, again: true) }
         }
 
         private var imageSize: CGSize {
@@ -398,7 +423,7 @@ struct ImagePlaceholder: View {
 #endif
 
 #if os(iOS)
-    /// The phone's viewer: a message's images over the whole app, one page each, each at its natural size or fitted
+    /// The phone's viewer: a row's images over the whole app, one page each, each at its natural size or fitted
     /// to the screen. Swipe across to page, pinch or double-tap to zoom, tap to hide or show the controls. Swiping
     /// down works as in Photos: the image follows the finger and shrinks a little while the backdrop and the controls
     /// fade in place; released far or fast enough, they vanish where they are and the image carries on off the bottom.
@@ -414,8 +439,8 @@ struct ImagePlaceholder: View {
             ZStack(alignment: .top) {
                 theme.base.opacity(1 - dismissal).ignoresSafeArea()
                 TabView(selection: $gallery.index) {
-                    ForEach(gallery.refs.indices, id: \.self) { i in
-                        page(gallery.refs[i]).tag(i)
+                    ForEach(gallery.images.indices, id: \.self) { i in
+                        page(gallery.images[i]).tag(i)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
@@ -430,8 +455,8 @@ struct ImagePlaceholder: View {
             .persistentSystemOverlays(controls && dismissal == 0 ? .automatic : .hidden)
         }
 
-        @ViewBuilder private func page(_ ref: ImageRef) -> some View {
-            switch gallery.library.loads[ref.id] {
+        @ViewBuilder private func page(_ source: ImageSource) -> some View {
+            switch gallery.library.loads[source] {
             case .loaded(let image)?:
                 ZoomableImage(
                     image: image,
@@ -447,10 +472,10 @@ struct ImagePlaceholder: View {
                 )
                 .ignoresSafeArea()
             case .failed?:
-                ImagePlaceholder(failed: true) { Task { await gallery.library.fetch(ref, again: true) } }
+                ImagePlaceholder(failed: true) { Task { await gallery.library.fetch(source, again: true) } }
             case .loading?, nil:
                 ImagePlaceholder(failed: false) {}
-                    .task { await gallery.library.fetch(ref) }
+                    .task { await gallery.library.fetch(source) }
             }
         }
     }

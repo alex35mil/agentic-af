@@ -7,9 +7,11 @@
 //! - [`awake`], [`watch`]: keep-awake, and reloading on file changes.
 
 mod awake;
+mod context;
 mod control;
 mod credentials;
 mod drafts;
+mod limits;
 mod models;
 mod projects;
 mod protocol;
@@ -80,6 +82,8 @@ pub struct Daemon {
     sessions: Mutex<BTreeMap<SessionKey, SessionHandle>>,
     /// Every Piton session's record and draft (`route`).
     records: route::Records,
+    /// The pis that exited by themselves lately, which a shutdown right after keeps for the next start (`route`).
+    exits: Mutex<route::Exits>,
     drafts: drafts::Drafts,
     next_key: AtomicU64,
     next_client: AtomicU64,
@@ -104,6 +108,12 @@ pub struct Daemon {
     attachments: crate::session::attachments::Store,
     /// The credential refresh (`credentials`): waiting for its sessions, restarting them, or how the last one ended.
     refresh: Mutex<credentials::Refresh>,
+    /// The newest rate limits per account, and each live session's accounts (`limits`).
+    limits: Mutex<limits::Store>,
+    /// Each live session's context reads: scheduled, watched, and the last tracker and forge answer (`context`).
+    context_reads: Mutex<context::Reads>,
+    /// Each project's Epics and parent Tasks, for the session list's groups (`context`).
+    parents_cache: context::ParentsCache,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -212,6 +222,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         integrations,
         sessions: Mutex::new(BTreeMap::new()),
         records: route::Records::default(),
+        exits: Mutex::new(route::Exits::default()),
         drafts: drafts::Drafts::default(),
         next_key: AtomicU64::new(first_session_key()),
         next_client: AtomicU64::new(1),
@@ -226,6 +237,9 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         models: crate::pi::models::Cache::default(),
         attachments,
         refresh: Mutex::new(credentials::Refresh::default()),
+        limits: Mutex::new(limits::Store::default()),
+        context_reads: Mutex::new(context::Reads::default()),
+        parents_cache: context::ParentsCache::default(),
     });
     daemon.load_sessions()?;
     daemon.resume_restored();
@@ -417,14 +431,14 @@ impl Daemon {
     /// Rereads the global files after a change (from the apps or by hand). A valid result replaces the configuration
     /// (the socket stays the running one) and is pushed to the apps; an invalid one keeps the last good values and
     /// tells the apps why.
-    pub fn reload_config(&self) {
+    pub fn reload_config(self: &Arc<Self>) {
         let mut snapshot = lock(&self.app_settings);
         self.reload_locked(&mut snapshot);
     }
 
     /// Rereads with the app settings lock held, so a write and the reload after it never interleave with another
     /// writer or the watcher, and an older read never replaces a newer configuration.
-    fn reload_locked(&self, snapshot: &mut crate::apps::SettingsSnapshot) {
+    fn reload_locked(self: &Arc<Self>, snapshot: &mut crate::apps::SettingsSnapshot) {
         let current = self.config();
         // The daemon's options from the host file alone: a broken client file stops only the apps' list.
         match crate::config::host(&current.paths) {
@@ -437,6 +451,7 @@ impl Daemon {
                 new.integrations = current.integrations.clone();
                 let mode = new.logging.mode;
                 let keep_awake = new.keep_awake;
+                let zones = new.zones;
                 *self.config.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(new);
                 if mode != current.logging.mode {
                     let mut state = crate::logging::current_policy();
@@ -447,6 +462,9 @@ impl Daemon {
                 if keep_awake != current.keep_awake {
                     crate::log!("keep-awake turned {}", if keep_awake { "on" } else { "off" });
                     self.status_changed.notify_one();
+                }
+                if zones != current.zones {
+                    self.zones_changed(zones);
                 }
                 crate::log!("config: reloaded the global files");
             }
@@ -459,7 +477,10 @@ impl Daemon {
     }
 
     /// Applies a change from the apps to its global file, then rereads the files.
-    pub fn set_app_setting(&self, change: crate::apps::SettingChange) -> Result<(), crate::apps::SettingError> {
+    pub fn set_app_setting(
+        self: &Arc<Self>,
+        change: crate::apps::SettingChange,
+    ) -> Result<(), crate::apps::SettingError> {
         let mut snapshot = lock(&self.app_settings);
         // A value the apps show read-only (a preset with options) is edited in the file: saving the list control's
         // names would drop the options.
@@ -472,7 +493,7 @@ impl Daemon {
 
     /// Changes bindings in the client file's keymap block for `context` and `device`, then rereads the files.
     pub fn edit_keymap(
-        &self,
+        self: &Arc<Self>,
         context: &[crate::config::ContextName],
         device: Option<crate::config::BlockDevice>,
         target: crate::config::BlockTarget,
@@ -508,6 +529,7 @@ impl Daemon {
     }
 
     async fn shutdown(&self) {
+        self.keep_shutdown_exits();
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
         for handle in handles {
@@ -532,8 +554,8 @@ impl Daemon {
         trust: &crate::trust::TrustState,
     ) -> Result<SessionHandle, LaunchError> {
         let config = self.config();
-        let (mode, mut env, mut policy, proxy, mut commands, warnings, agent_dirs, sockets) = match prepared {
-            launch::Prepared::Host { env, proxy } => {
+        let (mode, mut env, origins, mut policy, proxy, mut commands, warnings, agent_dirs, sockets) = match prepared {
+            launch::Prepared::Host { env, origins, proxy } => {
                 // pi's agent directories as the sandbox would name them: the host's (the daemon's environment) and
                 // this launch's (its environment).
                 let named = |env: &crate::launch::Env| {
@@ -546,11 +568,22 @@ impl Daemon {
                     )
                 };
                 let agent_dirs = [named(&self.base_env), named(&env)];
-                (LaunchMode::Host, env, None, proxy, None, Vec::new(), agent_dirs, None)
+                (
+                    LaunchMode::Host,
+                    env,
+                    origins,
+                    None,
+                    proxy,
+                    None,
+                    Vec::new(),
+                    agent_dirs,
+                    None,
+                )
             }
             launch::Prepared::Sandbox(sandboxed) => {
                 let launch::Sandboxed {
                     mut env,
+                    origins,
                     resolution,
                     proxy,
                     commands,
@@ -580,6 +613,7 @@ impl Daemon {
                 (
                     LaunchMode::Sandbox,
                     env,
+                    origins,
                     Some(resolution.policy),
                     proxy,
                     Some(commands),
@@ -589,6 +623,15 @@ impl Daemon {
                 )
             }
         };
+        // Which account each limits-reporting provider uses here: from where its credential comes from, never the value.
+        let limits_scopes = session::scope::scopes(&session::scope::Inputs {
+            home: &config.paths.home,
+            workspace: &workspace.path,
+            env: &env,
+            origins: &origins,
+            rules: proxy.as_ref().map_or(&[][..], |p| &p.rules),
+            secrets: proxy.as_ref().map_or(&[][..], |p| &p.secrets),
+        });
         // The launch's tag: the kernel's record of a refusal by this session's sandbox (pi's, and any command the daemon
         // runs for it) carries it, so the log watcher routes it here.
         let tag = format!("{key}-{}", crate::agent::random_hex(8));
@@ -645,6 +688,8 @@ impl Daemon {
                 }
                 if let Some(daemon) = weak.upgrade() {
                     daemon.agent_tokens.forget(key);
+                    lock(&daemon.limits).ended(key);
+                    daemon.context_ended(key);
                     lock(&daemon.sessions).remove(&key);
                     daemon.pi_ended(key, reason);
                     let _ = daemon.list_changed.send(());
@@ -669,6 +714,22 @@ impl Daemon {
                             target: target.clone(),
                             file: file.clone(),
                         });
+                    }
+                })
+            },
+            limits: {
+                let daemon = Arc::downgrade(self);
+                Box::new(move |key, report| {
+                    if let Some(daemon) = daemon.upgrade() {
+                        daemon.limits_reported(key, report);
+                    }
+                })
+            },
+            context_wanted: {
+                let daemon = Arc::downgrade(self);
+                Box::new(move |key, wanted| {
+                    if let Some(daemon) = daemon.upgrade() {
+                        daemon.context_wanted(key, wanted);
                     }
                 })
             },
@@ -729,6 +790,24 @@ impl Daemon {
             project_trusted: trust.pi_trusts(),
             package,
             name,
+            context_mode: match mode {
+                LaunchMode::Host => session::context::Mode::Host,
+                LaunchMode::Sandbox => session::context::Mode::Sandbox {
+                    profile: launch_config
+                        .sandbox
+                        .profile
+                        .as_ref()
+                        .map_or(crate::config::Profile::default(), |p| p.value)
+                        .name()
+                        .to_string(),
+                    presets: launch_config
+                        .sandbox
+                        .presets
+                        .iter()
+                        .map(|p| p.value.name().to_string())
+                        .collect(),
+                },
+            },
         };
         let resume = match &spec.session {
             SessionArg::New(_) => "new".to_string(),
@@ -752,6 +831,7 @@ impl Daemon {
             "session {key}: launched pid {} in {workspace_text} ({mode:?}, {resume})",
             handle.snapshot().pid.map_or_else(|| "?".into(), |p| p.to_string())
         );
+        lock(&self.limits).launched(key, limits_scopes);
         lock(&self.sessions).insert(key, handle.clone());
         let _ = self.list_changed.send(());
         // Keep-awake follows live sessions, not only working ones.

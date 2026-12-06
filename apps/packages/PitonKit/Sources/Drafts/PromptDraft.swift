@@ -1,5 +1,16 @@
 import Foundation
 
+/// A session's draft as the host has it, for its prompt box to follow: its key (the box that made it) and its text.
+public struct HostDraft: Sendable, Equatable {
+    public let key: String
+    public let text: String
+
+    public init(key: String, text: String) {
+        self.key = key
+        self.text = text
+    }
+}
+
 /// One prompt box's draft as the app keeps it while the user types: the text is saved to the host after a pause, so
 /// every client shows it, under the box's draft key. A draft exists on the host only while it has text; the host
 /// decides that (an empty save deletes it).
@@ -21,8 +32,10 @@ public final class PromptDraft {
         case saving(onHost: Bool, again: Bool)
     }
 
-    /// The draft's key: the box's own id, or the host's for a draft it already has.
-    public let key: String
+    /// The draft's key: the box's own id, or the host's for a draft it already has. A session has one draft on the host:
+    /// when another device's box made it under its own key, this box takes that key (`follow`), so its saves and images
+    /// go to the same draft instead of replacing it.
+    public private(set) var key: String
     /// What the draft is for. A new session's choices change it (`retarget`).
     public private(set) var target: DraftTarget
     /// The text in the box.
@@ -132,6 +145,23 @@ public final class PromptDraft {
                 return
             }
         }
+    }
+
+    /// The host's draft for a session changed (another device saved, or the draft was sent or deleted): the box takes its
+    /// key, then follows its text.
+    ///
+    /// A session has one draft, under whichever box made it: a box opened before another device's box made it has
+    /// its own key, and saving or attaching under that key replaced the other device's draft (its text and images
+    /// gone, the other device's thumbnails asking for images no longer there). Unless a save is in flight (its reply
+    /// decides), the box joins the host's draft, keeping text typed here to save into it.
+    public func follow(session host: HostDraft?) {
+        if let host, host.key != key {
+            switch state {
+            case .saving: return
+            case .synced, .edited: key = host.key
+            }
+        }
+        follow(host?.text)
     }
 
     /// The host's copy changed (another device saved, or the draft was sent or deleted): the box shows it unless text

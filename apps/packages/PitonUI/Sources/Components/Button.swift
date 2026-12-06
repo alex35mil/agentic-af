@@ -10,6 +10,10 @@ enum ButtonKind: Equatable {
     case ghost
     /// A square with a symbol, outlined: the composer's send and abort.
     case icon
+    /// A bare symbol in the role's color (a header's menu): its hit area is an icon button's square with the symbol
+    /// centered, the same room on all four sides. At a row's trailing end, `glyphEdge()` lets that room reach past the
+    /// row's edge, so the symbol lines up with what's under it.
+    case glyph
 }
 
 enum ButtonSize: Equatable {
@@ -44,9 +48,24 @@ struct PitonButton: ButtonStyle {
         var body: some View {
             let colors = role.colors(theme)
             let control = theme.control
-            styled(colors: colors, control: control)
-                .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
-                .contentShape(PitonShape(.s, in: theme))
+            switch kind {
+            case .glyph:
+                // The whole frame, not the symbol's shape: the room around it is what makes it easy to hit.
+                glyph(colors: colors, control: control)
+                    .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
+            case .filled, .outline, .ghost, .icon:
+                styled(colors: colors, control: control)
+                    .opacity(isEnabled ? (configuration.isPressed ? control.pressed : 1) : control.disabled)
+                    .contentShape(PitonShape(.s, in: theme))
+            }
+        }
+
+        private func glyph(colors: RoleColors, control: Control) -> some View {
+            configuration.label
+                .labelStyle(.iconOnly)
+                .foregroundStyle(colors.fg)
+                .frame(width: control.iconSize, height: control.iconSize)
+                .contentShape(Rectangle())
         }
 
         @ViewBuilder
@@ -59,6 +78,8 @@ struct PitonButton: ButtonStyle {
                     .foregroundStyle(colors.fg)
                     .frame(width: control.iconSize * scale, height: control.iconSize * scale)
                     .pitonShape(.s, fill: theme.raised, border: colors.fg.opacity(0.6))
+            case .glyph:
+                glyph(colors: colors, control: control)
             case .filled, .outline, .ghost:
                 configuration.label
                     .font(theme.typography.data(size == .s ? .label : .caption))
@@ -88,15 +109,31 @@ struct PitonButton: ButtonStyle {
             switch kind {
             case .filled: colors.fill
             case .outline: theme.raised
-            case .ghost, .icon: .clear
+            case .ghost, .icon, .glyph: .clear
             }
         }
 
         private func border(_ colors: RoleColors) -> Color {
             switch kind {
             case .outline: colors.fg.opacity(0.7)
-            case .filled, .ghost, .icon: .clear
+            case .filled, .ghost, .icon, .glyph: .clear
             }
         }
+    }
+}
+
+extension View {
+    /// A `.glyph` button at the trailing end of a row: its hit room past the symbol reaches beyond the row's edge, so
+    /// the symbol, not its hit area, lines up with the cards under the row. The room stays the same on every side.
+    func glyphEdge() -> some View {
+        modifier(GlyphEdge())
+    }
+}
+
+private struct GlyphEdge: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        content.padding(.trailing, -(theme.control.iconSize - theme.control.iconGlyph) / 2)
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// How a theme draws corners (`shape.corner`): all four rounded (the built-in style), or two cut at 45°.
+/// How a theme draws corners (`shape.corner`): all four rounded (the built-in style), or two cut at 45°. Each style
+/// has its own sizes (`corner.<style>.<size>`).
 enum CornerStyle: Equatable {
     case chamfer
     case round
@@ -13,18 +14,44 @@ enum CornerStyle: Equatable {
         default: self = .round
         }
     }
+
+    /// The token's name for this style: `chamfer`, `round`.
+    var token: String {
+        switch self {
+        case .chamfer: "chamfer"
+        case .round: "round"
+        }
+    }
 }
 
 /// A corner size from the theme: a control's (`s`), an overlay's (`m`), a panel's (`l`).
-enum CornerSize {
+enum CornerSize: CaseIterable {
     case s, m, l
+
+    /// The size's token in the style in effect: `corner.m`.
+    var token: String { "corner.\(name)" }
+
+    /// The size's token in `style`: `corner.chamfer.m`.
+    func token(in style: CornerStyle) -> String { "corner.\(style.token).\(name)" }
+
+    private var name: String {
+        switch self {
+        case .s: "s"
+        case .m: "m"
+        case .l: "l"
+        }
+    }
 }
 
 /// The shape every surface, control, and overlay draws: the theme's corner style at one of its sizes. Views never
 /// pick a shape themselves; they ask for a size.
-struct PitonShape: Shape {
+struct PitonShape: InsettableShape {
     let style: CornerStyle
     let size: CGFloat
+    /// How far in from the rect it's drawn: `strokeBorder` insets by half the line, so the line sits inside the edge.
+    var inset: CGFloat = 0
+    /// Its leading corners square, whatever the style: an edge something sits flush against (a selected tile's bar).
+    var squareLeading = false
 
     init(_ size: CornerSize, in theme: Theme) {
         style = theme.cornerStyle
@@ -37,23 +64,44 @@ struct PitonShape: Shape {
         size = radius
     }
 
+    func inset(by amount: CGFloat) -> PitonShape {
+        var shape = self
+        shape.inset += amount
+        return shape
+    }
+
+    /// The same shape with its leading corners square.
+    func squaredLeading() -> PitonShape {
+        var shape = self
+        shape.squareLeading = true
+        return shape
+    }
+
     func path(in rect: CGRect) -> Path {
-        switch style {
-        case .chamfer: Self.chamfer(in: rect, cut: size)
-        case .round: RoundedRectangle(cornerRadius: size, style: .continuous).path(in: rect)
+        let rect = rect.insetBy(dx: inset, dy: inset)
+        let size = max(self.size - inset, 0)
+        let leading = squareLeading ? 0 : size
+        return switch style {
+        case .chamfer: Self.chamfer(in: rect, cut: size, leadingCut: leading)
+        case .round:
+            UnevenRoundedRectangle(
+                topLeadingRadius: leading, bottomLeadingRadius: leading, bottomTrailingRadius: size,
+                topTrailingRadius: size, style: .continuous
+            ).path(in: rect)
         }
     }
 
-    /// The top-trailing and bottom-leading corners cut at 45°.
-    private static func chamfer(in rect: CGRect, cut: CGFloat) -> Path {
+    /// The top-trailing corner cut at 45° by `cut`, and the bottom-leading one by `leadingCut`.
+    private static func chamfer(in rect: CGRect, cut: CGFloat, leadingCut: CGFloat) -> Path {
         let c = min(cut, rect.width / 2, rect.height / 2)
+        let l = min(leadingCut, rect.width / 2, rect.height / 2)
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX - c, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + c))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + c, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - c))
+        path.addLine(to: CGPoint(x: rect.minX + l, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - l))
         path.closeSubpath()
         return path
     }
@@ -81,7 +129,10 @@ private struct ShapeBackground: ViewModifier {
         content
             .background {
                 shape.fill(fill)
-                shape.stroke(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth)
+                // Inside the edge, over the fill: a stroke centered on the edge put its outer half outside the fill,
+                // and the border colors are translucent, so what's behind showed through it (a card's outline under
+                // the prompt box; checked by rendering both).
+                shape.strokeBorder(border ?? theme.hairline, lineWidth: borderWidth ?? theme.borderWidth)
             }
             .contentShape(shape)
     }
