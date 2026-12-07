@@ -1039,7 +1039,10 @@ size is already without the toolbar's inset. A conversation shorter than its fra
 fed back into layout until AppKit gave up on the window. On touch with
 no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a picker)
 doesn't take focus, so the keyboard stays as it was while it's open; with a hardware keyboard (an iPad's), menus take
-the arrows and ↩ as on the Mac.
+the arrows and ↩ as on the Mac. Without a hardware keyboard, scrolling the history hides the on-screen keyboard,
+which follows the finger down as in Messages, and so does a tap on the history outside a control (its buttons,
+thumbnails, and links keep their taps, and text selection works as before); only focus goes, the box keeps its text.
+With a hardware keyboard connected (`HardwareKeyboard`), neither takes focus from the box.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
 each model with `provider/id` under its name; the thinking picker, under the `ellipsis.bubble` that marks thinking in
 the conversation, offers the levels the model supports, and is disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all

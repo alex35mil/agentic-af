@@ -197,6 +197,8 @@ struct ConversationView: View {
         }
         .scrollPosition($position)
         .scrollContentBackground(.hidden)
+        // On iOS, scrolling or tapping the history hides the on-screen keyboard (not with a hardware keyboard).
+        .dismissesKeyboard()
         .animation(.easeInOut(duration: 0.15), value: scroll.offersBottom)
         // Opening follows the conversation (hidden until it settles), as does sending a message.
         .onAppear { handle(.follow) }
