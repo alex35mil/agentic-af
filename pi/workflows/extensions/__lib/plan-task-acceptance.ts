@@ -104,7 +104,16 @@ export async function acceptPlanTasks(
     const source = path.join(directory, plan.file)
     if (!fs.existsSync(source)) throw new Error(`accepting the Task list requires ${plan.file}`)
     const current = readAcceptance(source, plan.document)
-    const reviewed = readAcceptance(path.join(cycle.last.directory, CANDIDATE_FILE), plan.document)
+    let reviewed: AcceptedPlan
+    try {
+        reviewed = readAcceptance(path.join(cycle.last.directory, CANDIDATE_FILE), plan.document)
+    } catch (error) {
+        // The current plan parses but the reviewed copy doesn't: it was fixed after its review.
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(
+            `the plan changed after ${cycle.last.entry} reviewed it (the reviewed copy doesn't parse: ${reason}); run ${plan.review} with newReview naming the change, then accept`,
+        )
+    }
     const difference = acceptedPlanDifference(reviewed, current)
     if (difference)
         throw new Error(

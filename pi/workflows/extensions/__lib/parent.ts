@@ -17,6 +17,7 @@ import * as Git from "../../../extensions/__lib/git.js"
 import {
     type BranchRelation,
     hasPlanTasksSection,
+    parsePlanTasks,
     type PlanDocument,
     type PlanTask,
     planTaskMarker,
@@ -86,6 +87,22 @@ export function parentPlan(kind: ParentKind): ParentPlan {
 /** Whether a plan source lists a parent's Tasks: an Epic's `## Tasks`, or the `## Subtasks` that make a parent Task. */
 export function listsParentTasks(source: string, kind: ParentKind): boolean {
     return hasPlanTasksSection(source, parentPlan(kind).document)
+}
+
+/**
+ * Checks a plan's Task list parses, when it lists one, before a reviewer sees it: acceptance parses the reviewed copy,
+ * so a list it can't parse would pass review and then fail to accept. Throws the parser's error.
+ */
+export function assertParentTasksParse(source: string, kind: ParentKind): void {
+    const plan = parentPlan(kind)
+    if (!hasPlanTasksSection(source, plan.document)) return
+    try {
+        parsePlanTasks(source, plan.document)
+    } catch (error) {
+        throw new Error(
+            `${plan.file}'s ${plan.heading} doesn't parse, so it couldn't be accepted after review: ${error instanceof Error ? error.message : String(error)}`,
+        )
+    }
 }
 
 /** The parent's tracker item, as its children's creates and reads name it. */

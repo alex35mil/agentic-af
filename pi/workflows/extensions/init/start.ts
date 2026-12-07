@@ -88,7 +88,7 @@ export const StartTaskSchema = Type.Object(
         intake: Type.Optional(
             Type.Unknown({
                 description:
-                    "{ title, request, slug, kind?, labels? }: the cleaned title and Request; labels from Project Policies",
+                    "{ title, request, slug, kind?, labels? }: cleaned title and Request; labels as { group: [value keys] }, never kind",
             }),
         ),
     },
@@ -177,12 +177,29 @@ export async function startTask(cwd: string, input: StartTaskInput, tools: McpTo
         throw new Error(
             `starting a Task needs ${missing.join(", ")} from the "${tracker.mcpServer}" MCP server, which isn't connected; run /mcp reconnect ${tracker.mcpServer}`,
         )
+    assertEarlierReads(tracker, input.reads)
     switch (tracker.provider) {
         case "github":
             return startGitHub(root, cwd, tracker, input, tools)
         case "linear":
             return startLinear(root, cwd, tracker, input, tools)
     }
+}
+
+/**
+ * Reads accumulate: the parent's reads build on the ones before them, so they come together. The parent's plan needs
+ * the parent read; on GitHub the parent read needs the hierarchy read. Linear's `parentId` replaces `hierarchy`.
+ */
+function assertEarlierReads(tracker: TrackerConfig, reads: StartTaskInput["reads"]): void {
+    const missing = [
+        reads.parentPlan !== undefined && reads.parent === undefined && "parent (for parentPlan)",
+        tracker.provider === "github" &&
+            reads.parent !== undefined &&
+            reads.hierarchy === undefined &&
+            "hierarchy (for parent)",
+    ].filter((entry): entry is string => typeof entry === "string")
+    if (missing.length)
+        throw new Error(`reads need the earlier rounds' ${missing.join(", ")} too: pass every read so far`)
 }
 
 /** The operations a start can't do without. `get_me` isn't one: without it, the start skips the assignee. */

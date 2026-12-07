@@ -218,6 +218,19 @@ describe("start_task", () => {
         )
     })
 
+    it("refuses later reads without the earlier rounds' reads", async () => {
+        const cwd = repo()
+        const { hierarchy: _hierarchy, ...withoutHierarchy } = githubReads({ number: 5, parent: 9, parentLabels: [] })
+        await assert.rejects(start(cwd, { reads: withoutHierarchy }), /hierarchy \(for parent\)/)
+        const { parent: _parent, ...withoutParent } = githubReads({
+            number: 5,
+            parent: 9,
+            parentLabels: [],
+            parentPlan: "none",
+        })
+        await assert.rejects(start(cwd, { reads: withoutParent }), /parent \(for parentPlan\)/)
+    })
+
     it("routes by the Project's Status, not the issue's own", async () => {
         const cwd = repo()
         const result = await start(cwd, { reads: githubStart(4, { status: "In Progress" }) })
@@ -412,6 +425,20 @@ describe("start_task", () => {
         } finally {
             fs.rmSync(origin, { recursive: true, force: true })
         }
+    })
+
+    it("takes a Linear sub-issue's parent read without a hierarchy read", async () => {
+        const cwd = repo("linear")
+        const issue = linearReads({ identifier: "ENG-5", parentId: "ENG-9" }).issue
+        const parent = { ...linearReads({ identifier: "ENG-9" }).issue, arguments: { id: "ENG-9" } }
+        // Linear's parentId replaces GitHub's hierarchy read, so the read-round check doesn't ask for one.
+        const result = await start(cwd, { reads: { issue, parent }, status: "Todo" })
+        // It routes past the parent read: on to the parent's plan pages, never back to a hierarchy read.
+        assert.ok(result.state === "readRequired", JSON.stringify(result))
+        assert.ok(
+            result.reads.every((read) => read.as !== "hierarchy"),
+            JSON.stringify(result.reads.map((read) => read.as)),
+        )
     })
 
     it("stops a Linear issue from another team", async () => {

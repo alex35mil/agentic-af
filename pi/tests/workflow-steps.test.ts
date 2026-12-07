@@ -335,6 +335,8 @@ describe("workflow step tools", () => {
                 )
                 assert.ok(update.state === "ready", JSON.stringify(update))
                 assert.equal(update.next[0].arguments.comment_id, 99)
+                // The update's record returns the note: the reply says so, instead of leaving it to a probe.
+                assert.ok(update.then?.includes("`mutation`"))
                 assert.deepEqual(update.next[0].record, {
                     tool: "record_tracker_publication",
                     arguments: { entityDir: f.entityDir },

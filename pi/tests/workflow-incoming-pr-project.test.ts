@@ -631,6 +631,8 @@ describe("start_pr_review with a configured Project", () => {
             )
             const membership = [answer(round1.reads[0], { items: [], pageInfo: { hasNextPage: false } })]
             const fields = [answer(round1.reads[1], fieldsPage)]
+            // The second round's reads come with the first round's, never alone.
+            assert.throws(() => run({ statusField: field() }), /membership, fields/)
             const round2 = run({ membership, fields })
             assert.ok(round2.state === "readRequired")
             assert.deepEqual(

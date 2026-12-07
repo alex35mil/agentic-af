@@ -22,7 +22,7 @@ import {
     resolveEntityPath,
     taskParent,
 } from "../__lib/entity.js"
-import { listsParentTasks, type Parent, parentPlan, readParent } from "../__lib/parent.js"
+import { assertParentTasksParse, listsParentTasks, type Parent, parentPlan, readParent } from "../__lib/parent.js"
 import * as Git from "../../../extensions/__lib/git.js"
 import { assertArtifactPersistencePrepared, readProjectPolicies as readPolicies } from "../__lib/project-config.js"
 import {
@@ -463,6 +463,8 @@ export function assertReviewPreconditions(directory: string, phase: ReviewPhase)
                 throw new Error(`${entityLabel(status)} review requires brief.md`)
             if (!fs.existsSync(path.join(directory, "epic.md")))
                 throw new Error(`${entityLabel(status)} review requires epic.md`)
+            if (phase === "plan")
+                assertParentTasksParse(fs.readFileSync(path.join(directory, "epic.md"), "utf-8"), "epic")
             return
         case "parentTask":
             assertParentPhase(status, phase)
@@ -476,6 +478,8 @@ export function assertReviewPreconditions(directory: string, phase: ReviewPhase)
         case "plan":
             if (!fs.existsSync(path.join(directory, "plan.md")))
                 throw new Error(`${entityLabel(status)} plan review requires plan.md`)
+            // A Task's plan may list subtasks, which acceptance parses.
+            assertParentTasksParse(fs.readFileSync(path.join(directory, "plan.md"), "utf-8"), "parentTask")
             return
         case "interim":
         // Conflict rounds check repository state in `prepareConflictRound`.

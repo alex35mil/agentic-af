@@ -139,7 +139,7 @@ Progress comes from the plan and each tagged Task's lifecycle, read fresh from t
 - New Tasks get issues through issue processing.
 - To remove a queued or started Task, keep its section and marker and add ``**Status:** `canceled` ``. Never delete a tagged section.
 - A complete or canceled Task can't be removed.
-- To link an existing queued child issue of this parent, add its section already tagged with that issue's marker, its fields, and a summary.
+- To link an existing queued issue, add its section already tagged with that issue's marker, its fields, and a summary. Processing makes it a child when it isn't one yet, and stops when it's started or sits under another parent.
 - A Task's design changes in its issue ([Task designs](#task-designs)). Editing its title, Kind, or summary in the plan doesn't rewrite the issue.
 
 ## Completing a parent
