@@ -22,17 +22,17 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
     try model.apply(snapshot)
     #expect(model.items == snapshot.items)
     #expect(model.displays.map(\.id) == snapshot.items.map(\.id))
-    guard case .user(_, let text, let images) = model.displays[0],
-        case .assistant(_, let activity, let markdown) = model.displays[1],
-        case .tool(_, let summary, let preview) = model.displays[2]
+    guard case .user(let user) = model.displays[0],
+        case .assistant(let message) = model.displays[1],
+        case .tool(let tool) = model.displays[2]
     else {
         Issue.record("unexpected items: \(model.displays)")
         return
     }
-    #expect(text == "run it" && images.isEmpty)
-    #expect(activity == .finished)
-    #expect(markdown.map { String($0.characters) } == "Running")
-    #expect(summary == "ls" && preview == "a\nb")
+    #expect(user.text == "run it" && user.images.isEmpty)
+    #expect(message.activity == .finished)
+    #expect(message.markdown.map { String($0.characters) } == "Running")
+    #expect(tool.summary == "ls" && tool.preview == "a\nb")
 }
 
 /// Each change recomputes the item it touches: an append, a replace, a delta, older items prepended; a reset drops them.
@@ -47,8 +47,8 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
         "content": .string("look\n\(note)"),
     ]).decode(Item.self)
     try model.apply(line(snapshot.seq + 1, .append(user)))
-    guard case .user(_, let text, _) = model.displays.last else { throw Unexpected() }
-    #expect(text == "look", "the note isn't shown")
+    guard case .user(let shown) = model.displays.last else { throw Unexpected() }
+    #expect(shown.text == "look", "the note isn't shown")
 
     let streaming = try JSON.object([
         "type": .string("assistant"), "id": .integer(10), "timestamp": .null, "content": .array([]),
@@ -56,9 +56,9 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
     ]).decode(Item.self)
     try model.apply(line(snapshot.seq + 2, .append(streaming)))
     try model.apply(line(snapshot.seq + 3, .delta(item: 10, index: 0, field: .text, text: "**bold**")))
-    guard case .assistant(_, let activity, let markdown) = model.displays.last else { throw Unexpected() }
-    #expect(activity == .responding)
-    #expect(markdown.map { String($0.characters) } == "bold", "a delta reparses the message's Markdown")
+    guard case .assistant(let message) = model.displays.last else { throw Unexpected() }
+    #expect(message.activity == .responding)
+    #expect(message.markdown.map { String($0.characters) } == "bold", "a delta reparses the message's Markdown")
 
     let tool = try JSON.object([
         "type": .string("tool"), "id": .integer(3), "call_id": .string("c1"), "message": .integer(2),
@@ -66,8 +66,8 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
         "preview": .string("/tmp\n\(note)"), "truncated": .bool(false),
     ]).decode(Item.self)
     try model.apply(line(snapshot.seq + 4, .replace(tool)))
-    guard case .tool(_, let summary, let preview) = model.displays[2] else { throw Unexpected() }
-    #expect(summary == "pwd" && preview == "/tmp")
+    guard case .tool(let call) = model.displays[2] else { throw Unexpected() }
+    #expect(call.summary == "pwd" && call.preview == "/tmp")
     #expect(model.tools(of: 2).map(\.status) == [.running])
 
     model.prepend(ConversationHistory(items: [user], hasMore: true))

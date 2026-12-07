@@ -1,0 +1,176 @@
+import Foundation
+
+/// What the conversation draws, in order: one item, or a run of consecutive tool calls drawn as one block. `SessionModel`
+/// keeps them current as its items change, so a view only reads them.
+///
+/// A run is every tool call between two items that show something of their own. An agent message with no text and no
+/// error (one that only calls tools, or hasn't written yet) shows nothing of its own, so it joins the run around it
+/// instead of breaking it; a run shows what the newest such message is doing.
+public enum ConversationEntry: Sendable, Hashable, Identifiable {
+    case user(UserDisplay)
+    case assistant(AssistantDisplay)
+    case tools(ToolRun)
+    case summary(SummaryItem)
+    case notice(NoticeItem)
+    case other(OtherItem)
+
+    public var id: ItemID {
+        switch self {
+        case .user(let display): display.id
+        case .assistant(let display): display.id
+        case .tools(let run): run.id
+        case .summary(let item): item.id
+        case .notice(let item): item.id
+        case .other(let item): item.id
+        }
+    }
+}
+
+/// Consecutive tool calls, and the silent agent messages among them (`AssistantDisplay.silent`).
+public struct ToolRun: Sendable, Hashable, Identifiable {
+    /// One of its calls' ids, kept while the run grows, merges, or gains earlier calls (`ConversationEntry.group`), so
+    /// whatever a view keeps for the block (whether it's expanded) stays with it.
+    public let id: ItemID
+    /// The calls, oldest first; never empty.
+    public private(set) var calls: [ToolDisplay]
+    /// The silent agent messages it took in, oldest first.
+    public private(set) var messages: [ItemID]
+    /// What the newest of those messages is doing; `.finished` when it took none.
+    public private(set) var activity: AssistantItem.Activity
+    /// How many calls failed.
+    public private(set) var failed: Int
+    /// The call it shows collapsed: the newest one pending or running, else the last.
+    public private(set) var current: ToolDisplay
+
+    init(id: ItemID, calls: [ToolDisplay], messages: [AssistantDisplay]) {
+        self.id = id
+        self.calls = calls
+        self.messages = messages.map(\.id)
+        activity = messages.last?.activity ?? .finished
+        failed = 0
+        current = calls[calls.count - 1]
+        summarize()
+    }
+
+    /// Whether `item` is one of its calls or messages.
+    func holds(_ item: ItemID) -> Bool {
+        calls.contains { $0.id == item } || messages.contains(item)
+    }
+
+    /// One of its calls changed.
+    mutating func replace(_ call: ToolDisplay) {
+        guard let index = calls.lastIndex(where: { $0.id == call.id }) else { return }
+        calls[index] = call
+        summarize()
+    }
+
+    /// One of its messages changed, and is still silent.
+    mutating func replace(_ message: AssistantDisplay) {
+        if message.id == messages.last { activity = message.activity }
+    }
+
+    private mutating func summarize() {
+        failed = calls.count { call in
+            switch call.item.status {
+            case .error: true
+            case .pending, .running, .done: false
+            }
+        }
+        current =
+            calls.last { call in
+                switch call.item.status {
+                case .pending, .running: true
+                case .done, .error: false
+                }
+            } ?? calls[calls.count - 1]
+    }
+}
+
+extension ConversationEntry {
+    /// The entries for `displays`, oldest first. A run takes the id of the earliest run in `previous` whose id is one of
+    /// its own calls, else its first call's: appended calls, earlier calls from a history page, and two runs merging keep
+    /// a block's id, and since each id is one of the run's own calls, no two runs share one.
+    static func group(_ displays: [ItemDisplay], keeping previous: [ConversationEntry]) -> [ConversationEntry] {
+        var earlier: [ItemID: Int] = [:]
+        for case .tools(let run) in previous { earlier[run.id] = earlier.count }
+
+        var entries: [ConversationEntry] = []
+        var calls: [ToolDisplay] = []
+        var messages: [AssistantDisplay] = []
+
+        func close() {
+            if calls.isEmpty {
+                // Silent messages with no call after them stand alone.
+                entries.append(contentsOf: messages.map(ConversationEntry.assistant))
+            } else {
+                let kept = calls.compactMap { call in earlier[call.id].map { (call.id, $0) } }.min { $0.1 < $1.1 }
+                entries.append(.tools(ToolRun(id: kept?.0 ?? calls[0].id, calls: calls, messages: messages)))
+            }
+            calls = []
+            messages = []
+        }
+
+        for display in displays {
+            switch display {
+            case .tool(let call):
+                calls.append(call)
+            case .assistant(let message) where message.silent:
+                messages.append(message)
+            case .assistant(let message):
+                close()
+                entries.append(.assistant(message))
+            case .user(let user):
+                close()
+                entries.append(.user(user))
+            case .summary(let item):
+                close()
+                entries.append(.summary(item))
+            case .notice(let item):
+                close()
+                entries.append(.notice(item))
+            case .other(let item):
+                close()
+                entries.append(.other(item))
+            }
+        }
+        close()
+        return entries
+    }
+
+    /// `entries` with one item's new display in place, when it groups as it did (an item of the same kind, and an agent
+    /// message as silent as before); nil when the entries must be grouped again. The entry is looked for from the end, where streaming happens.
+    static func updating(_ entries: [ConversationEntry], with display: ItemDisplay) -> [ConversationEntry]? {
+        let id = display.id
+        guard
+            let index = entries.lastIndex(where: { entry in
+                switch entry {
+                case .tools(let run): run.holds(id)
+                case .user, .assistant, .summary, .notice, .other: entry.id == id
+                }
+            })
+        else { return nil }
+        var entries = entries
+        switch (entries[index], display) {
+        case (.tools(var run), .tool(let call)):
+            run.replace(call)
+            entries[index] = .tools(run)
+        case (.tools(var run), .assistant(let message)) where message.silent:
+            run.replace(message)
+            entries[index] = .tools(run)
+        // A silent message standing alone stays alone while it's silent; one with text keeps its text.
+        case (.assistant(let old), .assistant(let message)) where old.silent == message.silent:
+            entries[index] = .assistant(message)
+        case (.user, .user(let user)):
+            entries[index] = .user(user)
+        case (.summary, .summary(let item)):
+            entries[index] = .summary(item)
+        case (.notice, .notice(let item)):
+            entries[index] = .notice(item)
+        case (.other, .other(let item)):
+            entries[index] = .other(item)
+        case (.tools, _), (.assistant, _), (.user, _), (.summary, _), (.notice, _), (.other, _):
+            return nil
+        }
+        return entries
+    }
+}
