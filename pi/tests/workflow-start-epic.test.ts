@@ -14,6 +14,7 @@ import { prepareArtifactPersistence } from "../workflows/extensions/__lib/projec
 import { startEpic, type StartEpic, type StartEpicInput } from "../workflows/extensions/init/start-epic.ts"
 import { fixtureCatalog, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { kindLabelNames, kindLabels, linearKindGroup, linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"
+import { githubIssueRead } from "./workflow-issue-reads-fixture.ts"
 
 const repository = { owner: "example", repo: "project" }
 const statuses = {
@@ -186,8 +187,52 @@ describe("start_epic", () => {
         assert.match(off.state === "stop" ? off.reason : "", /no item in the configured Project/)
         const odd = await start(cwd, { reads: adopted(12, "Todo", "Someday") })
         assert.match(odd.state === "stop" ? odd.reason : "", /Someday/)
-        const task = await start(cwd, { reads: { ...reads, item: issueRead(12, [kindLabelNames.chore]) } })
-        assert.match(task.state === "stop" ? task.reason : "", /Epic conversion/)
+    })
+
+    it("converts a queued Task issue: checks first, then after confirmation an Epic with the Epic Kind", async () => {
+        const cwd = repo()
+        const task = { ...adopted(12), item: issueRead(12, [kindLabelNames.chore]) }
+        // The conversion's hierarchy read comes with the usual ones.
+        const asked = await start(cwd, { reads: { item: task.item } })
+        assert.ok(asked.state === "readRequired")
+        assert.ok(asked.reads.some((read) => read.as === "hierarchy"))
+        const reads = { ...task, hierarchy: githubIssueRead("get_parent", 12, { parent: null }) }
+        // The checks pass, so it stops for the user's confirmation, naming convert.
+        const confirm = await start(cwd, { reads })
+        assert.match(confirm.state === "stop" ? confirm.reason : "", /convert: true/)
+        const result = await start(cwd, { reads, convert: true, intake })
+        assert.ok(result.state === "started", JSON.stringify(result))
+        assert.equal(result.facts.origin, "converted")
+        assert.deepEqual(result.next[2].arguments.labels, [kindLabelNames.epic])
+        assert.equal(result.next.at(-1)?.tool, "read_blockers")
+    })
+
+    it("refuses a conversion the checks rule out, before any confirmation, and convert without a Task Kind", async () => {
+        const cwd = repo()
+        const item = issueRead(12, [kindLabelNames.chore])
+        // A sub-issue of an Epic: the parent read decides, and the refusal comes before the user is asked.
+        const subIssue = {
+            ...adopted(12),
+            item,
+            hierarchy: githubIssueRead("get_parent", 12, {
+                parent: { number: 9, title: "Parent", url: "u", repository: "r", state: "OPEN" },
+            }),
+            parent: githubIssueRead("get", 9, { number: 9, title: "Parent", labels: [{ name: kindLabelNames.epic }] }),
+        }
+        const epicTask = await start(cwd, { reads: subIssue })
+        assert.match(epicTask.state === "stop" ? epicTask.reason : "", /an Epic's Task/)
+        // Started work isn't converted here.
+        const started = await start(cwd, {
+            reads: {
+                ...adopted(12, "In Progress"),
+                item,
+                hierarchy: githubIssueRead("get_parent", 12, { parent: null }),
+            },
+        })
+        assert.equal(started.state, "stop")
+        // Nothing to convert without a Task Kind.
+        const plain = await start(cwd, { reads: adopted(12), convert: true })
+        assert.match(plain.state === "stop" ? plain.reason : "", /nothing to convert/)
     })
 
     it("starts a new GitHub Epic from its create: adds it to the Project, then Priority, Planning, and blockers", async () => {
@@ -291,6 +336,9 @@ describe("start_epic", () => {
         })
         const other = await start(repo("linear"), { reads: { item: project("Ops") } })
         assert.match(other.state === "stop" ? other.reason : "", /configured team Engineering/)
+        // A Linear issue becomes an Epic on a new Project, never through convert.
+        const convert = await start(repo("linear"), { reads: { item: project("Engineering") }, convert: true })
+        assert.match(convert.state === "stop" ? convert.reason : "", /Linear issue/)
 
         const created = {
             tool: "mcp__linear__save_project",
