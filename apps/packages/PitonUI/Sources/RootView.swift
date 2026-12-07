@@ -35,11 +35,14 @@ public struct RootView: View {
     }
 
     /// `store` is owned by the app, which starts and stops it (on the Mac it's shared with the menu bar item). With
-    /// `settings`, the sidebar can switch to the settings (the iPad).
-    public init(store: Store, settings: DeviceSettings? = nil) {
+    /// `settings`, the sidebar can switch to the settings (the iPad). With `initialSession`, the window opens with that
+    /// session selected (the conversation bench, `piton-bench`).
+    public init(store: Store, settings: DeviceSettings? = nil, initialSession: SessionKey? = nil) {
         self.store = store
         self.settings = settings
-        _actions = State(initialValue: ActionHandler(store: store))
+        let actions = ActionHandler(store: store)
+        if let initialSession { actions.select(initialSession) }
+        _actions = State(initialValue: actions)
         let viewer = ImageViewerModel()
         viewer.theme = { [weak store] in store?.theme }
         _viewer = State(initialValue: viewer)

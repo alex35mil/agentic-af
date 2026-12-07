@@ -123,7 +123,7 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity)
                 }
                 if let model {
-                    ForEach(model.items) { item in
+                    ForEach(model.displays) { item in
                         ItemView(item: item, store: store, session: session, images: images)
                             .id(item.id)
                     }
