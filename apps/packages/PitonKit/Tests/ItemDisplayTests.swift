@@ -31,7 +31,7 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
     }
     #expect(user.text == "run it" && user.images.isEmpty)
     #expect(message.activity == .finished)
-    #expect(message.markdown.map { String($0.characters) } == "Running")
+    #expect(message.markdown?.blocks == [.paragraph(AttributedString("Running"))])
     #expect(tool.summary == "ls" && tool.preview == "a\nb")
 }
 
@@ -58,7 +58,8 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
     try model.apply(line(snapshot.seq + 3, .delta(item: 10, index: 0, field: .text, text: "**bold**")))
     guard case .assistant(let message) = model.displays.last else { throw Unexpected() }
     #expect(message.activity == .responding)
-    #expect(message.markdown.map { String($0.characters) } == "bold", "a delta reparses the message's Markdown")
+    guard case .paragraph(let text)? = message.markdown?.blocks.first else { throw Unexpected() }
+    #expect(String(text.characters) == "bold", "a delta reparses the message's Markdown")
 
     let tool = try JSON.object([
         "type": .string("tool"), "id": .integer(3), "call_id": .string("c1"), "message": .integer(2),

@@ -18,6 +18,8 @@ same folder name in each package. Swift packages pick up subfolders, so `apps/Pa
     feature's models.
   - `Code/`: what code views draw (`CodeRow`) and the cache of highlighted code (`CodeHighlights`), shared by every
     surface that shows code; its view is PitonUI's `PitonCode` component.
+  - `Markdown/`: Markdown as blocks (`MarkdownDocument`), parsed by segment so a growing message parses only what
+    changed; its view is PitonUI's `PitonMarkdown` component.
 - **PitonUI:**
   - `Components/` and `Theme/`: the component library and theme (`.agents/rules/apps-ui.md`).
   - `Session/`, `SessionList/`, `NewSession/`, `Settings/`, `Onboarding/`, `Actions/`: the feature folders, matching

@@ -7,7 +7,8 @@ import PitonKit
 /// own `Store` and transport connect to it as they do to a host over the tailnet (`Endpoint.remote`). A sandboxed worker
 /// can't connect to a Unix socket, but loopback TCP is open.
 ///
-/// It answers the hello and every request: an empty success, then for `sessions.subscribe` the session list, and for
+/// It answers the hello and every request: `code.highlight` with highlighted code (`highlight`), anything else with an
+/// empty success, then for `sessions.subscribe` the session list, and for
 /// `session.watch` the session's snapshot, or what changed since `from` as the daemon resumes a client. It sends a
 /// watched session's changes when the bench makes them, and can drop the connection to make the app reconnect.
 /// Everything runs on its own queue, off the main thread the bench measures; its CPU time still counts in the process's.
@@ -138,6 +139,10 @@ final class FakeDaemon: @unchecked Sendable {
     private func handle(_ request: JSON) {
         // The hello has no id and gets no reply.
         guard let id = request["id"] else { return }
+        if request["type"]?.string == "code.highlight" {
+            send(.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": Self.highlight(request)]))
+            return
+        }
         send(.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": .object([:])]))
         switch request["type"]?.string {
         case "sessions.subscribe":
@@ -162,6 +167,34 @@ final class FakeDaemon: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// A `code.highlight` reply, so code blocks draw as the core's would. The bench's code is Swift of four shapes
+    /// (`LongConversation.code`); this tags what the core would in them: a `//` line is a comment, `let`, `guard`,
+    /// `else`, and `return` are keywords, `nil` a constant, a quoted word a string. Everything else is plain.
+    private static func highlight(_ request: JSON) -> JSON {
+        let code = request["code"]?.string ?? ""
+        let lines = code.split(separator: "\n", omittingEmptySubsequences: false).map { line -> JSON in
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                return .array([.object(["text": .string(String(line)), "meaning": .string("comment")])])
+            }
+            var runs: [JSON] = []
+            for (index, word) in line.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
+                if index > 0 { runs.append(.object(["text": .string(" ")])) }
+                if word.isEmpty { continue }
+                let meaning: String? =
+                    switch word {
+                    case "let", "guard", "else", "return": "keyword"
+                    case "nil": "constant"
+                    default: word.hasPrefix("\"") ? "string" : nil
+                    }
+                var run: [String: JSON] = ["text": .string(String(word))]
+                if let meaning { run["meaning"] = .string(meaning) }
+                runs.append(.object(run))
+            }
+            return .array(runs)
+        }
+        return .object(["language": request["language"] ?? .null, "lines": .array(lines)])
     }
 
     private func sendSessions() {

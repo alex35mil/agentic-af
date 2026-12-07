@@ -12,9 +12,20 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     case other(OtherItem)
 
     public init(_ item: Item) {
+        self.init(item, previous: nil)
+    }
+
+    /// `previous` is the same item's display before it changed: an agent message parses only the Markdown that changed.
+    public init(_ item: Item, previous: ItemDisplay?) {
         switch item {
         case .user(let user): self = .user(UserDisplay(user))
-        case .assistant(let message): self = .assistant(AssistantDisplay(message))
+        case .assistant(let message):
+            let before: AssistantDisplay? =
+                switch previous {
+                case .assistant(let display)?: display
+                case .user?, .tool?, .summary?, .notice?, .other?, nil: nil
+                }
+            self = .assistant(AssistantDisplay(message, previous: before))
         case .tool(let tool): self = .tool(ToolDisplay(tool))
         case .summary(let summary): self = .summary(summary)
         case .notice(let notice): self = .notice(notice)
@@ -66,13 +77,16 @@ public struct UserDisplay: Sendable, Hashable, Identifiable {
 public struct AssistantDisplay: Sendable, Hashable, Identifiable {
     public let item: AssistantItem
     public let activity: AssistantItem.Activity
-    public let markdown: AttributedString?
+    public let markdown: MarkdownDocument?
 
-    public init(_ item: AssistantItem) {
+    /// `previous` is the same message's display before its text changed: only the Markdown that changed is parsed.
+    public init(_ item: AssistantItem, previous: AssistantDisplay? = nil) {
         let text = item.text
         self.item = item
         activity = item.activity
-        markdown = text.isEmpty ? nil : PitonKit.markdown(text)
+        markdown =
+            text.isEmpty
+            ? nil : MarkdownDocument(text, streaming: item.streaming, reusing: previous?.markdown)
     }
 
     public var id: ItemID { item.id }
@@ -102,11 +116,4 @@ public struct ToolDisplay: Sendable, Hashable, Identifiable {
         }
         return nil
     }
-}
-
-/// Inline Markdown (bold, code, links); falls back to plain text.
-public func markdown(_ text: String) -> AttributedString {
-    (try? AttributedString(
-        markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-        ?? AttributedString(text)
 }

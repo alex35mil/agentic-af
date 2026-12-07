@@ -354,30 +354,31 @@ pub static TOKENS: &[Token] = &[
         "\"#00000059\"",
         "Behind an overlay over the window: the command palette.",
     ),
-    // Code: one color per meaning the core tags code with (`code::Meaning`). Plain code is `color.text.primary`.
-    token("color.syntax.keyword", Color, "\"#D4A5F5\"", "Code: keywords."),
+    // Code: one color per meaning the core tags code with (`code::Meaning`). Plain code is `color.text.primary`. The
+    // colors are Draftist's code theme (keywords cyan, functions soft yellow, strings olive, near-text punctuation).
+    token("color.syntax.keyword", Color, "\"#66D9EF\"", "Code: keywords."),
     token(
         "color.syntax.type",
         Color,
-        "\"#86E0CC\"",
+        "\"#FF79C6\"",
         "Code: types and constructors.",
     ),
     token(
         "color.syntax.function",
         Color,
-        "\"#94B8FF\"",
+        "\"#DCDCAA\"",
         "Code: functions and methods.",
     ),
     token(
         "color.syntax.property",
         Color,
-        "\"#B4D0EC\"",
+        "\"#8EC5FF\"",
         "Code: properties, fields, and keys.",
     ),
     token(
         "color.syntax.constant",
         Color,
-        "\"#FF9E80\"",
+        "\"#E9889B\"",
         "Code: constants and booleans.",
     ),
     token(
@@ -386,36 +387,26 @@ pub static TOKENS: &[Token] = &[
         "\"{color.syntax.constant}\"",
         "Code: numbers.",
     ),
-    token("color.syntax.string", Color, "\"#C8EC94\"", "Code: strings."),
+    token("color.syntax.string", Color, "\"#BDB968\"", "Code: strings."),
     token(
         "color.syntax.escape",
         Color,
-        "\"#8EE2FF\"",
+        "\"#FFB37A\"",
         "Code: escape sequences in strings.",
     ),
-    token(
-        "color.syntax.comment",
-        Color,
-        "\"{color.text.tertiary}\"",
-        "Code: comments.",
-    ),
-    token(
-        "color.syntax.operator",
-        Color,
-        "\"{color.syntax.escape}\"",
-        "Code: operators.",
-    ),
+    token("color.syntax.comment", Color, "\"#A4A4A4\"", "Code: comments."),
+    token("color.syntax.operator", Color, "\"#C8A7FF\"", "Code: operators."),
     token(
         "color.syntax.punctuation",
         Color,
-        "\"{color.text.secondary}\"",
+        "\"#C5CED8\"",
         "Code: brackets and delimiters.",
     ),
-    token("color.syntax.tag", Color, "\"#FF8F96\"", "Code: markup tags."),
+    token("color.syntax.tag", Color, "\"#FF9DAF\"", "Code: markup tags."),
     token(
         "color.syntax.attribute",
         Color,
-        "\"#FFD27F\"",
+        "\"#E5CC7A\"",
         "Code: attributes and annotations.",
     ),
     token(
@@ -427,13 +418,13 @@ pub static TOKENS: &[Token] = &[
     token(
         "color.syntax.heading",
         Color,
-        "\"{color.syntax.function}\"",
+        "\"{color.syntax.type}\"",
         "Code: Markdown headings.",
     ),
     token(
         "color.syntax.link",
         Color,
-        "\"{color.syntax.type}\"",
+        "\"{color.syntax.function}\"",
         "Code: Markdown links.",
     ),
     // Type.

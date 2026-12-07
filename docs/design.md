@@ -1381,7 +1381,11 @@ session or section. Each keeps its selection while the other is shown, and the s
 window (Slide Over, a narrow Split View) gets the phone's tabs. Settings use the system's
 type, and each row carries its description under its title, as System Settings does, instead of section footers.
 
-Conversation: an assistant message shows its text, never its thinking. While the newest block of a streaming message
+Conversation: an assistant message shows its text, never its thinking. Its text renders as Markdown blocks
+(`PitonMarkdown`): headings, paragraphs, lists and task lists, quotes, tables that scroll sideways, rules, and code
+blocks highlighted by the core once they're complete (code still streaming stays plain). The app parses a message when
+its text changes, one top-level segment at a time, so a streaming delta parses only the last segment. A user message
+shows its text as typed. While the newest block of a streaming message
 is thinking, an `ellipsis.bubble` in the dim color sits next to the model name; while it streams text or a tool call,
 a spinner does; nothing once it finishes. Consecutive tool calls form one block: agent text (or an agent error) between
 calls starts a new block, and an agent message that only calls tools adds no break. Its header shows the number of
@@ -1453,8 +1457,8 @@ and controls `control.<part or state>.<property>`
   text on fills 4.5:1; a field's resting outline 1.75:1 and focus ring 3:1; each code color 4.5:1 on the base, raised,
   and overlay surfaces). A user's theme that falls short is used, with a warning in Settings > Appearance.
 - **Code colors:** one `color.syntax.<meaning>` token per meaning code is tagged with (see "Code highlighting"), in
-  every palette. The dark palettes share one set (comments are the tertiary text color, punctuation the secondary);
-  Light deepens them as it does the status colors. Plain code is the primary text color.
+  every palette. The colors are Draftist's code theme: the dark palettes share its dark set, Light uses its light
+  set. Plain code is the primary text color.
 - **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
   list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`). Only the
   keys select; a click or tap runs the row. The pointer shows a fainter wash (`row.hover.*`), and only once it moves
