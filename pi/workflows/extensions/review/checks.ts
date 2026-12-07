@@ -19,6 +19,13 @@ export const PLAN_CODE_LAYOUT_CHECKS = [
     `Blocking: such a plan without that section; a layout that names no owner for the concept, extends it with per-variant parameters, aliases, or copies instead of a shared model, or keeps one variant's name on shared code; or a layout that contradicts the area's recorded pattern without saying so. Check the area's actual module tree and rules, not only the plan's description of them. Warning signs: ${CODE_LAYOUT_WARNING_SIGNS}.`,
 ].join(" ")
 
+/**
+ * A plan that splits its work into commit steps commits each one alone, after its checks pass
+ * (references/deliverable.md), so each step must build without the later ones.
+ */
+export const PLAN_COMMIT_STEP_CHECKS =
+    "Commit steps: when the plan splits the work into commit steps, check that each step builds and passes its own checks without the later steps. Blocking: a step that uses a type, function, file, or test fixture a later step adds; the step order or contents must change, or the steps merge."
+
 export const FINAL_CODE_LAYOUT_CHECKS = [
     "Code layout (the code-structure rule is active): check the code against the plan's ## Code layout, or, without one, against the area's existing pattern.",
     `Blocking: a file, module, or name that departs from the accepted layout without a plan change; or code that shows a warning sign: ${CODE_LAYOUT_WARNING_SIGNS}.`,
