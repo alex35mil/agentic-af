@@ -3,6 +3,10 @@ name: epic
 description: "Use to initialize, shape, review, resume, and complete an Epic under <repo>/.piton/.local/epics/. Never implements Task work."
 allowed-tools:
     - "inspect_session_analysis"
+    - "start_epic"
+    - "process_plan_tasks"
+    - "publish_plan"
+    - "set_activity"
     - "preflight_epic"
     - "init_github_epic"
     - "init_linear_epic"
@@ -62,12 +66,11 @@ allowed-tools:
 
 # Epic
 
-An Epic is an initiative and an ordered plan of Tasks. `epic.md` is its current state: the goal and the Task list, kept true as Tasks deliver. Epic work shapes and maintains that plan and keeps one tracker issue per planned Task; only separately started Tasks implement it.
+An Epic is an initiative and an ordered plan of Tasks. `epic.md` is its current state: the goal and the Task list, kept true as Tasks deliver. Epic work shapes and maintains that plan and keeps one tracker issue per planned Task; only its Tasks implement it.
 
 ## Read first
 
 - [Core rules](../../references/core.md)
-- [Artifacts](../../references/artifacts.md)
 - [Planning](../../references/planning.md)
 
 When reviewing, read [review](../../references/review.md). When writing human-facing text or prose artifacts, read [communication](../../references/communication.md).
@@ -78,37 +81,31 @@ When reviewing, read [review](../../references/review.md). When writing human-fa
 
 An Epic needs the tracker: accepting its plan creates the Task issues. When the tracker is off, say so and offer a standalone Task instead ([when a role is off](../../references/integrations/shared.md#when-a-role-is-off)).
 
-Follow the preparation and entity-selection gates in [artifacts](../../references/artifacts.md#initialization-inputs) for an Epic under `.piton/.local/epics/`. When this clone has no local directory for the Epic, [restore it](../../references/epic.md#restore-an-epic) first.
+Resume only an explicitly identified Epic under `.piton/.local/epics/`, and call `resume_integration` before reading its files; on unsafe Git membership stop, and for a missing preparation step call `prepare_artifacts` and retry. When this clone has no local directory for the Epic, [restore it](../../references/epic.md#restore-an-epic) first.
 
-1. **Read:**
-   - `brief.md`, `metadata.json`, `notes.md` when present, and `epic.md`;
-   - the relevant review round, when present;
-   - applicable `.piton/policies.md`;
-   - `scratch/` only when that context is relevant.
-
-   Create missing notes when continuing local work.
-2. **Lifecycle:** read lifecycle and Priority fresh from the tracker. Epic artifacts live outside Git, so no branch switch is needed. An Epic with an umbrella branch runs `sync_umbrella_branch` ([umbrella branches](../../references/umbrella.md)).
+1. **Read** `brief.md`, `metadata.json`, `notes.md`, `epic.md`, the newest review round, and `.piton/policies.md` when present; `scratch/` only when relevant.
+2. **Board:** read lifecycle and Priority fresh, run the `blockers` step `resume_integration` returned, and call `set_activity` with the activity where the Epic stands. An Epic with an umbrella branch runs `sync_umbrella_branch` ([umbrella branches](../../references/umbrella.md)).
 3. **Published plan:** [compare](../../references/epic.md#compare-with-the-published-plan) the local `epic.md` with it.
-4. **Integrations:** reuse the `resume_integration` result from the artifact gate, and run its `blockers` step before continuing ([blocked-by relations](../../references/integrations/shared.md#blocked-by-relations)). Read [integration roles](../../references/integrations/shared.md), then the provider reference: [GitHub tracker](../../references/integrations/tracker/github.md) or [Linear tracker](../../references/integrations/tracker/linear.md), and [GitHub forge](../../references/integrations/forge/github.md).
-5. **Task issues:** once the Task list is accepted, run [Task issue processing](../../references/plan-tasks.md#task-issue-processing) before any publication. It finishes interrupted runs and is safe to repeat.
-6. **Publication:** after `epic.md` changes, call `prepare_integration_projection` and publish as described in [provider bodies](../../references/integrations/shared.md#provider-bodies). GitHub keeps one managed plan comment; Linear keeps one document attached to the Project. Every update to the published plan posts a plan-update note.
-7. **Summarize** the current state and continue. Never create another Epic.
+4. **Task issues:** once the Task list is accepted, call `process_plan_tasks` until it completes, before any publication ([Task issue processing](../../references/plan-tasks.md#task-issue-processing)).
+5. **Publication:** after `epic.md` changes, call `publish_plan`; every update takes a [plan-update note](../../references/planning.md#plan-update-notes).
+6. **Summarize** the current state and continue. Never create another Epic.
 
 ## Initialize
 
-1. **Adoption preflight:** when adopting Backlog or Todo work, first read the tracker reference ([GitHub](../../references/integrations/tracker/github.md#adopt-selected-queued-work) or [Linear](../../references/integrations/tracker/linear.md#queue-intake-and-explicit-adoption)) and the [discussion rules](../../references/integrations/shared.md#provider-bodies). Complete its Epic preflight. An adopted Epic is a GitHub Backlog or Todo issue, or a Linear Backlog or Todo Project. When the selected item is queued Task work (a Linear issue, or a GitHub issue with a Deliverable Kind), read [Epic conversion](../../references/deliverable/epic-conversion.md) first.
-2. **Create the entity:** follow the intake in [artifacts](../../references/artifacts.md#initialization-inputs), then [initialize from the tracker object](../../references/integrations/shared.md#initialize-from-the-tracker-object).
-   - New work: call `preflight_epic`, then create the GitHub issue or Linear Project as the tracker reference describes.
-   - Call `init_github_epic` or `init_linear_epic` with the intake values, the Request as `request`, the slug, and the issue or Project as `object`.
+**From a tracker item:** read it (GitHub `issue_read` `get`, Linear `get_project`) and call `start_epic` with it as `reads.item`.
 
-   The tool names the directory from the object (a Linear Epic is dated by its Project's creation) and records the repository default as its base. It creates no branch.
-3. **Set up the board:** call `initialize_integration` with `entityDir`, and follow the provider reference. Run its `blockers` step before planning. A board failure is reconciled on resume and never rolls back working-tree work.
+- `readRequired`: run the reads and call again ([step tools](../../references/core.md#tool-calls)).
+- `intakeRequired`: read [intake](../../references/intake.md) and `facts`, settle the values and `ask` when present, and call again with `intake`.
+- `started`: run `next` in one script and follow `then`; report `skipped` in one line.
+- `stop`: tell the user the reason and wait. Queued Task work (a Linear issue, or a GitHub issue with a Deliverable Kind) becomes an Epic through [Epic conversion](../../references/deliverable/epic-conversion.md).
+
+**New work:** settle the [intake](../../references/intake.md), call `preflight_epic`, and create the GitHub issue or Linear Project as the [GitHub](../../references/integrations/tracker/github.md#new-work) or [Linear](../../references/integrations/tracker/linear.md#new-work) reference describes. Then call `start_epic` with the item's read and the create call as `reads.created`.
+
+An Epic has no branch until an `umbrella` plan is accepted.
 
 ## Working state
 
-[Artifacts](../../references/artifacts.md#brief-and-local-working-state) defines the brief, notes, and scratch.
-
-When the Epic is the active workflow, write workflow artifacts only inside its directory and treat repository files outside it as read-only. Provider writes happen only through the integration steps above.
+`brief.md` holds only the approved Request; `notes.md` keeps transient context for resume; `scratch/` holds research and probes. While the Epic is the active workflow, write workflow artifacts only inside its directory and treat repository files outside it as read-only.
 
 ## Shape the Epic
 
@@ -148,14 +145,7 @@ Minimum shape:
 
 **Branch relation:** `<none | umbrella>` <omit for none>
 
-### <Task-sized unit>
-
-**Kind:** `<feature | bugfix | refactor | research | audit | chore>`
-**Labels:** `<group=value>`, … <only with label groups configured>
-**Blocked by:** `<sibling title>`, … <only when another Task must finish first>
-**Summary:** <one line on what the Task is for>
-
-<The Task's design: what it delivers and where it stops. Any Markdown. Becomes its issue body.>
+<One `### ` section per Task, in the Task format.>
 ```
 
 - **Goal first:** the Overview states the initiative's outcome and why it matters, so a fresh reader understands it without the conversation.
@@ -164,14 +154,14 @@ Minimum shape:
 
 ## Review and acceptance
 
-1. **Review.** Follow [Epic plans](../../references/planning.md#epic-plans) with `review_epic`. The reviewer checks the goal against the brief and user decisions, the Task decomposition, the branch relation, and that existing Task markers survive.
-2. **Wait.** Summarize the plan and its Task list in chat, and wait for the user's acceptance. Under `umbrella`, say that acceptance creates and pushes the Epic's branch. Phase stays Planning until then.
+1. **Review.** Call `review_epic` with `phase: "plan"` and handle the cycle ([review](../../references/review.md)). The reviewer checks the goal against the brief and user decisions, the Task decomposition, the branch relation, and that existing Task markers survive.
+2. **Wait.** Summarize the plan and its Task list in chat, and wait for the user's acceptance. Under `umbrella`, say that acceptance creates and pushes the Epic's branch.
 3. **On acceptance:**
    - call `accept_plan_tasks`; under `umbrella`, it creates the Epic's branch: follow [umbrella branches](../../references/umbrella.md#creation);
-   - set Execution when Phase is configured ([Phase](../../references/phase.md)); lifecycle stays `inProgress`;
-   - run [Task issue processing](../../references/plan-tasks.md#task-issue-processing); accepting the Task list approves its creates, cancellations, and board updates;
-   - publish `epic.md` through the same integration steps as on resume.
-4. **Stop** without initializing or implementing a Task.
+   - call `set_activity` with `execution`;
+   - call `process_plan_tasks` until it completes; accepting the Task list approves its creates, cancellations, and board updates;
+   - call `publish_plan`.
+4. **Report** the `startable` Tasks. Start one only when the user asks, by following the Task skill's Initialize with its `read`.
 
 ## Ongoing synchronization and completion
 
@@ -179,10 +169,10 @@ Minimum shape:
 
 Issue processing tags each Task heading once with its issue's marker, `[#12]` on GitHub or `[ENG-12]` on Linear. The marker is the permanent relation. Every later edit keeps existing markers exactly. [Parents and their Tasks](../../references/plan-tasks.md#progress-and-replanning) defines progress states and how to remove a Task.
 
-Changing the Task list needs another review and acceptance ([accepted Task list](../../references/plan-tasks.md#accepted-task-list)). Other `epic.md` edits, from the Epic or from a Task, are made in place and republished with a plan-update note. Redesigning a Task that has an issue rewrites that issue's body instead ([Task designs](../../references/plan-tasks.md#task-designs)).
+Changing the Task list needs another review and acceptance ([accepted Task list](../../references/plan-tasks.md#accepted-task-list)); other edits are made in place and republished. Redesigning a Task that has an issue rewrites that issue's body instead ([Task designs](../../references/plan-tasks.md#task-designs)).
 
 ### Completing the Epic
 
 When the user explicitly resumes the Epic and asks to complete it, follow [completing a parent](../../references/plan-tasks.md#completing-a-parent). An Epic with an umbrella branch ships it there.
 
-Never initialize or implement Tasks from the Epic workflow. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.
+Task work happens only on that Task's own branch, after its own start, with its own plan and review. Don't push, create a PR, merge, delete branches, or use a worktree without explicit approval of that exact operation or set.

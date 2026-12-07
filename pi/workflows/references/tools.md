@@ -1,31 +1,20 @@
 # Workflow tool catalog
 
-Workflow operations are native deferred tools. In Codemode, find one with `searchTools()` and read its input schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Tools are grouped under `workflows_<group>` namespaces, for example `workflows_initialization` and `workflows_pull_requests`.
+Workflow operations are native deferred tools, grouped under `workflows_<group>` namespaces such as `workflows_initialization`. In Codemode, find one with `searchTools()` and read its schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Discovering a tool grants no approval. The permissions-decorated Codemode is required: when an explicit tool allowlist excludes it, use `--tools +codemode`.
 
-**Discovery:**
-
-- Discovering a tool grants no approval. Calls still go through validation, permission hooks, scoped rules, editor review, and cancellation.
-- Coding tools stay directly available. Transitions, reload, and resume keep discovery on demand rather than loading the whole catalog.
-
-**Codemode and permissions:**
-
-- The permissions-decorated Codemode is required. An explicit tool allowlist or Codemode exclusion still wins; use `--tools +codemode` or a suitable allowlist when workflows are wanted.
-- The package never rewrites user settings or exposes all workflows as a fallback.
-- Reviewer subprocesses keep their own read-only tool set.
-
-**Input conventions:**
-
-- Each tool takes only its own operation's fields; no `action`, `operation`, entity, or provider selector.
-- Optional fact fields may be omitted only when they were read and found empty. GitHub Phase takes the provider reads as evidence instead ([Phase](./phase.md#fresh-native-facts)).
+- Each tool takes only its own operation's fields; optional fact fields may be omitted only when they were read and found empty.
+- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `start_epic`, `process_plan_tasks`, `publish_plan`, `set_activity`, `submit_task`, `ship_task`, and `start_pr_review`. How to run their replies is in [core tool calls](./core.md#tool-calls).
 
 ## Initialization
 
 | Work | Before creating the tracker object | Initialize |
 | --- | --- | --- |
-| Epic | `preflight_epic` | `init_github_epic` or `init_linear_epic`, with the tracker object |
-| Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `init_task`, with the issue's tracker reads |
+| Epic | `preflight_epic` | `start_epic`, with the item's read (and the create's, for new work) |
+| Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `start_task`, with the issue's tracker reads |
 
-- The tracker decides a Task's parent. `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
+- `start_epic` starts an Epic from its tracker item the same way: it checks adoption, initializes the Epic as `init_github_epic` or `init_linear_epic` does, and returns the board calls and blocker check. Epic conversion still uses the init tools directly.
+- `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run.
+- The tracker decides a Task's parent. `start_task`, `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
 - `route_task` decides how a `/task` request starts, from a Task path, an issue's reads and Status, or new work.
 - `check_task_parent` runs on every Task resume and stops a Task whose tracker parent changed.
 - `restore_task` recreates a Task started in another clone from its reads, its published plan, and its pushed branch.
@@ -33,6 +22,7 @@ Workflow operations are native deferred tools. In Codemode, find one with `searc
 - `init_local_task` starts a standalone Task with no tracker item ([local Task](../skills/task/SKILL.md#local-task)). It needs no tracker.
 - `restore_epic` recreates a missing local Epic from its tracker read and published plan; `restore_epic_plan_source` returns an existing Epic's published plan as source without writing ([Epic restore](./epic.md#restore-an-epic)).
 - `accept_plan_tasks` saves a parent's reviewed branch relation and Task list as accepted after the user accepts them, and creates its umbrella branch under `umbrella`; a Task accepting its first subtasks becomes a parent Task ([accepted Task list](./plan-tasks.md#accepted-task-list), [parent Tasks](./deliverable/parent-task.md)).
+- `process_plan_tasks` runs Task issue processing as one step: it asks for the parent's and children's reads and returns the creates with their records, the board repairs, and the follow-ups.
 - `reconcile_plan_task_issues` reconciles a parent's accepted Tasks (an Epic's, or a parent Task's subtasks) with fresh child-issue facts into native steps, `record_plan_task_issue` tags a Task with its issue's marker, `order_linear_plan_task_issues` puts a Linear parent's issues in plan order, and `sync_plan_task_blockers` writes the plan's `**Blocked by:**` graph as relations between its Tasks ([plan Tasks](./plan-tasks.md#task-issue-processing)).
 - `preflight_task_conversion`, `convert_github_task_to_epic`, and `convert_linear_task_to_epic` turn a started standalone Task that hasn't been implemented into an Epic; `preflight_issue_conversion` and `convert_linear_issue_to_epic` do the same for a queued issue. `prepare_linear_issue_retirement` returns the calls that cancel the Linear issue a Project replaced ([Epic conversion](./deliverable/epic-conversion.md)).
 - `inspect_task_design` compares a started Task's issue body with the design it last synced from, and `record_task_design` records the current one ([Task designs](./plan-tasks.md#task-designs)).
@@ -66,7 +56,7 @@ Context tools return configuration, addressing, evidence requirements, or native
 - **Resource IDs:** `resolve_resource_ids`, `record_resource_ids`, `invalidate_resource_ids`, and `select_pull_request_resource` for an approved choice of existing PR. `find_pull_request` finds a PR whose IDs are missing ([recovery](./integrations/recovery.md#uncertain-pr-operations)).
 - **Plans:**
   - `prepare_tracker_publication`, and `prepare_tracker_publication_update` when it returns `reads-required`: always for a published plan, any entity and provider;
-  - `record_tracker_publication` for a first creation, a plan update, and its note ([plan-update notes](./integrations/shared.md#plan-update-notes));
+  - `record_tracker_publication` for a first creation, a plan update, and its note ([plan-update notes](./planning.md#plan-update-notes));
   - `recover_tracker_publication` for pending or uncertain identity, or a pending note ([recovery](./integrations/recovery.md)).
 - **Bodies:** `render_provider_body`, `verify_artifact_projection`.
 
@@ -90,6 +80,7 @@ None of these turn identity, lifecycle, or merge facts into cache. They call pro
 
 ## Incoming PRs
 
+- **Start and ship:** `start_pr_review` returns the board's review start, the fetch, and the evidence reads from the PR read; `ship_incoming_pr` returns the merge, then Project Done, cleanup, and session analysis.
 - **Context and merge:** `inspect_incoming_pr_context`, `plan_incoming_pr_merge`.
 - **Board:** `plan_incoming_pr_intake`, `plan_incoming_pr_review`, `plan_incoming_pr_shipping`, `plan_incoming_pr_cancellation`. They return scoped native calls without running them.
 - **Review:** `review_pull_request`, `record_pull_request_review_response`.

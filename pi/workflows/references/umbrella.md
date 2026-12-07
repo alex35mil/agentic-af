@@ -44,7 +44,8 @@ The parent ships its umbrella branch into its base like a Task ships its branch.
 6. **Review:** set Self-Review when Phase is configured, then call the parent's review tool with `phase: "final"`. It reviews `result.md` and the branch against the base. Handle the cycle as [review](./review.md) describes.
 7. **Stop** with the result's Overview, its unhandled cases, and any open concerns, one line each. Wait for "submit" or "ship it".
 
-On "submit", follow [submission](./deliverable/submission.md); on "ship it", submission then [shipping](./deliverable/shipping.md). The same tools take the parent's directory. Two steps differ:
+On "submit", follow [submission](./deliverable/submission.md); on "ship it", submission then [shipping](./deliverable/shipping.md), with the parent's directory and these differences ([GitHub forge](./integrations/forge/github.md)):
 
-- **Push** the umbrella branch with `push_umbrella_branch`.
+- **Submit** with `prepare_integration_pull_request`, `begin_resource_creation`, `render_provider_body`, `push_umbrella_branch`, the create, `record_resource_creation`, and `prepare_lifecycle_mutation` for In Review.
+- **Ship** with `prepare_integration_shipping`, `prepare_integration_merge`, and `prepare_lifecycle_mutation` for Done.
 - **After the merge,** GitHub may already have closed the issue: still confirm Done and clear Phase. Cleanup ends on the synchronized base and deletes only the local umbrella branch.

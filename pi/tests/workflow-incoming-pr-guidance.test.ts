@@ -35,11 +35,17 @@ describe("incoming PR guidance structure", () => {
         }
     })
 
-    it("documents every checkout operation without granting it through the skill", () => {
+    it("documents every checkout operation, granting only the review's fetch through the skill", () => {
+        // The fetch writes nothing outside .git and the PR's private directory and claims no checkout, so the review
+        // runs it without approval (maintainer decision, #537). Every other operation changes the checkout or a remote.
         for (const name of Object.values(INCOMING_CHECKOUT_TOOLS)) {
+            assert.ok(checkout.includes(`\`${name}\``), `checkout guidance must name ${name}`)
+            if (name === INCOMING_CHECKOUT_TOOLS.prepare) {
+                assert.ok(skillFrontmatter.includes(`"${name}"`), `pr skill must grant ${name}`)
+                continue
+            }
             assert.equal(skillFrontmatter.includes(`"${name}"`), false, `pr skill must not grant ${name}`)
             assert.ok(procedure.includes(`"${name}"`), `ask example must cover ${name}`)
-            assert.ok(checkout.includes(`\`${name}\``), `checkout guidance must name ${name}`)
         }
     })
 

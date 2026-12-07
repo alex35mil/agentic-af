@@ -57,7 +57,7 @@ Run `/project-setup`, invoke `/skill:project-setup`, or ask the agent to help se
 - a read-only check of GitHub's automatic head-branch deletion, with manual steps to turn it on (setup never changes it);
 - optional Project Policies.
 
-See the [configuration reference](references/setup.md) for exact schemas, examples, credential handling, and manual setup. The [artifact reference](references/artifacts.md) owns directory layout, identity, persistence, and authority.
+See the [configuration reference](references/setup.md) for exact schemas, examples, credential handling, and manual setup. The [artifact reference](references/artifacts.md) owns directory layout, persistence, and authority.
 
 ## Report a workflow problem
 
@@ -143,7 +143,7 @@ GitHub folds use `<details>`; Linear uses native `>>>` sections, so a Linear pla
 - Published text never points at files under `.piton/.local/`, since readers can't open them.
 - Local tests check the generated Markdown, not live Linear rendering.
 
- See the [document shape](references/artifacts.md#reviewed-document-shape) and [provider-body contract](references/integrations/shared.md#provider-bodies).
+ See the [document shape](references/planning.md#document-shape) and [provider-body contract](references/integrations/shared.md#provider-bodies).
 
 ## Contract ownership
 
@@ -152,13 +152,29 @@ Skills own entry routing, workflow sequence, and entity-specific decisions. Refe
 | Contract                                                      | Canonical guidance                                                                                                                                                                |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Shared rules: tools, MCP boundary, recovery, approvals       | [Core](references/core.md)                                                                                                                                                        |
-| Artifacts, intake, persistence, authority, policy precedence  | [Artifacts](references/artifacts.md)                                                                                                                                              |
+| Intake values and Request cleanup                             | [Intake](references/intake.md)                                                                                                                                                    |
+| Artifacts, persistence, authority, policy precedence          | [Artifacts](references/artifacts.md)                                                                                                                                              |
 | Workflow activity and native Phase projection                 | [Phase](references/phase.md)                                                                                                                                                      |
 | Configuration files and permissions                           | [Setup](references/setup.md)                                                                                                                                                      |
 | Inquiry, direct path, and plans                               | [Planning](references/planning.md)                                                                                                                                                |
 | Review passes and finding adjudication                        | [Review](references/review.md)                                                                                                                                                    |
-| Task execution, delivery, cleanup                         | [Deliverable](references/deliverable.md), [submission](references/deliverable/submission.md), [shipping](references/deliverable/shipping.md)                                      |
+| Task execution, delivery, cleanup                         | [Deliverable](references/deliverable.md), [submission](references/deliverable/submission.md), [shipping](references/deliverable/shipping.md), [planned Tasks](references/deliverable/planned-task.md) |
 | Backlog and Todo                                              | [Queue](references/queue.md)                                                                                                                                                      |
 | Provider-body and integration rules                           | [Integration roles](references/integrations/shared.md)                                                                                                                            |
-| Provider operations                                           | [GitHub tracker](references/integrations/tracker/github.md), [Linear tracker](references/integrations/tracker/linear.md), [GitHub forge](references/integrations/forge/github.md) |
+| Provider operations                                           | [GitHub tracker](references/integrations/tracker/github.md), [Linear tracker](references/integrations/tracker/linear.md), [converted Epic board setup](references/integrations/tracker/epic-conversion-board.md), [GitHub forge](references/integrations/forge/github.md) |
 | Human-facing prose                                            | [Communication](references/communication.md)                                                                                                                                      |
+
+## Dependencies
+
+What the workflows use from the rest of Piton, and what happens when it's off or missing. Input to evaluating isolation before making each area opt-in or opt-out (#482).
+
+| Depends on | What the workflows use it for | When it's off or missing |
+| --- | --- | --- |
+| `piton config resolve` (`extensions/__lib/settings.ts`) | the `[workflows]` switch, the `[tracker]` and `[forge]` roles, Project Policies, MCP server settings | every workflow tool and the Workflows section fail with piton's error (binary missing, invalid table); the Workflows section stays, with the reason |
+| MCP extension (`extensions/mcp`) | the provider tools the agent calls, their catalog (`observeMcpTools`), registered credentials for the GitHub and Linear GraphQL calls, and the publication signature (`mcp:tool-decorators` event) | steps that need a provider refuse naming the missing server and operation (`start_task`'s "isn't connected"); nothing falls back to HTTP or `gh`. The signature rides on the provider tools the extension registers, so a provider tool from elsewhere would publish unsigned |
+| Codemode | discovery of deferred tools, the listed step tools' declarations, and scripts that run a step's `next` | `__lib/tools.ts` reports that workflow tools need `--tools +codemode`; no workflow tool is exposed directly |
+| Permissions extension (`extensions/permissions`) | skill `allowed-tools` as allow rules (`skill_grants = true`); project setup's permission inspection and writes | without skill grants, workflow tools prompt under the user's permission mode; setup offers no permission step |
+| Review engine (`extensions/review/engine`) | plan, final, conflict, and incoming-PR reviews: the reviewer subprocess, prompt, findings, diffs | the review tools fail; nothing is reviewed or approved in its place |
+| Rules extension (`extensions/__lib/rules.ts`) | whether the `code-structure` rule is active, which adds code-layout checks to Task reviews | the checks are left out; reviews run without them |
+| Piton context (`extensions/piton-context`) | the Workflows and Project Policies parts of the `<piton>` system-prompt section | the parts aren't shown; the skills still load on `/task`, `/epic`, and the others, but the agent isn't told to use them |
+| Protected files (`extensions/__lib/protected.ts`) | project setup's writes to `.piton/` configuration, shown to the user as diffs | setup can't write configuration |

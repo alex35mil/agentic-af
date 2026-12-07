@@ -18,12 +18,17 @@ import {
 } from "../__lib/entity.js"
 import { partsDoneRefusal } from "../__lib/parts.js"
 import { type EntityTracker, requireTrackerItem } from "./records.js"
+import type { PlanComment } from "./publication/plan-comment.js"
+import type { PlanDocument } from "./publication/plan-document.js"
 import {
+    forgeAddress,
     loadIntegrationRoles,
     requireForge,
     requireTracker,
     type Role,
+    roleAddress,
     roleContext,
+    trackerAddress,
     type TrackerConfig,
 } from "./config.js"
 import { GateSchema, labelItemType, type WorkflowKind } from "./labels/labels.js"
@@ -47,7 +52,7 @@ import {
     LinearPhaseInputValidator,
     linearPhaseFacts,
     linearPhaseGroup,
-    phaseProjectionContract,
+    phaseSummary,
     planPhaseMutation,
     type TargetPhase,
     TargetPhaseSchema,
@@ -71,6 +76,10 @@ import * as Git from "../../../extensions/__lib/git.js"
 import { assertEntityForge, assertEntityTracker } from "./policy.js"
 import { pullRequestIssueReference } from "./forge/github/issue-link.js"
 import { renderProviderBody, verifyMarkdownProjection } from "./publication/projection.js"
+import { renderEntityProviderBody } from "./publication/provider-body.js"
+import { publishPlan, PublishPlanSchema, PublishPlanValidator } from "./publication/publish-plan.js"
+import { setActivity, SetActivitySchema, SetActivityValidator } from "./activity.js"
+import { processPlanTasks, ProcessPlanTasksSchema, ProcessPlanTasksValidator } from "./plan-tasks/process.js"
 import { isResourceIdsKind, OperationResourceIdsMemo, readCachedResourceIds } from "./resource-ids/resource-ids.js"
 import { shippingReadDecision, resolveResourceIdsContext } from "./resource-ids/operations.js"
 import type { GitHubMergeDecision } from "./forge/github/merge.js"
@@ -273,6 +282,52 @@ export default function (pi: ExtensionAPI): void {
     registerWorkflowContext(pi)
     pi.on("session_shutdown", async () => resourceIdsMemo.reset())
 
+    // Step tools, listed in the codemode description: each returns the calls to run in one script.
+    toolsApi.registerTool(
+        {
+            name: "publish_plan",
+            label: "publish_plan",
+            description:
+                "Publish the entity's current plan.md or epic.md; an update to a published plan takes summary, its one-line note.",
+            parameters: PublishPlanSchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = await publishPlan(ctx.cwd, parse(PublishPlanValidator, params), tools, {
+                    projectTrusted: ctx.isProjectTrusted(),
+                })
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+    toolsApi.registerTool(
+        {
+            name: "set_activity",
+            label: "set_activity",
+            description:
+                "Show the current activity on the board: In Progress with the planning, execution, or selfReview Phase.",
+            parameters: SetActivitySchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = setActivity(ctx.cwd, parse(SetActivityValidator, params), tools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+    toolsApi.registerTool(
+        {
+            name: "process_plan_tasks",
+            label: "process_plan_tasks",
+            description:
+                "Task issue processing for an Epic or a parent Task; call again after each next until the reply has facts.",
+            parameters: ProcessPlanTasksSchema,
+            async execute(_id, params, _signal, _onUpdate, ctx) {
+                const result = processPlanTasks(ctx.cwd, parse(ProcessPlanTasksValidator, params), tools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+
     for (const queue of [
         {
             command: "backlog",
@@ -325,7 +380,7 @@ export default function (pi: ExtensionAPI): void {
                 root,
                 projectConfig,
             })
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -333,12 +388,12 @@ export default function (pi: ExtensionAPI): void {
         name: "reconcile_plan_task_issues",
         label: "reconcile_plan_task_issues",
         description:
-            "Reconcile a parent's accepted Tasks (an Epic's `## Tasks`, or a parent Task's `## Subtasks`) with fresh child-issue facts. Returns the next native creates, tags, board repairs, and cancellations in plan order, then, once every Task is settled, GitHub sub-issue reorders to the plan's Task order (Linear: order_linear_plan_task_issues); `complete`, or `blocked` with the failing Task. Keeps no saved progress; rerun after applying steps. Never calls providers.",
+            "Reconcile a parent's accepted Tasks (an Epic's `## Tasks`, or a parent Task's `## Subtasks`) with fresh child-issue facts. Returns the next native creates, tags, board repairs, and cancellations in plan order, then, once every Task is settled, GitHub sub-issue reorders to the plan's Task order (Linear: order_linear_plan_task_issues); `complete` (with `open` Tasks and `startable`: queued Tasks whose plan blockers are Done, each with the issue read start_task takes), or `blocked` with the failing Task. Keeps no saved progress; rerun after applying steps. Never calls providers.",
         parameters: ReconcilePlanTaskIssuesSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(ReconcilePlanTaskIssuesValidator, params)
             const result = reconcilePlanTaskIssues(ctx.cwd, input, tools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -351,7 +406,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(RecordPlanTaskIssueValidator, params)
             const result = recordPlanTaskIssue(ctx.cwd, input, tools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -366,7 +421,7 @@ export default function (pi: ExtensionAPI): void {
             const result = await orderLinearPlanTaskIssues(ctx.cwd, input, tools, {
                 projectTrusted: ctx.isProjectTrusted(),
             })
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -381,7 +436,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(ReadBlockersValidator, params)
             const result = await readBlockers(ctx.cwd, input.item, blockerOptions(ctx))
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     toolsApi.registerTool({
@@ -392,7 +447,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(ReadBlockedItemsValidator, params)
             const result = await readBlockedItems(ctx.cwd, input.item, blockerOptions(ctx))
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     toolsApi.registerTool({
@@ -403,7 +458,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(BlockerRelationValidator, params)
             const result = await addBlocker(ctx.cwd, input, blockerOptions(ctx))
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     toolsApi.registerTool({
@@ -414,7 +469,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(SyncPlanTaskBlockersValidator, params)
             const result = await syncPlanTaskBlockers(ctx.cwd, input, tools, blockerOptions(ctx))
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     toolsApi.registerTool({
@@ -425,7 +480,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(BlockerRelationValidator, params)
             const result = await removeBlocker(ctx.cwd, input, blockerOptions(ctx))
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -437,7 +492,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: LinearIssueRetirementSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const result = prepareLinearIssueRetirement(ctx.cwd, parse(LinearIssueRetirementValidator, params), tools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -449,7 +504,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: TaskDesignSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const result = inspectTaskDesign(ctx.cwd, parse(TaskDesignValidator, params), tools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -461,7 +516,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: TaskDesignSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const result = recordTaskDesign(ctx.cwd, parse(TaskDesignValidator, params), tools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -473,7 +528,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: RenderProviderBodySchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(RenderProviderBodyValidator, params)
-            const markdown = renderEntityProviderBody(ctx, input)
+            const markdown = renderEntityProviderBody(ctx.cwd, input)
             return { content: [{ type: "text" as const, text: markdown }], details: { markdown } }
         },
     })
@@ -488,7 +543,7 @@ export default function (pi: ExtensionAPI): void {
             const input = parse(ProjectionVerificationValidator, params)
             const result = verifyMarkdownProjection(input.expected, input.actual)
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -502,7 +557,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: Type.Object({}, { additionalProperties: false }),
         async execute() {
             const result = { sessionAnalysis: loadSessionAnalysis() }
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -527,7 +582,7 @@ export default function (pi: ExtensionAPI): void {
                     break
             }
             const result = gateOutcome(tracker, input.gate, input.current)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -562,7 +617,7 @@ export default function (pi: ExtensionAPI): void {
                 const input = parse(IntegrationContextValidator, { ...parse(validator, params), operation })
                 resourceIdsMemo.reset()
                 const result = buildIntegrationContext(ctx, input, tools)
-                return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         })
     }
@@ -583,27 +638,83 @@ export default function (pi: ExtensionAPI): void {
     ] as const
     for (const [name, operation, schema, description] of fieldWrites)
         registerContextTool(name, operation, schema, description)
+    // Each says what its reply holds. None calls a provider or changes configuration.
     const contexts = [
-        ["inspect_integrations", "inspect", inspect],
-        ["inspect_queue_intake", "queueIntake", queue],
-        ["inspect_adoption", "adopt", adopt],
-        ["initialize_integration", "initialize", entity],
-        ["resume_integration", "resume", entity],
-        ["prepare_integration_projection", "artifactProjection", entity],
-        ["prepare_integration_pull_request", "pullRequest", entity],
-        ["prepare_integration_shipping", "shippingRead", entity],
-        ["prepare_integration_merge", "shippingMerge", shippingMerge],
-        ["prepare_label_mutation", "labelMutation", labelMutation],
-        ["inspect_incoming_pr_context", "incomingPullRequest", incoming],
-        ["plan_incoming_pr_merge", "incomingPullRequestMerge", merge],
+        [
+            "inspect_integrations",
+            "inspect",
+            inspect,
+            "The full tracker and forge configuration, label catalog included, for the current project or (`target: workflow`) the workflow source project. Each role is enabled with its config, or disabled with the reason.",
+        ],
+        [
+            "inspect_queue_intake",
+            "queueIntake",
+            queue,
+            "Queue new Backlog or Todo work: returns the labels to create the item with (or why the selection is invalid) and where the tracker's calls go. `target: workflow` files a workflow report in the workflow source project.",
+        ],
+        [
+            "inspect_adoption",
+            "adopt",
+            adopt,
+            "Adopt an explicitly selected queued item as an Epic or Task: returns the label groups that apply to it, where the tracker's calls go (server, repository, Project or team, field names), and the queue Statuses an adopted item must be in.",
+        ],
+        [
+            "initialize_integration",
+            "initialize",
+            entity,
+            "Set up the board for a newly initialized entity: returns where the tracker's and forge's calls go (or why a role is off), whether and where it shows Phase, and the blocker step to run before planning.",
+        ],
+        [
+            "resume_integration",
+            "resume",
+            entity,
+            "Resume an entity: checks its artifacts can be used here, and returns where the tracker's and forge's calls go (or why a role is off), whether and where it shows Phase, and the blocker step to run before continuing.",
+        ],
+        [
+            "prepare_integration_projection",
+            "artifactProjection",
+            entity,
+            "Before publishing epic.md or plan.md: returns the plan's publication state (unpublished, pending, or published with its URL) and the call that publishes it.",
+        ],
+        [
+            "prepare_integration_pull_request",
+            "pullRequest",
+            entity,
+            "Before opening a PR: returns where the forge's calls go and the delivery's branch and target (a Task, the current part, or an umbrella branch).",
+        ],
+        [
+            "prepare_integration_shipping",
+            "shippingRead",
+            entity,
+            "Before shipping a delivery: returns where the forge's calls go for the PR read, the delivery's branch and target, and what follows the merge (`afterDone`, or `afterMerge` for a part).",
+        ],
+        [
+            "prepare_integration_merge",
+            "shippingMerge",
+            shippingMerge,
+            "Check a fresh PR read against the recorded PR and the local branch: returns `shipping`, which is merge-needed with the squash-merge arguments pinned to the head, merged with the proof, or blocked with the reason.",
+        ],
+        [
+            "prepare_label_mutation",
+            "labelMutation",
+            labelMutation,
+            "Set an item's labels from a selection, or follow a Kind change: returns the complete label set and whether it changed, its unknown labels, or why the selection is invalid.",
+        ],
+        [
+            "inspect_incoming_pr_context",
+            "incomingPullRequest",
+            incoming,
+            "inspect incoming pr context: read the exact configured tracker/forge context and required evidence. Return context or approved-operation arguments only; never execute provider operations or change configuration.",
+        ],
+        [
+            "plan_incoming_pr_merge",
+            "incomingPullRequestMerge",
+            merge,
+            "plan incoming pr merge: read the exact configured tracker/forge context and required evidence. Return context or approved-operation arguments only; never execute provider operations or change configuration.",
+        ],
     ] as const
-    for (const [name, operation, schema] of contexts)
-        registerContextTool(
-            name,
-            operation,
-            schema,
-            `${name.replaceAll("_", " ")}: read the exact configured tracker/forge context and required evidence. Select current/workflow explicitly when required. Return context or approved-operation arguments only; never execute provider operations or change configuration.`,
-        )
+    for (const [name, operation, schema, description] of contexts)
+        registerContextTool(name, operation, schema, `${description} Never calls a provider or changes configuration.`)
     const phaseMutation = (
         ctx: ExtensionContext,
         entityDir: string,
@@ -620,7 +731,7 @@ export default function (pi: ExtensionAPI): void {
         })
         resourceIdsMemo.reset()
         const result = buildIntegrationContext(ctx, input, tools)
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+        return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
     }
     const githubPhase = "prepare_github_phase_mutation"
     toolsApi.registerTool({
@@ -685,7 +796,7 @@ export default function (pi: ExtensionAPI): void {
                 })
                 resourceIdsMemo.reset()
                 const result = buildIntegrationContext(ctx, input, tools)
-                return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         })
     }
@@ -859,22 +970,28 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                       reason: "shipping requires locally recorded PR resource IDs; investigate and record the exact PR first",
                   }
     }
-    // The tracker as the entity sees it: a local Task has no tracker item, so its tracker reads as off.
-    const tracker = <T extends { provider: TrackerConfig["provider"] }>(shape: (config: TrackerConfig) => T) =>
+    // Compact roles: only where the agent's own provider calls go, never the value maps the prepare tools resolve.
+    const trackerCalls = () =>
         trackedEntity
-            ? roleContext("tracker", mapRole(roles.tracker, shape), (config) => config.provider)
-            : { state: "disabled" as const, reason: "This Task is local: it has no tracker item." }
-    const forge = () => roleContext("forge", roles.forge, (config) => config.provider)
+            ? roleAddress("tracker", roles.tracker, trackerAddress)
+            : { state: "disabled" as const, reason: LOCAL_TASK_TRACKER }
+    const forgeCalls = () => roleAddress("forge", roles.forge, forgeAddress)
     const base = <O extends WorkflowContextInput["operation"]>(operation: O) => ({
         state: "enabled" as const,
         operation,
     })
 
-    // Each operation returns only what it uses. The full configuration, label catalog included, is
-    // `inspect`'s; every other tracker context carries the board without its labels.
+    // Each operation returns only what its next step reads. The full configuration, label catalog included, is
+    // `inspect`'s alone; the others carry where the agent's own provider calls go and the facts their step decides on.
     switch (input.operation) {
         case "inspect":
-            return { ...base(input.operation), roles: { tracker: tracker((config) => config), forge: forge() } }
+            return {
+                ...base(input.operation),
+                roles: {
+                    tracker: roleContext("tracker", roles.tracker, (config) => config.provider),
+                    forge: roleContext("forge", roles.forge, (config) => config.provider),
+                },
+            }
         case "queueIntake":
             return {
                 ...base(input.operation),
@@ -886,49 +1003,48 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                         input.labels ?? {},
                     ),
                 ),
-                roles: { tracker: tracker(trackerBoard) },
+                tracker: trackerAddress(configuredTracker!),
             }
         case "adopt":
             return {
                 ...base(input.operation),
                 labelGroups: labelGroupSummary(configuredTracker!.labels, labelItemType(input.entity)),
-                roles: { tracker: tracker(trackerBoard) },
+                tracker: { ...trackerAddress(configuredTracker!), ...adoptionChecks(configuredTracker!, input.entity) },
             }
         case "initialize":
         case "resume":
             return {
                 ...base(input.operation),
-                ...(entityTracker
-                    ? {
-                          phaseProjection: phaseProjectionContract(entityTracker, entity!.status.entity),
-                      }
-                    : {}),
-                roles: { tracker: tracker(trackerBoard), forge: forge() },
-                entity: entity!,
+                tracker: trackerCalls(),
+                forge: forgeCalls(),
+                ...(entityTracker ? { phase: phaseSummary(entityTracker, entity!.status.entity) } : {}),
                 blockers: blockerStep("start", entityTracker ? entity!.status.tracker : "trackerOff"),
             }
         case "artifactProjection":
             return {
                 ...base(input.operation),
-                projection: planProjectionContract(configuredTracker!, entity!.status.tracker),
-                roles: { tracker: tracker(trackerBoard) },
+                publication: planPublication(entity!.status.tracker),
             }
-        case "pullRequest":
-            return { ...base(input.operation), roles: { forge: forge() }, entity: entity! }
-        case "shippingRead":
+        case "pullRequest": {
+            const delivery = requireDelivery(entity!.status, name)
             return {
                 ...base(input.operation),
-                roles: { forge: forge() },
-                entity: entity!,
+                forge: forgeCalls(),
+                delivery: { kind: delivery.kind, branch: delivery.branch, target: delivery.target },
+            }
+        }
+        case "shippingRead": {
+            const delivery = requireDelivery(entity!.status, name)
+            return {
+                ...base(input.operation),
+                forge: forgeCalls(),
+                delivery: { kind: delivery.kind, branch: delivery.branch, target: delivery.target },
                 ...afterShippedMerge(entity!.status, entityTracker),
             }
+        }
         case "shippingMerge":
             // A forge operation already required the forge, so shipping always comes with an enabled forge.
-            return {
-                ...base(input.operation),
-                roles: { forge: { ...forge(), shipping: shipping! } },
-                entity: entity!,
-            }
+            return { ...base(input.operation), shipping: shipping! }
         case "lifecycleMutation":
             return {
                 ...base(input.operation),
@@ -955,8 +1071,6 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                     input.native,
                     resolveTool,
                 ),
-                roles: { tracker: tracker(trackerBoard) },
-                entity: entity!,
             }
         case "labelMutation":
             return {
@@ -964,9 +1078,26 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                 labelMutation: labelsOrFailure(() =>
                     planLabelMutation(configuredTracker!, entity!.status, input.labels, input.current),
                 ),
-                roles: { tracker: tracker(trackerBoard) },
-                entity: entity!,
             }
+    }
+}
+
+const LOCAL_TASK_TRACKER = "This Task is local: it has no tracker item."
+
+/**
+ * What adoption checks an item against: the queue Statuses it must be in (a Linear Epic is a Project, with Project
+ * states), and on GitHub the configured Priority values (Linear's Priority is native and fixed).
+ */
+function adoptionChecks(config: TrackerConfig, entity: "epic" | "task") {
+    switch (config.provider) {
+        case "github": {
+            const { backlog, todo } = config.fields.status.values
+            return { queue: { backlog, todo }, priorities: config.fields.priority.values }
+        }
+        case "linear": {
+            const { backlog, todo } = entity === "epic" ? config.statuses.projects : config.statuses.issues
+            return { queue: { backlog, todo } }
+        }
     }
 }
 
@@ -1076,66 +1207,30 @@ function doneCompletion(status: EntityStatus, tracker: TrackerConfig, resolveToo
     }
 }
 
-/** A role with its config reshaped, or the same off role. */
-function mapRole<T, U>(role: Role<T>, shape: (config: T) => U): Role<U> {
-    switch (role.state) {
-        case "on":
-            return { state: "on", config: shape(role.config) }
-        case "off":
-            return role
-    }
-}
-
 /**
- * The tracker configuration without its label catalog: what board, lifecycle, Priority, Phase, and
- * publication steps use. Label choices read the catalog from `inspect` or adoption's `labelGroups`.
+ * The entity's saved plan publication state and the call that publishes it. How publication works (lossless source,
+ * attribution, recovery) is the publication tools' and the guidance's to say; repeating it here only adds context.
  */
-function trackerBoard(config: TrackerConfig) {
-    switch (config.provider) {
-        case "github": {
-            const { labels: _labels, ...board } = config
-            return board
-        }
-        case "linear": {
-            const { labels: _labels, ...board } = config
-            return board
-        }
-    }
-}
-
-/** How plan publication works on the configured tracker, with the entity's publication state. */
-function planProjectionContract(configured: TrackerConfig, bound: EntityTracker | undefined) {
-    const github = configured.provider === "github"
-    return {
-        source: "the current epic.md or plan.md",
-        contentPolicy:
-            "lossless: preserve the complete source wording, sections, technical detail, and ordinary repository paths; keep its reviewed overview prose visible and collapse all remaining sections; never summarize or condense during publication",
-        rendering: github
-            ? "Call prepare_tracker_publication with the complete source; execute its exact registered comment mutation and save first-creation evidence with record_tracker_publication. A published plan returns reads-required: run the comment reads in its lookups and pass them as reads to prepare_tracker_publication_update, with a one-line summary of the change as announcement.summary; record the plan update, then post and record the returned plan-update note. None of these need user approval. Preserve issue title/description. Workflow publication code applies communication attribution; keep source artifacts signature-free."
-            : "Call prepare_tracker_publication with the complete source; execute its exact registered document mutation and save first-creation evidence with record_tracker_publication. A published document returns reads-required: run the get_document and parent reads in its lookups and pass them as reads to prepare_tracker_publication_update, with a one-line summary of the change as announcement.summary; record the plan update, then post and record the returned Project or issue comment. None of these need user approval. Preserve issue/Project title/name and description. Workflow publication code applies communication attribution; keep source artifacts signature-free.",
-        ...planPublicationState(bound),
-        attribution:
-            "AI-assisted text is signed by workflow publication code using current runtime identity. Automatically select local __pi_authorship: user-verbatim for complete unchanged user-written messages, without special user opt-out wording; generated or reworded content remains ai-assisted. Code strips the local mode before sending. Use complete text, not patches or template-only content.",
-        authority: "local artifact" as const,
-        outcomeProof:
-            "publish the complete rendered body directly; trust established clear provider success without requiring a full echo or a routine confirmation read",
-        recovery: github
-            ? "for a pending creation, pass the source and complete registered comment pages to recover_tracker_publication. One marked comment is recorded; no marked comment returns the same create with the saved token, which you run; several stop for the maintainer. For uncertain updates, read the exact saved comment body and retry only confirmed non-application."
-            : "for a pending creation, pass the source, an exact parent UUID/identifier read, complete list_documents cursor pages, and the full get_document reads requested for the parent's Plan documents to recover_tracker_publication. Listings truncate content. Documents carry no marker: one Plan document matching the pending fingerprint is recorded; no Plan document returns a create for the source, which you run; any other Plan document, several, or incomplete evidence stop. After uncertain or partial updates, read the exact saved document and reconcile before retrying only confirmed non-application.",
-        discussion: "keep discussion in comments; requirements and agreed decisions belong in the source artifact",
-    }
-}
-
-/** The entity's saved plan publication state, keyed by how its tracker publishes plans. */
-function planPublicationState(bound: EntityTracker | undefined) {
-    if (!bound) return {}
+function planPublication(bound: EntityTracker) {
+    const next = "prepare_tracker_publication with entityDir and the complete current epic.md or plan.md as source"
     switch (bound.provider) {
         case "github":
-            return { planComment: bound.planComment }
+            return { planComment: publicationSummary(bound.planComment), next }
         case "linear":
-            return { planDocument: bound.planDocument }
+            return { planDocument: publicationSummary(bound.planDocument), next }
         case "local":
-            return {}
+            throw new Error("unreachable: plan publication requires a tracker item")
+    }
+}
+
+/** A publication's state for the agent: its link once published, never the token or fingerprint code matches on. */
+function publicationSummary(state: PlanComment | PlanDocument) {
+    switch (state.state) {
+        case "unpublished":
+        case "pending":
+            return { state: state.state }
+        case "published":
+            return { state: state.state, url: state.url }
     }
 }
 
@@ -1180,44 +1275,6 @@ function planLabelMutation(
         linearLabelFacts(current),
     )
     return { provider: "linear" as const, ...update }
-}
-
-/**
- * Renders a provider body. A tracker body is an entity's plan, so it needs the entity and the tracker. A PR body needs
- * only the forge; with an entity, it's checked against the entity and ends in its issue line: `Closes #N` for the
- * entity's same-repository issue, or `Part of <issue>` for a part of a Task that ships in parts.
- */
-export function renderEntityProviderBody(
-    ctx: ExtensionContext,
-    input: { entityDir?: string; destination: "tracker" | "pullRequest"; source: string },
-): string {
-    const roles = loadIntegrationRoles(ctx.cwd)
-    if (input.entityDir === undefined) {
-        if (input.destination === "tracker") throw new Error("a tracker body is an entity's plan: pass its entityDir")
-        requireForge(roles, "PR body rendering")
-        return renderProviderBody(input.source, { kind: "github-pull-request" })
-    }
-    assertArtifactPersistencePrepared(ctx.cwd)
-    const entity = readWorkflowEntity(ctx.cwd, input.entityDir)
-
-    if (input.destination === "tracker") {
-        const configured = requireTracker(roles, "tracker body rendering")
-        assertEntityTracker(entity.status, configured)
-        return renderProviderBody(input.source, {
-            kind: configured.provider === "github" ? "github-plan-comment" : "linear-plan-document",
-            parts: planParts(entity.status),
-        })
-    }
-    const forge = requireForge(roles, "PR body rendering")
-    assertEntityForge(entity.status, forge)
-    const reference = pullRequestIssueReference(roles, entity.status)
-    switch (reference.kind) {
-        case "none":
-            return renderProviderBody(input.source, { kind: "github-pull-request" })
-        case "closes":
-        case "partOf":
-            return renderProviderBody(input.source, { kind: "github-pull-request", issueReference: reference })
-    }
 }
 
 function readWorkflowEntity(cwd: string, raw: string) {

@@ -60,6 +60,7 @@ load when they read the area's files.
 | `mise run pi:test:unit` | pi package tests in `pi/tests/` (mocked providers, the debug piton) |
 | `mise run pi:test:sockets` | pi package tests against a fake daemon on a local Unix socket (`pi/tests/sockets/`) |
 | `mise run logs:install` | Install the independent paired-iPhone log collector (host only) |
+| `mise run workflows:measure -- <sessions>` | What workflows cost and whether they ran their steps, from pi session files ([below](#measuring-workflows)) |
 | `mise run build` / `test` / `lint` / `format` | Aggregate project tasks |
 
 - `mise run test` runs the groups one after another: the e2e suites stream real pi and flake when they share the CPU.
@@ -301,3 +302,27 @@ checkout's `pi/`, next to `cli/`). Then:
   ```
 
   The setting has no effect in an app install.
+
+## Measuring workflows
+
+A change to workflow guidance or tools shows up as more or fewer turns, loaded text, and failed or skipped steps, not
+as failing tests. `mise run workflows:measure` measures that from pi's session files (`sessions/` in pi's agent
+directory: `~/.pi/agent/` by default, or where `PI_CODING_AGENT_DIR` points):
+
+```sh
+mise run workflows:measure -- <session.jsonl | folder | @list>... [--json] [--compare <baseline.json>]
+```
+
+- **Per session:** each lifecycle stage (before the start, start through board setup, resume, plan, implement, final
+  review, submit, ship) with its turns, seconds, largest context, tool output, workflow guidance read, schema lookups
+  (`describeTool`, `searchTools`), and failed calls; then the required steps it missed.
+- **Across sessions:** medians per stage, the start and the whole lifecycle, which guidance files sessions read, reply
+  sizes per workflow tool, failures per tool, and how many sessions passed or missed each step.
+- **Inputs:** session files, folders of them, or `@list`, a file naming one session file per line (`#` comments).
+- **Before and after:** `--compare pi/workflows/metrics/baseline.json` prints each number's change against the
+  baseline from Reduce what workflows load into context (#448); `--save <file> --note <text>` writes the numbers of the
+  sessions given, for a later comparison. Baselines hold numbers only; session lists stay local, since they're paths
+  on one machine.
+
+Codemode records only the first 200 characters of each call a script makes, so the step checks also read the
+script's source for arguments the record cut, such as the target Phase after a long Project item read.

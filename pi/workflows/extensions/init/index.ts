@@ -40,6 +40,8 @@ import {
     RouteTaskValidator,
 } from "./route.js"
 import { restoreTask, RestoreTaskSchema, RestoreTaskValidator } from "./restore-task.js"
+import { parseStartTask, startTask, StartTaskSchema, StartTaskValidator } from "./start.js"
+import { parseStartEpic, startEpic, StartEpicSchema, StartEpicValidator } from "./start-epic.js"
 import { loadIntegrationRoles } from "../integrations/config.js"
 import { readTaskPartPullRequests } from "../integrations/forge/github/task-parts.js"
 import type { TrackerRecord } from "../integrations/records.js"
@@ -99,7 +101,7 @@ export default function (pi: ExtensionAPI): void {
                 })
                 const result = preflightEntity(input, { cwd: ctx.cwd, tools: mcpTools })
                 return {
-                    content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                    content: [{ type: "text" as const, text: JSON.stringify(result) }],
                     details: result,
                 }
             },
@@ -150,6 +152,36 @@ export default function (pi: ExtensionAPI): void {
         })
     }
 
+    // Listed in the Codemode description, so a start needs no schema lookup.
+    tools.registerTool(
+        {
+            name: "start_task",
+            label: "start_task",
+            description:
+                "Start a Task from its tracker issue read (GitHub issue_read get, Linear get_issue) as reads.issue; with intake, it initializes the Task.",
+            parameters: StartTaskSchema,
+            async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+                const result = await startTask(ctx.cwd, parseStartTask(parse(StartTaskValidator, params)), mcpTools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+    tools.registerTool(
+        {
+            name: "start_epic",
+            label: "start_epic",
+            description:
+                "Start an Epic from its item read (GitHub issue_read get, Linear get_project) as reads.item; new work adds its create as reads.created.",
+            parameters: StartEpicSchema,
+            async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+                const result = await startEpic(ctx.cwd, parseStartEpic(parse(StartEpicValidator, params)), mcpTools)
+                return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
+            },
+        },
+        { listed: true },
+    )
+
     tools.registerTool({
         name: "route_task",
         label: "route_task",
@@ -158,7 +190,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: RouteTaskSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = routeTask(ctx.cwd, parse(RouteTaskValidator, params), mcpTools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -170,7 +202,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: CheckTaskParentSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = checkTaskParent(ctx.cwd, parse(CheckTaskParentValidator, params), mcpTools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -203,7 +235,7 @@ export default function (pi: ExtensionAPI): void {
                     result.resourceIds,
                 )
             const { resourceIds: _ids, ...details } = result
-            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+            return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }
         },
     })
 
@@ -232,7 +264,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: TaskConversionPreflightSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = preflightTaskConversion(ctx.cwd, parse(TaskConversionPreflightValidator, params).entityDir)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 
@@ -247,7 +279,7 @@ export default function (pi: ExtensionAPI): void {
                 cwd: ctx.cwd,
             })
             const { resourceIds: _ids, ...details } = result
-            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+            return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }
         },
     })
 
@@ -264,7 +296,7 @@ export default function (pi: ExtensionAPI): void {
             })
             await recordResourceIds(path.join(project.resolveRootDir(ctx.cwd), result.directory), result.resourceIds)
             const { resourceIds: _ids, ...details } = result
-            return { content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details }
+            return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }
         },
     })
 
@@ -276,7 +308,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: IssueConversionPreflightSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = preflightIssueConversion(ctx.cwd, parse(IssueConversionPreflightValidator, params), mcpTools)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 

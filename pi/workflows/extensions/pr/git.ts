@@ -162,14 +162,44 @@ export async function git(directory: string, args: string[], options: GitOptions
     return checked(await gitResult(directory, args, options))
 }
 
+/**
+ * A blob's exact bytes (`cat-file blob`), with the same safe settings: text decoding would corrupt binary content and
+ * hide the NUL bytes that mark it.
+ */
+export async function gitBlob(directory: string, object: string, signal?: AbortSignal): Promise<Buffer> {
+    assertGitEnvironment()
+    const args = [...(await safeSettings(directory, signal)), "cat-file", "blob", object]
+    return new Promise((resolve, reject) => {
+        cp.execFile(
+            "git",
+            args,
+            {
+                cwd: directory,
+                env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+                encoding: "buffer",
+                maxBuffer: 64 * 1024 * 1024,
+                signal,
+            },
+            (error, stdout, stderr) => {
+                if (error) return reject(new Error(stderr.toString().trim() || error.message))
+                resolve(stdout)
+            },
+        )
+    })
+}
+
 /** A Git call bound to one directory and abort signal. */
 export type Git = (args: string[], options?: Omit<GitOptions, "signal">) => Promise<string>
 export type GitWithResult = (args: string[], options?: Omit<GitOptions, "signal">) => Promise<GitResult>
 
-export function bindGit(directory: string, signal?: AbortSignal): { git: Git; result: GitWithResult } {
+export function bindGit(
+    directory: string,
+    signal?: AbortSignal,
+): { git: Git; result: GitWithResult; blob: (object: string) => Promise<Buffer> } {
     return {
         git: (args, options) => git(directory, args, { ...options, signal }),
         result: (args, options) => gitResult(directory, args, { ...options, signal }),
+        blob: (object) => gitBlob(directory, object, signal),
     }
 }
 

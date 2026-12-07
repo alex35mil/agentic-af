@@ -138,7 +138,8 @@ export const RecordPlanTaskIssueSchema = Type.Object(
     {
         entityDir: Type.String({ minLength: 1 }),
         title: OneLineSchema,
-        marker: Type.String({ minLength: 1 }),
+        // The issue's marker; with create evidence, code takes it from the response, so it may be left out.
+        marker: Type.Optional(Type.String({ minLength: 1 })),
         // The clear-success create call; omitted when tagging a matched existing child.
         evidence: Type.Optional(EvidenceSchema),
         // A tag step's `item`, passed on as returned: the matched issue's identity.
@@ -171,8 +172,17 @@ export interface OpenPlanTask {
     marker: string
     lifecycle: Exclude<LifecycleState, "done" | "canceled">
 }
+/**
+ * A queued planned Task whose plan blockers are all Done: it can start now, from any session. `read` is the issue read
+ * `start_task` takes; blockers outside the plan are `start_task`'s own check.
+ */
+export interface StartableTask {
+    title: string
+    marker: string
+    read: Mutation
+}
 export type PlanTaskIssuePlan =
-    | { state: "complete"; next: PlanTaskIssueNextStep[]; open: OpenPlanTask[] }
+    | { state: "complete"; next: PlanTaskIssueNextStep[]; open: OpenPlanTask[]; startable: StartableTask[] }
     | { state: "steps-needed"; steps: PlanTaskIssueStep[] }
     | { state: "blocked"; steps: PlanTaskIssueStep[]; task: string; reason: string }
 
@@ -292,7 +302,12 @@ function reconcile<C extends ChildFacts>(
             return marker ? [{ marker, item: native.item(requireChild(marker, r)) }] : []
         }),
     )
-    return { state: "complete", next: nextSteps(ctx), open: openTasks(tasks, r) }
+    return {
+        state: "complete",
+        next: nextSteps(ctx),
+        open: openTasks(tasks, r),
+        startable: startableTasks(tasks, r),
+    }
 }
 
 /** Saves which issue each tagged Task is in the parent's metadata, when it changed (`TaskIssueSchema`). */
@@ -344,6 +359,33 @@ function openTasks<C extends ChildFacts>(tasks: PlanTask[], r: Reconciliation<C>
             case undefined:
                 throw new Error(`${task.marker} is off the board after processing completed`)
         }
+    })
+}
+
+/** The queued Tasks whose plan blockers are all Done, in plan order. */
+function startableTasks<C extends ChildFacts>(tasks: PlanTask[], r: Reconciliation<C>): StartableTask[] {
+    const done = new Set(
+        tasks.flatMap((task) =>
+            task.issue !== "pending" && r.lifecycle(requireChild(task.marker, r).status) === "done" ? [task.title] : [],
+        ),
+    )
+    return tasks.flatMap((task) => {
+        if (task.issue === "pending" || task.canceled) return []
+        const child = requireChild(task.marker, r)
+        const lifecycle = r.lifecycle(child.status)
+        switch (lifecycle) {
+            case "backlog":
+            case "todo":
+                break
+            case "inProgress":
+            case "inReview":
+            case "done":
+            case "canceled":
+            case undefined:
+                return []
+        }
+        if (!task.blockedBy.every((title) => done.has(title))) return []
+        return [{ title: task.title, marker: task.marker, read: r.native.issueRead(child) }]
     })
 }
 
@@ -444,6 +486,8 @@ interface NativeCalls<C extends ChildFacts> {
     order(tasks: readonly PlanTask[], children: readonly C[]): PlanTaskIssueStep[]
     // The child's stable identity, as the parent records it in `taskIssues`.
     item(child: C): TaskIssue["item"]
+    // The child's issue read, as `start_task` takes it.
+    issueRead(child: C): Mutation
 }
 
 /** One move toward the target order: put `marker` directly before or after another child. */
@@ -522,6 +566,8 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, parentPriority: strin
     })
     return {
         item: (child) => ({ provider: "github", issueNumber: issueNumber(child.marker) }),
+        issueRead: (child) =>
+            call("issue_read", { method: "get", ...repository, issue_number: issueNumber(child.marker) }),
         create: (task) => {
             const labels = taskLabels(tracker, task)
             return call("issue_write", {
@@ -606,6 +652,7 @@ function linearCalls(ctx: Context, tracker: LinearTracker, parentPriority: strin
     const statuses = tracker.statuses.issues
     return {
         item: (child) => ({ provider: "linear", issueId: child.uuid }),
+        issueRead: (child) => call("get_issue", { id: child.marker }),
         create: (task) => {
             const labels = taskLabels(tracker, task)
             return call("save_issue", {
@@ -794,14 +841,16 @@ export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput
     let created: CreatedIssue | undefined
     if (input.evidence) {
         created = createdIssue(ctx, task, input.evidence)
-        if (created.marker !== input.marker)
+        if (input.marker !== undefined && created.marker !== input.marker)
             throw new Error(`create evidence returned ${created.marker}, not ${input.marker}`)
     }
-    const result = tagPlanTask(ctx.parent.planPath, input.title, input.marker, ctx.parent.plan.document)
+    const marker = created?.marker ?? input.marker
+    if (marker === undefined) throw new Error("pass the issue's marker, or the create evidence it comes from")
+    const result = tagPlanTask(ctx.parent.planPath, input.title, marker, ctx.parent.plan.document)
     // So a worker for the new Task finds its base before the next reconcile completes, which records every Task.
-    const item = input.item ?? taskIssueItem(ctx, input.marker, created)
-    if (item) recordTaskIssue(ctx, { marker: input.marker, item })
-    return { state: result, title: input.title, marker: input.marker }
+    const item = input.item ?? taskIssueItem(ctx, marker, created)
+    if (item) recordTaskIssue(ctx, { marker, item })
+    return { state: result, title: input.title, marker }
 }
 
 /** A created Task issue: its marker, and on Linear its UUID when the create response returned one. */

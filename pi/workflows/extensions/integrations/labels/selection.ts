@@ -108,6 +108,22 @@ export class LabelSelectionFailure extends Error {
     }
 }
 
+/**
+ * A label plan's outcome for a step tool: the planned set, or why the selection can't apply, worded for the agent to
+ * correct its `intake.labels` or ask. Other failures propagate.
+ */
+export function labelUpdateOutcome<T>(
+    plan: () => { labels: T[]; changed: boolean },
+): { labels: T[]; changed: boolean } | { reason: string } {
+    try {
+        return plan()
+    } catch (error) {
+        if (error instanceof LabelSelectionFailure)
+            return { reason: `labels: ${error.message}; correct intake.labels, or ask the user` }
+        throw error
+    }
+}
+
 function describe(reason: LabelSelectionError): string {
     const list = (values: string[]) => values.map((value) => JSON.stringify(value)).join(", ") || "none"
     switch (reason.kind) {

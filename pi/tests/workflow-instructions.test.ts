@@ -204,33 +204,97 @@ describe("workflow guidance structure", () => {
         }
     })
 
-    it("keeps each skill's up-front instructions within its size budget", () => {
-        // Measured plus ~10% headroom, never above the previous budget (last lowered in #194).
-        // Lower these as text shrinks; raising one is a deliberate change that needs a stated reason.
-        // task and epic: raised for the blocker steps (#440); fitting them in meant dropping the step and tool names.
-        // Raised again for Epic conversion (#452): the cuts that fit dropped when and in which order to read its
-        // reference. epic raised for the Blocked by guidance (#457): fitting it in (#442) dropped the template line,
-        // the format link, and what a missing line means. task and epic raised for parent Tasks (#443): the planTask and
-        // restoreParentTask routes, when to read the parent Task reference, and, in the shared planning and artifacts
-        // references, that a subtask plan always waits and that a parent Task is a parent; the procedure loads on demand.
-        // task raised for Tasks that ship in parts (#465): the grants for its five part tools, where a Task in parts
-        // resumes (its current part's branch, or none between parts), and what its parts record and archive are;
-        // the procedure loads on demand. epic raised for the code layout (#226): the shared planning reference says when a
-        // Task plan has a code layout and what it holds; cutting it would weaken the guidance the user asked to keep
-        // whole. #448 replaces this budget rule.
-        const budgets: Record<string, number> = {
-            backlog: 12_200,
-            todo: 12_500,
-            task: 39_700,
-            epic: 41_400,
-            pr: 29_700,
-            "project-setup": 46_300,
+    // What each lifecycle step loads, and its limit. `pi/workflows/STYLE.md` owns the rule: a limit is never met by
+    // cutting when a step applies, which tool to call, or what to do with its result. Lower these as text shrinks;
+    // raising one is a deliberate change that needs a stated reason in its comment.
+    const KB = 1024
+    const bytes = (files: string[]) => files.reduce((sum, file) => sum + fs.statSync(file).size, 0)
+    const reference = (file: string) => `workflows/references/${file}`
+
+    it("keeps each skill's up-front load within its limit", () => {
+        // Every skill under 20 KB up front (#448), except:
+        // - project-setup: it runs about once per repository, and its decisions are its content; reaching 20 KB needs
+        //   a setup redesign (user decision, #534), which Load project setup in stages (#547) does.
+        const limits: Record<string, number> = {
+            backlog: 20 * KB,
+            todo: 20 * KB,
+            task: 20 * KB,
+            epic: 20 * KB,
+            pr: 20 * KB,
+            "project-setup": 44 * KB,
         }
-        assert.deepEqual(Object.keys(budgets).sort(), fs.readdirSync("workflows/skills").sort())
-        for (const [skill, budget] of Object.entries(budgets)) {
+        assert.deepEqual(Object.keys(limits).sort(), fs.readdirSync("workflows/skills").sort())
+        for (const [skill, limit] of Object.entries(limits)) {
             const entry = `workflows/skills/${skill}/SKILL.md`
-            const bytes = [entry, ...readFirst(entry)].reduce((sum, file) => sum + fs.statSync(file).size, 0)
-            assert.ok(bytes <= budget, `${skill} loads ${bytes} bytes up front; budget is ${budget}`)
+            const loaded = bytes([entry, ...readFirst(entry)])
+            assert.ok(loaded <= limit, `${skill} loads ${loaded} bytes up front; its limit is ${limit}`)
+        }
+    })
+
+    it("keeps a whole Task's guidance within its limit, step by step", () => {
+        // A GitHub Task from start to ship, new work included (#448). Each step's files must be reachable from the
+        // Task's guidance, so this table can't drift from the text.
+        const skill = "workflows/skills/task/SKILL.md"
+        const steps: Record<string, string[]> = {
+            upFront: [skill, ...readFirst(skill)],
+            start: [reference("intake.md"), reference("integrations/tracker/github.md")],
+            resume: [],
+            plan: [reference("planning.md"), reference("review.md"), reference("communication.md")],
+            userReview: [reference("deliverable/user-review.md")],
+            submit: [reference("deliverable/submission.md")],
+            ship: [reference("deliverable/shipping.md"), reference("session-analysis.md")],
+        }
+        const graph = guidanceGraph(skill)
+        for (const [step, files] of Object.entries(steps))
+            for (const file of files)
+                assert.ok(graph.has(file), `the Task's ${step} step loads ${file}, which it can't reach`)
+        const whole = bytes([...new Set(Object.values(steps).flat())])
+        assert.ok(whole <= 40 * KB, `a whole Task reads ${whole} bytes; its limit is ${40 * KB}`)
+    })
+
+    it("keeps an incoming PR's review within its limit", () => {
+        // `/pr` through the review, a GitHub Project, and publishing the verdict: the #537 path, measured plus about 10%.
+        const skill = "workflows/skills/pr/SKILL.md"
+        const files = [
+            skill,
+            ...readFirst(skill),
+            reference("review.md"),
+            reference("communication.md"),
+            reference("pr/project.md"),
+            reference("pr/publishing.md"),
+        ]
+        const graph = guidanceGraph(skill)
+        for (const file of files) assert.ok(graph.has(file), `the PR review loads ${file}, which it can't reach`)
+        const loaded = bytes([...new Set(files)])
+        assert.ok(loaded <= 35 * KB, `a PR review reads ${loaded} bytes; its limit is ${35 * KB}`)
+    })
+
+    it("keeps each step off a GitHub Task's usual path within its limit", () => {
+        // What a Task reads only when its situation comes up, on top of the whole-Task path: measured with about 10%
+        // headroom (#534), so these files can't grow back unnoticed.
+        const skill = "workflows/skills/task/SKILL.md"
+        const steps: Record<string, { files: string[]; limit: number }> = {
+            plannedTask: { files: [reference("deliverable/planned-task.md")], limit: 3 * KB },
+            parentTask: {
+                files: [reference("deliverable/parent-task.md"), reference("plan-tasks.md")],
+                limit: 17 * KB,
+            },
+            parts: { files: [reference("deliverable/parts.md")], limit: 5 * KB },
+            conflicts: { files: [reference("deliverable/conflicts.md")], limit: 7 * KB },
+            umbrella: { files: [reference("umbrella.md")], limit: 5 * KB },
+            recovery: { files: [reference("integrations/recovery.md")], limit: 7 * KB },
+            linear: {
+                files: [reference("integrations/tracker/linear.md"), reference("phase.md")],
+                limit: 8 * KB,
+            },
+            localTaskOrRoleOff: { files: [reference("integrations/shared.md")], limit: 9 * KB },
+        }
+        const graph = guidanceGraph(skill)
+        for (const [step, { files, limit }] of Object.entries(steps)) {
+            for (const file of files)
+                assert.ok(graph.has(file), `the Task's ${step} step loads ${file}, which it can't reach`)
+            const loaded = bytes(files)
+            assert.ok(loaded <= limit, `the Task's ${step} step reads ${loaded} bytes; its limit is ${limit}`)
         }
     })
 

@@ -4,6 +4,7 @@ Read this when publishing a GitHub review, inline comments, replies, or a conver
 
 ## Approval
 
+- **"Comment" means a review.** On a PR under review, a comment the maintainer asks for is a review with the Comment verdict, so it sits with the code review. Post a general conversation comment (`add_issue_comment`) only when they ask for one.
 - Privately present:
   - the complete proposed review text;
   - an explicit Comment, Approve, or Request Changes verdict;

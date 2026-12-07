@@ -62,6 +62,13 @@ function memoryMcp(name: string, tools: string[]) {
             },
         })
 }
+/**
+ * The most a session's default tool declarations may take, in estimated tokens (characters / 4). Raised from 2500 for
+ * the listed workflow step tools (start_task, publish_plan, set_activity, submit_task, ship_task): declaring them in the
+ * codemode description saves the schema lookup each would otherwise cost on every Task (about 15 per Task measured).
+ */
+const DEFAULT_DECLARATIONS_TOKENS = 3000
+
 function measurement(context: TranscriptContext) {
     const tools = getCurrentTools(context.messages)
     const serialized = JSON.stringify(
@@ -79,7 +86,7 @@ function git(root: string, ...args: string[]) {
 }
 
 describe("workflow model-facing contracts", () => {
-    it("registers exactly the reviewed operation inventory, with native deferred object contracts", () => {
+    it("registers exactly the reviewed operation inventory, with native object contracts, deferred but for start_task", () => {
         const tools = registeredWorkflowTools()
         assert.deepEqual(tools.map((t) => t.name).sort(), [...expectedWorkflowTools].sort())
         assert.equal(new Set(tools.map((t) => t.name)).size, tools.length)
@@ -99,7 +106,18 @@ describe("workflow model-facing contracts", () => {
                 for (const [key, child] of Object.entries(value)) checkChoices(child, `${location}.${key}`)
             }
             checkChoices(json(tool.parameters), tool.name)
-            assert.equal(tool.exposure, "deferred")
+            // The step tools are listed in the codemode description; every other operation stays deferred.
+            const listed = [
+                "start_task",
+                "start_epic",
+                "process_plan_tasks",
+                "start_pr_review",
+                "publish_plan",
+                "set_activity",
+                "submit_task",
+                "ship_task",
+            ]
+            assert.equal(tool.exposure, listed.includes(tool.name) ? "codemode" : "deferred", tool.name)
             assert.match(tool.namespace!.name, /^workflows_/)
             assert.deepEqual(
                 claudeCodeSchema(json(tool.parameters)),
@@ -184,6 +202,21 @@ describe("workflow model-facing contracts", () => {
         assert.ok("anyOf" in json(mcp).properties.registrations.items)
     })
 
+    it("rejects an input a publication tool doesn't take at that tool, naming only its own inputs", async () => {
+        const tools = registeredWorkflowTools()
+        const record = tools.find((t) => t.name === "record_tracker_publication")!
+        await assert.rejects(
+            record.execute(
+                "id",
+                { entityDir: "x", source: "plan.md", evidence: { tool: "t", arguments: {}, response: {} } },
+                undefined,
+                undefined,
+                { cwd: os.tmpdir(), isProjectTrusted: () => false } as never,
+            ),
+            (error: Error) => error.message.includes("(accepted: entityDir, evidence)"),
+        )
+    })
+
     it("takes GitHub Phase reads as evidence and maps only genuine Linear empty leaves to domain nulls", () => {
         const github = githubPhaseReads({
             server: "github",
@@ -223,7 +256,7 @@ describe("workflow model-facing contracts", () => {
             const m = measurement(h.requests[0])
             assert.ok(m.count <= 10)
             assert.ok(m.count <= 128)
-            assert.ok(m.tokens <= 2500)
+            assert.ok(m.tokens <= DEFAULT_DECLARATIONS_TOKENS, `default declarations take ${m.tokens} tokens`)
             assert.ok(m.bytes <= 94354 * 0.2)
             const workflowNames = new Set(expectedWorkflowTools)
             assert.ok(m.tools.every((t) => !workflowNames.has(t.name as (typeof expectedWorkflowTools)[number])))
@@ -292,7 +325,7 @@ describe("workflow model-facing contracts", () => {
             for (const request of h.requests) {
                 const m = measurement(request)
                 assert.ok(m.count <= 10)
-                assert.ok(m.tokens <= 2500)
+                assert.ok(m.tokens <= DEFAULT_DECLARATIONS_TOKENS)
                 assert.ok(
                     !m.tools.some((t) =>
                         expectedWorkflowTools.includes(t.name as (typeof expectedWorkflowTools)[number]),
@@ -502,7 +535,7 @@ describe("workflow model-facing contracts", () => {
                 for (const request of h.requests) {
                     const m = measurement(request)
                     assert.ok(m.count <= 10)
-                    assert.ok(m.tokens <= 2500)
+                    assert.ok(m.tokens <= DEFAULT_DECLARATIONS_TOKENS)
                     assert.ok(m.tools.every((t) => !names.has(t.name as (typeof expectedWorkflowTools)[number])))
                 }
                 assert.deepEqual(JSON.parse(fs.readFileSync(metadataPath, "utf8")).tracker, initial.tracker)

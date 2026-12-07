@@ -1,4 +1,6 @@
 import { mcpResponsePayload, type McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
+import type { GitHubTracker } from "../config.js"
+import { validateGitHubPhaseField } from "../phase.js"
 import { matchesGitHubProjectAddress } from "../policy.js"
 import { requireProviderCall } from "../provider-evidence.js"
 import type { ProviderEvidence } from "../resource-ids/operations.js"
@@ -100,6 +102,93 @@ export function itemFieldEntry(response: Record<string, unknown>, name: string):
         id: positiveInteger(entry.id, `${name} field ID`),
         dataType: text(entry.data_type),
         value: value == null ? null : text(object(value, `${name} value`).name),
+    }
+}
+
+/** One issue's item in the configured Project, as a filtered `list_project_items` read holds it. */
+export type IssueProjectItem =
+    | { state: "missing" }
+    | { state: "found"; itemId: number; status: string; priority?: string }
+
+/**
+ * The configured Project's item for one issue, from a `list_project_items` read that requested the Status field (and
+ * Priority when it's Project-scoped, and Phase when configured): its numeric ID, Status, and Priority. Checks the
+ * read addressed the configured Project, and that the Phase field, when configured, is the configured single-select.
+ * Starting a Task or an Epic, and reading a parent's child issues, take an issue's board facts through here.
+ */
+export function issueProjectItem(
+    tracker: GitHubTracker,
+    evidence: ProviderEvidence,
+    number: number,
+    tools: McpToolCatalog,
+): IssueProjectItem {
+    requireProjectCall(
+        { mcpServer: tracker.mcpServer, ...tracker.project },
+        evidence,
+        "projects_list",
+        { method: "list_project_items" },
+        tools,
+        "Project item",
+    )
+    const fieldNames = issueProjectFieldNames(tracker)
+    const requested = evidence.arguments.field_names
+    const absent = fieldNames.filter((name) => !Array.isArray(requested) || !requested.includes(name))
+    if (absent.length) throw new Error(`read the Project item with field_names including ${absent.join(", ")}`)
+    const response = mcpResponsePayload(evidence.response)
+    const items = Array.isArray(response.items) ? response.items : []
+    const repository = `${tracker.repository.owner}/${tracker.repository.repo}`.toLowerCase()
+    const matches = items.filter((entry) => {
+        const content = (entry as Record<string, unknown>)?.content as Record<string, unknown> | undefined
+        return (
+            content?.number === number &&
+            typeof content.repository === "string" &&
+            content.repository.toLowerCase() === repository
+        )
+    }) as Record<string, unknown>[]
+    if (matches.length === 0) return { state: "missing" }
+    if (matches.length > 1) throw new Error(`the Project has several items for #${number}`)
+    const entry = matches[0]
+    const field = (name: string) => itemFieldEntry(entry, name)
+    const status = field(tracker.fields.status.field)
+    if (status.state === "absent" || status.value === null) throw new Error(`#${number} has no Project Status`)
+    const priority =
+        tracker.fields.priority.scope === "project"
+            ? field(tracker.fields.priority.field)
+            : { state: "absent" as const }
+    if (tracker.fields.phase) {
+        const phase = field(tracker.fields.phase.field)
+        if (phase.state === "absent")
+            throw new Error(`the Project item read returned no ${tracker.fields.phase.field} entry`)
+        validateGitHubPhaseField(tracker.fields.phase, {
+            provider: "github",
+            field: { name: tracker.fields.phase.field, dataType: phase.dataType },
+            current: phase.value,
+        })
+    }
+    return {
+        state: "found",
+        itemId: positiveInteger(entry.id, "Project item ID"),
+        status: status.value,
+        ...(priority.state === "present" && priority.value !== null ? { priority: priority.value } : {}),
+    }
+}
+
+/** The fields an issue's Project item read must request: Status, Project-scoped Priority, and Phase when configured. */
+export function issueProjectFieldNames(tracker: GitHubTracker): string[] {
+    return [
+        tracker.fields.status.field,
+        ...(tracker.fields.priority.scope === "project" ? [tracker.fields.priority.field] : []),
+        ...(tracker.fields.phase ? [tracker.fields.phase.field] : []),
+    ]
+}
+
+/** The filtered `list_project_items` arguments that read one issue's item in the configured Project. */
+export function issueProjectItemQuery(tracker: GitHubTracker, number: number) {
+    return {
+        method: "list_project_items",
+        ...projectAddress({ mcpServer: tracker.mcpServer, ...tracker.project }),
+        query: `repo:${tracker.repository.owner}/${tracker.repository.repo} is:issue #${number}`,
+        field_names: issueProjectFieldNames(tracker),
     }
 }
 

@@ -223,6 +223,58 @@ export function roleContext<P extends string, T>(role: RoleName, value: Role<T>,
     }
 }
 
+/**
+ * Where the tracker's provider calls go that the agent still makes itself (adding an issue to the Project, reading a
+ * Project item, reading an issue): its MCP server and repository, and the Project with its field names on GitHub, or
+ * the team on Linear. Never the Status, Priority, Phase, or label values: the prepare tools resolve those.
+ */
+export function trackerAddress(config: TrackerConfig) {
+    switch (config.provider) {
+        case "github":
+            return {
+                provider: config.provider,
+                mcpServer: config.mcpServer,
+                repository: config.repository,
+                project: config.project,
+                fields: {
+                    status: config.fields.status.field,
+                    priority: { scope: config.fields.priority.scope, field: config.fields.priority.field },
+                    ...(config.fields.phase ? { phase: config.fields.phase.field } : {}),
+                },
+            }
+        case "linear":
+            return { provider: config.provider, mcpServer: config.mcpServer, team: config.team }
+    }
+}
+
+/**
+ * Whether a Linear issue read is in the configured team: its `team` is the name, or an object with one. A read without
+ * a team says nothing either way.
+ */
+export function inConfiguredTeam(tracker: LinearTracker, issue: Record<string, unknown>): boolean {
+    const team = issue.team
+    const name = typeof team === "string" ? team : (team as { name?: unknown } | null | undefined)?.name
+    return name === undefined || name === tracker.team
+}
+
+/** Where the forge's provider calls go: its MCP server and repository. */
+export function forgeAddress(config: GitHubForge) {
+    return { provider: config.provider, mcpServer: config.mcpServer, repository: config.repository }
+}
+
+/**
+ * A role in a compact reply: `enabled` with what its calls need, or `disabled` with the reason, the same states
+ * `roleContext` reports.
+ */
+export function roleAddress<T, A>(role: RoleName, value: Role<T>, address: (config: T) => A) {
+    switch (value.state) {
+        case "on":
+            return { state: "enabled" as const, ...address(value.config) }
+        case "off":
+            return { state: "disabled" as const, reason: `The ${role} ${roleOffReason(role, value)}.` }
+    }
+}
+
 export function assertConfiguredPriority(config: TrackerConfig, priority: string): void {
     if (config.provider === "linear") {
         linearPriorityNumber(priority)

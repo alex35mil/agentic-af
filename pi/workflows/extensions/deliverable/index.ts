@@ -32,6 +32,8 @@ import {
 } from "./parts.js"
 import { runUmbrellaPush, runUmbrellaSync, UmbrellaInputSchema, UmbrellaInputValidator } from "./umbrella.js"
 import { beginUserReview, endUserReview } from "./user-review.js"
+import { submitTask, SubmitTaskSchema, SubmitTaskValidator } from "./submit.js"
+import { shipTask, ShipTaskSchema, ShipTaskValidator } from "./ship.js"
 
 const UserReviewInputSchema = Type.Object(
     { entityDir: Type.String({ minLength: 1, description: "Task directory" }) },
@@ -43,7 +45,7 @@ export default function (pi: ExtensionAPI): void {
     const tools = workflowTools(pi, "delivery")
     const catalog = observeMcpTools(pi)
     const text = (result: unknown) => ({
-        content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
         details: result,
     })
     const readPart = (
@@ -51,6 +53,34 @@ export default function (pi: ExtensionAPI): void {
         evidence: Parameters<typeof pullRequestState>[1],
         number: number,
     ) => pullRequestState(scope, evidence, number, catalog)
+
+    // Step tools, listed in the codemode description: each returns the calls to run in one script.
+    tools.registerTool(
+        {
+            name: "submit_task",
+            label: "submit_task",
+            description: "Open the delivery's PR after its commits: next is the push, the PR create, and In Review.",
+            parameters: SubmitTaskSchema,
+            async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+                return text(await submitTask(ctx.cwd, parse(SubmitTaskValidator, params), catalog))
+            },
+        },
+        { listed: true },
+    )
+    tools.registerTool(
+        {
+            name: "ship_task",
+            label: "ship_task",
+            description:
+                "Merge the delivery's PR, then finish: Done, the unblocked report, cleanup, and session analysis.",
+            parameters: ShipTaskSchema,
+            async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+                return text(shipTask(ctx.cwd, parse(ShipTaskValidator, params), catalog))
+            },
+        },
+        { listed: true },
+    )
+
     tools.registerTool({
         name: "mark_task_in_parts",
         label: "mark_task_in_parts",
@@ -117,7 +147,7 @@ export default function (pi: ExtensionAPI): void {
             const merge = githubMergeProof(ctx.cwd, input, catalog)
             const result = await runDeliveryCleanup({ entityDir: input.entityDir, merge }, { cwd: ctx.cwd })
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -131,7 +161,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = prepareMergeResolutionComment(ctx.cwd, parseMergeResolutionCommentInput(params), catalog)
             return {
-                content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+                content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
             }
         },
@@ -145,7 +175,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
             const result = runUmbrellaSync(input.parentDir, ctx.cwd)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     tools.registerTool({
@@ -157,7 +187,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
             const result = runUmbrellaPush(input.parentDir, ctx.cwd)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     tools.registerTool({
@@ -169,7 +199,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UserReviewInputValidator, params)
             const result = beginUserReview(ctx.cwd, input.entityDir)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
     tools.registerTool({
@@ -181,7 +211,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UserReviewInputValidator, params)
             const result = endUserReview(ctx.cwd, input.entityDir)
-            return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], details: result }
+            return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 }
