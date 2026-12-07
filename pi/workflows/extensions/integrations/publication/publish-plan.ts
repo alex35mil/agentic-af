@@ -126,7 +126,10 @@ export async function publishPlan(
             return {
                 state: "ready",
                 next: [{ ...result.mutation, record: record() }],
-                then: "Report the publication in one line, with its URL. When the record reports a failed pin, say so in that line and never retry it; the maintainer can pin the comment by hand.",
+                then:
+                    "announcement" in result
+                        ? "The record returns the plan-update note as `mutation`: post it and record it the same way. Report the update in one line."
+                        : "Report the publication in one line, with its URL. When the record reports a failed pin, say so in that line and never retry it; the maintainer can pin the comment by hand.",
             }
         case "reads-required":
             return {

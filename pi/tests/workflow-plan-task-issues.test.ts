@@ -1260,6 +1260,10 @@ describe("Epic Task issue processing", () => {
             assert.throws(processIssues, /isn't accepted yet/)
             planRound(1, "blocked", reviewed)
             await assert.rejects(accept(), /plan-001 blocked/)
+            // A reviewed copy the parser refuses, with the plan fixed since: the error names the stale review.
+            const misordered = reviewed.replace(/(\*\*Summary:\*\* [^\n]*\n)/, "$1**Blocked by:** `Parser`\n")
+            planRound(2, "approved", misordered, { kind: "verification", of: 1 })
+            await assert.rejects(accept(), /changed after plan-002[\s\S]*doesn't parse/)
             planRound(2, "approved", reviewed, { kind: "verification", of: 1 })
             // A Task added after the review isn't accepted.
             fs.writeFileSync(epicPath, plan(section("Parser"), section("CLI"), section("Docs")))
@@ -1937,7 +1941,7 @@ describe("process_plan_tasks", () => {
                         : [
                               {
                                   id: 5000 + number,
-                                  content: { number, repository: "example/app" },
+                                  content: { id: 1000 + number, number, repository: "example/app" },
                                   fields: [
                                       field(1, "Status", fields.status),
                                       field(2, "Priority", fields.priority),
@@ -2048,13 +2052,59 @@ describe("process_plan_tasks", () => {
                 repair.next.map((step) => step.arguments.method),
                 ["add_project_item", "update_project_item", "update_project_item"],
             )
-            // A queued Task that isn't the parent's child can't be processed.
-            const stray = processPlanTasks(
-                root,
-                { entityDir: directory, reads: { parent, children: [subIssuePage(10, 1, [])], items: [] } },
-                tools,
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("links a tagged issue that isn't a child yet, only after reading it", async () => {
+        const { root, directory, write } = await repo("github")
+        try {
+            write(plan(section("Parser", "#11")))
+            const parent = projectItems(10, { status: "In Progress", priority: "High" })
+            const children = [subIssuePage(10, 1, [])]
+            const run = (links?: unknown[]) =>
+                processPlanTasks(
+                    root,
+                    { entityDir: directory, reads: { parent, children, items: [], ...(links ? { links } : {}) } },
+                    tools,
+                )
+            // Nothing is written before the issue's read: it's asked for under `links`, a list.
+            const asked = run()
+            assert.ok(asked.state === "readRequired", JSON.stringify(asked))
+            assert.deepEqual(
+                asked.reads.map((read) => [read.as, read.list, read.arguments.query]),
+                [["links", true, "repo:example/app is:issue #11"]],
             )
-            assert.equal(stray.state, "stop")
+            // Queued on the board: the sub-issue add, with the issue ID from its Project item.
+            const linked = run([projectItems(11, { status: "Todo" })])
+            assert.ok(linked.state === "ready", JSON.stringify(linked))
+            assert.deepEqual(linked.next[0].arguments, {
+                method: "add",
+                ...repository,
+                issue_number: 10,
+                sub_issue_id: 1011,
+            })
+            // Off the board: it goes on the board first, since only its Project item carries the issue ID.
+            const offBoard = run([projectItems(11)])
+            assert.ok(offBoard.state === "ready")
+            assert.equal(offBoard.next[0].arguments.method, "add_project_item")
+            // Started elsewhere: never linked.
+            const started = run([projectItems(11, { status: "In Progress" })])
+            assert.match(started.state === "stop" ? started.reason : "", /can't be linked as a queued Task/)
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("refuses later reads without the earlier rounds' reads", async () => {
+        const { root, directory, write } = await repo("github")
+        try {
+            write(plan(section("Parser", "#11")))
+            assert.throws(
+                () => processPlanTasks(root, { entityDir: directory, reads: { items: [projectItems(11)] } }, tools),
+                /parent, children/,
+            )
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -2171,6 +2221,117 @@ describe("process_plan_tasks", () => {
                 result.facts?.startable.map((task) => task.marker),
                 ["ENG-11"],
             )
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("links a tagged Linear issue only when it's queued and sits nowhere else", async () => {
+        const { root, directory, write } = await repo("linear")
+        try {
+            write(plan(section("Parser", "ENG-11")))
+            const asked = processPlanTasks(root, { entityDir: directory }, tools)
+            assert.ok(asked.state === "readRequired")
+            const [parentRead, listing] = asked.reads
+            const reads = {
+                parent: {
+                    tool: parentRead.tool,
+                    arguments: parentRead.arguments,
+                    response: text({ uuid: "project-uuid", priority: { value: 2, name: "High" } }),
+                },
+                children: [
+                    {
+                        tool: listing.tool,
+                        arguments: listing.arguments,
+                        response: text({ issues: [], hasNextPage: false }),
+                    },
+                ],
+            }
+            const run = (issue?: Record<string, unknown>) =>
+                processPlanTasks(
+                    root,
+                    {
+                        entityDir: directory,
+                        reads: {
+                            ...reads,
+                            ...(issue
+                                ? {
+                                      links: [
+                                          {
+                                              tool: "mcp__linear__get_issue",
+                                              arguments: { id: "ENG-11" },
+                                              response: text({ id: "ENG-11", uuid: "eng-11-uuid", ...issue }),
+                                          },
+                                      ],
+                                  }
+                                : {}),
+                        },
+                    },
+                    tools,
+                )
+            const read = run()
+            assert.ok(read.state === "readRequired")
+            assert.deepEqual(
+                read.reads.map((entry) => [entry.as, entry.tool, entry.arguments.id]),
+                [["links", "mcp__linear__get_issue", "ENG-11"]],
+            )
+            const linked = run({ status: "Todo" })
+            assert.ok(linked.state === "ready", JSON.stringify(linked))
+            assert.deepEqual(linked.next[0].arguments, { id: "ENG-11", project: "project-uuid" })
+            // A started issue, or one under another Project, is never moved.
+            assert.equal(run({ status: "In Progress" }).state, "stop")
+            assert.equal(run({ status: "Todo", projectId: "other-project" }).state, "stop")
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it("links a tagged Linear issue under a parent Task only when it's in no Project and has no other parent", async () => {
+        const { root } = await repo("linear")
+        try {
+            const parent = await parentTask(root, "linear")
+            await parent.write(subtasks(section("Parse", "ENG-21")))
+            const asked = processPlanTasks(root, { entityDir: parent.directory }, tools)
+            assert.ok(asked.state === "readRequired")
+            const [parentRead, listing] = asked.reads
+            const reads = {
+                parent: {
+                    tool: parentRead.tool,
+                    arguments: parentRead.arguments,
+                    response: text({ id: "ENG-20", priority: { value: 2, name: "High" } }),
+                },
+                children: [
+                    {
+                        tool: listing.tool,
+                        arguments: listing.arguments,
+                        response: text({ issues: [], hasNextPage: false }),
+                    },
+                ],
+            }
+            const run = (issue: Record<string, unknown>) =>
+                processPlanTasks(
+                    root,
+                    {
+                        entityDir: parent.directory,
+                        reads: {
+                            ...reads,
+                            links: [
+                                {
+                                    tool: "mcp__linear__get_issue",
+                                    arguments: { id: "ENG-21" },
+                                    response: text({ id: "ENG-21", uuid: "eng-21-uuid", ...issue }),
+                                },
+                            ],
+                        },
+                    },
+                    tools,
+                )
+            const linked = run({ status: "Todo" })
+            assert.ok(linked.state === "ready", JSON.stringify(linked))
+            assert.deepEqual(linked.next[0].arguments, { id: "ENG-21", parentId: "ENG-20" })
+            // In a Project it's already an Epic's Task; under another issue it's that issue's subtask.
+            assert.equal(run({ status: "Todo", projectId: "epic-project" }).state, "stop")
+            assert.equal(run({ status: "Todo", parentId: "ENG-99" }).state, "stop")
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }

@@ -47,6 +47,13 @@ export function boardStep(
     action: Action,
     tools: McpToolCatalog,
 ): BoardStep {
+    // Reads accumulate: the second round builds on the first, so they come together.
+    const later = (["statusField", "item", "added"] as const).filter((key) => reads[key] !== undefined)
+    const missing = (["membership", "fields"] as const).filter((key) => reads[key] === undefined)
+    if (later.length && missing.length)
+        throw new Error(
+            `board reads ${later.join(", ")} need the earlier round's ${missing.join(", ")} too: pass every read so far`,
+        )
     const context = incomingPullRequestContext(cwd, reference, tools)
     const board = context.project
     if (board.state !== "enabled") return { state: "none" }

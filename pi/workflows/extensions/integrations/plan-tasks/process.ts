@@ -8,6 +8,7 @@ import {
     type McpToolCatalog,
 } from "../../../../extensions/__lib/mcp.js"
 import { PRIORITY_NOT_SET } from "../../__lib/domain.js"
+import { planTaskMarker } from "../../__lib/plan-tasks.js"
 import type { ReadRequired, Ready, Step, Stop } from "../../__lib/steps.js"
 import type { GitHubTracker, LinearTracker } from "../config.js"
 import { issueProjectItem, issueProjectItemQuery } from "../github/project-reads.js"
@@ -16,8 +17,11 @@ import { EvidenceSchema } from "../resource-ids/tool.js"
 import {
     type GitHubPlanChild,
     type LinearPlanChild,
+    type LinkCandidate,
     parentContext,
+    type ParentContext,
     type PlanChildren,
+    readPlanTasks,
     reconcilePlanTaskIssues,
     type StartableTask,
 } from "./issues.js"
@@ -25,7 +29,8 @@ import {
 // `process_plan_tasks`: Task issue processing for a parent (an Epic or a parent Task) as one step. It asks for the
 // parent's Priority and its children, builds their facts itself, and returns reconcile_plan_task_issues' next steps
 // ready to run: each create with its record, each tag record, board repair, and reorder, or the follow-up tools once
-// complete. The agent calls it again after running them, until it completes. It calls no provider.
+// complete. The agent calls it again after running them, until it completes. It calls no provider. A tagged existing
+// issue that isn't a child yet is read under `links`, then linked before its board is repaired.
 
 const PAGE = 100
 const LINEAR_PAGE = 250
@@ -35,6 +40,7 @@ const ReadsSchema = Type.Object(
         parent: Type.Optional(EvidenceSchema),
         children: Type.Optional(Type.Array(EvidenceSchema)),
         items: Type.Optional(Type.Array(EvidenceSchema)),
+        links: Type.Optional(Type.Array(EvidenceSchema)),
     },
     { additionalProperties: false },
 )
@@ -45,7 +51,8 @@ export const ProcessPlanTasksSchema = Type.Object(
         entityDir: Type.String({ minLength: 1 }),
         reads: Type.Optional(
             Type.Unknown({
-                description: "{ parent, children: [pages], items: [one per child] }",
+                description:
+                    "Every read so far: { parent, children: [pages], items: [one per child], links: [one per linked issue] }",
             }),
         ),
     },
@@ -54,7 +61,7 @@ export const ProcessPlanTasksSchema = Type.Object(
 export const ProcessPlanTasksValidator = compile(ProcessPlanTasksSchema)
 
 type Reads = Static<typeof ReadsSchema>
-type ReadKey = "parent" | "children" | "items"
+type ReadKey = "parent" | "children" | "items" | "links"
 
 export type ProcessPlanTasks =
     | ReadRequired<ReadKey>
@@ -71,16 +78,24 @@ export function processPlanTasks(
 ): ProcessPlanTasks {
     const ctx = parentContext(cwd, input.entityDir, tools)
     const reads: Reads = input.reads === undefined ? {} : parse(ReadsValidator, input.reads)
+    assertEarlierReads(reads)
     const tracker = ctx.tracker
     const gathered =
         tracker.provider === "github"
             ? githubChildren(tracker, ctx.item, reads, tools)
             : linearChildren(tracker, ctx.item, reads, tools)
     if (gathered.state !== "ready") return gathered
+    const links = linkCandidates(ctx, gathered.children, reads, tools)
+    if (links.state !== "ready") return links
 
     const plan = reconcilePlanTaskIssues(
         cwd,
-        { entityDir: input.entityDir, parentPriority: gathered.parentPriority, children: gathered.children },
+        {
+            entityDir: input.entityDir,
+            parentPriority: gathered.parentPriority,
+            children: gathered.children,
+            candidates: links.candidates,
+        },
         tools,
     )
     switch (plan.state) {
@@ -113,6 +128,7 @@ export function processPlanTasks(
                     case "cancel":
                     case "close":
                     case "reorder":
+                    case "link":
                         return step.mutation
                 }
             })
@@ -132,7 +148,96 @@ export function processPlanTasks(
     }
 }
 
+/**
+ * Reads accumulate: a later round's reads build on the first round's, so they come together. Without this, a call that
+ * drops `parent` and `children` gets asked for them again, round after round.
+ */
+function assertEarlierReads(reads: Reads): void {
+    const later = (["items", "links"] as const).filter((key) => reads[key] !== undefined)
+    const missing = (["parent", "children"] as const).filter((key) => reads[key] === undefined)
+    if (later.length && missing.length)
+        throw new Error(
+            `reads ${later.join(", ")} need the earlier rounds' ${missing.join(", ")} too: pass every read so far`,
+        )
+}
+
 type Gathered = { state: "ready"; parentPriority: string; children: PlanChildren } | ReadRequired<ReadKey> | Stop
+
+/**
+ * The tagged, uncanceled Tasks whose issue isn't a child yet: one read each under `links`, in plan order, then their
+ * facts. GitHub reads the Project item (its `content.id` is the issue ID linking needs); Linear reads the issue.
+ */
+function linkCandidates(
+    ctx: ParentContext,
+    children: PlanChildren,
+    reads: Reads,
+    tools: McpToolCatalog,
+): { state: "ready"; candidates: LinkCandidate[] } | ReadRequired<ReadKey> {
+    const known = new Set(children.issues.map((issue) => issue.marker))
+    const markers = readPlanTasks(ctx).flatMap((task) => {
+        const marker = planTaskMarker(task)
+        return marker && !(task.issue === "tagged" && task.canceled) && !known.has(marker) ? [marker] : []
+    })
+    if (markers.length === 0) return { state: "ready", candidates: [] }
+    const tracker = ctx.tracker
+    const server = tracker.mcpServer
+    const request = (marker: string) =>
+        tracker.provider === "github"
+            ? call(server, "projects_list", issueProjectItemQuery(tracker, Number(marker.slice(1))), tools)
+            : call(server, "get_issue", { id: marker }, tools)
+    const given = reads.links ?? []
+    if (given.length < markers.length)
+        return {
+            state: "readRequired",
+            reads: markers
+                .slice(given.length)
+                .map((marker) => ({ ...request(marker), as: "links" as const, list: true as const })),
+        }
+    const candidates = markers.map((marker, index): LinkCandidate => {
+        const evidence = given[index]
+        const expected = request(marker)
+        requireProviderCall(
+            evidence,
+            {
+                server,
+                operation: tracker.provider === "github" ? "projects_list" : "get_issue",
+                expected: expected.arguments,
+            },
+            tools,
+            "linked issue",
+        )
+        switch (tracker.provider) {
+            case "github": {
+                const item = issueProjectItem(tracker, evidence, Number(marker.slice(1)), tools)
+                if (item.state === "missing") return { provider: "github", marker }
+                const entries = (mcpResponsePayload(evidence.response).items ?? []) as Record<string, unknown>[]
+                const content = entries
+                    .map((entry) => entry.content as Record<string, unknown> | undefined)
+                    .find((value) => value?.number === Number(marker.slice(1)))
+                if (typeof content?.id !== "number") throw new Error(`${marker}'s Project item has no issue ID`)
+                return { provider: "github", marker, issueId: content.id, status: item.status }
+            }
+            case "linear": {
+                const issue = mcpResponsePayload(evidence.response)
+                if (issue.id !== marker || typeof issue.uuid !== "string")
+                    throw new Error(`the linked issue read isn't ${marker}`)
+                const text = (value: unknown) => (typeof value === "string" && value ? value : undefined)
+                const status = text(issue.status)
+                const project = text(issue.projectId)
+                const parent = text(issue.parentId)
+                return {
+                    provider: "linear",
+                    marker,
+                    uuid: issue.uuid,
+                    ...(status ? { status } : {}),
+                    ...(project ? { project } : {}),
+                    ...(parent ? { parent } : {}),
+                }
+            }
+        }
+    })
+    return { state: "ready", candidates }
+}
 
 const call = (server: string, operation: string, args: Record<string, unknown>, tools: McpToolCatalog) => {
     const address = resolveMcpTool(server, operation, tools)

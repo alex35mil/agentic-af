@@ -437,6 +437,20 @@ describe("workflow reviewer isolation", () => {
                 ],
                 [
                     "review_task",
+                    standalone(
+                        "feature",
+                        {
+                            // A Task list acceptance can't parse: Blocked by after Summary.
+                            "plan.md":
+                                "# Plan\n\n## Overview\n\nDo it.\n\n## Subtasks\n\n### One\n\n**Kind:** `feature`\n**Summary:** One.\n\n### Two\n\n**Kind:** `feature`\n**Summary:** Two.\n**Blocked by:** `One`\n",
+                        },
+                        "misordered",
+                    ),
+                    "plan",
+                    /doesn't parse/,
+                ],
+                [
+                    "review_task",
                     entity(
                         ".piton/.local/tasks/orphan/work/7-example",
                         { entity: "task", kind: "feature", parent: { kind: "none" } },

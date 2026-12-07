@@ -120,6 +120,14 @@ export type PlanChildren = Static<typeof PlanChildrenSchema>
 
 type ChildFacts = GitHubPlanChild | LinearPlanChild
 
+/**
+ * An existing issue the plan tags that isn't a child of the parent yet, from its own read: what linking it needs. A
+ * GitHub issue's numeric ID comes from its Project item, so an off-board issue has none until it's added.
+ */
+export type LinkCandidate =
+    | { provider: "github"; marker: string; issueId?: number; status?: string }
+    | { provider: "linear"; marker: string; uuid: string; status?: string; project?: string; parent?: string }
+
 export const ReconcilePlanTaskIssuesSchema = Type.Object(
     {
         entityDir: Type.String({ minLength: 1, description: "The parent's directory: an Epic or a parent Task" }),
@@ -158,7 +166,7 @@ export type PlanTaskIssueStep =
     | {
           title: string
           marker: string
-          effect: "addToProject" | "setStatus" | "setPriority" | "cancel" | "close" | "reorder"
+          effect: "addToProject" | "setStatus" | "setPriority" | "cancel" | "close" | "reorder" | "link"
           mutation: Mutation
       }
 /** A tool to run once every Task has its issue, in order. */
@@ -220,10 +228,11 @@ export function readPlanTasks(ctx: ParentContext): PlanTask[] {
 // progress, so a first run and every retry apply the same rules to each Task in order.
 export function reconcilePlanTaskIssues(
     cwd: string,
-    input: ReconcilePlanTaskIssuesInput,
+    input: ReconcilePlanTaskIssuesInput & { candidates?: LinkCandidate[] },
     tools: McpToolCatalog,
 ): PlanTaskIssuePlan {
     const ctx = parentContext(cwd, input.entityDir, tools)
+    const candidates = new Map((input.candidates ?? []).map((candidate) => [candidate.marker, candidate]))
     assertConfiguredPriority(ctx.tracker, input.parentPriority)
     const tasks = readPlanTasks(ctx)
     const children = input.children
@@ -232,7 +241,7 @@ export function reconcilePlanTaskIssues(
     switch (tracker.provider) {
         case "github":
             if (children.provider !== "github") throw mismatch()
-            return reconcile(ctx, tasks, children.issues, githubCalls(ctx, tracker, input.parentPriority))
+            return reconcile(ctx, tasks, children.issues, githubCalls(ctx, tracker, input.parentPriority), candidates)
         case "linear":
             if (children.provider !== "linear") throw mismatch()
             return reconcile(
@@ -240,6 +249,7 @@ export function reconcilePlanTaskIssues(
                 tasks,
                 linearChildren(ctx.item, children.issues),
                 linearCalls(ctx, tracker, input.parentPriority),
+                candidates,
             )
     }
 }
@@ -270,6 +280,7 @@ function reconcile<C extends ChildFacts>(
     tasks: PlanTask[],
     issues: C[],
     native: NativeCalls<C>,
+    candidates: Map<string, LinkCandidate> = new Map(),
 ): PlanTaskIssuePlan {
     const children = new Map<string, C>()
     for (const child of issues) {
@@ -282,6 +293,7 @@ function reconcile<C extends ChildFacts>(
         started: readPlanTaskDirectories(ctx.directory),
         native,
         lifecycle: lifecycleOf(ctx),
+        candidates,
     }
     const steps: PlanTaskIssueStep[] = []
     for (const task of tasks) {
@@ -407,6 +419,8 @@ interface Reconciliation<C extends ChildFacts> {
     started: Map<string, string>
     native: NativeCalls<C>
     lifecycle: (status: string | undefined) => LifecycleState | undefined
+    /** Tagged issues that aren't children yet, read for linking. */
+    candidates: Map<string, LinkCandidate>
 }
 
 function reconcileTask<C extends ChildFacts>(task: PlanTask, r: Reconciliation<C>): PlanTaskIssueStep[] {
@@ -425,6 +439,8 @@ function reconcileTask<C extends ChildFacts>(task: PlanTask, r: Reconciliation<C
         return [{ title: task.title, marker, effect: "tag", item: r.native.item(matches[0]) }, ...repairs]
     }
     const marker = task.marker
+    // A tagged existing issue that isn't a child yet is linked first; the next round repairs its board.
+    if (!task.canceled && !r.children.has(marker)) return linkChild(task.title, marker, r)
     if (task.canceled) {
         const child = requireChild(marker, r)
         const lifecycle = r.lifecycle(child.status)
@@ -464,6 +480,20 @@ function queuedChild<C extends ChildFacts>(title: string, marker: string, r: Rec
     return r.native.repairBoard(title, child)
 }
 
+/**
+ * Links a tagged issue that isn't a child yet, from its own read: only a queued issue that sits nowhere else. Without
+ * the read, processing asks for it first (`process_plan_tasks`); nothing is written before it.
+ */
+function linkChild<C extends ChildFacts>(title: string, marker: string, r: Reconciliation<C>): PlanTaskIssueStep[] {
+    const candidate = r.candidates.get(marker)
+    if (!candidate)
+        throw new Error(`${marker} is not a child issue of this parent: link it as a child first, then process again`)
+    const lifecycle = r.lifecycle(candidate.status)
+    if (lifecycle !== undefined && lifecycle !== "backlog" && lifecycle !== "todo")
+        throw new Error(`${marker} is ${candidate.status} and can't be linked as a queued Task`)
+    return r.native.link(title, candidate)
+}
+
 function requireChild<C extends ChildFacts>(marker: string, r: Reconciliation<C>): C {
     const child = r.children.get(marker)
     if (!child) throw new Error(`${marker} is not a child issue of this parent`)
@@ -488,6 +518,8 @@ interface NativeCalls<C extends ChildFacts> {
     item(child: C): TaskIssue["item"]
     // The child's issue read, as `start_task` takes it.
     issueRead(child: C): Mutation
+    // Makes a queued existing issue a child of the parent; `link` steps, or a board add first when it needs one.
+    link(title: string, candidate: LinkCandidate): PlanTaskIssueStep[]
 }
 
 /** One move toward the target order: put `marker` directly before or after another child. */
@@ -564,7 +596,39 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, parentPriority: strin
             state_reason: "not_planned",
         }),
     })
+    const addToProject = (title: string, marker: string): PlanTaskIssueStep => ({
+        title,
+        marker,
+        effect: "addToProject",
+        mutation: call("projects_write", {
+            method: "add_project_item",
+            ...board,
+            item_owner: repository.owner,
+            item_repo: repository.repo,
+            item_type: "issue",
+            issue_number: issueNumber(marker),
+        }),
+    })
     return {
+        link(title, candidate) {
+            if (candidate.provider !== "github") throw new Error("a GitHub parent links GitHub issues")
+            // Only a Project item carries the issue's numeric ID: an off-board issue goes on the board first.
+            if (candidate.issueId === undefined) return [addToProject(title, candidate.marker)]
+            // Without replace_parent, GitHub refuses an issue that has another parent.
+            return [
+                {
+                    title,
+                    marker: candidate.marker,
+                    effect: "link",
+                    mutation: call("sub_issue_write", {
+                        method: "add",
+                        ...repository,
+                        issue_number: parentNumber,
+                        sub_issue_id: candidate.issueId,
+                    }),
+                },
+            ]
+        },
         item: (child) => ({ provider: "github", issueNumber: issueNumber(child.marker) }),
         issueRead: (child) =>
             call("issue_read", { method: "get", ...repository, issue_number: issueNumber(child.marker) }),
@@ -582,20 +646,7 @@ function githubCalls(ctx: Context, tracker: GitHubTracker, parentPriority: strin
         repairBoard(title, child) {
             const steps: PlanTaskIssueStep[] = []
             const marker = child.marker
-            if (!child.onBoard)
-                steps.push({
-                    title,
-                    marker,
-                    effect: "addToProject",
-                    mutation: call("projects_write", {
-                        method: "add_project_item",
-                        ...board,
-                        item_owner: repository.owner,
-                        item_repo: repository.repo,
-                        item_type: "issue",
-                        issue_number: issueNumber(marker),
-                    }),
-                })
+            if (!child.onBoard) steps.push(addToProject(title, marker))
             // Automations may add the issue first, e.g. as Backlog with no Priority.
             if (child.status === undefined || child.status === tracker.fields.status.values.backlog)
                 steps.push({
@@ -651,6 +702,30 @@ function linearCalls(ctx: Context, tracker: LinearTracker, parentPriority: strin
     const placement = item.resource === "project" ? { project: item.projectId } : { parentId: item.identifier }
     const statuses = tracker.statuses.issues
     return {
+        link(title, candidate) {
+            if (candidate.provider !== "linear") throw new Error("a Linear parent links Linear issues")
+            // save_issue moves an issue silently, so only one that sits nowhere else, or already here, is placed. Under
+            // a parent Task, an issue in any Project is already an Epic's Task (or its subtask): making it a sub-issue
+            // would move it.
+            const elsewhere =
+                item.resource === "project"
+                    ? candidate.parent !== undefined ||
+                      (candidate.project !== undefined && candidate.project !== item.projectId)
+                    : candidate.project !== undefined ||
+                      (candidate.parent !== undefined && candidate.parent !== item.identifier)
+            if (elsewhere)
+                throw new Error(
+                    `${candidate.marker} sits under ${candidate.parent ?? `Project ${candidate.project}`}; the workflow never moves an issue between parents`,
+                )
+            return [
+                {
+                    title,
+                    marker: candidate.marker,
+                    effect: "link",
+                    mutation: call("save_issue", { id: candidate.marker, ...placement }),
+                },
+            ]
+        },
         item: (child) => ({ provider: "linear", issueId: child.uuid }),
         issueRead: (child) => call("get_issue", { id: child.marker }),
         create: (task) => {
