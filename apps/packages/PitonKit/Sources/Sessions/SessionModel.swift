@@ -3,7 +3,10 @@ import Foundation
 /// One session's view as a client sees it: apply the daemon's snapshot, then its changes in order.
 public struct SessionModel: Sendable, Hashable {
     public let session: SessionKey
-    public private(set) var items: [Item] = []
+    /// The items, oldest first, each with what the conversation shows of it: worked out here when the item changes, so a view
+    /// redrawing does none of it.
+    public private(set) var displays: [ItemDisplay] = []
+    public var items: [Item] { displays.map(\.item) }
     public private(set) var state: ViewState?
     /// The last applied `seq`; send it as `from` when re-watching after a drop.
     public private(set) var seq: UInt64 = 0
@@ -25,7 +28,7 @@ public struct SessionModel: Sendable, Hashable {
 
     public mutating func apply(_ snapshot: Snapshot) throws(ApplyError) {
         guard snapshot.session == session else { throw .wrongSession(snapshot.session) }
-        items = snapshot.items
+        displays = snapshot.items.map(ItemDisplay.init)
         state = snapshot.state
         seq = snapshot.seq
         hasMore = snapshot.hasMore
@@ -38,13 +41,13 @@ public struct SessionModel: Sendable, Hashable {
         seq = line.seq
         switch line.change {
         case .append(let item):
-            items.append(item)
+            displays.append(ItemDisplay(item))
         case .replace(let item):
-            guard let index = items.lastIndex(where: { $0.id == item.id }) else { throw .unknownItem(item.id) }
-            items[index] = item
+            guard let index = displays.lastIndex(where: { $0.id == item.id }) else { throw .unknownItem(item.id) }
+            displays[index] = ItemDisplay(item)
         case .delta(let id, let index, let field, let text):
-            guard let position = items.lastIndex(where: { $0.id == id }),
-                case .assistant(var message) = items[position]
+            guard let position = displays.lastIndex(where: { $0.id == id }),
+                case .assistant(var message, _, _) = displays[position]
             else { throw .unknownItem(id) }
             while message.content.count <= index { message.content.append(.null) }
             let key =
@@ -59,27 +62,27 @@ public struct SessionModel: Sendable, Hashable {
                 }
             block[key] = .string((block[key]?.string ?? "") + text)
             message.content[index] = .object(block)
-            items[position] = .assistant(message)
+            displays[position] = ItemDisplay(.assistant(message))
         case .state(let newState):
             state = newState
         case .reset:
-            items = []
+            displays = []
             awaitingSnapshot = true
         }
     }
 
     /// Older items from `conversation.history`, prepended.
     public mutating func prepend(_ page: ConversationHistory) {
-        let known = Set(items.map(\.id))
-        items.insert(contentsOf: page.items.filter { !known.contains($0.id) }, at: 0)
+        let known = Set(displays.map(\.id))
+        displays.insert(contentsOf: page.items.filter { !known.contains($0.id) }.map(ItemDisplay.init), at: 0)
         hasMore = page.hasMore
     }
 
     /// The tool items of an assistant item, in order.
     public func tools(of message: ItemID) -> [ToolItem] {
-        items.compactMap { item in
-            switch item {
-            case .tool(let tool) where tool.message == message: tool
+        displays.compactMap { display in
+            switch display {
+            case .tool(let tool, _, _) where tool.message == message: tool
             case .user, .assistant, .tool, .summary, .notice, .other: nil
             }
         }
