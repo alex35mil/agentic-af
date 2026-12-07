@@ -9,7 +9,8 @@ import * as path from "node:path"
 import { describe, it } from "node:test"
 
 import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
-import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
+import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
+import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { shipTask } from "../workflows/extensions/deliverable/ship.ts"
 import { submitTask } from "../workflows/extensions/deliverable/submit.ts"
 import { setActivity } from "../workflows/extensions/integrations/activity.ts"
@@ -17,7 +18,14 @@ import { publishPlan } from "../workflows/extensions/integrations/publication/pu
 import { trackerPublication } from "../workflows/extensions/integrations/publication/tracker-publication.ts"
 import { recordResourceIds } from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
-import { linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"
+import { acceptTaskList, kindLabels, linearKindGroup, linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"
+
+/** A plan gate label group: a Task carrying `Gate: Plan` waits for approval of its plan. */
+const planGate = {
+    appliesTo: ["deliverable"] as ("epic" | "deliverable")[],
+    cardinality: "zeroOrMore" as const,
+    values: { plan: { name: "Gate: Plan", color: "#000000", description: "" } },
+}
 
 const tools = workflowMcpCatalog("github", "linear")
 const repository = { owner: "alex", repo: "example" }
@@ -36,7 +44,7 @@ const github = { trackedPublishing: { projectTrusted: false } }
  * A git repository with a started Task #23 on its branch, a GitHub or Linear tracker, and the GitHub forge; `local`
  * makes the Task a local one, with no tracker item.
  */
-function fixture(tracker: "github" | "linear" | "local" = "github", options: { phase?: boolean } = {}) {
+function fixture(tracker: "github" | "linear" | "local" = "github", options: { phase?: boolean; gate?: boolean } = {}) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-steps-")))
     const git = (...args: string[]) =>
         cp.execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim()
@@ -58,6 +66,7 @@ function fixture(tracker: "github" | "linear" | "local" = "github", options: { p
                       mcpServer: "github",
                       repository,
                       project: { owner: "alex", ownerType: "user", number: 2 },
+                      ...(options.gate ? { labels: { groups: { ...kindLabels().groups, gate: planGate } } } : {}),
                       fields: {
                           status: { field: "Status", values: statuses },
                           ...(phase ? { phase: { field: "Phase", values: { ...phaseValues } } } : {}),
@@ -69,6 +78,13 @@ function fixture(tracker: "github" | "linear" | "local" = "github", options: { p
                       mcpServer: "linear",
                       team: "Engineering",
                       ...(phase ? { phase: linearPhases() } : {}),
+                      ...(options.gate
+                          ? {
+                                labels: {
+                                    groups: { kind: linearKindGroup(), gate: { ...planGate, scope: "workspace" } },
+                                },
+                            }
+                          : {}),
                       statuses: { issues: statuses, projects: statuses },
                   },
         forge: { provider: "github", mcpServer: "github", repository },
@@ -257,6 +273,162 @@ describe("workflow step tools", () => {
                 assert.ok(found.then?.includes(url))
             } finally {
                 f.cleanup()
+            }
+        })
+
+        it("reads the issue's labels on a first publication and reports the plan gate, never on an update", async () => {
+            const f = fixture("github", { gate: true })
+            try {
+                const plan = path.join(f.directory, "plan.md")
+                fs.writeFileSync(plan, "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n")
+                // Before anything is posted, it asks for the issue's fresh labels.
+                const asked = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(asked.state === "readRequired", JSON.stringify(asked))
+                assert.deepEqual(
+                    asked.reads.map((read) => [read.as, read.arguments.method]),
+                    [["labels", "get"]],
+                )
+                const { as: _as, ...read } = asked.reads[0]
+                const labelsRead = (names: string[]) => ({
+                    ...read,
+                    response: text({ number: 23, labels: names.map((name) => ({ name })) }),
+                })
+                const marked = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { labels: labelsRead(["Gate: Plan"]) } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(marked.state === "ready", JSON.stringify(marked))
+                assert.deepEqual(marked.facts, { gate: { gate: "awaitApproval", label: "Gate: Plan" } })
+
+                // Published: an update asks for no labels and reports no gate, even with the label still set.
+                const create = marked.next[0]
+                const url = "https://github.com/alex/example/issues/23#issuecomment-99"
+                await trackerPublication(
+                    f.root,
+                    {
+                        entityDir: f.entityDir,
+                        action: "record",
+                        evidence: {
+                            tool: create.tool,
+                            arguments: create.arguments,
+                            response: { id: 99, html_url: url },
+                        },
+                    },
+                    tools,
+                    github.trackedPublishing,
+                )
+                fs.writeFileSync(plan, "# Plan\n\n## Overview\n\nDo it well.\n\n## Steps\n\nOne.\n")
+                const update = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(update.state === "readRequired")
+                assert.deepEqual(
+                    update.reads.map((r) => r.as),
+                    ["published"],
+                )
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("on Linear, asks for the label facts and decides the gate from the catalog", async () => {
+            const f = fixture("linear", { gate: true })
+            try {
+                fs.writeFileSync(
+                    path.join(f.directory, "plan.md"),
+                    "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n",
+                )
+                const asked = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(asked.state === "readRequired" && asked.also?.[0].startsWith("labels"), JSON.stringify(asked))
+                const catalog = [{ id: "gate-plan", name: "Gate: Plan", isGroup: false }]
+                const marked = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, labels: { catalog, applied: ["gate-plan"] } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(marked.state === "ready", JSON.stringify(marked))
+                assert.deepEqual(marked.facts, { gate: { gate: "awaitApproval", label: "Gate: Plan" } })
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("asks no labels and reports no gate for a parent's plan, even in a gated project", async () => {
+            const f = fixture("github", { gate: true })
+            try {
+                // The Task becomes an Epic: its plan waits for acceptance, never a gate.
+                const metadata = path.join(f.directory, "metadata.json")
+                const status = JSON.parse(fs.readFileSync(metadata, "utf8"))
+                const { kind: _kind, branch: _branch, parent: _parent, ...epic } = status
+                fs.writeFileSync(metadata, JSON.stringify({ ...epic, entity: "epic", base: "main" }))
+                const source = "# Epic\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n"
+                fs.writeFileSync(path.join(f.directory, "epic.md"), source)
+                acceptTaskList(f.directory, source)
+                const result = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(result.state === "ready" && result.facts === undefined, JSON.stringify(result))
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("asks no labels and reports no gate for a parent Task's plan, even in a gated project", async () => {
+            const f = fixture("github", { gate: true })
+            try {
+                // Accepting a list of subtasks turns the Task into a parent Task, whose plan waits for acceptance.
+                const source =
+                    "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n\n### Parse\n\n**Kind:** `feature`\n**Summary:** Parse.\n\nParse it.\n"
+                fs.writeFileSync(path.join(f.directory, "plan.md"), source)
+                const round = path.join(f.directory, "reviews", "plan-001")
+                fs.mkdirSync(round, { recursive: true })
+                fs.writeFileSync(path.join(round, "pass.json"), JSON.stringify({ kind: "review" }))
+                fs.writeFileSync(path.join(round, "outcome.json"), JSON.stringify({ exitCode: 0, signoff: "approved" }))
+                fs.writeFileSync(path.join(round, "candidate.md"), source)
+                await acceptPlanTasks(f.directory, { root: f.root, projectConfig: loadProjectConfig(f.root) })
+                assert.equal(readEntityStatus(f.directory).entity, "parentTask")
+                const result = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                assert.ok(result.state === "ready" && result.facts === undefined, JSON.stringify(result))
+            } finally {
+                f.cleanup()
+            }
+        })
+
+        it("reports an unmarked Task's gate as continue, and asks for no labels without a plan gate", async () => {
+            const gated = fixture("github", { gate: true })
+            const plain = fixture("github")
+            try {
+                for (const f of [gated, plain])
+                    fs.writeFileSync(
+                        path.join(f.directory, "plan.md"),
+                        "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n",
+                    )
+                const asked = await publishPlan(
+                    gated.root,
+                    { entityDir: gated.entityDir },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(asked.state === "readRequired")
+                const { as: _as, ...read } = asked.reads[0]
+                const unmarked = await publishPlan(
+                    gated.root,
+                    { entityDir: gated.entityDir, reads: { labels: { ...read, response: text({ labels: [] }) } } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(unmarked.state === "ready")
+                assert.equal(unmarked.facts?.gate.gate, "continue")
+                // Without a plan gate the first call publishes at once, with no gate.
+                const direct = await publishPlan(
+                    plain.root,
+                    { entityDir: plain.entityDir },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.ok(direct.state === "ready" && direct.facts === undefined, JSON.stringify(direct))
+            } finally {
+                gated.cleanup()
+                plain.cleanup()
             }
         })
 

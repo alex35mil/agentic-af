@@ -8,7 +8,12 @@ import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
 import * as project from "../../../../extensions/__lib/project.js"
 import { readEntityStatus, resolveEntityDirectory } from "../../__lib/entity.js"
 import type { ReadRequired, Ready, Step, Stop } from "../../__lib/steps.js"
+import { getMcpToolName, mcpResponsePayload } from "../../../../extensions/__lib/mcp.js"
+import { loadIntegrationRoles } from "../config.js"
+import { type GateOutcome, linearGateLabels, planGate, planGateConfigured } from "../gate.js"
 import type { GitHubApiOptions } from "../github/api.js"
+import { LinearPhaseInputSchema } from "../phase.js"
+import { requireProviderCall } from "../provider-evidence.js"
 import { requireTrackerItem, trackerPlanPublication } from "../records.js"
 import { EvidenceSchema } from "../resource-ids/tool.js"
 import { trackerPublication } from "./tracker-publication.js"
@@ -28,19 +33,41 @@ export const PublishPlanSchema = Type.Object(
                 description: "For a published plan that changed: the one-line plan-update note",
             }),
         ),
-        reads: Type.Optional(
-            Type.Unknown({ description: "{ published: [every read readRequired returned, with its response] }" }),
-        ),
+        reads: Type.Optional(Type.Unknown({ description: "Every read readRequired asks for, under its `as`" })),
+        labels: Type.Optional(Type.Unknown({ description: "Linear: { catalog, applied }, the issue's label facts" })),
     },
     { additionalProperties: false },
 )
 export const PublishPlanValidator = compile(PublishPlanSchema)
 const ReadsValidator = compile(
-    Type.Object({ published: Type.Array(EvidenceSchema, { minItems: 1 }) }, { additionalProperties: false }),
+    Type.Object(
+        {
+            published: Type.Optional(Type.Array(EvidenceSchema, { minItems: 1 })),
+            labels: Type.Optional(EvidenceSchema),
+        },
+        { additionalProperties: false },
+    ),
 )
+const LinearLabelsValidator = compile(LinearPhaseInputSchema)
 
-/** Every read of the published plan (comment pages, or the Linear document and its parent) goes under `published`. */
-export type PublishPlan = ReadRequired<"published"> | Stop | Ready
+/**
+ * Every read of the published plan (comment pages, or the Linear document and its parent) goes under `published`; a
+ * Task's first publication in a project with a plan gate also reads the issue under `labels`.
+ */
+export type PublishPlan = ReadRequired<"published" | "labels"> | Stop | Ready<{ gate: GateOutcome } | undefined>
+
+/** What a first publication's reply says after it, with the plan gate when there is one. */
+function firstThen(gate: GateOutcome | undefined): string {
+    const report =
+        "Report the publication in one line, with its URL. When the record reports a failed pin, say so in that line and never retry it."
+    switch (gate?.gate) {
+        case "awaitApproval":
+            return `${report} The issue carries ${gate.label}: keep Planning and ask the user to approve the plan, unless they said "just do it".`
+        case "continue":
+        case undefined:
+            return report
+    }
+}
 
 const RECORD = "record_tracker_publication"
 
@@ -60,12 +87,59 @@ export async function publishPlan(
     const entityDir = input.entityDir
     const record = (): Step["record"] => ({ tool: RECORD, arguments: { entityDir } })
 
-    const reads = input.reads === undefined ? undefined : parse(ReadsValidator, input.reads).published
+    const given = input.reads === undefined ? {} : parse(ReadsValidator, input.reads)
+    const reads = given.published
     // The saved state picks the path: a pending first publication or note is recovered from the reads; otherwise reads
     // are a published plan's current content, for an update.
     const tracker = requireTrackerItem(status.tracker, "plan publication")
-    const pending =
-        trackerPlanPublication(tracker).state === "pending" || tracker.planAnnouncement?.state === "announcing"
+    const publication = trackerPlanPublication(tracker).state
+
+    // A Task's first publication reports the plan gate from the issue's fresh labels, read before anything is posted.
+    // Updates don't: an approved plan doesn't wait again.
+    const roles = loadIntegrationRoles(root)
+    const gated =
+        status.entity === "task" &&
+        publication !== "published" &&
+        roles.tracker.state === "on" &&
+        planGateConfigured(roles.tracker.config)
+    let gate: GateOutcome | undefined
+    if (gated && roles.tracker.state === "on") {
+        const config = roles.tracker.config
+        switch (tracker.provider) {
+            case "github": {
+                const read = {
+                    tool: getMcpToolName(config.mcpServer, "issue_read", tools),
+                    arguments: { method: "get", ...tracker.repository, issue_number: tracker.external.issueNumber },
+                }
+                if (!given.labels) return { state: "readRequired", reads: [{ ...read, as: "labels" }] }
+                requireProviderCall(
+                    given.labels,
+                    { server: config.mcpServer, operation: "issue_read", expected: read.arguments },
+                    tools,
+                    "issue labels",
+                )
+                const names = ((mcpResponsePayload(given.labels.response).labels ?? []) as unknown[]).map((label) =>
+                    typeof label === "string" ? label : String((label as { name?: unknown }).name ?? ""),
+                )
+                gate = planGate(config, { provider: "github", names })
+                break
+            }
+            case "linear":
+                if (input.labels === undefined)
+                    return {
+                        state: "readRequired",
+                        reads: [],
+                        also: ["labels: the issue's label catalog and its applied label IDs, with complete pagination"],
+                    }
+                if (!LinearLabelsValidator.check(input.labels))
+                    throw new Error("publish_plan labels: pass { catalog, applied }")
+                gate = planGate(config, linearGateLabels(input.labels))
+                break
+        }
+    }
+    const gateFacts = gate ? { facts: { gate } } : {}
+
+    const pending = publication === "pending" || tracker.planAnnouncement?.state === "announcing"
     if (reads && pending) {
         const recovered = await trackerPublication(
             cwd,
@@ -79,13 +153,15 @@ export async function publishPlan(
                 return {
                     state: "ready",
                     next: [{ ...recovered.mutation, record: record() }],
-                    then: "Report the publication in one line, with its URL. When the record reports a failed pin, say so in that line and never retry it.",
+                    then: firstThen(gate),
+                    ...gateFacts,
                 }
             case "identified":
                 return {
                     state: "ready",
                     next: [],
-                    then: `The plan was already published: report it in one line with its URL, ${recovered.url}${"pin" in recovered && recovered.pin.state === "failed" ? ", and that pinning it failed (never retry it)" : ""}.`,
+                    then: `The plan was already published: report it in one line with its URL, ${recovered.url}${"pin" in recovered && recovered.pin.state === "failed" ? ", and that pinning it failed (never retry it)" : ""}.${gate?.gate === "awaitApproval" ? ` The issue carries ${gate.label}: keep Planning and ask the user to approve the plan.` : ""}`,
+                    ...gateFacts,
                 }
             case "announced":
                 return { state: "ready", next: [], then: "The plan-update note was already posted; nothing to run." }
@@ -123,14 +199,18 @@ export async function publishPlan(
         case "mutation-needed":
             // A first publication, an update, or a note left pending: the record returns the next call when there is
             // one (the plan-update note after an update), which the agent runs and records the same way.
-            return {
-                state: "ready",
-                next: [{ ...result.mutation, record: record() }],
-                then:
-                    "announcement" in result
-                        ? "The record returns the plan-update note as `mutation`: post it and record it the same way. Report the update in one line."
-                        : "Report the publication in one line, with its URL. When the record reports a failed pin, say so in that line and never retry it; the maintainer can pin the comment by hand.",
-            }
+            return "announcement" in result
+                ? {
+                      state: "ready",
+                      next: [{ ...result.mutation, record: record() }],
+                      then: "The record returns the plan-update note as `mutation`: post it and record it the same way. Report the update in one line.",
+                  }
+                : {
+                      state: "ready",
+                      next: [{ ...result.mutation, record: record() }],
+                      then: firstThen(gate),
+                      ...gateFacts,
+                  }
         case "reads-required":
             return {
                 state: "readRequired",

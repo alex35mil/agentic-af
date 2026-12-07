@@ -26,6 +26,7 @@ import {
     planGitHubLabelUpdate,
     planLinearLabelUpdate,
 } from "../integrations/labels/selection.js"
+import { type GateOutcome, linearGateLabels, planGate } from "../integrations/gate.js"
 import {
     LinearPhaseInputSchema,
     linearPhaseFacts,
@@ -154,6 +155,8 @@ export interface StartFacts {
     kind?: DeliverableKind
     priority?: string
     comments: DiscussionComment[]
+    /** Whether the plan waits for approval, when the project has a plan gate: a marked Task takes the Planned path. */
+    gate?: GateOutcome
 }
 
 /** What follows a start: the board and blockers, then the branch, which the start already created. */
@@ -446,7 +449,8 @@ async function startGitHub(
     if (Object.keys(update).length)
         next.push(call(server, "issue_write", { method: "update", ...address, ...update }, tools))
     next.push(blockerCheckCall(record))
-    return started(root, initialized, facts, next, skipped)
+    const gate = planGate(tracker, { provider: "github", names: facts.labels })
+    return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, skipped)
 }
 
 function meLogin(server: string, evidence: Static<typeof EvidenceSchema> | undefined, tools: McpToolCatalog) {
@@ -527,7 +531,9 @@ async function startLinear(
         fields.labels = labels.labels
     }
     const next: ProviderMutation[] = [{ tool: activity.tool, arguments: fields }, blockerCheckCall(record)]
-    return started(root, initialized, facts, next, [])
+    // The label facts are the ones read before this start's writes, so they show a gate the user set.
+    const gate = input.labels ? planGate(tracker, linearGateLabels(input.labels)) : undefined
+    return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
 }
 
 // Shared ------------------------------------------------------------------------------------------------------------
@@ -568,7 +574,10 @@ function started(
         branch: { name: status.branch.name, start: status.branch.start, target: status.branch.target },
         facts,
         next,
-        then: then(status.branch.name),
+        then:
+            facts.gate?.gate === "awaitApproval"
+                ? `${then(status.branch.name)} The issue carries ${facts.gate.label}: take the Planned path and wait for the user's approval after publish_plan, unless they said "just do it".`
+                : then(status.branch.name),
         ...(skipped.length ? { skipped } : {}),
     }
 }
