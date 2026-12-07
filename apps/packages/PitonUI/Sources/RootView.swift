@@ -213,7 +213,7 @@ public struct RootView: View {
         SessionLayout(store: store, session: shownSession) { selectedDetail }
     }
 
-    /// The session whose context the panel shows: the selected one while its history shows (it's live). A session
+    /// The session whose context the panel shows: the selected one while its conversation shows (it's live). A session
     /// being created, failed, or stopped shows a centered screen instead, with no panel, as a new session does.
     private var shownSession: SessionKey? { watched }
 

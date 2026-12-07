@@ -42,7 +42,9 @@ public struct ImageData: Codable, Sendable, Hashable {
     public var bytes: Data? { Data(base64Encoded: data) }
 }
 
-public struct History: Codable, Sendable, Hashable {
+/// A page of a conversation's older items (`conversation.history`): the items before the one asked from, oldest
+/// first, and whether older ones remain.
+public struct ConversationHistory: Codable, Sendable, Hashable {
     public let items: [Item]
     public let hasMore: Bool
 

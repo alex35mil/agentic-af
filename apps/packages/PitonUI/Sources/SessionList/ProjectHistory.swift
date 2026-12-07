@@ -10,14 +10,14 @@ struct ProjectHistoryView: View {
     let project: String
     let name: String
     let done: (SessionKey?) -> Void
-    @State private var sessions: [HistorySession] = []
+    @State private var sessions: [ProjectHistoryEntry] = []
     @State private var hasMore = false
     @State private var failed: String?
     @State private var busy = false
     /// Whether the first page came (or failed).
     @State private var loaded = false
     /// The entry the delete confirmation asks about.
-    @State private var deleting: HistorySession?
+    @State private var deleting: ProjectHistoryEntry?
     @Environment(\.typography) private var typography
 
     var body: some View {
@@ -80,7 +80,7 @@ struct ProjectHistoryView: View {
         #endif
     }
 
-    private func row(_ session: HistorySession) -> some View {
+    private func row(_ session: ProjectHistoryEntry) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(session.title ?? "Untitled").lineLimit(1)
             HStack(spacing: 8) {
@@ -115,7 +115,7 @@ struct ProjectHistoryView: View {
         }
     }
 
-    private func resume(_ session: HistorySession) async {
+    private func resume(_ session: ProjectHistoryEntry) async {
         busy = true
         defer { busy = false }
         switch session {
@@ -128,7 +128,7 @@ struct ProjectHistoryView: View {
         }
     }
 
-    private func delete(_ session: HistorySession) async {
+    private func delete(_ session: ProjectHistoryEntry) async {
         busy = true
         defer { busy = false }
         let deleted =

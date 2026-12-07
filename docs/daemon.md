@@ -227,7 +227,7 @@ dark_palette = { default = "night", ipad = "midnight" }  # unset: the theme's de
 "color.accent.fg" = "#7AE7FF"
 
 [layout]
-column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the widest the history and prompt box get;
+column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the widest the conversation and prompt box get;
                                                  # unset: 860
 session_cards = { default = "normal", iphone = "compact" }  # normal, compact: how much a session list card shows;
                                                          # unset: normal

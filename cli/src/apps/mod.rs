@@ -300,7 +300,11 @@ fn handle(
             Handled::Later(
                 async move {
                     let history = daemon
-                        .project_history(&project, before, limit.unwrap_or(crate::daemon::HISTORY_PAGE).min(100))
+                        .project_history(
+                            &project,
+                            before,
+                            limit.unwrap_or(crate::daemon::PROJECT_HISTORY_PAGE).min(100),
+                        )
                         .await
                         .map_err(|e| e.to_string())?;
                     Ok(json!(history))
@@ -561,11 +565,13 @@ fn handle(
             }
             Ok(json!({})).into()
         }
-        ViewRequest::SessionHistory { session, before, limit } => ask(find(session), |reply| SessionCmd::History {
-            before,
-            limit: limit.unwrap_or(DEFAULT_VIEW_WINDOW),
-            reply,
-        }),
+        ViewRequest::ConversationHistory { session, before, limit } => {
+            ask(find(session), |reply| SessionCmd::ConversationHistory {
+                before,
+                limit: limit.unwrap_or(DEFAULT_VIEW_WINDOW),
+                reply,
+            })
+        }
         ViewRequest::SessionToolOutput { session, call_id } => {
             ask(find(session), |reply| SessionCmd::ToolOutput { call_id, reply })
         }

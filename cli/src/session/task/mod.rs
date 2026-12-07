@@ -599,8 +599,8 @@ impl SessionTask {
                 self.context.stats = self.context.stats.take().map(|stats| stats.rezoned(zones));
                 self.publish_context();
             }
-            SessionCmd::History { before, limit, reply } => {
-                let _ = reply.send(Ok(self.view.history(before, limit)));
+            SessionCmd::ConversationHistory { before, limit, reply } => {
+                let _ = reply.send(Ok(self.view.conversation_history(before, limit)));
             }
             SessionCmd::ToolOutput { call_id, reply } => {
                 let _ = reply.send(

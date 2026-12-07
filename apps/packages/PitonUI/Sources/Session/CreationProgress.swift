@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// What a session that isn't live shows where its history will be, centered: its project, checkout, and item
+/// What a session that isn't live shows where its conversation will be, centered: its project, checkout, and item
 /// (`SessionHeader`) above a run's progress (the bar sweeping, and what the running step does), its failure (the error,
 /// Discard or Cancel, and Retry for a resume, which has no prompt box), or a stopped session's Resume.
 struct CreationProgress: View {

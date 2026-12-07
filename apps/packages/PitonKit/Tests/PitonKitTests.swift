@@ -175,14 +175,14 @@ private let decoder = JSONDecoder()
     #expect(throws: SessionModel.ApplyError.gap(expected: 1, got: 2)) { try model.apply(second) }
 }
 
-@Test func historyPrepends() throws {
-    let history = try decoder.decode(History.self, from: fixture("history.json"))
-    #expect(history.items.count == 2)
-    #expect(!history.hasMore)
+@Test func conversationHistoryPrepends() throws {
+    let page = try decoder.decode(ConversationHistory.self, from: fixture("conversation-history.json"))
+    #expect(page.items.count == 2)
+    #expect(!page.hasMore)
     var model = SessionModel(session: 7)
     let snapshot = try decodeSnapshot("snapshot.json")
     try model.apply(snapshot)
-    model.prepend(history)
+    model.prepend(page)
     #expect(model.items.count == snapshot.items.count, "known items aren't duplicated")
 }
 

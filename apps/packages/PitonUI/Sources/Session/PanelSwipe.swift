@@ -76,7 +76,7 @@
                 return way && !Self.overSidewaysScroller(pan.location(in: view), in: view)
             }
 
-            /// Alongside a scroll view that scrolls only up and down (the history): a vertical drag is its, a sideways
+            /// Alongside a scroll view that scrolls only up and down (the conversation): a vertical drag is its, a sideways
             /// one this. Never alongside anything else: the back swipe running with the push would close the panel and
             /// go back to the list at once, and a sideways scroller moving with the pull would open the panel over it.
             func gestureRecognizer(

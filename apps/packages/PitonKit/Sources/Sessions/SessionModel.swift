@@ -68,11 +68,11 @@ public struct SessionModel: Sendable, Hashable {
         }
     }
 
-    /// Older items from `session.history`, prepended.
-    public mutating func prepend(_ history: History) {
+    /// Older items from `conversation.history`, prepended.
+    public mutating func prepend(_ page: ConversationHistory) {
         let known = Set(items.map(\.id))
-        items.insert(contentsOf: history.items.filter { !known.contains($0.id) }, at: 0)
-        hasMore = history.hasMore
+        items.insert(contentsOf: page.items.filter { !known.contains($0.id) }, at: 0)
+        hasMore = page.hasMore
     }
 
     /// The tool items of an assistant item, in order.

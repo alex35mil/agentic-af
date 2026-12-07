@@ -25,7 +25,7 @@ struct LayoutChoice: View {
                 }
             } label: {
                 Text("Conversation Width")
-                Text("The widest the history and the prompt box get; the window's extra room is left around them.")
+                Text("The widest the conversation and the prompt box get; the window's extra room is left around them.")
             }
             LabeledContent {
                 PitonSegmented(selection: cards, options: [(.normal, "Normal"), (.compact, "Compact")])
