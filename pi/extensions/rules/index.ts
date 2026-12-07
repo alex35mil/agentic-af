@@ -36,6 +36,11 @@ interface RuntimeState extends RuleInventory {
     pendingRuleIds: Set<string>
     deliveryRuleIds: Set<string>
     visibleRuleIds: Set<string>
+    /**
+     * The edit this turn blocked for an unseen rule, if any. Calls after it in the same turn (siblings in one message,
+     * or a script's later calls) would run on code that edit was meant to change, so they're blocked too, reads aside.
+     */
+    blockedEdit: { tool: string; path: string } | undefined
 }
 
 type ContentPart = TextContent | ImageContent
@@ -46,11 +51,13 @@ export default function (pi: ExtensionAPI) {
         pendingRuleIds: new Set(),
         deliveryRuleIds: new Set(),
         visibleRuleIds: new Set(),
+        blockedEdit: undefined,
     }
     const syncState = (ctx: ExtensionContext) => refreshRuntimeState(runtime, ctx)
     const resetState = (ctx: ExtensionContext) => {
         runtime.pendingRuleIds.clear()
         runtime.deliveryRuleIds.clear()
+        runtime.blockedEdit = undefined
         syncState(ctx)
     }
 
@@ -100,9 +107,13 @@ export default function (pi: ExtensionAPI) {
         runtime.pendingRuleIds.clear()
         runtime.deliveryRuleIds.clear()
         runtime.visibleRuleIds.clear()
+        runtime.blockedEdit = undefined
         persistVisibleRuleState(pi, runtime)
     })
-    pi.on("turn_start", async (_event, ctx) => syncState(ctx))
+    pi.on("turn_start", async (_event, ctx) => {
+        runtime.blockedEdit = undefined
+        syncState(ctx)
+    })
 
     pi.registerCommand("rules", {
         description: "Show discovered rules and current activation state",
@@ -172,6 +183,13 @@ export default function (pi: ExtensionAPI) {
     })
 
     pi.on("tool_call", async (event, ctx) => {
+        // After a blocked edit, the rest of the turn waits for the rule: reading it is the one thing to do.
+        const blocked = runtime.blockedEdit
+        if (blocked && event.toolName !== "read")
+            return {
+                block: true,
+                reason: `Not run: an earlier ${blocked.tool} of ${blocked.path} in this batch was blocked by the rules extension. Read a matching file, return to the model, then redo that ${blocked.tool} and this call.`,
+            }
         if (event.toolName !== "edit" && event.toolName !== "write") return
 
         syncState(ctx)
@@ -185,11 +203,12 @@ export default function (pi: ExtensionAPI) {
         )
         if (missingRules.length === 0) return
 
+        runtime.blockedEdit = { tool: event.toolName, path: targetPath }
         return {
             block: true,
             reason: [
                 `Blocked by rules extension before ${event.toolName} ${targetPath}.`,
-                "Read a matching file, then return to the model before editing or composing an editing script. Matching rule files:",
+                "Read a matching file, then return to the model before editing or composing an editing script. Later calls in this batch don't run, except reads. Matching rule files:",
                 ...missingRules.map((rule) => `- ${rule.filePath}`),
             ].join("\n"),
         }
@@ -344,7 +363,7 @@ function buildRulesSystemPrompt(runtime: RuntimeState): string {
     if (conditionalRules.length > 0) {
         lines.push("")
         lines.push(
-            "Some rules are path-scoped. Read relevant files before composing an editing script. A read queues their rules for the next model response; a nested read or a read in the same pre-authored tool batch does not authorize edits. Return from the script to receive new rules before editing that scope. Already-visible scopes need no extra rule-loading round trip.",
+            "Some rules are path-scoped. Read relevant files before composing an editing script. A read queues their rules for the next model response; a nested read or a read in the same pre-authored tool batch does not authorize edits. Return from the script to receive new rules before editing that scope. A blocked edit stops the rest of its batch, except reads. Already-visible scopes need no extra rule-loading round trip.",
         )
     }
 
