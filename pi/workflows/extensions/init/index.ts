@@ -172,7 +172,7 @@ export default function (pi: ExtensionAPI): void {
             name: "start_epic",
             label: "start_epic",
             description:
-                "Start an Epic from its item read (GitHub issue_read get, Linear get_project) as reads.item; new work adds its create as reads.created.",
+                "Start an Epic from its item read (GitHub issue_read get, Linear get_project) as reads.item; new work adds reads.created.",
             parameters: StartEpicSchema,
             async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
                 const result = await startEpic(ctx.cwd, parseStartEpic(parse(StartEpicValidator, params)), mcpTools)

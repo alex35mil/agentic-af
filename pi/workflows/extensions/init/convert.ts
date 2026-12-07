@@ -389,18 +389,21 @@ async function removeTask(task: Convertible, runner?: Branch.ProgramRunner): Pro
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** What the conversion checks say about a queued issue; a refusal is an expected outcome, never an error. */
 export type IssueConversionPreflight =
     | { state: "ready"; provider: TrackerConfig["provider"]; next: string }
     | { state: "readRequired"; as: "hierarchy" | "parent" | "parentPlan"; call: ReadRequest }
+    | { state: "refused"; reason: string }
 
 const ISSUE_NEXT: Record<TrackerConfig["provider"], string> = {
-    github: "Confirm once, then adopt the issue as an Epic with init_github_epic; board setup's prepare_label_mutation replaces its Kind label.",
+    github: "Confirm once, then call start_epic again with convert: true; it replaces the Kind label with the Epic's.",
     linear: "Confirm once (the issue will be canceled), create the Project from the issue, then call convert_linear_issue_to_epic with it and the same reads.",
 }
 
 /**
  * The checks a queued issue must pass to become an Epic, before anything is created on the tracker: no Epic parent,
- * a queue Status, and not already an Epic or a started Task. Changes nothing.
+ * a queue Status, and not already an Epic or a started Task. A failed check is `refused` with the reason; only invalid
+ * evidence throws. Changes nothing.
  */
 export function preflightIssueConversion(
     cwd: string,
@@ -417,27 +420,35 @@ export function preflightIssueConversion(
         case "readRequired":
             return { state: "readRequired", as: result.as, call: result.read }
         case "unclassified":
-            throw new Error(
-                `${result.facts.label} is a sub-issue of #${result.parentNumber}, and no Epic Kind label is configured to tell whether #${result.parentNumber} is an Epic`,
-            )
+            return {
+                state: "refused",
+                reason: `${result.facts.label} is a sub-issue of #${result.parentNumber}, and no Epic Kind label is configured to tell whether #${result.parentNumber} is an Epic`,
+            }
         case "tooDeep":
-            throw new Error(`${result.facts.label} is a sub-issue of the subtask ${result.parentLabel}`)
+            return {
+                state: "refused",
+                reason: `${result.facts.label} is a sub-issue of the subtask ${result.parentLabel}`,
+            }
         case "resolved":
             break
     }
     const label = result.facts.label
     switch (result.parent.kind) {
         case "epic":
-            throw new Error(`${label} is an Epic's Task: an Epic can't sit inside an Epic`)
+            return { state: "refused", reason: `${label} is an Epic's Task: an Epic can't sit inside an Epic` }
         case "task":
-            throw new Error(`${label} is a subtask: an Epic can't sit inside a Task`)
+            return { state: "refused", reason: `${label} is a subtask: an Epic can't sit inside a Task` }
         case "none":
             break
     }
     const epic = epicIssue(root, tracker, result.facts)
-    if (epic) throw new Error(epic)
+    if (epic) return { state: "refused", reason: epic }
     const started = startedTask(root, label)
-    if (started) throw new Error(`${label} has started as ${started}: convert it with preflight_task_conversion`)
+    if (started)
+        return {
+            state: "refused",
+            reason: `${label} has started as ${started}: convert it with preflight_task_conversion`,
+        }
     const lifecycle: LifecycleState = lifecycleFromStatus(
         tracker.provider === "github" ? tracker.fields.status.values : tracker.statuses.issues,
         status,
@@ -448,10 +459,13 @@ export function preflightIssueConversion(
             return { state: "ready", provider: tracker.provider, next: ISSUE_NEXT[tracker.provider] }
         case "inProgress":
         case "inReview":
-            throw new Error(`${label} is ${status}: started work converts from its Task directory, in its clone`)
+            return {
+                state: "refused",
+                reason: `${label} is ${status}: started work converts from its Task directory, in its clone`,
+            }
         case "done":
         case "canceled":
-            throw new Error(`${label} is ${status}; finished work can't become an Epic`)
+            return { state: "refused", reason: `${label} is ${status}; finished work can't become an Epic` }
     }
 }
 
@@ -466,6 +480,8 @@ export async function convertLinearIssue(
     switch (checked.state) {
         case "readRequired":
             throw new Error(`issue conversion needs the ${checked.as} read first`)
+        case "refused":
+            throw new Error(checked.reason)
         case "ready":
             if (checked.provider !== "linear") throw new Error("convert_linear_issue_to_epic needs a Linear tracker")
     }

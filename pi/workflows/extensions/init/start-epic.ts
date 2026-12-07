@@ -28,14 +28,17 @@ import {
 import { requireProviderCall } from "../integrations/provider-evidence.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import { planPriorityMutation, type ProviderMutation } from "../integrations/tracker-fields.js"
+import { preflightIssueConversion } from "./convert.js"
 import { initializeEntity } from "./entity.js"
 import { seedInitializedEntityResourceIds } from "./resource-ids.js"
 
 // Starts an Epic from its tracker item in one call, as start_task starts a Task: asks for the reads it needs, checks
 // adoption, returns the facts for intake, initializes the Epic, and returns the board writes and blocker check to run
 // in one script. A new Epic passes its create call as `reads.created`, which marks the item as new, so an adopted
-// item still has to be queued. It calls no provider. The tools it folds (inspect_adoption, init_github_epic,
-// init_linear_epic, initialize_integration, the board's prepare tools) stay for conversion and recovery.
+// item still has to be queued. A queued GitHub issue with a Task Kind converts: the conversion checks run first
+// (`preflightIssueConversion`), and the user confirms before the call with `convert: true`. It calls no provider. The
+// tools it folds (inspect_adoption, init_github_epic, init_linear_epic, initialize_integration, the board's prepare
+// tools) stay for a started Task's conversion, Linear's, and recovery.
 
 const ReadsSchema = Type.Object(
     {
@@ -44,6 +47,10 @@ const ReadsSchema = Type.Object(
         projectItem: Type.Optional(EvidenceSchema),
         comments: Type.Optional(Type.Array(EvidenceSchema)),
         me: Type.Optional(EvidenceSchema),
+        // A conversion's parent reads, as preflight_issue_conversion takes them.
+        hierarchy: Type.Optional(EvidenceSchema),
+        parent: Type.Optional(EvidenceSchema),
+        parentPlan: Type.Optional(Type.Array(EvidenceSchema)),
     },
     { additionalProperties: false },
 )
@@ -64,9 +71,10 @@ const LabelFactsValidator = compile(LinearPhaseInputSchema)
 export const StartEpicSchema = Type.Object(
     {
         reads: Type.Record(Type.String(), Type.Unknown(), {
-            description: "{ item, created? }, then each read readRequired returns under its `as`",
+            description: "{ item, created? }, then each read under its `as`",
         }),
         labels: Type.Optional(Type.Unknown({ description: "Linear: { catalog, applied }" })),
+        convert: Type.Optional(Type.Boolean({ description: "Convert a Task issue once confirmed" })),
         intake: Type.Optional(
             Type.Unknown({
                 description: "{ title, request, slug, priority?, labels? }",
@@ -80,6 +88,7 @@ export const StartEpicValidator = compile(StartEpicSchema)
 export type StartEpicInput = {
     reads: Static<typeof ReadsSchema>
     labels?: Static<typeof LinearPhaseInputSchema>
+    convert?: boolean
     intake?: Static<typeof IntakeSchema>
 }
 
@@ -95,11 +104,12 @@ export function parseStartEpic(input: Static<typeof StartEpicSchema>): StartEpic
     return {
         reads: part(ReadsValidator, input.reads, "reads"),
         ...(input.labels !== undefined ? { labels: part(LabelFactsValidator, input.labels, "labels") } : {}),
+        ...(input.convert !== undefined ? { convert: input.convert } : {}),
         ...(input.intake !== undefined ? { intake: part(IntakeValidator, input.intake, "intake") } : {}),
     }
 }
 
-type Read = StepRead<"projectItem" | "comments" | "me">
+type Read = StepRead<"projectItem" | "comments" | "me" | "hierarchy" | "parent" | "parentPlan">
 
 export interface EpicFacts {
     item: string
@@ -107,8 +117,8 @@ export interface EpicFacts {
     title: string
     description: string
     labels: string[]
-    /** New work the agent just created, or a queued item it adopts. */
-    origin: "new" | "adopted"
+    /** New work the agent just created, a queued item it adopts, or a queued Task issue it converts. */
+    origin: "new" | "adopted" | "converted"
     priority?: string
     comments: DiscussionComment[]
 }
@@ -130,8 +140,9 @@ export type StartEpic =
 const THEN =
     "Run next in order, in one script, recording the add_project_item with record_resource_ids when it's there. On read_blockers blocked, name each open blocker and ask whether to continue anyway. Then report the start in one line and plan the Epic."
 
-const CONVERSION =
-    "carries a Deliverable Kind label, so it's Task work: to make it an Epic, follow Epic conversion (preflight_issue_conversion), or remove the label first"
+/** What a converted Epic's reply says after the usual start. */
+const CONVERTED =
+    " Report the conversion in the same line: the issue's Kind label became the Epic's, and gates that don't apply to an Epic dropped."
 
 export async function startEpic(cwd: string, input: StartEpicInput, tools: McpToolCatalog): Promise<StartEpic> {
     const root = project.resolveRootDir(cwd)
@@ -199,10 +210,19 @@ async function startGitHub(
               typeof label === "string" ? [label] : typeof label?.name === "string" ? [label.name as string] : [],
           )
         : []
-    const kinds = deliverableKinds(tracker, labels)
-    if (kinds.length) return { state: "stop", reason: `#${number} ${CONVERSION}` }
+    // A Task Kind label makes it Task work: an Epic only by conversion, which checks it first.
+    const converting = deliverableKinds(tracker, labels).length > 0
+    if (input.convert && !converting)
+        return { state: "stop", reason: `#${number} has no Task Kind label: there's nothing to convert` }
+    if (converting && isNew)
+        return { state: "stop", reason: `#${number} was just created with a Task Kind label: create it as an Epic` }
 
     const reads: Read[] = []
+    if (converting && !input.reads.hierarchy)
+        reads.push({
+            ...call(server, "issue_read", { method: "get_parent", ...address }, tools),
+            as: "hierarchy",
+        })
     if (!isNew && !input.reads.projectItem)
         reads.push({
             ...call(server, "projects_list", issueProjectItemQuery(tracker, number), tools),
@@ -242,6 +262,42 @@ async function startGitHub(
             }
         itemId = item.itemId
         priority = tracker.fields.priority.scope === "project" ? (item.priority ?? PRIORITY_NOT_SET) : undefined
+        if (converting) {
+            // The conversion checks, before the user confirms: Epic parent, local Task, already an Epic, queued.
+            const { hierarchy, parent, parentPlan } = input.reads
+            const checked = preflightIssueConversion(
+                cwd,
+                {
+                    issue: read,
+                    hierarchy,
+                    ...(parent ? { parent } : {}),
+                    ...(parentPlan ? { parentPlan } : {}),
+                    status: item.status,
+                },
+                tools,
+            )
+            switch (checked.state) {
+                case "readRequired":
+                    return {
+                        state: "readRequired",
+                        reads: [
+                            {
+                                ...call(checked.call.server, checked.call.operation, checked.call.arguments, tools),
+                                as: checked.as,
+                                ...(checked.as === "parentPlan" ? { list: true as const } : {}),
+                            },
+                        ],
+                    }
+                case "refused":
+                    return { state: "stop", reason: checked.reason }
+                case "ready":
+                    if (!input.convert)
+                        return {
+                            state: "stop",
+                            reason: `#${number} carries a Task Kind label, so it's Task work, and it can become an Epic: confirm with the user (its Kind label becomes the Epic's, and gates that don't apply drop), then call start_epic again with convert: true`,
+                        }
+            }
+        }
     }
     const facts: EpicFacts = {
         item: `#${number}`,
@@ -249,7 +305,7 @@ async function startGitHub(
         title: text(issue.title, "title"),
         description: typeof issue.body === "string" ? issue.body : "",
         labels,
-        origin: isNew ? "new" : "adopted",
+        origin: isNew ? "new" : converting ? "converted" : "adopted",
         ...(priority ? { priority } : {}),
         comments: discussionFacts(discussion),
     }
@@ -361,6 +417,11 @@ async function startLinear(
 ): Promise<StartEpic> {
     const server = tracker.mcpServer
     const { item: read, created } = input.reads
+    if (input.convert)
+        return {
+            state: "stop",
+            reason: "convert is for a GitHub issue; a Linear issue becomes an Epic on a new Project: follow Epic conversion",
+        }
     requireProviderCall(read, { server, operation: "get_project", expected: {} }, tools, "Epic")
     const projectRead = mcpResponsePayload(read.response)
     const projectId = text(projectRead.uuid, "UUID")
@@ -495,7 +556,7 @@ function started(
         directory: path.relative(root, path.join(root, directory)),
         facts,
         next,
-        then: THEN,
+        then: facts.origin === "converted" ? `${THEN}${CONVERTED}` : THEN,
         ...(skipped.length ? { skipped } : {}),
     }
 }

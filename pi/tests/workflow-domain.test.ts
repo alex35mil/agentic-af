@@ -1808,26 +1808,33 @@ describe("Task to Epic conversion", () => {
                 preflightIssueConversion(cwd, { ...(reads as object), status } as never, catalog)
             assert.equal(check(githubReads({ number: 5 })).state, "ready")
             assert.equal(check({ issue: githubReads({ number: 5 }).issue }).state, "readRequired")
-            assert.throws(
-                () => check(githubReads({ number: 5, parent: 9, parentLabels: ["Kind: Epic"] })),
+            // A failed check is a typed refusal with its reason, never an error.
+            const refused = (result: ReturnType<typeof check>) => (result.state === "refused" ? result.reason : "")
+            assert.match(
+                refused(check(githubReads({ number: 5, parent: 9, parentLabels: ["Kind: Epic"] }))),
                 /an Epic's Task/,
             )
-            assert.throws(() => check(githubReads({ number: 5 }), "In Progress"), /started work/)
-            assert.throws(() => check(githubReads({ number: 5, labels: ["Kind: Epic"] })), /it's an Epic/)
+            assert.match(refused(check(githubReads({ number: 5 }), "In Progress")), /started work/)
+            assert.match(refused(check(githubReads({ number: 5, labels: ["Kind: Epic"] }))), /it's an Epic/)
+            // Invalid evidence still throws: a hierarchy read for another issue.
+            const reads = githubReads({ number: 5 })
+            assert.throws(() =>
+                check({
+                    ...reads,
+                    hierarchy: { ...reads.hierarchy, arguments: { ...reads.hierarchy.arguments, issue_number: 6 } },
+                }),
+            )
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
         const linear = temporaryRepository("linear")
         try {
-            assert.throws(
-                () =>
-                    preflightIssueConversion(
-                        linear,
-                        { ...linearReads({ identifier: "ENG-2", projectId: "p" }), status: "Todo" },
-                        catalog,
-                    ),
-                /an Epic's Task/,
+            const epicTask = preflightIssueConversion(
+                linear,
+                { ...linearReads({ identifier: "ENG-2", projectId: "p" }), status: "Todo" },
+                catalog,
             )
+            assert.match(epicTask.state === "refused" ? epicTask.reason : "", /an Epic's Task/)
             const reads = linearReads({ identifier: "ENG-3" })
             const converted = await convertLinearIssue(
                 { title: "Rollout", slug: "rollout", request: "Rollout", object: project, reads, status: "Backlog" },
