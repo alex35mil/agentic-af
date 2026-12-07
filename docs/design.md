@@ -1114,7 +1114,7 @@ A click anywhere on a box's header switches its mode; its mark is a chevron that
 Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
 pointer rests briefly, on touch for a few seconds after a tap; a text cut off with … shows in full in one, only while
 it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
-(`Updated 10:42`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
+(`Updated 10:42`); the age ticks every minute, like a session card's time (`PitonBoxNote`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
 forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
 cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
 which the panel shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read
