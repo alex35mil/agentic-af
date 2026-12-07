@@ -1,10 +1,6 @@
 import PitonKit
 import SwiftUI
 
-#if os(iOS)
-    import GameController
-#endif
-
 /// One entry of a Piton menu: a title, an optional symbol and keycap, and what it does. `role: .danger` colors it.
 struct MenuEntry: Identifiable {
     let id: String
@@ -191,7 +187,10 @@ struct PitonMenuList: View {
         #if os(macOS)
             true
         #else
-            searchable || GCKeyboard.coalesced != nil
+            switch HardwareKeyboard.shared.state {
+            case .connected: true
+            case .absent: searchable
+            }
         #endif
     }
 
