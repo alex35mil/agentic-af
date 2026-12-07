@@ -10,7 +10,7 @@ import { compare, summarize, toBaseline } from "../workflows/metrics/aggregate.t
 import { sessionFiles } from "../workflows/metrics/cli.ts"
 import { eventsOf } from "../workflows/metrics/events.ts"
 import { parseSession, readSession, type Session } from "../workflows/metrics/session.ts"
-import { sessionCost, turnStages } from "../workflows/metrics/stages.ts"
+import { guidanceRead, sessionCost, turnStages } from "../workflows/metrics/stages.ts"
 import { sessionSteps } from "../workflows/metrics/steps.ts"
 
 /** A call in a fixture turn: a direct tool call, or a Codemode script with the calls it made. */
@@ -249,6 +249,29 @@ describe("workflow metrics", () => {
             [{ tool: "read", args: { path: "x" } }],
         ])
         assert.deepEqual(turnStages(s), ["start", "start", "start", "plan"])
+    })
+
+    it("counts guidance read through bash, with shell variables expanded, but not searches", () => {
+        const bash = (command: string) => guidanceRead("bash", JSON.stringify({ command }))
+        assert.deepEqual(bash("cat /repo/pi/workflows/references/core.md"), ["workflows/references/core.md"])
+        // The form agents use: a variable for the folder, then several files.
+        assert.deepEqual(bash("D=/repo/pi/workflows/references; cat $D/core.md $D/deliverable.md; ls .piton"), [
+            "workflows/references/core.md",
+            "workflows/references/deliverable.md",
+        ])
+        assert.deepEqual(bash('P="/repo/pi/workflows/references/deliverable"; sed -n 1,40p ${P}/shipping.md'), [
+            "workflows/references/deliverable/shipping.md",
+        ])
+        // A search prints matching lines only, not the file.
+        assert.deepEqual(bash("rg -n gate /repo/pi/workflows/references/planning.md"), [])
+        // A Codemode call's arguments may be cut short, so they aren't JSON.
+        assert.deepEqual(guidanceRead("bash", '{"command":"cat /repo/pi/workflows/skills/task/SKILL.md; ls'), [
+            "workflows/skills/task/SKILL.md",
+        ])
+        assert.deepEqual(guidanceRead("read", JSON.stringify({ path: "/repo/pi/workflows/references/core.md" })), [
+            "workflows/references/core.md",
+        ])
+        assert.deepEqual(guidanceRead("edit", JSON.stringify({ path: "/repo/pi/workflows/references/core.md" })), [])
     })
 
     it("measures guidance, lookups, replies, failures, and the start", () => {
