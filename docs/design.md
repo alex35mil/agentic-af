@@ -825,8 +825,13 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   "Code highlighting"), and pending Piton questions (`questions`, typed; today the block question for a command,
   `kind: "command"`, see "The block question").
 - **Window:** the newest `limit` items (default 50, max 200); `conversation.history` pages back.
-- **Resume:** every change has a `seq`. `session.watch {from}` sends the missed changes, or a snapshot when they aren't
-  kept (5000 per session) or a reset happened since.
+- **Resume:** every change has a `seq`, and every view an id (`view`, new whenever the session's pi starts: a launch, a
+  resume, a daemon restart). A client coming back with a copy (a dropped connection, a session it watches again) sends
+  `session.watch {from: {view, seq}}` and gets one `catch_up` line: the items changed after `seq` in their final form,
+  in conversation order, and the state now. It isn't a replay of the changes: a busy session's thousands of streamed
+  deltas become the few items they changed, applied in one update. The daemon keeps no change log, only each item's
+  last change `seq`. A copy of another view, ahead of this one, from before a reset, or behind by more items than the
+  largest window (200) gets a snapshot instead.
 
 The same model drives the session list's titles and status; notifications next.
 
@@ -836,8 +841,9 @@ One JSON object per line after the hello `{"protocol":"view","version":1,"client
 (`device` required: it decides which client settings the connection sees). Requests carry an
 `id` and get exactly one `{"type":"reply","id","ok":true,"data"}` or `{"type":"reply","id","ok":false,"error"}`.
 Pushed lines have no id: `sessions {sessions}` (after `sessions.subscribe`, then on every change),
-`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`, `context {session, context}` (a
-watched live session's context panel, see "Context panel").
+`snapshot {session, view, seq, items, has_more, state}`, `catch_up {session, view, seq, items, state}` (see
+"Resume" above), `change {session, seq, change}`, `context {session, context}` (a watched live session's context panel,
+see "Context panel").
 
 Requests are taken in the order they arrive: what one does to a session (a message queued for pi, a watch) happens
 before the next is read, so a client's messages reach pi in the order it sent them. Replies come when each request's
@@ -874,7 +880,7 @@ arrive out of request order.
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |
-| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change, and for a live session its `context` lines |
+| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or, with `from: {view, seq}`, a `catch_up` when it can) and every change, and for a live session its `context` lines |
 | `session.unwatch {session}` | `{}` |
 | `conversation.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
@@ -1000,14 +1006,19 @@ surface's outline is drawn inside its edge (`pitonShape` uses `strokeBorder`): c
 a translucent outline sat outside the fill, and a card's outline showed through it under the box.
 One state decides who moves the conversation (`ConversationScroll`), and the view applies its commands to one scroll position:
 
-- **Opening:** a session's conversation is hidden while it settles at its end (the snapshot arriving, items measuring
-  themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly scrolls there
-  on opening or on switching back. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames
-  short of the end on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at
-  most 1 s after its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the
-  split view cancels the detail's view tasks while it stays on screen, which left the conversation hidden for good. Until
-  the snapshot arrives, a spinner shows over the hidden conversation.
+- **Opening:** a session opened for the first time is hidden while it settles at its end (the snapshot arriving, items
+  measuring themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly
+  scrolls there. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames short of the end
+  on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at most 1 s after
+  its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the split view
+  cancels the detail's view tasks while it stays on screen, which left the conversation hidden for good. Until the
+  snapshot arrives, a spinner shows over the hidden conversation.
   A change of mode is logged (`scroll` category, debug).
+- **Switching back:** the app keeps the history (and images) of the last 5 sessions it stopped watching. Switching to
+  one shows it at once, following its end (the scroll view's initial offset anchored at the bottom), with no hidden
+  wait, and catches it up in one update ("Resume" under "Session view"). The bench's `switching` phase measures its
+  first frame 0 pt short of where it settles. Stopping watching still happens on every switch: watching costs the host
+  (streamed changes, the context panel's Git, tracker, and forge work). A kept session that stops or ends is let go.
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
 - **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
@@ -1303,7 +1314,7 @@ Every connection starts with a hello declaring its protocol:
   - `sessions.list` (every session in any state), `sessions.subscribe` (list changes);
   - `projects.list`, `project.favorite`, `project.open`, `project.workers`, `project.sessions`; `draft.save`, `draft.retarget`;
     `session.create`, `session.retry`, `session.resume`, `session.discard`, `session.rename`, `session.stop {id}`;
-  - `session.watch {id, from?}` → snapshot + changes, `session.unwatch`, `conversation.history {id, before, limit}`;
+  - `session.watch {id, from?}` → snapshot (or a catch-up) + changes, `session.unwatch`, `conversation.history {id, before, limit}`;
   - `session.send {id, message_id, text, images?, mode: prompt|steer|follow_up}`, `session.abort {id}`,
     `session.answer {id, requestId, value|confirmed|cancelled}`, `session.decide {id, question, answer}` (a Piton
     question's typed answer);

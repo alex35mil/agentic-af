@@ -203,13 +203,13 @@ pub enum ViewRequest {
     },
     #[serde(rename = "session.stop")]
     SessionStop { session: u64 },
-    /// Watch one session: a snapshot (or the changes since `from`), then every change. One watch per session per
-    /// connection; watching again replaces it.
+    /// Watch one session: a snapshot (or, with `from`, a catch-up from the client's copy), then every change. One watch
+    /// per session per connection; watching again replaces it.
     #[serde(rename = "session.watch")]
     SessionWatch {
         session: u64,
         #[serde(default)]
-        from: Option<u64>,
+        from: Option<ResumePoint>,
         #[serde(default)]
         limit: Option<usize>,
     },
@@ -283,6 +283,13 @@ pub enum ViewRequest {
     /// Cancels the refresh that waits. What was cleared stays cleared.
     #[serde(rename = "credentials.cancel")]
     CredentialsCancel,
+}
+
+/// A client's copy of a session view: the view it's of, and the last change it has.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct ResumePoint {
+    pub view: u64,
+    pub seq: u64,
 }
 
 /// What `models.list` lists for: a session (live: its pi; a first run not launched: its project), or a new session's

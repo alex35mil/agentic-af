@@ -3,7 +3,7 @@ import Foundation
 /// A `view` connection to the daemon: request/reply, the session list, and watched sessions.
 ///
 /// One `Connection` is one transport. When it drops, `events` finishes; make a new connection and re-watch each
-/// session with `watch(_:from:)` using the model's `seq`, which gets the missed changes or a fresh snapshot.
+/// session with `resume(_:)` and the model it had, which gets a catch-up or a fresh snapshot.
 public actor Connection {
     public enum Event: Sendable, Hashable {
         /// The session list and new-session drafts (after `subscribeSessions`, then on every change).
@@ -313,21 +313,19 @@ public actor Connection {
         try await send(.trustDecide(workspace: workspace, decision: decision, grants: grants))
     }
 
-    /// Watches a session. With `from` (a model's `seq` from an earlier connection) the daemon sends only the missed
-    /// changes when it still has them.
-    public func watch(_ session: SessionKey, from: UInt64? = nil, limit: Int? = nil) async throws {
+    /// Watches a session from a snapshot.
+    public func watch(_ session: SessionKey, limit: Int? = nil) async throws {
         limits[session] = limit
-        if models[session] == nil || from == nil {
-            models[session] = SessionModel(session: session)
-        }
-        try await send(.sessionWatch(session, from: from, limit: limit))
+        models[session] = SessionModel(session: session)
+        try await send(.sessionWatch(session, from: nil, limit: limit))
     }
 
-    /// Re-watches with a model carried over from an earlier connection.
+    /// Watches a session with a model kept from earlier (another connection, or an earlier watch): the daemon catches
+    /// it up in one line, or sends a snapshot when it can't.
     public func resume(_ model: SessionModel, limit: Int? = nil) async throws {
         limits[model.session] = limit
         models[model.session] = model
-        try await send(.sessionWatch(model.session, from: model.awaitingSnapshot ? nil : model.seq, limit: limit))
+        try await send(.sessionWatch(model.session, from: model.resumePoint, limit: limit))
     }
 
     public func unwatch(_ session: SessionKey) async throws {
@@ -448,13 +446,25 @@ public actor Connection {
             } catch {
                 resync(snapshot.session)
             }
+        case .catchUp(let catchUp):
+            diagnostics.record(
+                "watch.catch_up_received session=\(catchUp.session) seq=\(catchUp.seq) items=\(catchUp.items.count)")
+            guard var model = models[catchUp.session] else { return }
+            do {
+                try model.apply(catchUp)
+                models[catchUp.session] = model
+                // One update for the whole catch-up: the conversation redraws once.
+                continuation.yield(.session(model))
+            } catch {
+                resync(catchUp.session)
+            }
         case .context(let line):
             guard models[line.session] != nil else { return }
             continuation.yield(.context(line))
         case .change(let line):
             guard var model = models[line.session] else { return }
             // Before its first snapshot (or after a reset) a model takes nothing but the snapshot.
-            guard !model.awaitingSnapshot else { return }
+            guard model.resumePoint != nil else { return }
             do {
                 try model.apply(line)
                 models[line.session] = model

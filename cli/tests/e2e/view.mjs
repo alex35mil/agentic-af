@@ -134,14 +134,22 @@ function viewClient(ctx, name, device = "mac") {
         return c.wait((m) => m.type === "reply" && m.id === id);
     };
     c.close = () => sock.end();
-    /// Applies snapshot/change lines for `session` to a local model, like a client would.
-    c.model = (session) => {
-        let items = [];
-        let state = null;
+    /// Applies snapshot, catch-up, and change lines for `session` to a local model, like a client would. `from` is a model
+    /// carried over from an earlier connection, as a client resuming has.
+    c.model = (session, from = { items: [], state: null }) => {
+        let items = structuredClone(from.items);
+        let state = from.state;
         for (const m of c.lines) {
             if (m.session !== session) continue;
             if (m.type === "snapshot") {
                 items = structuredClone(m.items);
+                state = m.state;
+            } else if (m.type === "catch_up") {
+                for (const item of m.items) {
+                    const at = items.findIndex((i) => i.id === item.id);
+                    if (at >= 0) items[at] = structuredClone(item);
+                    else items.push(structuredClone(item));
+                }
                 state = m.state;
             } else if (m.type === "change") {
                 const ch = m.change;
@@ -670,29 +678,39 @@ const tests = {
         c.close();
     },
 
-    async "resume from seq after a drop, or a snapshot"(ctx) {
+    async "resume after a drop: one catch-up line, or a snapshot"(ctx) {
         const a = viewClient(ctx, "a");
         const key = await settled(a, ctx.ws, { prompt: "first" });
+        const view = a.lines.find((m) => m.session === key && m.type === "snapshot").view;
         const lastSeq = Math.max(...a.lines.filter((m) => m.session === key && m.seq).map((m) => m.seq));
+        const before = a.model(key);
         a.close();
         // Something happens while the client is away.
         const other = viewClient(ctx, "other");
         await other.req("session.send", { session: key, message_id: "m1", text: "while away" });
         await sleep(1500);
         const b = viewClient(ctx, "b");
-        await b.req("session.watch", { session: key, from: lastSeq });
-        await sleep(500);
-        assert.ok(!b.lines.some((m) => m.type === "snapshot"), "resumed with changes, no snapshot");
-        const missed = b.lines.filter((m) => m.type === "change");
-        assert.ok(missed.length > 0);
-        assert.equal(missed[0].seq, lastSeq + 1, "no gap");
-        // A seq the daemon doesn't have gets a snapshot.
+        await b.req("session.watch", { session: key, from: { view, seq: lastSeq } });
+        const catchUp = await b.wait((m) => m.type === "catch_up" && m.session === key);
+        await sleep(300);
+        assert.ok(!b.lines.some((m) => m.type === "snapshot"), "caught up, no snapshot");
+        assert.ok(!b.lines.some((m) => m.type === "change"), "no replay of the changes it missed");
+        assert.equal(catchUp.view, view);
+        assert.ok(catchUp.seq > lastSeq);
+        assert.ok(catchUp.items.length > 0 && catchUp.items.length < 10, JSON.stringify(catchUp.items.map((i) => i.type)));
+        // The caught-up copy is what a fresh watcher gets.
+        const fresh = viewClient(ctx, "fresh");
+        await fresh.req("session.watch", { session: key });
+        await fresh.wait((m) => m.type === "snapshot" && m.session === key);
+        assert.deepEqual(b.model(key, before), fresh.model(key));
+        // A copy of another view, or ahead of this one, gets a snapshot.
         const c = viewClient(ctx, "c");
-        await c.req("session.watch", { session: key, from: 999999 });
+        await c.req("session.watch", { session: key, from: { view: view + 1, seq: lastSeq } });
         await c.wait((m) => m.type === "snapshot");
-        other.close();
-        b.close();
-        c.close();
+        const d = viewClient(ctx, "d");
+        await d.req("session.watch", { session: key, from: { view, seq: 999999 } });
+        await d.wait((m) => m.type === "snapshot");
+        for (const client of [other, b, fresh, c, d]) client.close();
     },
 
     async "models: listed for a new session, chosen at its launch, switched while live, never in pi's settings"(ctx) {

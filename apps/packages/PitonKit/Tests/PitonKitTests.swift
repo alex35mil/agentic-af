@@ -80,8 +80,58 @@ private let decoder = JSONDecoder()
         try model.apply(change)
     }
     #expect(sawReset)
-    #expect(model.awaitingSnapshot)
+    #expect(model.resumePoint == nil, "after a reset it waits for a snapshot")
     #expect(model.items.isEmpty)
+}
+
+/// A copy that has the turn up to its first delta, caught up in one step, equals the snapshot after the turn.
+@Test func aCatchUpBringsACopyCurrent() throws {
+    var model = SessionModel(session: 7)
+    let empty = try decodeSnapshot("snapshot-empty.json")
+    try model.apply(empty)
+    #expect(model.resumePoint == ResumePoint(view: 1_700_000_000_000_000, seq: 0))
+    for data in try lines("changes.jsonl") {
+        guard case .change(let change) = try decoder.decode(Incoming.self, from: data) else { return }
+        try model.apply(change)
+        if case .delta = change.change { break }
+    }
+    let kept = model
+    guard case .catchUp(let catchUp) = try decoder.decode(Incoming.self, from: fixture("catch-up.json")) else {
+        Issue.record("not a catch-up")
+        return
+    }
+    try model.apply(catchUp)
+    let after = try decodeSnapshot("snapshot-turn.json")
+    #expect(model.items == after.items)
+    #expect(model.state == after.state)
+    #expect(model.seq == after.seq)
+    #expect(model.resumePoint == ResumePoint(view: after.view, seq: after.seq))
+
+    // Another view's catch-up, or one behind the copy, is refused: the connection resyncs.
+    var other = kept
+    let foreign = CatchUp(session: 7, view: 1, seq: catchUp.seq, items: [], state: nil)
+    #expect(throws: SessionModel.ApplyError.wrongCatchUp(view: 1, seq: catchUp.seq)) { try other.apply(foreign) }
+    var current = model
+    let behind = CatchUp(session: 7, view: after.view, seq: 1, items: [], state: nil)
+    #expect(throws: SessionModel.ApplyError.wrongCatchUp(view: after.view, seq: 1)) { try current.apply(behind) }
+}
+
+/// A catch-up replaces the items the copy has, appends the newer ones, and skips older ones it never loaded.
+@Test func aCatchUpSkipsItemsOlderThanTheCopysWindow() throws {
+    var model = SessionModel(session: 7)
+    let snapshot = try decodeSnapshot("snapshot-turn.json")
+    let items = snapshot.items
+    // The copy has only the last two items (a window), as one opened on a long conversation has.
+    let window = Snapshot(
+        session: 7, view: snapshot.view, seq: snapshot.seq, items: Array(items.suffix(2)), hasMore: true,
+        state: snapshot.state)
+    try model.apply(window)
+    let catchUp = CatchUp(
+        session: 7, view: snapshot.view, seq: snapshot.seq + 3, items: [items[0], items[items.count - 1]],
+        state: snapshot.state)
+    try model.apply(catchUp)
+    #expect(model.items == Array(items.suffix(2)), "the older item isn't added out of order")
+    #expect(model.seq == snapshot.seq + 3)
 }
 
 @Test func streamingDeltasAccumulate() throws {

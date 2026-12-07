@@ -92,11 +92,25 @@ public struct ConversationScroll: Sendable, Equatable {
         }
     }
 
-    public private(set) var mode: Mode = .opening
+    /// How a conversation starts.
+    public enum Start: Sendable, Equatable {
+        /// Opened for the first time: hidden while its snapshot arrives and its items measure themselves.
+        case opening
+        /// The store kept it (a session switched back to): shown at once, following its end.
+        case following
+    }
+
+    public private(set) var mode: Mode
     /// The last geometry the scroll view reported.
     public private(set) var metrics: ScrollMetrics?
 
-    public init() {}
+    public init(start: Start = .opening) {
+        mode =
+            switch start {
+            case .opening: .opening
+            case .following: .following
+            }
+    }
 
     /// Whether the conversation shows: not while it opens.
     public var shows: Bool {

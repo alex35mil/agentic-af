@@ -27,6 +27,12 @@ enum Phase: String, CaseIterable {
     case streaming
     /// The user's wheel scrolls the conversation 6,000 points up at 60 Hz, then back down to its end.
     case scrolling
+    /// The connection drops; while the app is away the conversation goes on for 2,000 changes (turns streaming text and
+    /// running tools), then the app reconnects and catches up. Measured until it has every change, and 1 s after.
+    case returning
+    /// ⌥↑ to a short second session and ⌥↓ back to the conversation, five times. Measured from each switch back until
+    /// the conversation shows.
+    case switching
 }
 
 /// How long the conversation settles before a phase is measured, and how long it's measured.
@@ -40,25 +46,30 @@ struct Run {
     let items: Int
     let screenshots: URL?
 
-    func measure() async throws -> [String: Cost] {
+    func measure() async throws -> Measurement {
         let conversation = LongConversation(count: items)
-        let daemon = try FakeDaemon(conversation: conversation)
+        let daemon = try FakeDaemon(sessions: [
+            BenchSession(key: LongConversation.session, title: LongConversation.title, items: conversation.items),
+            BenchSession(key: Script.other, title: "Another session", items: LongConversation(count: 3).items),
+        ])
         let store = Store(endpoint: .remote(url: try await daemon.start()), client: "piton-bench", device: .mac)
         store.start()
         let window = BenchWindow(store: store, session: LongConversation.session)
         await daemon.watched()
         // The opening conversation shows within 1 s of its snapshot; its items measure themselves meanwhile.
         try await Task.sleep(for: .seconds(3))
-        guard let scroller = window.conversationScroller() else { throw BenchError.noConversation }
         let script = Script(base: conversation.nextID)
-        var costs: [String: Cost] = [:]
+        var measurement = Measurement()
         for phase in Phase.allCases {
+            // A switch makes a new scroll view: the phase takes the one on screen.
+            guard let scroller = window.conversationScroller() else { throw BenchError.noConversation }
             script.enter(phase, daemon)
             try await Task.sleep(for: settle)
             window.screenshot(to: screenshots, "\(phase.rawValue)-start")
             let start = Usage.now(main: mainThread)
-            try await script.run(phase, daemon, window, scroller)
-            costs[phase.rawValue] = Usage.now(main: mainThread).cost(since: start)
+            let returns = try await script.run(phase, daemon, store, window, scroller, mainThread)
+            measurement.costs[phase.rawValue] = Usage.now(main: mainThread).cost(since: start)
+            if let returns { measurement.returns[phase.rawValue] = returns }
             // A display that slept meanwhile drew nothing: the phase measured less than it costs.
             guard window.window.occlusionState.contains(.visible), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
                 throw BenchError.notDrawn(phase.rawValue)
@@ -69,8 +80,25 @@ struct Run {
             }
             window.screenshot(to: screenshots, "\(phase.rawValue)-end")
         }
-        return costs
+        return measurement
     }
+}
+
+/// What one run measured: each phase's cost, and how long the return phases took to show the conversation.
+struct Measurement: Codable {
+    var costs: [String: Cost] = [:]
+    var returns: [String: Return] = [:]
+}
+
+/// A return to the conversation: how long it took to show it current, and how far short of its end it first showed.
+struct Return: Codable {
+    /// Seconds from the return (the resume reaching the daemon, the switch's key) until the conversation shows current;
+    /// the median of a phase's returns.
+    var seconds: Double
+    /// Points between where the conversation first showed and its end, the largest of a phase's returns.
+    var short: Double
+    /// Millions of instructions the process retired over the same time, the median of a phase's returns.
+    var instructions: Double
 }
 
 /// The changes each phase makes, after the conversation's items. Ids follow the conversation's: `base` is the first free one.
@@ -87,10 +115,14 @@ struct Script {
     let first = LongConversation.ToolCall.bash(id: "bench-1", lines: 40)
     let second = LongConversation.ToolCall.bash(id: "bench-2", lines: 40)
 
+    /// The short second session the switching phase goes to: listed above the conversation (keys order the list, newest
+    /// first), so ⌥↑ goes to it and ⌥↓ back.
+    static let other: SessionKey = LongConversation.session + 1
+
     /// What starts the phase: changes made before it settles, which aren't measured.
     func enter(_ phase: Phase, _ daemon: FakeDaemon) {
         switch phase {
-        case .idle:
+        case .idle, .returning, .switching:
             break
         case .thinking:
             daemon.apply([
@@ -119,15 +151,20 @@ struct Script {
         }
     }
 
-    /// The measured part of the phase.
+    /// The measured part of the phase; a return phase says how its returns went.
     @MainActor
-    func run(_ phase: Phase, _ daemon: FakeDaemon, _ window: BenchWindow, _ scroller: NSScrollView) async throws {
+    func run(
+        _ phase: Phase, _ daemon: FakeDaemon, _ store: Store, _ window: BenchWindow, _ scroller: NSScrollView,
+        _ mainThread: thread_act_t
+    ) async throws -> Return? {
         switch phase {
         case .idle, .thinking, .working:
             try await Task.sleep(for: .seconds(measured))
+            return nil
         case .streaming:
             daemon.stream(streaming())
             try await Task.sleep(for: .seconds(measured))
+            return nil
         case .scrolling:
             let from = scroller.contentView.bounds.origin.y
             await window.scroll(scroller, delta: 40, frames: 150)
@@ -135,7 +172,85 @@ struct Script {
             await window.scroll(scroller, delta: -40, frames: 150)
             // A wheel that didn't move the conversation measured nothing: fail rather than report it.
             guard from - top > 3000 else { throw BenchError.didNotScroll(from: Int(from), to: Int(top)) }
+            return nil
+        case .returning:
+            let before = Usage.now(main: mainThread)
+            let target = await daemon.drop(then: away())
+            let session = LongConversation.session
+            let deadline = ContinuousClock.now + .seconds(60)
+            while store.models[session]?.seq != target {
+                guard ContinuousClock.now < deadline else { throw BenchError.notCaughtUp(phase.rawValue) }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let caughtUp = Usage.now(main: mainThread)
+            guard let resumed = await daemon.lastResume() else { throw BenchError.notCaughtUp(phase.rawValue) }
+            let first = scroller.contentView.bounds.origin.y
+            // What drawing the caught-up conversation costs too.
+            try await Task.sleep(for: .seconds(1))
+            let short = abs(window.conversationScroller().map { $0.contentView.bounds.origin.y - first } ?? 0)
+            return Return(
+                seconds: resumed.seconds(to: caughtUp.wall), short: short,
+                instructions: caughtUp.instructions(since: before))
+        case .switching:
+            var seconds: [Double] = []
+            var instructions: [Double] = []
+            var short: Double = 0
+            var current = scroller
+            for _ in 0..<5 {
+                window.press(.up)
+                current = try await window.waitShown(after: current, phase: phase.rawValue).scroller
+                try await Task.sleep(for: .milliseconds(500))
+                let pressed = Usage.now(main: mainThread)
+                window.press(.down)
+                let shown = try await window.waitShown(after: current, phase: phase.rawValue)
+                current = shown.scroller
+                seconds.append(pressed.wall.seconds(to: shown.at))
+                instructions.append(Usage.now(main: mainThread).instructions(since: pressed))
+                short = max(short, shown.short)
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            return Return(
+                seconds: seconds.sorted()[seconds.count / 2], short: short,
+                instructions: instructions.sorted()[instructions.count / 2])
         }
+    }
+
+    /// What happens while the app is away: 20 turns, each an agent message streaming 60 text deltas, then calling four
+    /// tools, each running with its output's preview growing 4 times before it finishes, and the session's state
+    /// changing as it works. About 2,000 changes. Ids follow the streaming phase's.
+    private func away() -> [JSON] {
+        var changes: [JSON] = []
+        var id = secondTool + 1
+        let deltas = Words.deltas(60)
+        for turn in 0..<20 {
+            let message = id
+            id += 1
+            changes.append(append(LongConversation.assistant(id: message, text: "", calls: [], streaming: true)))
+            changes += deltas.map { text in
+                .object([
+                    "op": .string("delta"), "item": .integer(Int64(message)), "index": .integer(0),
+                    "field": .string("text"), "text": .string(text),
+                ])
+            }
+            let calls = (0..<4).map { LongConversation.ToolCall.bash(id: "away-\(turn)-\($0)", lines: 40) }
+            let text = deltas.joined()
+            changes.append(
+                replace(LongConversation.assistant(id: message, text: text, calls: calls, streaming: false)))
+            for call in calls {
+                let tool = id
+                id += 1
+                changes.append(append(call.item(id: tool, message: message, status: .pending)))
+                for step in 1...4 {
+                    changes.append(
+                        replace(
+                            call.item(
+                                id: tool, message: message, status: .running(preview: lines(call.output, step * 10)))))
+                }
+                changes.append(replace(call.item(id: tool, message: message, status: .finished)))
+            }
+        }
+        changes.append(.object(["op": .string("state"), "state": LongConversation.state(status: .idle)]))
+        return changes
     }
 
     /// Half the phase: deltas at 30 a second. The other half: the message calls a tool, which runs with its preview
@@ -188,6 +303,8 @@ enum BenchError: Error, CustomStringConvertible {
     case notDrawn(String)
     case runFailed(Int32)
     case badOutput
+    case notCaughtUp(String)
+    case notShown(String)
 
     var description: String {
         switch self {
@@ -197,6 +314,8 @@ enum BenchError: Error, CustomStringConvertible {
         case .notDrawn(let phase): "the window wasn't on a lit display during \(phase): wake it, then run again"
         case .runFailed(let status): "a run exited with status \(status)"
         case .badOutput: "a run printed no costs"
+        case .notCaughtUp(let phase): "the conversation didn't catch up within 60 s during \(phase)"
+        case .notShown(let phase): "a switch didn't show its session within 10 s during \(phase)"
         }
     }
 }
@@ -234,7 +353,7 @@ struct Options {
 
 /// Runs the bench `runs` times, each in its own process, and reports each phase's median.
 func report(_ options: Options) throws {
-    var runs: [[String: Cost]] = []
+    var runs: [Measurement] = []
     for index in 1...options.runs {
         FileHandle.standardError.write(Data("piton-bench: run \(index)/\(options.runs)…\n".utf8))
         let process = Process()
@@ -248,8 +367,10 @@ func report(_ options: Options) throws {
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw BenchError.runFailed(process.terminationStatus) }
-        guard let costs = try? JSONDecoder().decode([String: Cost].self, from: data) else { throw BenchError.badOutput }
-        runs.append(costs)
+        guard let measurement = try? JSONDecoder().decode(Measurement.self, from: data) else {
+            throw BenchError.badOutput
+        }
+        runs.append(measurement)
     }
     let median = { (values: [Double]) -> Double in
         let sorted = values.sorted()
@@ -257,11 +378,17 @@ func report(_ options: Options) throws {
             ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
     }
     var medians: [String: Cost] = [:]
+    var returns: [String: Return] = [:]
     for phase in Phase.allCases {
-        let costs = runs.compactMap { $0[phase.rawValue] }
+        let costs = runs.compactMap { $0.costs[phase.rawValue] }
         medians[phase.rawValue] = Cost(
             cpu: median(costs.map(\.cpu)), main: median(costs.map(\.main)),
             instructions: median(costs.map(\.instructions)))
+        let back = runs.compactMap { $0.returns[phase.rawValue] }
+        guard !back.isEmpty else { continue }
+        returns[phase.rawValue] = Return(
+            seconds: median(back.map(\.seconds)), short: back.map(\.short).max() ?? 0,
+            instructions: median(back.map(\.instructions)))
     }
     let machine =
         "\(sysctl("hw.model")), \(sysctl("machdep.cpu.brand_string")), \(ProcessInfo.processInfo.processorCount) cores"
@@ -272,17 +399,26 @@ func report(_ options: Options) throws {
         let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
         print(String(format: "%@ %7.1f %15.1f %18.0f", name, cost.cpu, cost.main, cost.instructions))
     }
+    print("return       seconds   M instructions   points short")
+    for phase in Phase.allCases {
+        guard let back = returns[phase.rawValue] else { continue }
+        let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
+        print(String(format: "%@ %9.2f %16.0f %14.0f", name, back.seconds, back.instructions, back.short))
+    }
     if let path = options.json {
         struct Report: Encodable {
             let commit: String
             let machine: String
             let runs: Int
             let phases: [String: Cost]
+            let returns: [String: Return]
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(Report(commit: options.commit, machine: machine, runs: options.runs, phases: medians))
-            .write(to: URL(fileURLWithPath: path))
+        try encoder.encode(
+            Report(commit: options.commit, machine: machine, runs: options.runs, phases: medians, returns: returns)
+        )
+        .write(to: URL(fileURLWithPath: path))
     }
 }
 
@@ -323,8 +459,8 @@ if let screenshots { try? FileManager.default.createDirectory(at: screenshots, w
 let run = Run(mainThread: pthread_mach_thread_np(pthread_self()), items: options.items, screenshots: screenshots)
 Task { @MainActor in
     do {
-        let costs = try await run.measure()
-        FileHandle.standardOutput.write(try JSONEncoder().encode(costs))
+        let measurement = try await run.measure()
+        FileHandle.standardOutput.write(try JSONEncoder().encode(measurement))
         ProcessInfo.processInfo.endActivity(activity)
         try? FileManager.default.removeItem(at: logs)
         exit(0)

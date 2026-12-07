@@ -33,6 +33,15 @@ private func opened() -> ConversationScroll {
     #expect(!scroll.offersBottom)
 }
 
+/// A session the store kept (switched back to) shows at once, following its end: no hidden wait.
+@Test func aKeptSessionShowsAtOnce() {
+    var scroll = ConversationScroll(start: .following)
+    #expect(scroll.shows)
+    #expect(scroll.mode == .following)
+    #expect(scroll.handle(.geometry(metrics(at: 0))) == .toBottom, "it follows its end as items measure")
+    #expect(scroll.handle(.settled) == nil, "nothing to settle")
+}
+
 /// Settling short of the end (the last growth came after the last scroll) catches up as it shows.
 @Test func settlingCatchesUp() {
     var scroll = ConversationScroll()

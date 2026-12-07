@@ -329,8 +329,13 @@ struct IntegrationTests {
 
         connection = try await daemon.connect("pitonkit-test")
         try await connection.resume(before)
-        let after = try await next(
-            connection.events, settledModel(session.key) { assistantText($0) == "echo: while away" })
+        // One update brings it current: the catch-up, not a replay of every change.
+        let after = try await next(connection.events) { event -> SessionModel? in
+            guard case .session(let m) = event, m.session == session.key else { return nil }
+            return m
+        }
+        #expect(assistantText(after) == "echo: while away")
+        #expect(after.resumePoint?.view == before.resumePoint?.view, "the same view: caught up, not a snapshot")
         // The resumed model equals what a fresh watcher gets.
         let fresh = try await daemon.connect("fresh")
         try await fresh.watch(session.key)
@@ -509,7 +514,7 @@ struct IntegrationTests {
         defer { store.stop() }
         try await eventually { store.link == .connected }
         store.watch(session.key)
-        try await eventually { store.models[session.key]?.awaitingSnapshot == false }
+        try await eventually { store.models[session.key]?.resumePoint != nil }
 
         // Disconnected: the message waits.
         store.stop()
@@ -663,25 +668,37 @@ struct IntegrationTests {
                 store.watch(session.key)
                 try await eventually(
                     state: { "\(endpoint) round \(round): models=\(store.models.keys)" },
-                    { store.models[session.key]?.awaitingSnapshot == false })
+                    { store.models[session.key]?.resumePoint != nil })
                 store.unwatch(session.key)
-                #expect(store.models[session.key] == nil)
+                #expect(store.models[session.key] != nil, "kept after the unwatch, to show at once next time")
             }
+            // Something happens while it isn't watched: watching it again shows the kept copy at once, then catches it
+            // up.
+            let kept = try #require(store.models[session.key])
+            try await local.sendMessage(session.key, text: "while unwatched")
+            try await Task.sleep(for: .seconds(1))
+            store.watch(session.key)
+            #expect(store.models[session.key] == kept, "the kept copy shows before the daemon answers")
+            try await eventually(
+                state: { "\(endpoint): \(store.models[session.key].flatMap(assistantText) ?? "-")" },
+                { store.models[session.key].flatMap(assistantText) == "echo: while unwatched" })
+            #expect(store.models[session.key]?.resumePoint?.view == kept.resumePoint?.view, "caught up")
+            store.unwatch(session.key)
             // Back, then straight back in (old screen's unwatch, then the new screen's watch) on an idle session: no
             // new changes will come, so the model has to come from a snapshot after the re-watch.
             store.watch(session.key)
-            try await eventually { store.models[session.key]?.awaitingSnapshot == false }
+            try await eventually { store.models[session.key]?.resumePoint != nil }
             for _ in 1...5 {
                 store.unwatch(session.key)
                 store.watch(session.key)
             }
             try await eventually(
                 state: { "\(endpoint): unwatch+watch left models=\(store.models.keys)" },
-                { store.models[session.key]?.awaitingSnapshot == false })
+                { store.models[session.key]?.resumePoint != nil })
             store.unwatch(session.key)
             // SwiftUI can show the new screen (watch) before it removes the old one (unwatch) for the same session.
             store.watch(session.key)
-            try await eventually { store.models[session.key]?.awaitingSnapshot == false }
+            try await eventually { store.models[session.key]?.resumePoint != nil }
             store.watch(session.key)
             store.unwatch(session.key)
             try await Task.sleep(for: .milliseconds(300))

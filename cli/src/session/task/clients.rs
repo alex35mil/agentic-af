@@ -13,30 +13,31 @@ impl SessionTask {
         name: Option<String>,
     ) {
         let limit = match from {
-            WatchFrom::Snapshot { limit } | WatchFrom::Seq { limit, .. } => limit,
+            WatchFrom::Snapshot { limit } | WatchFrom::Resume { limit, .. } => limit,
         };
-        let resumed = match from {
-            WatchFrom::Seq { seq, .. } if !self.view.reset_pending() => self.view.changes_since(seq),
-            WatchFrom::Seq { .. } | WatchFrom::Snapshot { .. } => None,
-        };
-        let awaiting_snapshot = match resumed {
-            Some(lines) => {
-                for line in lines {
-                    let _ = tx.send(line);
-                }
-                false
-            }
-            None if self.view.reset_pending() => {
-                crate::log!(
-                    "session {}: watcher {watcher} waits for the view rebuild to finish",
-                    lock(&self.shared).key
-                );
-                true
-            }
-            None => {
-                let _ = tx.send(self.view.snapshot(limit).to_string().into());
-                false
-            }
+        let awaiting_snapshot = if self.view.reset_pending() {
+            // The list is being rebuilt: neither a catch-up nor a snapshot of it would last. The snapshot comes after.
+            crate::log!(
+                "session {}: watcher {watcher} waits for the view rebuild to finish",
+                lock(&self.shared).key
+            );
+            true
+        } else {
+            let line = match from {
+                WatchFrom::Resume { view, seq, .. } => match self.view.catch_up(view, seq) {
+                    CatchUp::Items(line) => line,
+                    CatchUp::Snapshot(reason) => {
+                        crate::log!(
+                            "session {}: watcher {watcher} gets a snapshot: {reason}",
+                            lock(&self.shared).key
+                        );
+                        self.view.snapshot(limit).to_string().into()
+                    }
+                },
+                WatchFrom::Snapshot { .. } => self.view.snapshot(limit).to_string().into(),
+            };
+            let _ = tx.send(line);
+            false
         };
         self.watchers.insert(
             watcher,

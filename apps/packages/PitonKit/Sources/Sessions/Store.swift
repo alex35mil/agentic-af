@@ -65,8 +65,15 @@ public final class Store {
     public private(set) var keymapBlocks = KeymapCache().blocks()
     /// The defaults and the host's blocks, for this device.
     public var keymap: Keymap { Keymap(file: keymapBlocks, device: device) }
-    /// Models of watched sessions, by key.
+    /// Models of watched sessions, and of the last few shown before them (`kept`), by key. A kept session's model is what
+    /// it was when it stopped being watched: watching it again shows it at once and catches it up.
     public private(set) var models: [SessionKey: SessionModel] = [:]
+    /// The sessions no longer watched whose models stay, most recent last.
+    private var kept = KeptSessions(limit: 5)
+    /// The sessions the store has models for, or is getting them for: watched or kept. What's cached for a session (its
+    /// images) lives as long as it's here. Changes only on a watch, an unwatch, or a session ending, never with a model:
+    /// a view reading it doesn't redraw for every streamed change.
+    public var shown: Set<SessionKey> { Set(watchers.keys).union(kept.sessions) }
     /// Watched live sessions' context panels, by key: the daemon's latest.
     public private(set) var contexts: [SessionKey: SessionContext] = [:]
     /// The context boxes switched in each session, kept while the app runs; a session's switches outlive its watch.
@@ -207,17 +214,28 @@ public final class Store {
         }
     }
 
-    /// A screen starts showing `session`. Balanced by `unwatch` when it goes away.
+    /// A screen starts showing `session`. Balanced by `unwatch` when it goes away. A kept session shows its model at once
+    /// and is caught up from it.
     public func watch(_ session: SessionKey) {
         let count = watchers[session, default: 0]
         watchers[session] = count + 1
-        diagnostics.record("watch.requested session=\(session) watchers=\(count + 1) connected=\(connection != nil)")
+        let wasKept = kept.take(session)
+        diagnostics.record(
+            "watch.requested session=\(session) watchers=\(count + 1) kept=\(wasKept) connected=\(connection != nil)")
         // Already watched by another screen: it shares the model.
         guard count == 0 else { return }
-        enqueue("watch session=\(session)") { try await $0.watch(session, from: nil) }
+        enqueue("watch session=\(session)") { [weak self] connection in
+            // The model as it is when the request goes: a screen may have come and gone since.
+            if let model = self?.models[session], model.resumePoint != nil {
+                try await connection.resume(model)
+            } else {
+                try await connection.watch(session)
+            }
+        }
     }
 
-    /// A screen stops showing `session`; the daemon stops sending it when no screen shows it.
+    /// A screen stops showing `session`; the daemon stops sending it when no screen shows it. Its model is kept, as one
+    /// of the last few sessions shown.
     public func unwatch(_ session: SessionKey) {
         guard let count = watchers[session] else { return }
         guard count <= 1 else {
@@ -225,8 +243,12 @@ public final class Store {
             return
         }
         watchers[session] = nil
-        models[session] = nil
         contexts[session] = nil
+        if models[session]?.resumePoint != nil {
+            if let dropped = kept.keep(session) { models[dropped] = nil }
+        } else {
+            models[session] = nil
+        }
         enqueue("unwatch session=\(session)") { try await $0.unwatch(session) }
     }
 
@@ -234,6 +256,7 @@ public final class Store {
     private func forget(_ session: SessionKey) {
         watchers[session] = nil
         models[session] = nil
+        _ = kept.take(session)
         contexts[session] = nil
         for index in outbox.indices where outbox[index].session == session && outbox[index].state == .sending {
             outbox[index].state = .failed("the session ended")
@@ -687,11 +710,11 @@ public final class Store {
                 trace.record("connect.subscribing")
                 try await connection.subscribeSessions()
                 trace.record("connect.subscribed elapsed=\(started.duration(to: .now))", detail: .info)
-                // Resume what was watched before the drop: missed changes, or a snapshot. A session that ended
-                // meanwhile (for example the daemon restarted) is refused: forget it, don't fail the connection.
+                // Resume what was watched before the drop: a catch-up, or a snapshot. A session that ended meanwhile
+                // (for example the daemon restarted) is refused: forget it, don't fail the connection.
                 for key in Array(watched) {
                     do {
-                        if let model = models[key] {
+                        if let model = models[key], model.resumePoint != nil {
                             trace.record("watch.resume session=\(key) seq=\(model.seq)")
                             try await connection.resume(model)
                         } else {
@@ -736,10 +759,10 @@ public final class Store {
             sessions = list.sessions.sorted(by: Self.order)
             drafts = list.drafts
             sessionGroups = list.groups
-            // A watched session that isn't live any more (stopped, gone) has no view to follow: the screen shows its
-            // state instead, and watches again when it's live.
+            // A watched or kept session that isn't live any more (stopped, gone) has no view to follow: the screen
+            // shows its state instead, and watches again when it's live, from a snapshot (its pi's view is new).
             let live = Set(list.sessions.filter { $0.live != nil }.map(\.key))
-            for key in Array(watched) where !live.contains(key) {
+            for key in Array(watched) + kept.sessions where !live.contains(key) {
                 forget(key)
             }
         case .session(let model):
@@ -834,6 +857,32 @@ public final class Store {
             case .orderedSame: a.path < b.path
             }
         }
+    }
+}
+
+/// The sessions no longer watched whose models the store keeps, at most `limit`, most recently unwatched last: a session
+/// switched back to shows at once. Watching one takes it out; keeping one more drops the oldest.
+struct KeptSessions: Sendable, Equatable {
+    let limit: Int
+    private(set) var sessions: [SessionKey] = []
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    /// Keeps `session` as the most recent; the session dropped to make room, if any.
+    mutating func keep(_ session: SessionKey) -> SessionKey? {
+        sessions.removeAll { $0 == session }
+        sessions.append(session)
+        guard sessions.count > limit else { return nil }
+        return sessions.removeFirst()
+    }
+
+    /// Takes `session` out (it's watched again, or gone): whether it was kept.
+    mutating func take(_ session: SessionKey) -> Bool {
+        guard let index = sessions.firstIndex(of: session) else { return false }
+        sessions.remove(at: index)
+        return true
     }
 }
 

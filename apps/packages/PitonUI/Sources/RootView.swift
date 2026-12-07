@@ -20,6 +20,8 @@ public struct RootView: View {
     @State private var section: SettingsSection?
     /// The image viewer, for every image strip in the app.
     @State private var viewer: ImageViewerModel
+    /// Each shown session's images, kept while the store keeps its model.
+    @State private var images: ImageLibraries
     /// The window's width: the conversation column is centered on it (`SessionLayout`).
     @State private var windowWidth: CGFloat = 0
 
@@ -46,6 +48,7 @@ public struct RootView: View {
         let viewer = ImageViewerModel()
         viewer.theme = { [weak store] in store?.theme }
         _viewer = State(initialValue: viewer)
+        _images = State(initialValue: ImageLibraries(store: store))
     }
 
     private var selection: SessionKey? { actions.selection }
@@ -157,6 +160,8 @@ public struct RootView: View {
             .modalDismissal(isPresented: viewer.gallery != nil) { viewer.close() }
         #endif
         .environment(viewer)
+        .environment(\.imageLibraries, images)
+        .onChange(of: store.shown) { _, shown in images.prune(keeping: shown) }
         .environment(actions)
         .focusedSceneValue(\.actionHandler, actions)
         // Every key goes through the keymap first.
