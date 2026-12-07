@@ -6,7 +6,11 @@
 //! context = ["session_list"]     # absent: anywhere in the window
 //! device = "ipad"                # absent: every device
 //! override = true                # takes keys from other actions on purpose
-//! bindings = { j = "next_session", "command+j u" = "stop_session", "command+p" = false }
+//! bindings = {
+//!     j = "next_session",
+//!     "command+j u" = "stop_session",
+//!     "command+p" = false,
+//! }
 //! ```
 //!
 //! A sequence is chords separated by spaces; a chord is modifiers and one key joined by `+` (modifiers in any order,

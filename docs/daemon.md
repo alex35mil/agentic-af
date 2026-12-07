@@ -238,20 +238,32 @@ panels = { default = ["work", "diff", "context", "limits", "environment"], iphon
 extended = ["diff"]                       # the boxes that start extended; unset: none
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
-bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
+bindings = {
+    "command+k" = "command_palette",
+    "command+p" = false,
+    "control+command+n" = "new_session",
+    "option+j" = "next_session",
+}
 
 [[keyboard.shortcuts]]
 device = "ipad"                           # mac, mobile, iphone, ipad; absent: every device
-bindings = { "shift+command+n" = "new_session" }
+bindings = {
+    "shift+command+n" = "new_session",
+}
 
 [[keyboard.shortcuts]]
 context = ["session_list"]                # while focus is in the session list (on the Mac: no prompt box shown)
-bindings = { x = "stop_session" }
+bindings = {
+    x = "stop_session",
+}
 
 [[keyboard.shortcuts]]
 context = ["conversation"]
 override = true                           # takes keys from other actions on purpose
-bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
+bindings = {
+    "command+j n" = "new_session",
+    "command+j s" = "stop_session",
+}
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
@@ -269,7 +281,9 @@ and `bindings` from a key sequence to an action (`new_session`, `new_empty_sessi
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from
-another action without `override` are shown in Settings > Keyboard, which also edits the blocks; `docs/design.md`
+another action without `override` are shown in Settings > Keyboard, which also edits the blocks: it writes `bindings`
+one per line, as above (a TOML 1.1 multi-line inline table), and lays out a one-line `bindings = { … }` that way the
+first time it changes it. A `[keyboard.shortcuts.bindings]` sub-table stays a sub-table; `docs/design.md`
 ("Keyboard and actions") has the defaults and the rules.
 
 A client setting is one value for every device, or a table of device sections: `default` (every device), `mac`,
