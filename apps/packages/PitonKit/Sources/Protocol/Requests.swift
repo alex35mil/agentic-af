@@ -75,7 +75,7 @@ public enum Request: Sendable, Hashable {
     case sessionStop(SessionKey)
     case sessionWatch(SessionKey, from: UInt64?, limit: Int?)
     case sessionUnwatch(SessionKey)
-    case sessionHistory(SessionKey, before: ItemID, limit: Int?)
+    case conversationHistory(SessionKey, before: ItemID, limit: Int?)
     case sessionToolOutput(SessionKey, callID: String)
     /// One image's data, by the id in its reference block.
     case sessionImage(SessionKey, image: ImageID)
@@ -257,8 +257,8 @@ public enum Request: Sendable, Hashable {
         case .sessionUnwatch(let key):
             fields["type"] = .string("session.unwatch")
             session(key)
-        case .sessionHistory(let key, let before, let limit):
-            fields["type"] = .string("session.history")
+        case .conversationHistory(let key, let before, let limit):
+            fields["type"] = .string("conversation.history")
             session(key)
             fields["before"] = .integer(Int64(before))
             if let limit { fields["limit"] = .integer(Int64(limit)) }

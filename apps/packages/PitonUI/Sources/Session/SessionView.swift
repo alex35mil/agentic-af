@@ -27,7 +27,7 @@ public struct SessionView: View {
         }
         .navigationTitle(entry?.displayTitle ?? "Session")
         #if os(iOS)
-            // Inline: a large title stays over the history's top and never collapses, since the history's scroll view
+            // Inline: a large title stays over the conversation's top and never collapses, since the conversation's scroll view
             // isn't the one the navigation bar tracks.
             .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -38,7 +38,7 @@ public struct SessionView: View {
                     Menu {
                         #if os(iOS)
                             // Here, not in `SessionMenuItems`: the list's rows show those too, for a session that
-                            // may not be on screen. Only beside a history: a centered screen has no panel. The Mac's
+                            // may not be on screen. Only beside a conversation: a centered screen has no panel. The Mac's
                             // panel is always shown.
                             if entry.live != nil {
                                 Button("Context", systemImage: "sidebar.right") {
@@ -57,7 +57,7 @@ public struct SessionView: View {
     }
 }
 
-/// A live session: the history, pending dialogs, and the prompt box.
+/// A live session: the conversation, pending dialogs, and the prompt box.
 struct ConversationView: View {
     @Environment(\.theme) private var theme
     let store: Store
@@ -68,11 +68,11 @@ struct ConversationView: View {
     @State private var draft: PromptDraft
     /// The prompt box's images, kept with its draft.
     @State private var attachments: DraftImages
-    /// The history's scroll position: the only way the app scrolls it, as `scroll` says.
+    /// The conversation's scroll position: the only way the app scrolls it, as `scroll` says.
     @State private var position = ScrollPosition()
-    /// Who moves the history: it follows the conversation at its end, or stays where the user scrolled it.
-    @State private var scroll = HistoryScroll()
-    /// The opening history's two waits to show it: its geometry resting, and the deadline after the snapshot.
+    /// Who moves the conversation: it follows the newest items at its end, or stays where the user scrolled it.
+    @State private var scroll = ConversationScroll()
+    /// The opening conversation's two waits to show it: its geometry resting, and the deadline after the snapshot.
     @State private var opening = OpeningTimers()
     @Environment(ActionHandler.self) private var actions
     #if os(iOS)
@@ -96,11 +96,11 @@ struct ConversationView: View {
     private var live: LiveSession? { store.sessions.first { $0.key == session }?.live }
 
     var body: some View {
-        // The box over the history's bottom (a safe-area inset), so the history shows through around it: the history's
-        // visible part ends at the box's top and shrinks as the box grows. Following, the history stays at its end;
+        // The box over the conversation's bottom (a safe-area inset), so the conversation shows through around it: the conversation's
+        // visible part ends at the box's top and shrinks as the box grows. Following, the conversation stays at its end;
         // scrolled up, it keeps its bottom edge where it was, so what was just above the box stays just above it
-        // (`HistoryScroll`; checked in an AppKit probe with the box as an inset).
-        history
+        // (`ConversationScroll`; checked in an AppKit probe with the box as an inset).
+        conversation
             .safeAreaInset(edge: .bottom, spacing: 0) { box }
             .background(GridBackground())
             // Its bindings while focus is in it.
@@ -114,7 +114,7 @@ struct ConversationView: View {
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
 
-    private var history: some View {
+    private var conversation: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if model?.hasMore == true {
@@ -123,7 +123,7 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity)
                 }
                 if let model {
-                    ForEach(model.items) { item in
+                    ForEach(model.displays) { item in
                         ItemView(item: item, store: store, session: session, images: images)
                             .id(item.id)
                     }
@@ -143,9 +143,9 @@ struct ConversationView: View {
         }
         // No scroll bar, whatever the pointing device: with a mouse connected, the Mac's scroll bars are always shown
         // and take room, a bar down the middle of the window beside a centered column. The ↓ button above the box
-        // takes the history back to its end.
+        // takes the conversation back to its end.
         .scrollIndicators(.never)
-        // Every scroll the app makes goes through `scroll` (`HistoryScroll`), one state for who moves the history:
+        // Every scroll the app makes goes through `scroll` (`ConversationScroll`), one state for who moves the conversation:
         // following its end, the user scrolling, or the user reading away from it. Its geometry and the user's scroll
         // phase are its inputs; a command it returns is applied to the one `position`. Two scrollers that each decided
         // on their own (a jump to a bottom marker on every change, and keeping the bottom edge as the box resized) fought:
@@ -162,14 +162,14 @@ struct ConversationView: View {
             if model != nil, !scroll.shows { opening.rested { handle(.settled) } }
         }
         // At most 1 s after the snapshot, whatever it does: a session streaming faster than every 300 ms never rests,
-        // and it shows then, following its end as any following history does.
+        // and it shows then, following its end as any following conversation does.
         .onChange(of: model == nil, initial: true) { _, missing in
             guard !missing, !scroll.shows else { return }
             opening.deadline { handle(.settled) }
             opening.rested { handle(.settled) }
         }
         .opacity(scroll.shows ? 1 : 0)
-        // Until the snapshot comes, the spinner shows over the hidden history, centered in the column like the box: the
+        // Until the snapshot comes, the spinner shows over the hidden conversation, centered in the column like the box: the
         // scroll view spans the whole area, whose center isn't the column's.
         .overlay {
             if model == nil { ProgressView().inConversationColumn() }
@@ -195,9 +195,9 @@ struct ConversationView: View {
         }
     }
 
-    /// One event into the history's scroll state; the command it returns is applied. A change of mode is logged (the
+    /// One event into the conversation's scroll state; the command it returns is applied. A change of mode is logged (the
     /// `scroll` category, at debug), so a session that opens short of its end can be traced.
-    private func handle(_ event: HistoryScroll.Event) {
+    private func handle(_ event: ConversationScroll.Event) {
         let before = scroll.mode
         let command = scroll.handle(event)
         apply(command)
@@ -205,11 +205,11 @@ struct ConversationView: View {
         let at =
             scroll.metrics.map { "position=\(Int($0.offset + $0.insetTop)) end=\(Int($0.furthest))" } ?? "no geometry"
         AppLogging.shared.record(
-            "history session=\(session) \(event.name) \(before) -> \(scroll.mode) command=\(command.map { "\($0)" } ?? "none") \(at)",
+            "conversation session=\(session) \(event.name) \(before) -> \(scroll.mode) command=\(command.map { "\($0)" } ?? "none") \(at)",
             category: "scroll")
     }
 
-    private func apply(_ command: HistoryScrollCommand?) {
+    private func apply(_ command: ConversationScrollCommand?) {
         switch command {
         case .toBottom?: position.scrollTo(edge: .bottom)
         case .to(let y)?: position.scrollTo(y: y)
@@ -245,7 +245,7 @@ struct ConversationView: View {
                 ) { choice in change(choice) }
             }
             // Above the box, as far above it as the send button is inside it (`prompt.padding`): shown while the user
-            // reads away from the end. On the box's own surface and outline, quieter than the history's buttons. An
+            // reads away from the end. On the box's own surface and outline, quieter than the conversation's buttons. An
             // overlay of the box, so it takes no room.
             .overlay(alignment: bottomButton.alignment) {
                 if scroll.offersBottom {
@@ -259,9 +259,9 @@ struct ConversationView: View {
             }
         }
         .padding(.horizontal, theme.space.l)
-        // Lined up with the history's cards: the same column in the same area.
+        // Lined up with the conversation's cards: the same column in the same area.
         .inConversationColumn()
-        // Room below only. Nothing behind the box but the screen's canvas: the history shows through around it. A band
+        // Room below only. Nothing behind the box but the screen's canvas: the conversation shows through around it. A band
         // of its own never matched the canvas, its grid lines included, whatever its tint.
         .padding(.bottom, theme.space.s)
     }
@@ -336,13 +336,13 @@ struct ConversationView: View {
     }
 }
 
-/// The opening history's waits to show it: its geometry resting 300 ms (each new geometry restarts it), and 1 s after
+/// The opening conversation's waits to show it: its geometry resting 300 ms (each new geometry restarts it), and 1 s after
 /// the snapshot whatever it does. In an AppKit probe switching between two sessions whose items measure 50–450 ms after
 /// showing, 120 ms showed a couple of frames short of the end on every switch; 300 ms showed none.
 ///
 /// Unstructured tasks, not `.task`: on the iPhone the split view reports the detail as gone right after showing it and
-/// cancels its view tasks while it stays on screen, which left the history hidden for good (it never settled; seen in a
-/// phone's log). Showing twice is harmless: `settled` does nothing once the history shows.
+/// cancels its view tasks while it stays on screen, which left the conversation hidden for good (it never settled; seen in a
+/// phone's log). Showing twice is harmless: `settled` does nothing once the conversation shows.
 @MainActor
 private final class OpeningTimers {
     private var rest: Task<Void, Never>?

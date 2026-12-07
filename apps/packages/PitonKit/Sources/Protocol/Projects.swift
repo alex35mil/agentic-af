@@ -114,7 +114,7 @@ public struct ProjectWorker: Decodable, Sendable, Hashable, Identifiable {
 }
 
 /// One entry of a project's history.
-public enum HistorySession: Sendable, Hashable, Identifiable, Decodable {
+public enum ProjectHistoryEntry: Sendable, Hashable, Identifiable, Decodable {
     /// When it last changed: the next page asks for older ones than the last page's oldest.
     public var updatedAt: UInt64 {
         switch self {
@@ -212,7 +212,7 @@ public enum WorkerDeleteOutcome: Sendable, Hashable {
 
 /// A page of a project's stopped sessions, newest first.
 public struct ProjectHistory: Decodable, Sendable, Hashable {
-    public let sessions: [HistorySession]
+    public let sessions: [ProjectHistoryEntry]
     public let hasMore: Bool
 
     enum CodingKeys: String, CodingKey {

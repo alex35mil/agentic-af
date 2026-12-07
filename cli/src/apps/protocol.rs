@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// A request on a `view` connection. Replies echo `id`: `{"type":"reply","id":..,"ok":true,"data":..}` or
 /// `{"type":"reply","id":..,"ok":false,"error":..}`. Pushed lines have no id: `sessions` (the session list, after
-/// `sessions.subscribe` and on every change), `snapshot`, `change`, and `history` (see crate::session's view).
+/// `sessions.subscribe` and on every change), `snapshot`, and `change` (see crate::session's view). A `conversation.history` page is a reply's `data`, not a pushed line.
 #[derive(Debug, Deserialize)]
 pub struct ViewEnvelope {
     pub id: serde_json::Value,
@@ -215,8 +215,8 @@ pub enum ViewRequest {
     },
     #[serde(rename = "session.unwatch")]
     SessionUnwatch { session: u64 },
-    #[serde(rename = "session.history")]
-    SessionHistory {
+    #[serde(rename = "conversation.history")]
+    ConversationHistory {
         session: u64,
         before: u64,
         #[serde(default)]

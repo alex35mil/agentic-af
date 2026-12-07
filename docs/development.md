@@ -130,6 +130,56 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
 - Apple-side conventions (project setup, signing, app structure, theming) follow the author's Kiddo app (private):
   align with its patterns, but don't copy its code or internals into this public repository.
 
+### Measuring the conversation
+
+`mise run apps:bench` measures what showing a long conversation costs the Mac app. `piton-bench`
+(`apps/packages/PitonBench/`) opens the app's real window (`RootView`) on one session, through the app's own `Store`
+and WebSocket transport, to a fake daemon on loopback that serves a fixed conversation (`LongConversation`: 200 items,
+Markdown, code blocks, tool calls with output). It needs no daemon or pi and runs in a sandboxed worker, but needs a
+logged-in session that can show windows. It takes the window through five phases, each settled for 2 s, then
+measured:
+
+- `idle`: nothing changes.
+- `thinking`: the last agent message thinks, so only its indicator animates.
+- `working`: an agent message responds and a tool runs, with nothing arriving, so only their spinners animate.
+- `streaming`: text deltas at 30 a second, then a tool's output preview 10 times a second, with the conversation following
+  its end.
+- `scrolling`: wheel events scroll the conversation 6,000 points up and back at 60 Hz, as the user's scroll.
+
+For each phase it prints the process's CPU and the main thread's busy time, as a percentage of one core, and the
+instructions the process retired per second, each the median of `--runs` runs (3 by default), each run in its own
+process. CPU time swings by half between runs of the same code (clock speed, efficiency or performance cores);
+instructions vary about 1%, so compare those. The display must be awake: the bench keeps it awake while it runs, refuses
+to start when it's asleep, and fails a run whose window stopped drawing or whose wheel didn't scroll. `--json PATH` also writes them, `--screenshots DIR` saves the
+window as each phase starts and ends measuring, and `--items N` changes the conversation's length.
+
+PitonKit's `ConversationPerformanceTests` (run with `apps:test:unit`) time the model's share over the same
+conversation: applying a streaming turn, and working out what each item shows (`ItemDisplay`). They print averages
+and enforce no thresholds.
+
+**Every Task that changes the conversation's views** runs `mise run apps:bench --runs 5` before and after its change and
+records both in its result. A phase whose instructions per second grew more than 10% over its own before numbers
+blocks shipping, unless the user accepts it.
+
+**Baseline** (#577, Apple M5 Max (Mac17,7), 18 cores, release, median of 5 runs):
+
+| Phase | CPU % | Main thread % | M instructions/s |
+| --- | --- | --- | --- |
+| idle | 0.0 | 0.0 | 0 |
+| thinking | 12.2 | 11.9 | 241 |
+| working | 0.0 | 0.0 | 0 |
+| streaming | 26.2 | 24.3 | 1,328 |
+| scrolling | 55.1 | 54.8 | 7,496 |
+
+What these show:
+
+- **The spinners cost nothing** (`working` equals `idle`).
+- **The thinking indicator's repeating symbol effect** costs about 11%. It's the same with 40 items or 200 and with the
+  indicator in a fixed frame and its own geometry group, and about half of it remains in an empty window: it's the
+  effect's own drawing, not the conversation laying out again.
+- **Streaming and scrolling** are SwiftUI laying out the conversation. Working out a message's text and Markdown once per
+  change (`ItemDisplay`) instead of in `body` took 4% off streaming's instructions; the rest is layout.
+
 ## Getting the app on the iPhone and iPad
 
 Two ways to install the same app, both host-only (signing uses the login keychain; installs and uploads need the

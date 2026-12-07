@@ -30,8 +30,9 @@ enum PromptSend {
 /// the box. Its text and images are a draft the host keeps (`PromptDraft`, `DraftImages`): the text saved after a pause
 /// in typing and when the box goes, each image as it's added or removed, all shown on every device.
 ///
-/// On the Mac an enabled box holds keyboard focus whenever no modal is open: it takes it as it appears and back when the
-/// last modal closes, and a disabled box gives it up. iOS keeps the keyboard down until a tap.
+/// On the Mac an enabled box holds keyboard focus whenever no modal is open: it takes it as it appears, back when the
+/// last modal closes, and back when its window becomes key again (returning from another app), and a disabled box gives
+/// it up. iOS keeps the keyboard down until a tap.
 struct PromptBox<Leading: View>: View {
     let store: Store
     let draft: PromptDraft
@@ -53,6 +54,9 @@ struct PromptBox<Leading: View>: View {
     @Environment(\.theme) private var theme
     @Environment(ActionHandler.self) private var actions
     @Environment(ImageViewerModel.self) private var viewer: ImageViewerModel?
+    #if os(macOS)
+        @Environment(\.controlActiveState) private var windowState
+    #endif
 
     init(
         store: Store, draft: PromptDraft, images: DraftImages, placeholder: String, state: PromptState = .enabled,
@@ -154,6 +158,23 @@ struct PromptBox<Leading: View>: View {
             .onAppear { takeFocus() }
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
+            // Back in the window (from another app or window): whatever took the first responder while it was away (the
+            // window itself, the hosting view), the box takes focus again. Not over an open menu, and not from another
+            // field being edited (a question's pattern), which keeps its focus.
+            .onChange(of: windowState) { _, now in
+                switch now {
+                case .key:
+                    guard actions.menu == nil, !otherFieldEditing else { return }
+                    if !focused, state == .enabled, actions.modals.isEmpty {
+                        let holder = NSApp.keyWindow?.firstResponder.map { "\(type(of: $0))" } ?? "none"
+                        AppLogging.shared.record(
+                            "focus.window_key retake from=\(holder)", category: "prompt", detail: .info)
+                    }
+                    takeFocus()
+                case .active, .inactive: break
+                @unknown default: break
+                }
+            }
             // The session list refuses focus on clicks (`ListRefusesFocus`); if it gets it anyway (its table not found),
             // the box takes it back. Questions' fields and menus elsewhere keep theirs.
             .onChange(of: actions.focused) { _, context in
@@ -204,6 +225,8 @@ struct PromptBox<Leading: View>: View {
             placeholder, text: Binding(get: { draft.text }, set: { edit($0) }), selection: $selection, axis: .vertical
         )
         .lineLimit(1...Int(theme.number("prompt.lines.max")))
+        // Past its line limit, the trackpad and the mouse wheel scroll the text, not the conversation.
+        .scrollsOverflow()
         .textFieldStyle(.plain)
         .font(theme.typography.content())
         .foregroundStyle(state == .enabled ? theme.text : theme.dim)
@@ -277,6 +300,13 @@ struct PromptBox<Leading: View>: View {
     }
 
     #if os(macOS)
+        /// Whether another text field in the key window is being edited: its field editor is the first responder while
+        /// this box doesn't have focus.
+        private var otherFieldEditing: Bool {
+            guard !focused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return false }
+            return editor.isEditable
+        }
+
         /// An enabled box takes focus while no modal is open; a disabled one gives it up.
         private func takeFocus() {
             switch state {

@@ -342,9 +342,9 @@ public actor Connection {
     /// Loads older items into the watched model.
     public func loadEarlier(_ session: SessionKey, limit: Int? = nil) async throws {
         guard let first = models[session]?.items.first else { return }
-        let history = try decode(
-            try await send(.sessionHistory(session, before: first.id, limit: limit)), as: History.self)
-        models[session]?.prepend(history)
+        let page = try decode(
+            try await send(.conversationHistory(session, before: first.id, limit: limit)), as: ConversationHistory.self)
+        models[session]?.prepend(page)
         if let model = models[session] { continuation.yield(.session(model)) }
     }
 

@@ -272,7 +272,7 @@ impl ContextPanel {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutGroup {
-    /// The widest the conversation column (the history and the prompt box) gets.
+    /// The widest the conversation column (the conversation and the prompt box) gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_max_width: Option<PerDevice<ColumnWidth>>,
     /// How much each session card in the session list shows.

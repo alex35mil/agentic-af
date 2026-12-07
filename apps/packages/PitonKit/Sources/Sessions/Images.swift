@@ -14,11 +14,16 @@ public enum ImageNotes {
         return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// pi 1.3.0's wording (`formatDimensionNote` and `conversionHint` in pi's image utilities).
+    /// pi 1.3.0's wording (`formatDimensionNote` and `conversionHint` in pi's image utilities). Built once: a regex
+    /// literal is parsed again each time its expression runs, and the conversation strips every message on every redraw.
+    nonisolated(unsafe) private static let resized =
+        /\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+(\.\d+)? to map to original image\.\]/
+    nonisolated(unsafe) private static let converted = /\[Image converted from \S+ to \S+\.\]/
+    /// What every note starts with: a line without it is never matched.
+    private static let prefix = "[Image"
+
     static func isNote(_ line: Substring) -> Bool {
-        let resized =
-            /\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+(\.\d+)? to map to original image\.\]/
-        let converted = /\[Image converted from \S+ to \S+\.\]/
+        guard line.hasPrefix(prefix) else { return false }
         return line.wholeMatch(of: resized) != nil || line.wholeMatch(of: converted) != nil
     }
 }

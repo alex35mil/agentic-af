@@ -35,11 +35,14 @@ public struct RootView: View {
     }
 
     /// `store` is owned by the app, which starts and stops it (on the Mac it's shared with the menu bar item). With
-    /// `settings`, the sidebar can switch to the settings (the iPad).
-    public init(store: Store, settings: DeviceSettings? = nil) {
+    /// `settings`, the sidebar can switch to the settings (the iPad). With `initialSession`, the window opens with that
+    /// session selected (the conversation bench, `piton-bench`).
+    public init(store: Store, settings: DeviceSettings? = nil, initialSession: SessionKey? = nil) {
         self.store = store
         self.settings = settings
-        _actions = State(initialValue: ActionHandler(store: store))
+        let actions = ActionHandler(store: store)
+        if let initialSession { actions.select(initialSession) }
+        _actions = State(initialValue: actions)
         let viewer = ImageViewerModel()
         viewer.theme = { [weak store] in store?.theme }
         _viewer = State(initialValue: viewer)
@@ -213,7 +216,7 @@ public struct RootView: View {
         SessionLayout(store: store, session: shownSession) { selectedDetail }
     }
 
-    /// The session whose context the panel shows: the selected one while its history shows (it's live). A session
+    /// The session whose context the panel shows: the selected one while its conversation shows (it's live). A session
     /// being created, failed, or stopped shows a centered screen instead, with no panel, as a new session does.
     private var shownSession: SessionKey? { watched }
 

@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// The detail beside the session list: the conversation column (the history and the prompt box), at most the host's
+/// The detail beside the session list: the conversation column (the conversation's items and the prompt box), at most the host's
 /// `layout.column_max_width` wide (`LayoutPreferences`), centered on the window rather than on the detail, so the
 /// sidebar doesn't push it off center (`ConversationLayout` places it); and the selected session's context panel.
 ///
@@ -82,7 +82,7 @@ struct SessionLayout<Content: View>: View {
     /// Its place comes from sizes, never its position: the detail always ends at the window's trailing edge, so it
     /// starts the window's width less its own in. A position moves during a navigation transition (the back swipe
     /// slides the detail right): read live, the column narrowed with every point of a slow swipe, its text re-wrapped,
-    /// and the history jumped under the finger.
+    /// and the conversation jumped under the finger.
     private func layout(_ geometry: GeometryProxy) -> ConversationLayout {
         let detail = Double(geometry.size.width)
         // Before the window is measured: the detail as the window.
@@ -179,7 +179,7 @@ extension EnvironmentValues {
 
 extension View {
     /// Keeps this to the conversation column: its leading edge where the column starts in the space it gets, at most
-    /// the column's width. The history's content and the prompt box both use it, so they line up.
+    /// the column's width. The conversation's content and the prompt box both use it, so they line up.
     func inConversationColumn() -> some View { modifier(InConversationColumn()) }
 }
 

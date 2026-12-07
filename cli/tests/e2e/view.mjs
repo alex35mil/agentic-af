@@ -818,7 +818,7 @@ const tests = {
         const snap = await c.wait((m) => m.type === "snapshot");
         assert.equal(snap.items.length, 2);
         assert.equal(snap.has_more, true);
-        const page = await c.req("session.history", { session: key, before: snap.items[0].id, limit: 10 });
+        const page = await c.req("conversation.history", { session: key, before: snap.items[0].id, limit: 10 });
         assert.equal(page.items.length, 6);
         assert.equal(page.has_more, false);
         const bad = await c.reqRaw("session.watch", { session: 424242 });

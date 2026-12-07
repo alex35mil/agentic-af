@@ -45,15 +45,15 @@ pub use self::{
         Listing as CredentialListing, Outcome as CredentialOutcome, Reply as CredentialReply,
     },
     projects::{
-        History, HistoryEntry, NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectOpen, ProjectState,
-        ProjectWorker, Projects, TrackerState, WorkflowsState,
+        NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectHistory, ProjectHistoryEntry, ProjectOpen,
+        ProjectState, ProjectWorker, Projects, TrackerState, WorkflowsState,
     },
     workers::{DeleteCheck, DeleteCheckSession, DeleteCheckWorker, SessionFate},
 };
 pub use self::{
     credentials::{Secrets as CredentialSecrets, Shown as CredentialRefresh},
     drafts::TargetRequest as DraftTargetRequest,
-    projects::HISTORY_PAGE,
+    projects::PROJECT_HISTORY_PAGE,
     protocol::{
         AttachControl, ControlRequest, ControlResponse, EndReason, FRAME_CONTROL, FRAME_RECORD, Hello,
         PROTOCOL_VERSION, WorkerEntry,

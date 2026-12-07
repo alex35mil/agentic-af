@@ -21,6 +21,9 @@ same folder name in each package. Swift packages pick up subfolders, so `apps/Pa
   - `Session/`, `SessionList/`, `NewSession/`, `Settings/`, `Onboarding/`, `Actions/`: the feature folders, matching
     PitonKit's where both packages have the feature.
   - `Shared/`: views several features use that aren't components.
+- **PitonBench** (`apps/packages/PitonBench/`): development tools that are never part of an app. `Fixture/` (the
+  `PitonBenchFixture` target: the fixed long conversation, which PitonKit's tests also use) and `Bench/` (the
+  `piton-bench` executable, `mise run apps:bench`). It uses PitonUI's public API only.
 - **New code** goes in its feature's folder in each package. A new feature gets the same folder name in both. A file
   at a package's `Sources/` root is only the package's entry (`RootView.swift`).
 - **One name per concept per layer.** The model in PitonKit takes the concept's name (`NewSessionFlow`). A PitonUI type

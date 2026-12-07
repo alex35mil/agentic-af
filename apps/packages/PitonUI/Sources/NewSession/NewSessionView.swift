@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// A session not created yet: the session view with no history, and the prompt box at the bottom with its model and
+/// A session not created yet: the session view with no conversation, and the prompt box at the bottom with its model and
 /// thinking level, where it runs, and sandbox or host. Its text is a draft once there's any (listed in the sidebar,
 /// shown on every device). Submitting saves it and creates the session from it; `created` gets the session's key.
 struct NewSessionView: View {

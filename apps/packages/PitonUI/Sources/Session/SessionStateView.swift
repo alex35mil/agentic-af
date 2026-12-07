@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// A session that isn't live: its project, checkout, and state centered where the history will be (`CreationProgress`,
+/// A session that isn't live: its project, checkout, and state centered where the conversation will be (`CreationProgress`,
 /// `SessionHeader` above its status), and a first run's prompt box at the bottom. While a first run's steps run, its prompt stays in
 /// the box, disabled; when they fail, it's enabled again with the text, and sending it retries, answering the failure's
 /// question (approving a new worker's protected files, trusting the project) in a dialog first. Once the session is live,
@@ -39,7 +39,7 @@ struct SessionStateView: View {
                 Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg).padding(.horizontal)
             }
         }
-        // In the conversation column, where the history will be.
+        // In the conversation column, where the conversation's items will be.
         .inConversationColumn()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(GridBackground())
@@ -140,7 +140,7 @@ struct ProtectedFilesQuestion: View {
 }
 
 /// The project a session (or a new one) is in, its checkout, the item it's for (`#472`), and "host" when it runs
-/// outside the sandbox, on one line, centered: what a session screen shows above its status before its history (the
+/// outside the sandbox, on one line, centered: what a session screen shows above its status before its conversation (the
 /// window's title has the item's title). Sandbox, the default, isn't named.
 struct SessionHeader: View {
     let project: String

@@ -28,7 +28,7 @@ const LOG_CAPACITY: usize = 5000;
 /// Tool output preview bounds.
 const PREVIEW_LINES: usize = 40;
 const PREVIEW_BYTES: usize = 4096;
-/// Snapshot / history window bounds.
+/// Snapshot and conversation-history window bounds.
 pub const DEFAULT_WINDOW: usize = 50;
 pub const MAX_WINDOW: usize = 200;
 
@@ -228,7 +228,7 @@ pub struct View {
     queue: Queue,
     state: Option<ViewState>,
     /// A notice about how this pi started (secrets fnox couldn't read), not part of pi's conversation: it follows the
-    /// history, and comes back after it whenever the list is rebuilt.
+    /// conversation's items, and comes back after it whenever the list is rebuilt.
     startup_notice: Option<StartupNotice>,
 }
 
@@ -316,7 +316,7 @@ impl View {
     }
 
     /// Items before `before`, newest `limit`.
-    pub fn history(&self, before: ItemId, limit: usize) -> Value {
+    pub fn conversation_history(&self, before: ItemId, limit: usize) -> Value {
         let limit = limit.clamp(1, MAX_WINDOW);
         let end = self
             .items
@@ -325,7 +325,7 @@ impl View {
             .unwrap_or(self.items.len());
         let start = end.saturating_sub(limit);
         json!({
-            "type": "history",
+            "type": "conversation_history",
             "session": self.key,
             "items": &self.items[start..end],
             "has_more": start > 0,
@@ -437,7 +437,7 @@ impl View {
     }
 
     /// Sets the startup notice (a warning): changed in place when it's in the list, added at the end otherwise, or
-    /// after the history when a rebuild is in flight.
+    /// after the conversation when a rebuild is in flight.
     pub fn set_startup_notice(&mut self, text: String) -> Vec<Change> {
         let item = self.startup_notice.as_ref().and_then(|n| n.item);
         self.startup_notice = Some(StartupNotice {
@@ -529,7 +529,7 @@ impl View {
                 _ => {}
             }
         }
-        // After the history, before what pi is doing now.
+        // After the conversation, before what pi is doing now.
         self.push_startup_notice();
         for record in live {
             let kind = record
@@ -1304,11 +1304,11 @@ mod tests {
         assert_eq!(items[2]["status"], "error");
     }
 
-    /// The startup notice (secrets fnox couldn't read) follows the loaded history, including when fnox's warning
-    /// arrives while the history is still loading, stays after it through later rebuilds, and changes in place.
+    /// The startup notice (secrets fnox couldn't read) follows the loaded conversation, including when fnox's warning
+    /// arrives while the conversation is still loading, stays after it through later rebuilds, and changes in place.
     #[test]
-    fn startup_notice_follows_the_history() {
-        let history = entries(vec![
+    fn startup_notice_follows_the_conversation() {
+        let loaded = entries(vec![
             json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"hi","timestamp":1}}),
         ]);
         let kinds = |view: &View| -> Vec<String> {
@@ -1323,22 +1323,22 @@ mod tests {
         view.begin_reset();
         assert!(
             view.set_startup_notice("one".into()).is_empty(),
-            "waits for the history"
+            "waits for the conversation"
         );
-        view.finish_reset(&history, &[]);
+        view.finish_reset(&loaded, &[]);
         assert_eq!(kinds(&view), ["user", "notice"]);
         let changes = view.set_startup_notice("two".into());
         assert!(
             matches!(&changes[..], [Change::Replace { item: Item::Notice { text, level: NoticeLevel::Warning, .. } }] if text == "two")
         );
         view.begin_reset();
-        view.finish_reset(&history, &[]);
+        view.finish_reset(&loaded, &[]);
         assert_eq!(kinds(&view), ["user", "notice"]);
         assert_eq!(view.snapshot(50)["items"][1]["text"], "two");
-        // After the history is loaded: appended at the end.
+        // After the conversation is loaded: appended at the end.
         let mut view = View::new(1);
         view.begin_reset();
-        view.finish_reset(&history, &[]);
+        view.finish_reset(&loaded, &[]);
         let changes = view.set_startup_notice("late".into());
         assert!(matches!(
             &changes[..],
@@ -1755,7 +1755,7 @@ mod tests {
                 "image.json",
                 json!({"type":"reply","id":"c9","ok":true,"data":Image { mime_type: Some("image/png".into()), data: "AAAA".into() }}).to_string(),
             ),
-            ("history.json", view.history(3, 50).to_string()),
+            ("conversation-history.json", view.conversation_history(3, 50).to_string()),
             ("changes.jsonl", lines.join("\n")),
             ("context.json", {
                 use crate::session::{context::*, limits::WindowNow};
@@ -1956,21 +1956,21 @@ mod tests {
             ),
             (
                 "project-sessions.json",
-                json!(crate::daemon::History {
+                json!(crate::daemon::ProjectHistory {
                     sessions: vec![
-                        crate::daemon::HistoryEntry::Session {
+                        crate::daemon::ProjectHistoryEntry::Session {
                             key: 11,
                             title: Some("Fix login".into()),
                             checkout: crate::session::ListedCheckout::Worker { name: "fix-login".into() },
                             updated_at: 5,
                         },
-                        crate::daemon::HistoryEntry::Archived {
+                        crate::daemon::ProjectHistoryEntry::Archived {
                             key: 14,
                             title: Some("Old work".into()),
                             worker: "old-work".into(),
                             updated_at: 4,
                         },
-                        crate::daemon::HistoryEntry::File {
+                        crate::daemon::ProjectHistoryEntry::File {
                             file: "/Users/me/.config/pi/agent/sessions/--app--/old.jsonl".into(),
                             title: None,
                             checkout: crate::session::ListedCheckout::Source,
@@ -2261,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn history_pages_backwards() {
+    fn conversation_history_pages_backwards() {
         let mut view = View::new(1);
         for i in 0..10 {
             apply_all(
@@ -2272,7 +2272,7 @@ mod tests {
         let snap = view.snapshot(3);
         assert_eq!(snap["has_more"], true);
         let first = snap["items"][0]["id"].as_u64().unwrap();
-        let page = view.history(first, 5);
+        let page = view.conversation_history(first, 5);
         assert_eq!(page["items"].as_array().unwrap().len(), 5);
         assert_eq!(page["has_more"], true);
         assert_eq!(page["items"][4]["content"], "m6");

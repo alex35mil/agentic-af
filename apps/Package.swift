@@ -22,7 +22,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PitonKitTests",
-            dependencies: ["PitonKit"],
+            dependencies: ["PitonKit", "PitonBenchFixture"],
             path: "packages/PitonKit/Tests",
             // Protocol fixtures written by the daemon's tests (`fixtures` in cli/src/session/view.rs).
             resources: [.copy("Fixtures")]
@@ -32,6 +32,19 @@ let package = Package(
             name: "PitonUI",
             dependencies: ["PitonKit"],
             path: "packages/PitonUI/Sources"
+        ),
+        // The conversation bench (`mise run apps:bench`, docs/development.md): never part of an app.
+        // The fixed long conversation it serves, also applied by PitonKit's performance tests.
+        .target(
+            name: "PitonBenchFixture",
+            dependencies: ["PitonKit"],
+            path: "packages/PitonBench/Fixture"
+        ),
+        // The app's window on that conversation, measured through each phase (macOS only).
+        .executableTarget(
+            name: "piton-bench",
+            dependencies: ["PitonKit", "PitonUI", "PitonBenchFixture"],
+            path: "packages/PitonBench/Bench"
         ),
     ],
     swiftLanguageModes: [.v6]

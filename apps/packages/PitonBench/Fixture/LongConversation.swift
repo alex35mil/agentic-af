@@ -1,0 +1,336 @@
+import Foundation
+import PitonKit
+
+/// A fixed long conversation, as the daemon sends it, for measuring what the conversation costs to show: the bench
+/// (`piton-bench`) serves it to the app's views, and PitonKit's performance tests apply it to the models. Generated from a
+/// fixed seed, so every run sees the same items.
+///
+/// Turns of a user message, two agent messages with three to eight tool calls each, then the agent's answer. Agent text
+/// is the Markdown agents write: paragraphs with inline code, bold, and links, lists, and fenced code blocks. Tool calls
+/// carry realistic arguments and multi-line output previews; some are truncated, a few failed. Some prompts end with
+/// pi's image notes.
+public struct LongConversation: Sendable {
+    public static let session: SessionKey = 1
+    public static let workspace = "/Users/bench/Projects/app"
+    public static let model = "claude-opus"
+    static let time: Int64 = 1_700_000_000_000
+
+    /// The items, every one finished, oldest first. Ids run from 1.
+    public let items: [JSON]
+
+    /// The conversation with `count` items: 200 is the daemon's largest window (`MAX_WINDOW`).
+    public init(count: Int = 200) {
+        var random = SeededRandom(seed: 0x5EED_0577)
+        var items: [JSON] = []
+        var call = 0
+        while items.count < count {
+            items.append(Self.user(id: items.count + 1, text: Words.prompt(&random)))
+            for _ in 0..<2 {
+                let message = items.count + 1
+                let calls = (0..<random.next(in: 3...8)).map { _ -> ToolCall in
+                    call += 1
+                    return ToolCall.random(id: "call-\(call)", &random)
+                }
+                items.append(
+                    Self.assistant(
+                        id: message, text: Words.markdown(&random, paragraphs: 1...3), calls: calls, streaming: false))
+                for tool in calls {
+                    items.append(tool.item(id: items.count + 1, message: message, status: .finished))
+                }
+            }
+            items.append(
+                Self.assistant(
+                    id: items.count + 1, text: Words.markdown(&random, paragraphs: 3...7), calls: [], streaming: false))
+        }
+        self.items = Array(items.prefix(count))
+    }
+
+    /// The next item id after the conversation's.
+    public var nextID: Int { items.count + 1 }
+
+    // MARK: Lines
+
+    /// The `snapshot` line, with every item.
+    public func snapshot(seq: Int, status: SessionStatus) -> JSON {
+        .object([
+            "type": .string("snapshot"), "session": .integer(Int64(Self.session)), "seq": .integer(Int64(seq)),
+            "items": .array(items), "has_more": .bool(false), "state": Self.state(status: status),
+        ])
+    }
+
+    /// The `sessions` line: the one live session.
+    public static func sessions(status: SessionStatus) -> JSON {
+        .object([
+            "type": .string("sessions"), "drafts": .array([]), "groups": .array([]),
+            "sessions": .array([
+                .object([
+                    "key": .integer(Int64(session)), "project": .string(workspace),
+                    "checkout": .object(["kind": .string("source")]), "workspace": .string(workspace),
+                    "mode": .string("host"), "title": .string("Measure the conversation"), "state": .string("live"),
+                    "status": .string(status.rawValue), "active_at": .integer(time), "clients": .integer(1),
+                    "updated_at": .integer(time), "message_at": .integer(time),
+                ])
+            ]),
+        ])
+    }
+
+    /// The session view's state.
+    public static func state(status: SessionStatus) -> JSON {
+        .object([
+            "status": .string(status.rawValue), "workspace": .string(workspace), "mode": .string("host"),
+            "session_id": .string("bench"), "session_file": .null, "session_name": .null,
+            "title": .string("Measure the conversation"),
+            "model": .object([
+                "provider": .string("anthropic"), "id": .string(model), "name": .string("Claude Opus"),
+                "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
+            ]),
+            "thinking_level": .string("high"),
+            "queue": .object(["steering": .array([]), "follow_up": .array([])]),
+            "dialogs": .array([]), "questions": .array([]),
+        ])
+    }
+
+    /// A `change` line.
+    public static func change(seq: Int, _ change: JSON) -> JSON {
+        .object([
+            "type": .string("change"), "session": .integer(Int64(session)), "seq": .integer(Int64(seq)),
+            "change": change,
+        ])
+    }
+
+    // MARK: Items
+
+    public static func user(id: Int, text: String) -> JSON {
+        .object([
+            "type": .string("user"), "id": .integer(Int64(id)), "timestamp": .integer(time + Int64(id)),
+            "content": .array([.object(["type": .string("text"), "text": .string(text)])]),
+        ])
+    }
+
+    /// An agent message: its thinking (while it thinks), its text, and its tool calls.
+    public static func assistant(
+        id: Int, thinking: String? = nil, text: String?, calls: [ToolCall], streaming: Bool
+    ) -> JSON {
+        var content: [JSON] = []
+        if let thinking {
+            content.append(.object(["type": .string("thinking"), "thinking": .string(thinking)]))
+        }
+        if let text { content.append(.object(["type": .string("text"), "text": .string(text)])) }
+        content += calls.map {
+            .object([
+                "type": .string("toolCall"), "id": .string($0.id), "name": .string($0.name), "arguments": $0.args,
+            ])
+        }
+        let stop: JSON = streaming ? .null : .string(calls.isEmpty ? "stop" : "toolUse")
+        return .object([
+            "type": .string("assistant"), "id": .integer(Int64(id)), "timestamp": .integer(time + Int64(id)),
+            "content": .array(content), "streaming": .bool(streaming), "stop_reason": stop, "error": .null,
+            "model": .string(model),
+        ])
+    }
+
+    /// One tool call, and what it returned.
+    public struct ToolCall: Sendable {
+        public let id: String
+        public let name: String
+        public let args: JSON
+        public let output: String
+        public let failed: Bool
+        public let truncated: Bool
+
+        /// Where a tool item is in its run.
+        public enum Status: Sendable {
+            case pending
+            case running(preview: String?)
+            /// Done, or failed for a call that fails.
+            case finished
+        }
+
+        /// Its tool item.
+        public func item(id: Int, message: Int, status: Status) -> JSON {
+            let (name, preview): (String, String?) =
+                switch status {
+                case .pending: ("pending", nil)
+                case .running(let preview): ("running", preview)
+                case .finished: (failed ? "error" : "done", output)
+                }
+            return .object([
+                "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
+                "message": .integer(Int64(message)), "name": .string(self.name), "args": args,
+                "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
+            ])
+        }
+
+        /// A `bash` call printing `lines` lines, as the streaming phase runs it.
+        public static func bash(id: String, lines: Int) -> ToolCall {
+            var random = SeededRandom(seed: 0xBA5B)
+            return ToolCall(
+                id: id, name: "bash", args: .object(["command": .string("mise run apps:test:unit 2>&1 | tail -40")]),
+                output: Words.output(&random, lines: lines), failed: false, truncated: false)
+        }
+
+        static func random(id: String, _ random: inout SeededRandom) -> ToolCall {
+            let path = Words.path(&random)
+            let lines = random.next(in: 4...40)
+            switch random.next(in: 0...9) {
+            case 0...3:
+                return ToolCall(
+                    id: id, name: "bash", args: .object(["command": .string(Words.command(&random))]),
+                    output: Words.output(&random, lines: lines), failed: random.next(in: 0...12) == 0,
+                    truncated: lines > 30)
+            case 4...6:
+                return ToolCall(
+                    id: id, name: "read", args: .object(["path": .string(path)]),
+                    output: Words.code(&random, lines: lines), failed: false, truncated: lines > 30)
+            case 7...8:
+                return ToolCall(
+                    id: id, name: "edit",
+                    args: .object([
+                        "path": .string(path), "oldText": .string(Words.code(&random, lines: 3)),
+                        "newText": .string(Words.code(&random, lines: 4)),
+                    ]), output: "Successfully replaced 1 block(s) in \(path).", failed: false, truncated: false)
+            default:
+                return ToolCall(
+                    id: id, name: "rg",
+                    args: .object(["pattern": .string(Words.word(&random)), "path": .string("apps/packages")]),
+                    output: Words.matches(&random, lines: lines), failed: false, truncated: false)
+            }
+        }
+    }
+}
+
+/// Text from a fixed vocabulary, in the shapes agents and tools produce.
+public enum Words {
+    static let vocabulary = [
+        "the", "history", "view", "renders", "each", "item", "when", "model", "changes", "session", "daemon", "client",
+        "scroll", "position", "layout", "measure", "cost", "frame", "update", "message", "tool", "call", "output",
+        "preview", "markdown", "parse", "stream", "delta", "snapshot", "window", "column", "panel", "spinner", "state",
+        "apply", "change", "store", "connection", "actor", "thread", "main", "busy", "time", "sample", "regex", "line",
+        "note", "image", "strip", "text", "block", "code", "list", "link", "inline", "bold", "theme", "token", "color",
+    ]
+
+    static func word(_ random: inout SeededRandom) -> String {
+        vocabulary[random.next(in: 0...(vocabulary.count - 1))]
+    }
+
+    static func sentence(_ random: inout SeededRandom) -> String {
+        var parts: [String] = []
+        for index in 0..<random.next(in: 8...22) {
+            var word = word(&random)
+            switch random.next(in: 0...20) {
+            case 0: word = "`\(word)()`"
+            case 1: word = "**\(word)**"
+            case 2: word = "[\(word)](https://example.com/\(word))"
+            default: if index == 0 { word = word.capitalized }
+            }
+            parts.append(word)
+        }
+        return parts.joined(separator: " ") + "."
+    }
+
+    static func paragraph(_ random: inout SeededRandom) -> String {
+        (0..<random.next(in: 2...5)).map { _ in sentence(&random) }.joined(separator: " ")
+    }
+
+    /// Agent Markdown: paragraphs, with a list or a fenced code block after some of them.
+    static func markdown(_ random: inout SeededRandom, paragraphs: ClosedRange<Int>) -> String {
+        var blocks: [String] = []
+        for _ in 0..<random.next(in: paragraphs) {
+            blocks.append(paragraph(&random))
+            switch random.next(in: 0...3) {
+            case 0:
+                blocks.append(
+                    (0..<random.next(in: 2...6)).map { _ in "- " + sentence(&random) }.joined(separator: "\n"))
+            case 1:
+                blocks.append("```swift\n" + code(&random, lines: random.next(in: 4...20)) + "\n```")
+            default: break
+            }
+        }
+        return blocks.joined(separator: "\n\n")
+    }
+
+    /// Streamed agent text: `count` chunks of a few characters each, as a model's deltas arrive.
+    public static func deltas(_ count: Int) -> [String] {
+        var random = SeededRandom(seed: 0xDE17A)
+        let text = markdown(&random, paragraphs: 12...12)
+        var chunks: [String] = []
+        var rest = Substring(text)
+        while chunks.count < count {
+            if rest.isEmpty { rest = Substring("\n\n" + text) }
+            let size = min(rest.count, random.next(in: 8...24))
+            chunks.append(String(rest.prefix(size)))
+            rest = rest.dropFirst(size)
+        }
+        return chunks
+    }
+
+    /// A prompt; one in four ends with pi's notes about images it resized or converted.
+    static func prompt(_ random: inout SeededRandom) -> String {
+        var text = paragraph(&random)
+        if random.next(in: 0...3) == 0 {
+            text +=
+                "\n[Image: original 3604x2440, displayed at 2000x1354. Multiply coordinates by 1.80 to map to original image.]"
+                + "\n[Image converted from image/heic to image/png.]"
+        }
+        return text
+    }
+
+    static func path(_ random: inout SeededRandom) -> String {
+        let package = ["PitonKit", "PitonUI"][random.next(in: 0...1)]
+        return "apps/packages/\(package)/Sources/\(word(&random).capitalized)/"
+            + "\(word(&random).capitalized)\(word(&random).capitalized).swift"
+    }
+
+    static func command(_ random: inout SeededRandom) -> String {
+        switch random.next(in: 0...3) {
+        case 0: "rg -n \"\(word(&random))\" apps/packages | head -40"
+        case 1: "mise run apps:test:unit 2>&1 | tail -20"
+        case 2: "git diff --stat main...HEAD"
+        default: "ls -la \(path(&random))"
+        }
+    }
+
+    static func code(_ random: inout SeededRandom, lines: Int) -> String {
+        (0..<lines).map { index in
+            let indent = String(repeating: "    ", count: random.next(in: 0...2))
+            switch index % 4 {
+            case 0:
+                return "\(indent)let \(word(&random)) = \(word(&random)).\(word(&random))(\(random.next(in: 0...99)))"
+            case 1: return "\(indent)// \(sentence(&random))"
+            case 2: return "\(indent)guard let \(word(&random)) else { return nil }"
+            default: return "\(indent)\(word(&random)).\(word(&random)) = \"\(word(&random))\""
+            }
+        }.joined(separator: "\n")
+    }
+
+    static func output(_ random: inout SeededRandom, lines: Int) -> String {
+        (0..<lines).map { _ in
+            let words = (0..<random.next(in: 3...9)).map { _ in word(&random) }.joined(separator: " ")
+            return "\(path(&random)):\(random.next(in: 1...400)): \(words)"
+        }.joined(separator: "\n")
+    }
+
+    static func matches(_ random: inout SeededRandom, lines: Int) -> String {
+        (0..<lines).map { _ in "\(path(&random)):\(random.next(in: 1...400)):    \(sentence(&random))" }
+            .joined(separator: "\n")
+    }
+}
+
+/// SplitMix64: the same numbers for the same seed, on every machine.
+struct SeededRandom {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    mutating func next(in range: ClosedRange<Int>) -> Int {
+        range.lowerBound + Int(next() % UInt64(range.count))
+    }
+}
