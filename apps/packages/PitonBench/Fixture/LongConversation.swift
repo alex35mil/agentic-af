@@ -15,38 +15,51 @@ public struct LongConversation: Sendable {
     public static let model = "claude-opus"
     static let time: Int64 = 1_700_000_000_000
 
-    /// The items, every one finished, oldest first. Ids run from 1.
+    /// The items the snapshot sends, every one finished, oldest first. Their ids follow `older`'s.
     public let items: [JSON]
+    /// Older items, before `items`: what loading earlier history pages through (`conversation.history`). Ids run from 1.
+    public let older: [JSON]
 
-    /// The conversation with `count` items: 200 is the daemon's largest window (`MAX_WINDOW`).
-    public init(count: Int = 200) {
+    /// The conversation with `count` items in its window (200 is the daemon's largest, `MAX_WINDOW`), and `older` items
+    /// before them. The window's items are the same text for any `older`; only their ids move up.
+    public init(count: Int = 200, older: Int = 0) {
         var random = SeededRandom(seed: 0x5EED_0577)
+        self.items = Self.turns(count: count, from: older + 1, calls: "call", &random)
+        var earlier = SeededRandom(seed: 0x01DE_0582)
+        self.older = Self.turns(count: older, from: 1, calls: "older-call", &earlier)
+    }
+
+    /// `count` items in turns, ids from `first`.
+    private static func turns(count: Int, from first: Int, calls prefix: String, _ random: inout SeededRandom)
+        -> [JSON]
+    {
         var items: [JSON] = []
         var call = 0
+        let id = { first + items.count }
         while items.count < count {
-            items.append(Self.user(id: items.count + 1, text: Words.prompt(&random)))
+            items.append(Self.user(id: id(), text: Words.prompt(&random)))
             for _ in 0..<2 {
-                let message = items.count + 1
+                let message = id()
                 let calls = (0..<random.next(in: 3...8)).map { _ -> ToolCall in
                     call += 1
-                    return ToolCall.random(id: "call-\(call)", &random)
+                    return ToolCall.random(id: "\(prefix)-\(call)", &random)
                 }
                 items.append(
                     Self.assistant(
                         id: message, text: Words.markdown(&random, paragraphs: 1...3), calls: calls, streaming: false))
                 for tool in calls {
-                    items.append(tool.item(id: items.count + 1, message: message, status: .finished))
+                    items.append(tool.item(id: id(), message: message, status: .finished))
                 }
             }
             items.append(
                 Self.assistant(
-                    id: items.count + 1, text: Words.markdown(&random, paragraphs: 3...7), calls: [], streaming: false))
+                    id: id(), text: Words.markdown(&random, paragraphs: 3...7), calls: [], streaming: false))
         }
-        self.items = Array(items.prefix(count))
+        return Array(items.prefix(count))
     }
 
     /// The next item id after the conversation's.
-    public var nextID: Int { items.count + 1 }
+    public var nextID: Int { older.count + items.count + 1 }
 
     // MARK: Lines
 
@@ -55,19 +68,36 @@ public struct LongConversation: Sendable {
     /// The view every snapshot is of: one fixed view for the whole run.
     public static let view: ViewID = 1
 
-    /// The `snapshot` line, with every item.
+    /// The `snapshot` line, with every item of the window.
     public func snapshot(seq: Int, status: SessionStatus) -> JSON {
-        Self.snapshot(session: Self.session, seq: seq, items: items, title: Self.title, status: status)
+        Self.snapshot(
+            session: Self.session, seq: seq, items: items, hasMore: !older.isEmpty, title: Self.title, status: status)
     }
 
-    /// A `snapshot` line of `session` with `items`, all of them (nothing older to load).
+    /// A `snapshot` line of `session` with `items`; `hasMore` when older items can be loaded.
     public static func snapshot(
-        session: SessionKey, seq: Int, items: [JSON], title: String, status: SessionStatus
+        session: SessionKey, seq: Int, items: [JSON], hasMore: Bool, title: String, status: SessionStatus
     ) -> JSON {
         .object([
             "type": .string("snapshot"), "session": .integer(Int64(session)), "view": .integer(Int64(view)),
-            "seq": .integer(Int64(seq)), "items": .array(items), "has_more": .bool(false),
+            "seq": .integer(Int64(seq)), "items": .array(items), "has_more": .bool(hasMore),
             "state": state(status: status, title: title),
+        ])
+    }
+
+    /// The reply to `conversation.history`: the newest `limit` of `older` before item `before`.
+    public static func history(older: [JSON], before: Int, limit: Int) -> JSON {
+        let end =
+            older.firstIndex { item in
+                switch item["id"] {
+                case .integer(let id)?: id >= before
+                case .null?, .bool?, .number?, .string?, .array?, .object?, nil: false
+                }
+            } ?? older.count
+        let start = max(end - limit, 0)
+        return .object([
+            "type": .string("conversation_history"), "session": .integer(Int64(session)),
+            "items": .array(Array(older[start..<end])), "has_more": .bool(start > 0),
         ])
     }
 

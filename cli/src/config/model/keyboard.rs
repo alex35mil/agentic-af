@@ -165,6 +165,13 @@ pub const ACTIONS: &[&str] = &[
     "change_thinking",
     "attach_images",
     "focus_images",
+    "scroll_line_up",
+    "scroll_line_down",
+    "scroll_lines_up",
+    "scroll_lines_down",
+    "scroll_to_bottom",
+    "scroll_to_first_response",
+    "scroll_to_last_response",
 ];
 
 /// One chord: a set of modifiers and one key.

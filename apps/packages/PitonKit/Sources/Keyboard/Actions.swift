@@ -101,6 +101,20 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case attachImages = "attach_images"
     /// The prompt box's images, by keyboard: the first one selected, to move over and delete.
     case focusImages = "focus_images"
+    /// The conversation on screen, up or down by one line (`ConversationMove`).
+    case scrollLineUp = "scroll_line_up"
+    case scrollLineDown = "scroll_line_down"
+    /// The conversation on screen, up or down by `AppAction.scrollStep` lines.
+    case scrollLinesUp = "scroll_lines_up"
+    case scrollLinesDown = "scroll_lines_down"
+    /// The conversation on screen to its end, following it again.
+    case scrollToBottom = "scroll_to_bottom"
+    /// The first or last agent response of the latest turn to the top of the conversation on screen.
+    case scrollToFirstResponse = "scroll_to_first_response"
+    case scrollToLastResponse = "scroll_to_last_response"
+
+    /// The lines `scrollLinesUp` and `scrollLinesDown` move, as pi.nvim's history scroll.
+    public static let scrollStep = 15
 
     public var id: Self { self }
 
@@ -127,6 +141,13 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .changeThinking: "Change Thinking Level…"
         case .attachImages: "Attach Images…"
         case .focusImages: "Select Images"
+        case .scrollLineUp: "Scroll Up a Line"
+        case .scrollLineDown: "Scroll Down a Line"
+        case .scrollLinesUp: "Scroll Up \(Self.scrollStep) Lines"
+        case .scrollLinesDown: "Scroll Down \(Self.scrollStep) Lines"
+        case .scrollToBottom: "Scroll to Bottom"
+        case .scrollToFirstResponse: "Scroll to First Response"
+        case .scrollToLastResponse: "Scroll to Last Response"
         }
     }
 
@@ -140,6 +161,9 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .selectorMenu:
             .selector
         case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt
+        case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
+            .scrollToLastResponse:
+            .conversation
         }
     }
 
@@ -151,7 +175,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .newSessionExistingWorker,
             .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
             .changeThinking,
-            .attachImages, .focusImages:
+            .attachImages, .focusImages, .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown,
+            .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
             Set(ClientDevice.allCases)
         }
     }

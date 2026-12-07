@@ -1019,6 +1019,16 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   wait, and catches it up in one update ("Resume" under "Session view"). The bench's `switching` phase measures its
   first frame 0 pt short of where it settles. Stopping watching still happens on every switch: watching costs the host
   (streamed changes, the context panel's Git, tracker, and forge work). A kept session that stops or ends is let go.
+- **Where the user was reading:** a session left reading returns to the same line, for as long as the app runs
+  (`Store.readingSpots`, dropped when the session ends). A spot is an entry and how far the visible top is into it
+  (`ReadingSpot`), not a content y: a lazy stack estimates the heights of entries it hasn't drawn, differently in each
+  view, and a probe restoring a spot by y landed about 400 pt off. It's saved as the conversation changes (the user's
+  scroll at rest, a keyboard move, a spot placed), never as the view goes away, which the iPhone's split view reports
+  while the detail still shows. Coming back, the conversation opens hidden, scrolls to the spot's entry, adds the offset
+  once that entry reports its frame, and shows: within 25 ms, at the exact point, in a probe. A spot whose entry isn't
+  loaded (the model was let go and the snapshot doesn't reach back that far) opens at the end once the opening settles
+  (its geometry rests, or the 1 s deadline passes).
+  A session left following has no spot and opens following.
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
 - **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
@@ -1030,8 +1040,18 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   trailing edge in line with the send button's, in a compact one (the iPhone, a narrow iPad window) centered. It's on
   the box's own surface and outline (`PromptControl`'s
   `floatingIcon`), goes back to the end and follows again, as do scrolling back to the end and sending a message.
+- **Older history** loads by itself: within one visible height of the top, with more above (`has_more`), the next
+  `conversation.history` page is asked for, one at a time, with a spinner over the conversation's top meanwhile (an
+  overlay, so nothing moves). A failed load waits for the user's next scroll. When the page goes in above, the spot at
+  the visible top is placed again as a returning session's is: to its entry, then its offset once the entry reports a
+  frame from within the view. A frame reported before the entry is in view is among estimated heights (a page of 50 put
+  the reading entry about 10,000 pt short of where it laid out) and is ignored. The bench's `loading` phase measures
+  each page landing 0 pt from what was shown (900, the whole view, with the earlier button).
+- **Keyboard:** the conversation's actions scroll it by a line (the content font's line, measured) or 15, put the first
+  or last agent response of the latest turn at the top, or go to the bottom. A move that ends at the end follows; any
+  other reads. A revealed entry that isn't laid out is scrolled to, then placed as a spot.
 
-Only the user's scroll changes the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
+Only the user's scroll and keyboard moves change the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
 bar, and a page key alike (checked in an AppKit probe), and where that movement leaves the conversation decides. Geometry
 alone never does: a lazy conversation shifts its own offset as items measure themselves, and content that grows under the
 end as a scroll comes to rest would otherwise leave it short. The end is `content − containerSize`: SwiftUI's container
@@ -1507,6 +1527,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
   the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
   sessions, a project's stopped sessions only while they're unfolded. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
+  In `conversation` (so from its prompt box too), scrolling the conversation on screen: 15 lines up and down ⌥⌘↑ and
+  ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
+  ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
