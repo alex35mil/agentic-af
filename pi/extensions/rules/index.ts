@@ -41,6 +41,11 @@ interface RuntimeState extends RuleInventory {
      * or a script's later calls) would run on code that edit was meant to change, so they're blocked too, reads aside.
      */
     blockedEdit: { tool: string; path: string } | undefined
+    /**
+     * Edits and writes of rule files in flight, by tool call: the file, and whether the model had seen the version the
+     * call changes. A rule file the model wrote, or edited from a version it had seen, is seen in its new version too.
+     */
+    ruleFileChanges: Map<string, { filePath: string; seenBefore: boolean }>
 }
 
 type ContentPart = TextContent | ImageContent
@@ -52,6 +57,7 @@ export default function (pi: ExtensionAPI) {
         deliveryRuleIds: new Set(),
         visibleRuleIds: new Set(),
         blockedEdit: undefined,
+        ruleFileChanges: new Map(),
     }
     const syncState = (ctx: ExtensionContext) => refreshRuntimeState(runtime, ctx)
     const resetState = (ctx: ExtensionContext) => {
@@ -201,7 +207,16 @@ export default function (pi: ExtensionAPI) {
         const missingRules = getConditionalRulesForTarget(runtime, targetPath).filter(
             (rule) => !runtime.visibleRuleIds.has(rule.id),
         )
-        if (missingRules.length === 0) return
+        if (missingRules.length === 0) {
+            if (isRuleFilePath(runtime, targetPath)) {
+                const current = runtime.rules.find((rule) => rule.filePath === targetPath)
+                runtime.ruleFileChanges.set(event.toolCallId, {
+                    filePath: targetPath,
+                    seenBefore: current === undefined || runtime.visibleRuleIds.has(current.id),
+                })
+            }
+            return
+        }
 
         runtime.blockedEdit = { tool: event.toolName, path: targetPath }
         return {
@@ -215,6 +230,21 @@ export default function (pi: ExtensionAPI) {
     })
 
     pi.on("tool_result", async (event, ctx) => {
+        if (event.toolName === "edit" || event.toolName === "write") {
+            const change = runtime.ruleFileChanges.get(event.toolCallId)
+            runtime.ruleFileChanges.delete(event.toolCallId)
+            if (!change || event.isError) return
+            // The model wrote this version: a write authored it whole, and an edit knows it when it knew the version
+            // it changed. Either way the next edit in its scope needn't read it again.
+            if (event.toolName === "edit" && !change.seenBefore) return
+            syncState(ctx)
+            const updated = runtime.rules.find((rule) => rule.filePath === change.filePath)
+            if (!updated || updated.patterns.length === 0 || runtime.visibleRuleIds.has(updated.id)) return
+            runtime.visibleRuleIds.add(updated.id)
+            runtime.pendingRuleIds.delete(updated.id)
+            persistVisibleRuleState(pi, runtime)
+            return
+        }
         if (event.toolName !== "read" || event.isError) return
 
         syncState(ctx)
@@ -323,6 +353,15 @@ function getActiveRules(runtime: RuntimeState): RuleFile[] {
 
 function getUnloadedConditionalRules(runtime: RuntimeState): RuleFile[] {
     return runtime.rules.filter((rule) => rule.patterns.length > 0 && !runtime.visibleRuleIds.has(rule.id))
+}
+
+/** Whether a path is a rule file: one the inventory has, or a new Markdown file in one of its rule folders. */
+function isRuleFilePath(runtime: RuntimeState, targetPath: string): boolean {
+    if (runtime.rules.some((rule) => rule.filePath === targetPath)) return true
+    return (
+        targetPath.endsWith(".md") &&
+        runtime.ruleDirs.some(({ dir }) => targetPath.startsWith(canonicalPath(path.resolve(dir)) + path.sep))
+    )
 }
 
 function getConditionalRulesForTarget(runtime: RuntimeState, targetPath: string): RuleFile[] {
