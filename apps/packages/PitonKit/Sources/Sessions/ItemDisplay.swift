@@ -7,7 +7,7 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     /// A user message: its text without image notes (empty when it has none), and its images.
     case user(UserItem, text: String, images: [ImageRef])
     /// An agent message: what it's doing, and its text as Markdown (nil when it has none).
-    case assistant(AssistantItem, activity: AssistantItem.Activity, markdown: AttributedString?)
+    case assistant(AssistantItem, activity: AssistantItem.Activity, markdown: MarkdownDocument?)
     /// A tool call: its most telling argument (a command, a path, a query), and its output preview without image notes.
     case tool(ToolItem, summary: String?, preview: String?)
     case summary(SummaryItem)
@@ -15,13 +15,26 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     case other(OtherItem)
 
     public init(_ item: Item) {
+        self.init(item, previous: nil)
+    }
+
+    /// `previous` is the same item's display before it changed: an agent message parses only the Markdown that changed.
+    public init(_ item: Item, previous: ItemDisplay?) {
         switch item {
         case .user(let user):
             let blocks = user.blocks
             self = .user(user, text: blocks.text(), images: blocks.images)
         case .assistant(let message):
             let text = message.text
-            self = .assistant(message, activity: message.activity, markdown: text.isEmpty ? nil : markdown(text))
+            let before: MarkdownDocument? =
+                switch previous {
+                case .assistant(_, _, let markdown)?: markdown
+                case .user?, .tool?, .summary?, .notice?, .other?, nil: nil
+                }
+            self = .assistant(
+                message, activity: message.activity,
+                markdown: text.isEmpty
+                    ? nil : MarkdownDocument(text, streaming: message.streaming, reusing: before))
         case .tool(let tool):
             self = .tool(tool, summary: Self.summary(of: tool.args), preview: tool.preview.map(ImageNotes.strip))
         case .summary(let summary): self = .summary(summary)
@@ -60,11 +73,4 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
         }
         return nil
     }
-}
-
-/// Inline Markdown (bold, code, links); falls back to plain text.
-public func markdown(_ text: String) -> AttributedString {
-    (try? AttributedString(
-        markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-        ?? AttributedString(text)
 }

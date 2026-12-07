@@ -203,6 +203,22 @@ the daemon catches the app up in one line and the app keeps the last 5 sessions 
 
 The other phases stayed within 2% of their instructions per second.
 
+**Markdown as blocks** (#580, same machine; before: main at `c8cc9da`, median of 5; after: median of 10). Agent text
+renders as Markdown blocks with highlighted code (`PitonMarkdown`), parsed by top-level segment so a delta parses only
+the last one. The fake daemon answers `code.highlight` (comments, keywords, strings), so code blocks draw highlighted.
+The conversation is taller (lists and code blocks take room raw text didn't: 34,875 to 63,247 points of scrolling).
+
+| Phase | Before: M instructions/s | After: M instructions/s |
+| --- | --- | --- |
+| thinking | 241 | 249 |
+| streaming | 1,230 | 1,027 |
+| scrolling | 7,568 | 7,863 |
+| returning | 781 | 795 |
+| switching | 3,975 | 3,966 |
+
+Scrolling varies about 5% between sets of runs of the same code. Drawing paragraphs with a TextKit 2 `NSTextView` in
+place of `Text` (a probe, not kept) cost more: streaming 1,560 and scrolling 9,365.
+
 ## Getting the app on the iPhone and iPad
 
 Two ways to install the same app, both host-only (signing uses the login keychain; installs and uploads need the

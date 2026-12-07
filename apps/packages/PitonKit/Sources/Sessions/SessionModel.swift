@@ -55,7 +55,7 @@ public struct SessionModel: Sendable, Hashable {
         var positions = Dictionary(displays.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, last in last })
         for item in catchUp.items {
             if let index = positions[item.id] {
-                displays[index] = ItemDisplay(item)
+                displays[index] = ItemDisplay(item, previous: displays[index])
             } else if item.id > displays.last?.id ?? 0 {
                 positions[item.id] = displays.count
                 displays.append(ItemDisplay(item))
@@ -74,7 +74,7 @@ public struct SessionModel: Sendable, Hashable {
             displays.append(ItemDisplay(item))
         case .replace(let item):
             guard let index = displays.lastIndex(where: { $0.id == item.id }) else { throw .unknownItem(item.id) }
-            displays[index] = ItemDisplay(item)
+            displays[index] = ItemDisplay(item, previous: displays[index])
         case .delta(let id, let index, let field, let text):
             guard let position = displays.lastIndex(where: { $0.id == id }),
                 case .assistant(var message, _, _) = displays[position]
@@ -92,7 +92,7 @@ public struct SessionModel: Sendable, Hashable {
                 }
             block[key] = .string((block[key]?.string ?? "") + text)
             message.content[index] = .object(block)
-            displays[position] = ItemDisplay(.assistant(message))
+            displays[position] = ItemDisplay(.assistant(message), previous: displays[position])
         case .state(let newState):
             state = newState
         case .reset:

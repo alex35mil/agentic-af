@@ -16,7 +16,9 @@ struct ItemView: View {
         case .user(_, let text, let refs):
             UserView(text: text, refs: refs, session: session, images: images)
         case .assistant(let message, let activity, let markdown):
-            AssistantView(model: message.model, activity: activity, markdown: markdown, error: message.error)
+            AssistantView(
+                model: message.model, activity: activity, markdown: markdown, error: message.error,
+                highlighter: CodeHighlighter(store))
         case .tool(let tool, let summary, let preview):
             ToolView(tool: tool, summary: summary, preview: preview, store: store, session: session, images: images)
         case .summary(let summary):
@@ -103,8 +105,9 @@ struct AssistantView: View {
     let model: String?
     let activity: AssistantItem.Activity
     /// The message's text, nil when it has none.
-    let markdown: AttributedString?
+    let markdown: MarkdownDocument?
     let error: String?
+    let highlighter: CodeHighlighter
     @Environment(\.typography) private var typography
 
     var body: some View {
@@ -122,10 +125,7 @@ struct AssistantView: View {
                 }
             }
             if let markdown {
-                Text(markdown)
-                    .font(typography.content())
-                    .foregroundStyle(theme.text)
-                    .textSelection(.enabled)
+                PitonMarkdown(document: markdown, highlighter: highlighter)
             }
             if let error {
                 Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg)

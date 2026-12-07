@@ -3,36 +3,52 @@ import SwiftUI
 
 /// Code drawn as lines of runs in the code font, each run in its meaning's theme color: a highlighted block, a file, or
 /// a diff. Optional line-number gutters (one number, or a diff's old and new), diff markers and backgrounds, and
-/// sideways scrolling: lines never wrap. Rows are lazy, so a long file builds only what shows; the caller bounds the
-/// height.
+/// sideways scrolling: lines never wrap. `.bounded` (a file, a diff) also scrolls down, with lazy rows, so a long file
+/// builds only what shows; the caller bounds the height. `.whole` (a code block in a message) is as tall as its lines
+/// and scrolls only sideways.
 struct PitonCode: View {
+    enum Height {
+        case bounded, whole
+    }
+
     let rows: [CodeRow]
     var size: TextSize = .footnote
+    var height: Height = .bounded
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var typography
 
-    init(_ rows: [CodeRow], size: TextSize = .footnote) {
+    init(_ rows: [CodeRow], size: TextSize = .footnote, height: Height = .bounded) {
         self.rows = rows
         self.size = size
+        self.height = height
     }
 
     var body: some View {
-        let colors = SyntaxColors(theme)
-        let gutters = Gutters(rows)
-        ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    switch row {
-                    case .line(let line): lineView(line, colors: colors, gutters: gutters)
-                    case .gap(let lines): gap(lines)
-                    }
-                }
+        switch height {
+        case .bounded:
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) { lines }.modifier(style)
             }
-            .font(typography.data(size))
-            .textSelection(.enabled)
-            .padding(.vertical, theme.space.xs)
+        case .whole:
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) { lines }.modifier(style)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
     }
+
+    private var lines: some View {
+        let colors = SyntaxColors(theme)
+        let gutters = Gutters(rows)
+        return ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            switch row {
+            case .line(let line): lineView(line, colors: colors, gutters: gutters)
+            case .gap(let lines): gap(lines)
+            }
+        }
+    }
+
+    private var style: CodeStyle { CodeStyle(font: typography.data(size), padding: theme.space.xs) }
 
     private func lineView(_ line: CodeLine, colors: SyntaxColors, gutters: Gutters) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
@@ -114,6 +130,16 @@ struct PitonCode: View {
         case .added: theme.success.fg.opacity(0.12)
         case .removed: theme.danger.fg.opacity(0.12)
         }
+    }
+}
+
+/// The code font, selectable, with room above and below.
+private struct CodeStyle: ViewModifier {
+    let font: Font
+    let padding: CGFloat
+
+    func body(content: Content) -> some View {
+        content.font(font).textSelection(.enabled).padding(.vertical, padding)
     }
 }
 
