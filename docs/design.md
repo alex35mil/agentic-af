@@ -1383,7 +1383,14 @@ type, and each row carries its description under its title, as System Settings d
 
 Conversation: an assistant message shows its text, never its thinking. While the newest block of a streaming message
 is thinking, an `ellipsis.bubble` in the dim color sits next to the model name; while it streams text or a tool call,
-a spinner does; nothing once it finishes. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
+a spinner does; nothing once it finishes. Consecutive tool calls form one block: agent text (or an agent error) between
+calls starts a new block, and an agent message that only calls tools adds no break. Its header shows the number of
+calls as a badge, and the number that failed as a red badge when any did. The indicator of a tool-only message
+that's thinking or responding is shown there too. Collapsed, as it starts, a block shows the call running now with its
+command or path and its newest output lines, or its last call once the run finishes. Expanded, it lists every call
+as its own expandable card, in a container that scrolls past 60% of the conversation's visible height. A block keeps
+its expanded state while calls join it, including when an earlier history page continues it. PitonKit groups the
+items (`ConversationEntry`) as they change; the views only draw the groups. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
 Return sends (steers while the session works) and Shift+Return or Option+Return breaks the line; the on-screen
 keyboard's Return breaks the line and the send button sends. Images show as thumbnails under a count
 (`photo.on.rectangle.angled`, "N images"); pi's notes for the model about resizing or converting an image (`[Image:
