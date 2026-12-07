@@ -1240,6 +1240,11 @@ meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonU
     but still correct.
   - `hunks` otherwise (the file is outside the workspace or unreadable, an edit that only pi's fuzzy matching would
     apply, a file that changed since): each replacement's own text, highlighted by itself.
+- **The apps** draw every piece of code with one PitonUI component, `PitonCode`: lines of runs in the code font, with
+  optional line numbers (one, or a diff's old and new), diff markers and backgrounds, folded gaps, and sideways
+  scrolling, rows built lazily. PitonKit's `CodeRow` turns a `code.highlight` reply or a review's diff into its rows.
+  The file review card shows the path at once and the diff when it arrives; Accept and Reject work while it loads or
+  when it fails.
 
 ### Remote access (tailnet WebSocket)
 

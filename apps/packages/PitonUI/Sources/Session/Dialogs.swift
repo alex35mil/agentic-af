@@ -1,14 +1,16 @@
 import PitonKit
 import SwiftUI
 
-/// A pending extension dialog: a file change to review, or a select, confirm, input, or editor.
+/// A pending extension dialog: a file change to review (the core marks it), or a select, confirm, input, or editor.
 struct DialogCard: View {
     let dialog: Dialog
+    /// The review's diff, from the core.
+    let diff: () async throws -> FileReviewDiff
     let answer: (DialogAnswer) -> Void
 
     var body: some View {
-        if let review = FileReview(dialog: dialog) {
-            FileReviewCard(review: review, answer: answer)
+        if let review = dialog.review {
+            FileReviewCard(review: review, diff: diff, answer: answer).id(dialog.id)
         } else {
             QuestionCard(dialog: dialog, answer: answer)
         }
@@ -16,29 +18,47 @@ struct DialogCard: View {
 }
 
 /// A file change to approve: pi's file review, or a protected file the daemon writes on approval. Shows the file and
-/// the change; the answer is the plain Accept or Reject every reader of this dialog understands.
+/// its highlighted diff; the answer is the plain Accept or Reject every reader of this dialog understands, and works
+/// while the diff loads or when it can't.
 struct FileReviewCard: View {
     @Environment(\.theme) private var theme
     let review: FileReview
+    let diff: () async throws -> FileReviewDiff
     let answer: (DialogAnswer) -> Void
     @Environment(\.typography) private var typography
+    @State private var loaded: Loaded = .loading
+
+    private enum Loaded {
+        case loading
+        case rows([CodeRow])
+        case failed(String)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Review change", color: theme.accent.fg)
             Text(review.path).font(typography.data(.callout)).textSelection(.enabled)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(review.lines().enumerated()), id: \.offset) { _, line in
-                        row(line)
-                    }
+            Group {
+                switch loaded {
+                case .loading:
+                    note("Loading diff…")
+                case .rows(let rows):
+                    PitonCode(rows)
+                case .failed(let error):
+                    note("Couldn't load the diff: \(error)")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 260)
-            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: 260, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
             .background(theme.base)
             .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+            .task {
+                do {
+                    loaded = .rows(CodeRow.diff(try await diff().diff))
+                } catch {
+                    loaded = .failed(String(describing: error))
+                }
+            }
             HStack {
                 Button("Accept") { answer(.value(FileReview.accept)) }
                     .buttonStyle(PitonButton(.filled))
@@ -49,17 +69,11 @@ struct FileReviewCard: View {
         .pitonCard(border: theme.accent.fg.opacity(0.7), fill: theme.overlay, marker: theme.accent.fg)
     }
 
-    private func row(_ line: FileReview.Line) -> some View {
-        let (marker, text, color): (String, String, Color) =
-            switch line {
-            case .same(let text): (" ", text, theme.secondary)
-            case .removed(let text): ("-", text, theme.danger.fg)
-            case .added(let text): ("+", text, theme.success.fg)
-            }
-        return Text("\(marker) \(text)")
+    private func note(_ text: String) -> some View {
+        Text(text)
             .font(typography.data(.footnote))
-            .foregroundStyle(color)
-            .textSelection(.enabled)
+            .foregroundStyle(theme.dim)
+            .padding(8)
     }
 }
 
