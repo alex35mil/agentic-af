@@ -13,7 +13,7 @@ Workflow operations are native deferred tools, grouped under `workflows_<group>`
 | Task | `preflight_task`, for standalone work; an Epic Task adopts its queued issue | `start_task`, with the issue's tracker reads |
 
 - `start_epic` starts an Epic from its tracker item the same way: it checks adoption, initializes the Epic as `init_github_epic` or `init_linear_epic` does, and returns the board calls and blocker check. It also converts a queued GitHub issue with a Task Kind after its checks and the user's confirmation (`convert: true`); a started Task's conversion and Linear's use the conversion tools below.
-- `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run.
+- `start_task` starts a Task from its issue in one step: it routes, checks adoption, initializes the Task as `init_task` does, records a planned Task's design, and returns the board calls and blocker check to run. New work passes its create as `reads.created`, as `start_epic` takes it.
 - The tracker decides a Task's parent. `start_task`, `route_task`, `init_task`, `check_task_parent`, and `restore_task` take the issue's reads (GitHub `issue_read` `get` and `get_parent`; Linear `get_issue`; plus the parent's read and its published-plan reads when asked) and derive the parent from them. None takes a parent as input. All read local artifacts and the given evidence only.
 - `route_task` decides how a `/task` request starts, from a Task path, an issue's reads and Status, or new work.
 - `check_task_parent` runs on every Task resume and stops a Task whose tracker parent changed.

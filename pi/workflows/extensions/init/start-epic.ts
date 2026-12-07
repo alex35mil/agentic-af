@@ -29,6 +29,7 @@ import { requireProviderCall } from "../integrations/provider-evidence.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import { planPriorityMutation, type ProviderMutation } from "../integrations/tracker-fields.js"
 import { preflightIssueConversion } from "./convert.js"
+import { createdTrackerItem } from "./created.js"
 import { initializeEntity } from "./entity.js"
 import { seedInitializedEntityResourceIds } from "./resource-ids.js"
 
@@ -204,7 +205,8 @@ async function startGitHub(
     )
     const issue = mcpResponsePayload(read.response)
     if (issue.number !== number) throw new Error("the item read is a different issue")
-    const isNew = created !== undefined && createdIssue(server, tracker, created, number, tools)
+    if (created) createdTrackerItem(server, created, { provider: "github", tracker, issueNumber: number }, tools)
+    const isNew = created !== undefined
     const labels = Array.isArray(issue.labels)
         ? issue.labels.flatMap((label) =>
               typeof label === "string" ? [label] : typeof label?.name === "string" ? [label.name as string] : [],
@@ -373,28 +375,6 @@ async function startGitHub(
     return started(root, initialized.directory, facts, next, skipped)
 }
 
-/** Whether `created` is the registered issue create that made this issue: new work, not an adoption. */
-function createdIssue(
-    server: string,
-    tracker: GitHubTracker,
-    created: Static<typeof EvidenceSchema>,
-    number: number,
-    tools: McpToolCatalog,
-): boolean {
-    requireProviderCall(
-        created,
-        { server, operation: "issue_write", expected: { method: "create", ...tracker.repository } },
-        tools,
-        "create",
-    )
-    const response = mcpResponsePayload(created.response)
-    const url =
-        typeof response.url === "string" ? response.url : typeof response.html_url === "string" ? response.html_url : ""
-    const madeNumber = typeof response.number === "number" ? response.number : Number(url.split("/").pop())
-    if (madeNumber !== number) throw new Error(`the create evidence made a different issue than #${number}`)
-    return true
-}
-
 function meLogin(server: string, evidence: Static<typeof EvidenceSchema> | undefined, tools: McpToolCatalog) {
     if (!evidence) return undefined
     try {
@@ -425,7 +405,9 @@ async function startLinear(
     requireProviderCall(read, { server, operation: "get_project", expected: {} }, tools, "Epic")
     const projectRead = mcpResponsePayload(read.response)
     const projectId = text(projectRead.uuid, "UUID")
-    const isNew = created !== undefined && createdProject(server, created, projectId, tools)
+    if (created)
+        createdTrackerItem(server, created, { provider: "linear", operation: "save_project", ids: [projectId] }, tools)
+    const isNew = created !== undefined
     const teams = [projectRead.leadTeam, ...(Array.isArray(projectRead.teams) ? projectRead.teams : [])]
         .map((team) => (team && typeof team === "object" ? (team as Record<string, unknown>).name : undefined))
         .filter((name): name is string => typeof name === "string")
@@ -524,22 +506,6 @@ async function startLinear(
     // A new Project's create already set In Progress, Planning, Priority, the lead, and labels.
     next.push(blockerCheckCall(record))
     return started(root, initialized.directory, facts, next, [])
-}
-
-/** Whether `created` is the registered Project create that made this Project: new work, not an adoption. */
-function createdProject(
-    server: string,
-    created: Static<typeof EvidenceSchema>,
-    projectId: string,
-    tools: McpToolCatalog,
-) {
-    requireProviderCall(created, { server, operation: "save_project", expected: {} }, tools, "create")
-    if (created.arguments.id !== undefined)
-        throw new Error("the create evidence updates a Project instead of creating one")
-    const response = mcpResponsePayload(created.response)
-    const id = response.uuid ?? response.id
-    if (id !== projectId) throw new Error("the create evidence made a different Project")
-    return true
 }
 
 // Shared ------------------------------------------------------------------------------------------------------------

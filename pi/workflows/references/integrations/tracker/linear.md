@@ -23,7 +23,7 @@ After [intake](../../intake.md) and preflight, one registered `save_project` (Ep
 - the Planning label from the Phase group when configured, and the labels preflight returned;
 - `me` as the issue assignee, or as the Project lead for an Epic.
 
-An Epic reads the new Project with `get_project` and calls `start_epic` with it as `reads.item` and the create call as `reads.created`; a Linear Epic's name depends on its creation date, so initialization catches its rare name collision. A Task reads the new issue with `get_issue` and passes the read to `init_task`, then calls `initialize_integration` with `entityDir`. The create already set the board; run the blocker check either one returns. When its outcome is uncertain, read [recovery](../recovery.md#uncertain-tracker-creation).
+An Epic reads the new Project with `get_project` and calls `start_epic` with it as `reads.item` and the create call as `reads.created`; a Linear Epic's name depends on its creation date, so initialization catches its rare name collision. A Task reads the new issue with `get_issue` and calls `start_task` with it as `reads.issue` and the create call as `reads.created`. The create already set the board, so the start returns only the blocker check. When its outcome is uncertain, read [recovery](../recovery.md#uncertain-tracker-creation).
 
 ## Plan publication
 

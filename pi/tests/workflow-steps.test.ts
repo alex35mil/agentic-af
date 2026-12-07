@@ -432,6 +432,28 @@ describe("workflow step tools", () => {
             }
         })
 
+        it("ignores published reads given with a first publication", async () => {
+            const f = fixture()
+            try {
+                fs.writeFileSync(
+                    path.join(f.directory, "plan.md"),
+                    "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n",
+                )
+                const published = [
+                    { tool: "mcp__github__issue_read", arguments: { method: "get_comments" }, response: [] },
+                ]
+                const first = await publishPlan(
+                    f.root,
+                    { entityDir: f.entityDir, reads: { published } },
+                    tools,
+                    github.trackedPublishing,
+                )
+                assert.equal(first.state, "ready", JSON.stringify(first))
+            } finally {
+                f.cleanup()
+            }
+        })
+
         it("stops when the comments show the publication twice", async () => {
             const f = fixture()
             try {
