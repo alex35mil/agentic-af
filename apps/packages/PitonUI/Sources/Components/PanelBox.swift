@@ -7,9 +7,9 @@ import SwiftUI
 /// chevron down while it's Default and bends into a flat line when Extended.
 struct PitonBox<Content: View>: View {
     let title: String
-    var note: String?
-    /// What the note means, in its tooltip; without one, a cut note shows in full there.
-    var noteDetails: String?
+    /// The header's note: when the box's facts are from (an age that ticks every minute), with an optional label before
+    /// it (an account).
+    var note: PitonBoxNote?
     /// Why the box's facts are old (a failed read): a warning mark beside the title, the details in its tooltip (a tap
     /// on touch).
     var problem: String?
@@ -36,11 +36,15 @@ struct PitonBox<Content: View>: View {
             if let problem { ProblemMark(details: problem) }
             Spacer(minLength: theme.space.s)
             if let note {
-                Text(note)
-                    .font(theme.typography.data(.label))
-                    .foregroundStyle(theme.dim)
-                    .lineLimit(1)
-                    .modifier(NoteTooltip(note: note, details: noteDetails))
+                // Ages are relative to now: they tick every minute, not only when the box's facts change.
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let text = note.text(now: context.date)
+                    Text(text)
+                        .font(theme.typography.data(.label))
+                        .foregroundStyle(theme.dim)
+                        .lineLimit(1)
+                        .pitonTooltip(note.details(now: context.date))
+                }
             }
             if let extended {
                 // The size of the `chevron.down` symbol it replaced at the label's size: about 0.7 of the size wide,
@@ -74,16 +78,18 @@ struct PitonBox<Content: View>: View {
     }
 }
 
-/// A header note's tooltip: what it means when the box says, else its full text while it's cut.
-private struct NoteTooltip: ViewModifier {
-    let note: String
-    let details: String?
+/// A box header's note: when its facts are from, with an optional label before the age (an account). Shown as
+/// `label · 2m ago`; its tooltip names the label and the time (`Updated 10:42`).
+struct PitonBoxNote {
+    var label: String?
+    let updated: Date
 
-    func body(content: Content) -> some View {
-        switch details {
-        case let details?: content.pitonTooltip(details)
-        case nil: content.tooltipWhenCut(note)
-        }
+    func text(now: Date) -> String {
+        [label, RelativeAge.ago(since: updated, now: now)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    func details(now: Date) -> String {
+        [label, RelativeAge.updated(updated, now: now)].compactMap { $0 }.joined(separator: "\n")
     }
 }
 

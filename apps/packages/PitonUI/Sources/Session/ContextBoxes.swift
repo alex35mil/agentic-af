@@ -15,8 +15,7 @@ struct WorkBox: View {
 
     var body: some View {
         PitonBox(
-            title: "Work", note: checkedAt.map { RelativeAge.ago(since: date($0), now: .now) },
-            noteDetails: checkedAt.map { RelativeAge.updated(date($0), now: .now) }, problem: problem,
+            title: "Work", note: checkedAt.map { PitonBoxNote(updated: date($0)) }, problem: problem,
             extended: $extended
         ) {
             PitonBoxRow(
@@ -248,7 +247,7 @@ struct LimitsBox: View {
     let limits: SessionContext.LimitsBox
 
     var body: some View {
-        PitonBox(title: "Limits", note: note, noteDetails: noteDetails) {
+        PitonBox(title: "Limits", note: PitonBoxNote(label: limits.scope, updated: reported)) {
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 VStack(spacing: 0) {
                     if let window = limits.fiveHour { meter("5-hour", window, now: context.date) }
@@ -261,15 +260,6 @@ struct LimitsBox: View {
     }
 
     private var reported: Date { Date(timeIntervalSince1970: TimeInterval(limits.at) / 1000) }
-
-    private var note: String {
-        [limits.scope, RelativeAge.ago(since: reported, now: .now)].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// The account, when the note names one (it may be cut), and when the limits were last updated.
-    private var noteDetails: String {
-        [limits.scope, RelativeAge.updated(reported, now: .now)].compactMap { $0 }.joined(separator: "\n")
-    }
 
     /// Older than 15 minutes: dimmed, so an old number doesn't read as current.
     private func stale(_ now: Date) -> Bool {
