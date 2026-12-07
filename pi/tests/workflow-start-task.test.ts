@@ -32,6 +32,12 @@ const area = {
     cardinality: "zeroOrMore" as const,
     values: { cli: { name: "Area: CLI", color: "#000000", description: "" } },
 }
+// The plan gate: a Task carrying it waits for the user's approval of its plan.
+const gate = {
+    appliesTo: ["deliverable"] as ("epic" | "deliverable")[],
+    cardinality: "zeroOrMore" as const,
+    values: { plan: { name: "Gate: Plan", color: "#000000", description: "" } },
+}
 
 function git(cwd: string, args: string[]): string {
     return cp.execFileSync("git", args, { cwd, encoding: "utf-8" }).trim()
@@ -56,7 +62,7 @@ function repo(tracker: "github" | "linear" = "github", options: { phase?: boolea
                       mcpServer: "github",
                       repository,
                       project: { owner: "example", ownerType: "user", number: 3 },
-                      labels: { groups: { ...kindLabels().groups, area } },
+                      labels: { groups: { ...kindLabels().groups, area, gate } },
                       fields: {
                           status: { field: "Status", values: statuses },
                           ...(phase ? { phase: { field: "Phase", values: { ...phaseValues } } } : {}),
@@ -199,6 +205,18 @@ describe("start_task", () => {
         // The same directory, branch, and Resource IDs as init_task.
         const ids = JSON.parse(fs.readFileSync(path.join(cwd, result.directory, "resource-ids.json"), "utf8"))
         assert.ok(JSON.stringify(ids).includes('"itemId":9004'))
+        // The project has a plan gate and the issue doesn't carry it: the plan doesn't wait.
+        assert.deepEqual(result.facts.gate, { gate: "continue", reason: "unmarked", label: "Gate: Plan" })
+    })
+
+    it("reports a marked issue's plan gate, so it takes the Planned path and waits for approval", async () => {
+        const cwd = repo()
+        const reads = githubStart(4, { labels: [kindLabelNames.chore, "Gate: Plan"] })
+        const result = await start(cwd, { reads, intake })
+        assert.ok(result.state === "started", JSON.stringify(result))
+        assert.deepEqual(result.facts.gate, { gate: "awaitApproval", label: "Gate: Plan" })
+        // The reply itself says to take the Planned path, not only the facts.
+        assert.ok(result.then.includes("Planned path"))
     })
 
     it("asks for a non-Epic parent's plan pages as a list", async () => {
@@ -521,6 +539,8 @@ describe("start_task", () => {
             labels: ["planning", "chore"],
         })
         assert.deepEqual(result.next[1], { tool: "read_blockers", arguments: { item: { issue: "ENG-4" } } })
+        // This Linear project has no plan gate: no gate is reported.
+        assert.equal(result.facts.gate, undefined)
     })
 
     it("hands off a resumed Task and the tracker being off", async () => {

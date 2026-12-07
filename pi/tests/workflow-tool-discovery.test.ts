@@ -119,6 +119,7 @@ describe("workflow tool discovery", () => {
         assert.deepEqual(listed.map((tool) => tool.name).sort(), [
             "process_plan_tasks",
             "publish_plan",
+            "review_task",
             "set_activity",
             "ship_task",
             "start_epic",

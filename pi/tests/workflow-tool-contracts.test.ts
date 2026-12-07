@@ -66,8 +66,10 @@ function memoryMcp(name: string, tools: string[]) {
  * The most a session's default tool declarations may take, in estimated tokens (characters / 4). Raised from 2500 for
  * the listed workflow step tools (start_task, publish_plan, set_activity, submit_task, ship_task): declaring them in the
  * codemode description saves the schema lookup each would otherwise cost on every Task (about 15 per Task measured).
+ * Raised from 3000 to 3300 for review_task (about 300 tokens after trimming its descriptions): every Task runs two to
+ * four review rounds, and real Tasks still looked it up each time (#605).
  */
-const DEFAULT_DECLARATIONS_TOKENS = 3000
+const DEFAULT_DECLARATIONS_TOKENS = 3300
 
 function measurement(context: TranscriptContext) {
     const tools = getCurrentTools(context.messages)
@@ -114,6 +116,7 @@ describe("workflow model-facing contracts", () => {
                 "start_pr_review",
                 "publish_plan",
                 "set_activity",
+                "review_task",
                 "submit_task",
                 "ship_task",
             ]

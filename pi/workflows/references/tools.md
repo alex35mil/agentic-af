@@ -3,7 +3,7 @@
 Workflow operations are native deferred tools, grouped under `workflows_<group>` namespaces such as `workflows_initialization`. In Codemode, find one with `searchTools()` and read its schema with `describeTool()` before the first call ([core tool calls](./core.md#tool-calls)). Discovering a tool grants no approval. The permissions-decorated Codemode is required: when an explicit tool allowlist excludes it, use `--tools +codemode`.
 
 - Each tool takes only its own operation's fields; optional fact fields may be omitted only when they were read and found empty.
-- **Step tools**, listed in the `codemode` description so they need no lookup: `start_task`, `start_epic`, `process_plan_tasks`, `publish_plan`, `set_activity`, `submit_task`, `ship_task`, and `start_pr_review`. How to run their replies is in [core tool calls](./core.md#tool-calls).
+- **Listed in the `codemode` description,** so they need no lookup: the step tools `start_task`, `start_epic`, `process_plan_tasks`, `publish_plan`, `set_activity`, `submit_task`, `ship_task`, and `start_pr_review`, and `review_task`. How to run their replies is in [core tool calls](./core.md#tool-calls).
 
 ## Initialization
 
@@ -40,7 +40,7 @@ Workflow operations are native deferred tools, grouped under `workflows_<group>`
 | Prepare shipping; validate PR merge evidence | `prepare_integration_shipping`, `prepare_integration_merge` |
 | Set lifecycle or Priority | `prepare_lifecycle_mutation`, `prepare_priority_mutation` |
 | Prepare an item's label change | `prepare_label_mutation` |
-| Decide whether a Task waits for approval at a gate | `inspect_gate` |
+| Decide whether a Task waits for approval at a gate, on resume | `inspect_gate` |
 | Check whether a finished workflow ends with session analysis | `inspect_session_analysis` |
 | Set or clear native Phase | `prepare_github_phase_mutation`, `prepare_linear_phase_mutation` |
 
