@@ -41,6 +41,8 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
     public private(set) var failed: Int
     /// The call it shows collapsed: the newest one pending or running, else the last.
     public private(set) var current: ToolDisplay
+    /// Its calls as an expanded block lists them: consecutive one-line calls together, every other call on its own.
+    public private(set) var groups: [ToolGroup]
 
     init(id: ItemID, calls: [ToolDisplay], messages: [AssistantDisplay]) {
         self.id = id
@@ -49,6 +51,7 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
         activity = messages.last?.activity ?? .finished
         failed = 0
         current = calls[calls.count - 1]
+        groups = []
         summarize()
     }
 
@@ -73,16 +76,56 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
         failed = calls.count { call in
             switch call.item.status {
             case .error: true
-            case .pending, .running, .done: false
+            case .pending, .running, .done, .rejected, .aborted: false
             }
         }
         current =
             calls.last { call in
                 switch call.item.status {
                 case .pending, .running: true
-                case .done, .error: false
+                case .done, .error, .rejected, .aborted: false
                 }
             } ?? calls[calls.count - 1]
+        groups = ToolGroup.groups(calls)
+    }
+}
+
+/// Calls an expanded block lists together: a stretch of one-line calls (`read`) without gaps, or one call as its own
+/// block.
+public enum ToolGroup: Sendable, Hashable, Identifiable {
+    case lines([ToolDisplay])
+    case block(ToolDisplay)
+
+    /// Its first call's id: a group keeps it while calls join its end.
+    public var id: ItemID {
+        switch self {
+        case .lines(let calls): calls[0].id
+        case .block(let call): call.id
+        }
+    }
+
+    static func groups(_ calls: [ToolDisplay]) -> [ToolGroup] {
+        var groups: [ToolGroup] = []
+        for call in calls {
+            switch (oneLine(call.item), groups.last) {
+            case (true, .lines(let lines)?):
+                groups[groups.count - 1] = .lines(lines + [call])
+            case (true, .block?), (true, nil):
+                groups.append(.lines([call]))
+            case (false, _):
+                groups.append(.block(call))
+            }
+        }
+        return groups
+    }
+
+    /// Whether a call takes one line: a `read`, unless it declared a view, which takes a block.
+    static func oneLine(_ call: ToolItem) -> Bool {
+        if call.view != nil { return false }
+        switch call.kind {
+        case .read: return true
+        case .bash, .edit, .write, .codemode, .other: return false
+        }
     }
 }
 

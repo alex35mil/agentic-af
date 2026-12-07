@@ -98,7 +98,7 @@ public final class Store {
         return try await connection.highlight(language: language, code: code)
     }
     /// Pending file reviews' diffs, by session and dialog (`fileReview`).
-    @ObservationIgnored private var reviews: [ReviewKey: FileReviewDiff] = [:]
+    @ObservationIgnored private var reviews: [ReviewKey: FileDiff] = [:]
     private struct ReviewKey: Hashable {
         let session: SessionKey
         let dialog: String
@@ -668,7 +668,7 @@ public final class Store {
     }
 
     /// A pending file review's highlighted diff, kept per dialog: a dialog's content never changes while it's pending.
-    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileReviewDiff {
+    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileDiff {
         let key = ReviewKey(session: session, dialog: dialog)
         if let kept = reviews[key] { return kept }
         let diff = try await require().fileReview(session, dialog: dialog)
@@ -678,6 +678,12 @@ public final class Store {
         reviews = reviews.filter { pending.contains($0.key) }
         reviews[key] = diff
         return diff
+    }
+
+    /// An `edit` or `write` call's highlighted diff. Not kept here: the view that shows it keeps it, and the core keeps
+    /// what it highlighted.
+    public func toolDiff(_ session: SessionKey, callID: String) async throws -> FileDiff {
+        try await require().toolDiff(session, callID: callID)
     }
 
     // MARK: Connection

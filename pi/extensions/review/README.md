@@ -13,6 +13,8 @@ Ask for a review of any change and the agent calls `review` with a target:
 
 Pass what the change must do as `context` (requirements, decisions, policies that apply, earlier findings to verify). Without it, the reviewer checks correctness, regressions, and security. The tool returns the findings, each blocking or a note, and a signoff. It saves nothing: run it again with the earlier findings in `context` to verify fixes.
 
+The result's `details` declares the validated report as a view (`{view: {type: "review", findings, signoff}}`, the convention in `__lib/tool-view.ts`), so Piton's apps show it as a findings card. The text result is the same rendered report.
+
 The reviewer is read-only: it runs with the rules and permissions extensions, file reads, and the `git_read` tool (read-only Git subcommands without a shell). `model` picks the reviewer's model; `claude-code/<model>` needs pi-claude-code installed and enabled.
 
 ## Layout

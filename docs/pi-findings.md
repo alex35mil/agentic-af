@@ -77,6 +77,17 @@ For one prompt, in order: the `prompt` response (`disposition: "started"`), `age
 - While a tool runs, `isStreaming` is true and `get_entries` already contains the assistant message with the tool
   call; the tool result appears only after the tool ends.
 
+## Nested tool calls (`nested`, pi 1.5.2, 2026-12-07)
+
+- A `codemode` script's calls emit their own `tool_execution_start`, `_update`, and `_end`, with `parentToolCallId`
+  set to the `codemode` call's id and `toolCallId` `<parent>/<n>`. They're never in the transcript: `get_entries` has
+  only the `codemode` call's `toolResult`.
+- The `codemode` call's updates and end carry `details.calls`: `[{id, name, args, status, durationMs?, error?}]`,
+  `args` compact JSON (cut at 200 characters), `status` `running`, `ok`, `error`, or `cancelled`. Its first update
+  has `calls: []`; a call still running has the id `<parent>/?`.
+- The persisted `toolResult` keeps `details.calls`, and adds `nestedCalls {calls: [{id, name, status, arguments,
+  durationMs}], complete}` (pi's record for any tool that calls others).
+
 ## Dialogs (`dialog`)
 
 - A `select` from a tool arrives as `extension_ui_request` with `id`, `method`, `title`, `options` (no `timeout` unless

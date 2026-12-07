@@ -203,10 +203,13 @@ pub fn write_dialog(id: &str, path: &Path, controls: super::Controls, current: O
         Some(label) => format!("write (protected): {} ({label})", path.display()),
         None => format!("write (protected): {}", path.display()),
     };
-    use crate::session::file_review::{Current, ReviewChange, ReviewTitle};
+    use crate::session::{
+        file_change::FileChange,
+        file_review::{Current, ReviewTitle},
+    };
     let title = ReviewTitle {
         prompt,
-        change: ReviewChange::Write {
+        change: FileChange::Write {
             path: path.to_path_buf(),
             content: content.to_string(),
         },

@@ -8,8 +8,14 @@ import { type Static, Type } from "typebox"
 import * as Git from "../__lib/git.js"
 import * as project from "../__lib/project.js"
 import { compile, parse } from "../__lib/schema.js"
+import { withView } from "../__lib/tool-view.js"
 import { commitDiff, commitRangeDiff, workingTreeDiff } from "./engine/diff.js"
-import { reviewAgentOutputInstructions, renderReviewDocument } from "./engine/findings.js"
+import {
+    type ReviewReport,
+    reviewAgentOutputInstructions,
+    renderReviewDocument,
+    reviewView,
+} from "./engine/findings.js"
 import { reviewerEnvironment } from "./engine/model.js"
 import {
     fence,
@@ -198,7 +204,8 @@ export async function buildStandaloneReviewPrompt(root: string, input: Standalon
 
 /**
  * Runs one review of `target` with the shared reviewer and returns its rendered findings. Needs no entity, tracker, or
- * forge, and keeps nothing: the round's files live in a temporary directory removed afterwards.
+ * forge, and keeps nothing: the round's files live in a temporary directory removed afterwards. Returns the validated
+ * report too, which the tool declares as its view.
  */
 export async function runStandaloneReview(
     pi: Pick<ExtensionAPI, "getSettings" | "getCommands">,
@@ -209,7 +216,7 @@ export async function runStandaloneReview(
         onUpdate?: (text: string) => void
         execute?: typeof executeReviewRound
     } = {},
-): Promise<string> {
+): Promise<{ text: string; report: ReviewReport }> {
     const root = project.resolveRootDir(ctx.cwd)
     const prompt = await buildStandaloneReviewPrompt(root, input)
     const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-standalone-review-"))
@@ -231,7 +238,7 @@ export async function runStandaloneReview(
             const message = error instanceof Error ? error.message : String(error)
             throw new Error(message.replace(/\n\nArtifacts:\n(?:- .*\n?)*$/, ""))
         })
-        return renderReviewDocument(report).trimEnd()
+        return { text: renderReviewDocument(report).trimEnd(), report }
     } finally {
         await fs.promises.rm(directory, { recursive: true, force: true })
     }
@@ -255,11 +262,11 @@ export function registerStandaloneReview(pi: ExtensionAPI): void {
         parameters: StandaloneReviewSchema,
         async execute(_id, params, signal, onUpdate, ctx) {
             const input = parse(StandaloneReviewValidator, params)
-            const text = await runStandaloneReview(pi, ctx, input, {
+            const { text, report } = await runStandaloneReview(pi, ctx, input, {
                 signal,
                 onUpdate: (update) => onUpdate?.({ content: [{ type: "text", text: update }], details: undefined }),
             })
-            return { content: [{ type: "text" as const, text }], details: undefined }
+            return { content: [{ type: "text" as const, text }], details: withView(reviewView(report)) }
         },
     })
 }

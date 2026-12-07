@@ -538,6 +538,27 @@ const tests = {
         c.close();
     },
 
+    async "an edit call carries its kind, and session.tool_diff returns its diff"(ctx) {
+        const c = viewClient(ctx, "phone");
+        const key = await settled(c, ctx.ws);
+        writeFileSync(join(ctx.ws, "a.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n");
+        await c.req("session.send", { session: key, message_id: "m1", text: "edit a.rs|fn b() {}|fn bb() {}" });
+        await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && c.model(key).items.some((i) => i.type === "tool" && i.status === "done"), 20000);
+        const tool = c.model(key).items.find((i) => i.type === "tool");
+        assert.deepEqual(tool.kind, { type: "edit", path: "a.rs" });
+        assert.equal(tool.args, undefined, "pi's arguments stay in the core");
+        // Made already: taken back out of the file, with its own line numbers.
+        const diff = await c.req("session.tool_diff", { session: key, call_id: tool.call_id });
+        assert.equal(diff.language, "rust");
+        assert.equal(diff.diff.kind, "files");
+        const changed = diff.diff.lines.filter((l) => l.kind === "removed" || l.kind === "added");
+        assert.deepEqual(changed.map((l) => [l.kind, l.old ?? l.new]), [["removed", 2], ["added", 2]]);
+        const unknown = await c.reqRaw("session.tool_diff", { session: key, call_id: "nope" });
+        assert.equal(unknown.ok, false);
+        assert.match(unknown.error, /isn't an edit or a write/);
+        c.close();
+    },
+
     async "images travel as references; session.image returns the data"(ctx) {
         const c = viewClient(ctx, "phone");
         const key = await settled(c, ctx.ws);

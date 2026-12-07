@@ -206,9 +206,26 @@ public struct LongConversation: Sendable {
                 }
             return .object([
                 "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
-                "message": .integer(Int64(message)), "name": .string(self.name), "args": args,
+                "message": .integer(Int64(message)), "name": .string(self.name), "kind": kind(finished: status),
                 "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
             ])
+        }
+
+        /// Its kind, as the core works it out (`cli/src/session/tool_call.rs`): a finished read counts its lines.
+        private func kind(finished status: Status) -> JSON {
+            let text = { (key: String) in args[key]?.string ?? "" }
+            switch name {
+            case "bash": return .object(["type": .string("bash"), "command": .string(text("command"))])
+            case "read":
+                var kind: [String: JSON] = ["type": .string("read"), "path": .string(text("path"))]
+                if case .finished = status, !failed {
+                    kind["lines"] = .integer(
+                        Int64(output.split(separator: "\n", omittingEmptySubsequences: false).count))
+                }
+                return .object(kind)
+            case "edit": return .object(["type": .string("edit"), "path": .string(text("path"))])
+            default: return .object(["type": .string("other"), "input": .string(text("pattern"))])
+            }
         }
 
         /// A `bash` call printing `lines` lines, as the streaming phase runs it.

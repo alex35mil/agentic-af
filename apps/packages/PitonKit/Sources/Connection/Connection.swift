@@ -356,8 +356,12 @@ public actor Connection {
         try decode(try await send(.sessionImage(session, image: id)), as: ImageData.self)
     }
 
-    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileReviewDiff {
-        try decode(try await send(.sessionFileReview(session, dialog: dialog)), as: FileReviewDiff.self)
+    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileDiff {
+        try decode(try await send(.sessionFileReview(session, dialog: dialog)), as: FileDiff.self)
+    }
+
+    public func toolDiff(_ session: SessionKey, callID: String) async throws -> FileDiff {
+        try decode(try await send(.sessionToolDiff(session, callID: callID)), as: FileDiff.self)
     }
 
     public func highlight(language: String?, code: String) async throws -> HighlightedCode {

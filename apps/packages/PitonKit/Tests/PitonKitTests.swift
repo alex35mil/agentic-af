@@ -214,7 +214,7 @@ private let decoder = JSONDecoder()
     #expect(tools.first?.name == "bash")
     #expect(tools.first?.status == .done)
     #expect(tools.first?.preview == "a\nb")
-    #expect(tools.first?.args["command"]?.string == "ls")
+    #expect(tools.first?.kind == .bash(command: "ls"))
 }
 
 @Test func gapsAreDetected() throws {

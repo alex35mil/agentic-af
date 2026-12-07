@@ -44,7 +44,8 @@
       "call_id": "c1",
       "message": 2,
       "name": "bash",
-      "args": {
+      "kind": {
+        "type": "bash",
         "command": "ls"
       },
       "status": "done",

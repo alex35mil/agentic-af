@@ -30,13 +30,20 @@ private func thinking(_ id: ItemID) throws -> Item {
     ]).decode(Item.self)
 }
 
-private func tool(_ id: ItemID, _ status: ToolStatus = .done, message: ItemID? = nil) throws -> Item {
+private func tool(
+    _ id: ItemID, _ status: ToolStatus = .done, message: ItemID? = nil,
+    kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null
+) throws -> Item {
     try JSON.object([
         "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string("c\(id)"),
-        "message": message.map { .integer(Int64($0)) } ?? .null, "name": .string("bash"),
-        "args": .object(["command": .string("ls")]), "status": .string(status.rawValue), "preview": .null,
+        "message": message.map { .integer(Int64($0)) } ?? .null, "name": kind["type"] ?? .string("bash"),
+        "kind": kind, "view": view, "status": .string(status.rawValue), "preview": .null,
         "truncated": .bool(false),
     ]).decode(Item.self)
+}
+
+private func read(_ id: ItemID, lines: Int64 = 3) throws -> Item {
+    try tool(id, kind: .object(["type": .string("read"), "path": .string("a"), "lines": .integer(lines)]))
 }
 
 private func notice(_ id: ItemID) throws -> Item {
@@ -197,6 +204,91 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(try conversation([try user(1), try agent(2), try tool(3)]).entries.latestResponses.isEmpty)
     #expect(try conversation([try agent(1, text: "a"), try user(2)]).entries.latestResponses.isEmpty)
     #expect(try conversation([try agent(1, text: "a")]).entries.latestResponses == [1])
+}
+
+/// An expanded block lists consecutive one-line calls (`read`) together, and every other call on its own; a group keeps
+/// its first call's id as calls join it.
+@Test func groupsJoinConsecutiveOneLineCalls() throws {
+    var model = try conversation([try read(1), try read(2), try tool(3), try read(4)])
+    guard case .tools(let run) = model.entries.first else { throw Unexpected() }
+    #expect(run.groups.map(\.id) == [1, 3, 4])
+    guard case .lines(let lines) = run.groups[0] else { throw Unexpected() }
+    #expect(lines.map(\.id) == [1, 2])
+    try model.apply(.append(try read(5)))
+    guard case .tools(let grown) = model.entries.first, case .lines(let last) = grown.groups.last else {
+        throw Unexpected()
+    }
+    #expect(grown.groups.map(\.id) == [1, 3, 4])
+    #expect(last.map(\.id) == [4, 5])
+}
+
+/// Only errors count as failed: a rejected or aborted call is its own status.
+@Test func onlyErrorsCountAsFailed() throws {
+    let model = try conversation([try tool(1, .error), try tool(2, .rejected), try tool(3, .aborted)])
+    guard case .tools(let run) = model.entries.first else { throw Unexpected() }
+    #expect(run.failed == 1)
+    #expect(run.current.id == 3)
+}
+
+/// Each kind and the new statuses decode as the core sends them (`cli/src/session/tool_call.rs`).
+@Test func toolKindsDecode() throws {
+    let codemode = try tool(
+        1, .rejected,
+        kind: .object([
+            "type": .string("codemode"), "code": .string("return 1"),
+            "calls": .array([
+                .object([
+                    "name": .string("bash"), "args": .string("{}"), "status": .string("done"),
+                    "duration_ms": .integer(12),
+                ]),
+                .object([
+                    "name": .string("edit"), "args": .string("{}"), "status": .string("rejected"),
+                    "error": .string("No."),
+                ]),
+            ]),
+        ]))
+    guard case .tool(let item) = codemode else { throw Unexpected() }
+    #expect(item.status == .rejected)
+    #expect(
+        item.kind
+            == .codemode(
+                code: "return 1",
+                calls: [
+                    NestedCall(name: "bash", args: "{}", status: .done, durationMS: 12, error: nil),
+                    NestedCall(name: "edit", args: "{}", status: .rejected, durationMS: nil, error: "No."),
+                ]))
+    let kinds: [(JSON, ToolKind)] = [
+        (.object(["type": .string("read"), "path": .string("a")]), .read(path: "a", lines: nil)),
+        (.object(["type": .string("edit"), "path": .string("a")]), .edit(path: "a")),
+        (.object(["type": .string("write"), "path": .string("a")]), .write(path: "a")),
+        (.object(["type": .string("other")]), .other(input: nil)),
+        (.object(["type": .string("other"), "input": .string("q")]), .other(input: "q")),
+    ]
+    for (json, kind) in kinds {
+        guard case .tool(let item) = try tool(2, .aborted, kind: json) else { throw Unexpected() }
+        #expect(item.kind == kind)
+        #expect(item.status == .aborted)
+    }
+}
+
+/// A view a tool declared decodes as the core sends it, and its call takes a block even when its kind is one line.
+@Test func declaredViewsDecodeAndTakeABlock() throws {
+    let finding = JSON.object([
+        "id": .string("F1"), "title": .string("T"), "severity": .string("blocking"), "problem": .string("P"),
+        "use_case": .string("U"), "impact": .string("I"), "resolution": .string("R"),
+    ])
+    let item = try tool(
+        2, kind: .object(["type": .string("read"), "path": .string("a")]),
+        view: .object(["type": .string("review"), "findings": .array([finding]), "signoff": .string("blocked")]))
+    guard case .tool(let reviewed) = item, case .review(let findings, let signoff)? = reviewed.view else {
+        throw Unexpected()
+    }
+    #expect(signoff == .blocked)
+    #expect(findings.first?.useCase == "U" && findings.first?.userDecision == nil)
+    let model = try conversation([try read(1), item, try read(3)])
+    guard case .tools(let run) = model.entries.first else { throw Unexpected() }
+    #expect(run.groups.map(\.id) == [1, 2, 3])
+    guard case .block = run.groups[1] else { throw Unexpected() }
 }
 
 private struct Unexpected: Error {}

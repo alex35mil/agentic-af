@@ -5,6 +5,8 @@
 //   "tool"       call the built-in bash tool with `sleep 2; echo done`, then answer
 //   "bash <cmd>" call the bash tool with <cmd>; "rerun <reason>|<cmd>" with <cmd> and a sandbox rerun;
 //                "rerun-host <reason>|<cmd>" with a host rerun
+//   "codemode <script>" call pi's `codemode` tool with <script> (pi must run with `--tools` naming `codemode`)
+//   "edit <path>|<old>|<new>" call pi's `edit` tool on <path>, replacing <old> with <new>
 //   "write <path>" call the `faux_write` tool: pi's own process writes <path> (a block that isn't a bash call), once a
 //                second for up to 10 s while it's refused: macOS may not report a process's first refusals for a
 //                few seconds (docs/pi-findings.md)
@@ -93,6 +95,15 @@ export default async function (pi: ExtensionAPI) {
         const bash = /^bash (.+)$/s.exec(text);
         if (bash) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: bash[1] })], { stopReason: "toolUse" });
+        }
+        const edit = /^edit ([^|]+)\|([^|]*)\|(.*)$/s.exec(text);
+        if (edit) {
+            const edits = [{ oldText: edit[2], newText: edit[3] }];
+            return fauxAssistantMessage([fauxToolCall("edit", { path: edit[1], edits })], { stopReason: "toolUse" });
+        }
+        const codemode = /^codemode (.+)$/s.exec(text);
+        if (codemode) {
+            return fauxAssistantMessage([fauxToolCall("codemode", { code: codemode[1] })], { stopReason: "toolUse" });
         }
         const rerun = /^rerun(-host)? ([^|]*)\|(.+)$/s.exec(text);
         if (rerun) {

@@ -2,7 +2,7 @@ import Foundation
 
 /// One conversation item with what the conversation shows of it, worked out once when the item changes (`SessionModel` keeps them
 /// current, on the connection's actor) rather than in a view's `body` on every redraw: a message's text without pi's
-/// image notes, an agent message's Markdown, a tool call's most telling argument and output preview.
+/// image notes, an agent message's Markdown, a tool call's output preview.
 public enum ItemDisplay: Sendable, Hashable, Identifiable {
     case user(UserDisplay)
     case assistant(AssistantDisplay)
@@ -95,25 +95,15 @@ public struct AssistantDisplay: Sendable, Hashable, Identifiable {
     public var silent: Bool { markdown == nil && item.error == nil }
 }
 
-/// A tool call: its most telling argument (a command, a path, a query), and its output preview without image notes.
+/// A tool call, and its output preview without image notes. What it shows of its input is its kind's (`ToolItem.kind`).
 public struct ToolDisplay: Sendable, Hashable, Identifiable {
     public let item: ToolItem
-    public let summary: String?
     public let preview: String?
 
     public init(_ item: ToolItem) {
         self.item = item
-        summary = Self.summary(of: item.args)
         preview = item.preview.map(ImageNotes.strip)
     }
 
     public var id: ItemID { item.id }
-
-    /// The most telling argument: a command, a path, or a query.
-    private static func summary(of args: JSON) -> String? {
-        for key in ["command", "path", "file_path", "pattern", "query", "url"] {
-            if let value = args[key]?.string { return value }
-        }
-        return nil
-    }
 }

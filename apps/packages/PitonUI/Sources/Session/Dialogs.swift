@@ -5,7 +5,7 @@ import SwiftUI
 struct DialogCard: View {
     let dialog: Dialog
     /// The review's diff, from the core.
-    let diff: () async throws -> FileReviewDiff
+    let diff: () async throws -> FileDiff
     let answer: (DialogAnswer) -> Void
 
     var body: some View {
@@ -23,7 +23,7 @@ struct DialogCard: View {
 struct FileReviewCard: View {
     @Environment(\.theme) private var theme
     let review: FileReview
-    let diff: () async throws -> FileReviewDiff
+    let diff: () async throws -> FileDiff
     let answer: (DialogAnswer) -> Void
     @Environment(\.typography) private var typography
     @State private var loaded: Loaded = .loading
