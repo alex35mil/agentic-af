@@ -161,7 +161,7 @@ Skills own entry routing, workflow sequence, and entity-specific decisions. Refe
 | Task execution, delivery, cleanup                         | [Deliverable](references/deliverable.md), [submission](references/deliverable/submission.md), [shipping](references/deliverable/shipping.md), [planned Tasks](references/deliverable/planned-task.md) |
 | Backlog and Todo                                              | [Queue](references/queue.md)                                                                                                                                                      |
 | Provider-body and integration rules                           | [Integration roles](references/integrations/shared.md)                                                                                                                            |
-| Provider operations                                           | [GitHub tracker](references/integrations/tracker/github.md), [Linear tracker](references/integrations/tracker/linear.md), [converted Epic board setup](references/integrations/tracker/epic-conversion-board.md), [GitHub forge](references/integrations/forge/github.md) |
+| Provider operations                                           | [GitHub tracker](references/integrations/tracker/github.md), [Linear tracker](references/integrations/tracker/linear.md), [GitHub forge](references/integrations/forge/github.md) |
 | Human-facing prose                                            | [Communication](references/communication.md)                                                                                                                                      |
 
 ## Dependencies

@@ -1,26 +1,26 @@
 import PitonKit
 import SwiftUI
 
-/// One conversation item: a user message, an agent message, a tool call, a summary, or a notice. It draws what the model
-/// already worked out (`ItemDisplay`): nothing here parses text on a redraw.
-struct ItemView: View {
+/// One conversation entry: a user message, an agent message, a block of tool calls, a summary, or a notice. It draws what
+/// the model already worked out (`ConversationEntry`): nothing here parses text or groups items on a redraw.
+struct EntryView: View {
     @Environment(\.theme) private var theme
-    let item: ItemDisplay
+    let entry: ConversationEntry
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
     @Environment(\.typography) private var typography
 
     var body: some View {
-        switch item {
-        case .user(_, let text, let refs):
-            UserView(text: text, refs: refs, session: session, images: images)
-        case .assistant(let message, let activity, let markdown):
+        switch entry {
+        case .user(let user):
+            UserView(text: user.text, refs: user.images, session: session, images: images)
+        case .assistant(let message):
             AssistantView(
-                model: message.model, activity: activity, markdown: markdown, error: message.error,
-                highlighter: CodeHighlighter(store))
-        case .tool(let tool, let summary, let preview):
-            ToolView(tool: tool, summary: summary, preview: preview, store: store, session: session, images: images)
+                model: message.item.model, activity: message.activity, markdown: message.markdown,
+                error: message.item.error, highlighter: CodeHighlighter(store))
+        case .tools(let run):
+            ToolRunView(run: run, store: store, session: session, images: images)
         case .summary(let summary):
             SummaryView(summary: summary)
         case .notice(let notice):
@@ -139,7 +139,7 @@ struct AssistantView: View {
 /// The header's indicator while the model thinks: a repeating symbol effect, in a fixed frame and its own geometry group,
 /// so its frames can't change the header's size. It costs about 11% of the main thread while it runs (`piton-bench`'s
 /// `thinking` phase, as before the frame and group); the effect alone in an empty window costs about half that.
-private struct ThinkingIndicator: View {
+struct ThinkingIndicator: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -157,11 +157,7 @@ private struct ThinkingIndicator: View {
 /// its images) on request.
 struct ToolView: View {
     @Environment(\.theme) private var theme
-    let tool: ToolItem
-    /// Its most telling argument: a command, a path, or a query.
-    let summary: String?
-    /// Its output's preview, without image notes.
-    let preview: String?
+    let call: ToolDisplay
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
@@ -170,6 +166,8 @@ struct ToolView: View {
     @State private var full: [ContentBlock]?
     @Environment(\.typography) private var typography
 
+    private var tool: ToolItem { call.item }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -177,14 +175,9 @@ struct ToolView: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            SectionLabel(statusLabel, color: statusColor)
-                            if case .running = tool.status {
-                                PitonSpinner(.inline, label: "Running")
-                            }
-                        }
+                        ToolStatusLabel(status: tool.status)
                         Text(tool.name).font(typography.data(.callout)).foregroundStyle(theme.text)
-                        if let summary {
+                        if let summary = call.summary {
                             Text(summary)
                                 .font(typography.data(.caption))
                                 .foregroundStyle(theme.secondary)
@@ -201,7 +194,7 @@ struct ToolView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-                if let output = full?.text() ?? preview, !output.isEmpty {
+                if let output = full?.text() ?? call.preview, !output.isEmpty {
                     ScrollView(.horizontal) {
                         Text(output)
                             .font(typography.data(.caption))
@@ -227,11 +220,29 @@ struct ToolView: View {
                 }
             }
         }
-        .pitonCard(border: statusColor.opacity(0.4), marker: statusColor)
+        .pitonCard(border: tool.status.color(theme).opacity(0.4), marker: tool.status.color(theme))
     }
+}
 
-    private var statusLabel: String {
-        switch tool.status {
+/// A tool call's status as its card's label says it, with a spinner while it runs.
+struct ToolStatusLabel: View {
+    let status: ToolStatus
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            SectionLabel(status.label, color: status.color(theme))
+            if case .running = status {
+                PitonSpinner(.inline, label: "Running")
+            }
+        }
+    }
+}
+
+extension ToolStatus {
+    /// What a tool call's card says of it.
+    var label: String {
+        switch self {
         case .pending: "Tool call · pending"
         case .running: "Tool call · running"
         case .done: "Tool result"
@@ -239,8 +250,9 @@ struct ToolView: View {
         }
     }
 
-    private var statusColor: Color {
-        switch tool.status {
+    /// Its card's marker and border.
+    func color(_ theme: Theme) -> Color {
+        switch self {
         case .pending: theme.dim
         case .running: theme.accent.fg
         case .done: theme.success.fg

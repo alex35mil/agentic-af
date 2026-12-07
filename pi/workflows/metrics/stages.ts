@@ -145,8 +145,66 @@ function isPhaseChange(event: Event): boolean {
 }
 
 const GUIDANCE = /workflows\/(skills|references)\/(.+\.md)/
+const GUIDANCE_ALL = /workflows\/(?:skills|references)\/[\w./-]+?\.md/g
+/** Shell commands that print a file whole or in part, so a guidance path after one was read into the context. */
+const FILE_PRINTERS = new Set(["cat", "sed", "head", "tail", "bat", "less"])
 const LOOKUP = /\b(describeTool|searchTools|describeNamespace)\s*\(/g
 const GENERAL_TOOLS = new Set(["read", "bash", "edit", "write", "codemode", "review", "fetch", "web_search"])
+
+/**
+ * The workflow guidance files a call read: a `read` of one, or a bash command that prints them (`cat`, `sed`, …),
+ * with simple `NAME=value` variables expanded, since agents often write `D=…/references; cat $D/core.md`. Searches
+ * (`rg`, `grep`) print only matching lines, so they don't count.
+ */
+export function guidanceRead(name: string, args: string): string[] {
+    switch (name) {
+        case "read": {
+            const match = args.match(GUIDANCE)?.[0]
+            return match ? [match] : []
+        }
+        case "bash":
+            return bashGuidance(commandOf(args))
+        default:
+            return []
+    }
+}
+
+/** A bash call's command: from its JSON arguments, or the raw text when a Codemode call's were cut short. */
+function commandOf(args: string): string {
+    try {
+        const command = (JSON.parse(args) as { command?: unknown }).command
+        if (typeof command === "string") return command
+    } catch {
+        // Cut short: fall through to the raw text.
+    }
+    return args
+        .replace(/^\{\s*"command"\s*:\s*"/, "")
+        .replace(/\\n/g, "\n")
+        .replace(/\\"/g, '"')
+}
+
+function bashGuidance(command: string): string[] {
+    const variables = new Map<string, string>()
+    const found: string[] = []
+    for (const segment of command.split(/;|&&|\|\||\||\n/)) {
+        const trimmed = segment.trim()
+        const assignment = trimmed.match(/^([A-Za-z_]\w*)=("[^"]*"|'[^']*'|\S*)$/)
+        if (assignment) {
+            variables.set(assignment[1], expand(assignment[2].replace(/^["']|["']$/g, ""), variables))
+            continue
+        }
+        const expanded = expand(trimmed, variables)
+        const program = expanded.split(/\s+/)[0]?.split("/").pop() ?? ""
+        if (!FILE_PRINTERS.has(program)) continue
+        for (const match of expanded.matchAll(GUIDANCE_ALL)) if (!found.includes(match[0])) found.push(match[0])
+    }
+    return found
+}
+
+/** `$NAME` and `${NAME}` replaced by their values; unknown names stay as they are. */
+function expand(text: string, variables: Map<string, string>): string {
+    return text.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (whole, name: string) => variables.get(name) ?? whole)
+}
 
 /** Whether a call is a workflow tool's: not one of pi's general tools or a provider's MCP tool. */
 export function isWorkflowTool(name: string): boolean {
@@ -168,10 +226,10 @@ export function sessionCost(session: Session): SessionCost {
             const bytes = call.kind === "direct" ? call.call.resultBytes : call.resultBytes
             cost.outputBytes += bytes
             const inner = toolCalls(call)
-            const reads = inner.flatMap((c) => (c.name === "read" ? [c.args.match(GUIDANCE)?.[0]] : [])).filter(Boolean)
+            const reads = inner.flatMap((c) => guidanceRead(c.name, c.args))
             if (reads.length > 0) {
                 cost.guidanceBytes += bytes
-                for (const read of reads) if (!cost.guidance.includes(read!)) cost.guidance.push(read!)
+                for (const read of reads) if (!cost.guidance.includes(read)) cost.guidance.push(read)
             }
             if (call.kind === "codemode") cost.lookups += [...call.source.matchAll(LOOKUP)].length
             if (inner.length === 1 && isWorkflowTool(inner[0].name))

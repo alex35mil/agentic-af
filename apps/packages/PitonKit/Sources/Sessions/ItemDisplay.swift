@@ -4,12 +4,9 @@ import Foundation
 /// current, on the connection's actor) rather than in a view's `body` on every redraw: a message's text without pi's
 /// image notes, an agent message's Markdown, a tool call's most telling argument and output preview.
 public enum ItemDisplay: Sendable, Hashable, Identifiable {
-    /// A user message: its text without image notes (empty when it has none), and its images.
-    case user(UserItem, text: String, images: [ImageRef])
-    /// An agent message: what it's doing, and its text as Markdown (nil when it has none).
-    case assistant(AssistantItem, activity: AssistantItem.Activity, markdown: MarkdownDocument?)
-    /// A tool call: its most telling argument (a command, a path, a query), and its output preview without image notes.
-    case tool(ToolItem, summary: String?, preview: String?)
+    case user(UserDisplay)
+    case assistant(AssistantDisplay)
+    case tool(ToolDisplay)
     case summary(SummaryItem)
     case notice(NoticeItem)
     case other(OtherItem)
@@ -21,22 +18,15 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     /// `previous` is the same item's display before it changed: an agent message parses only the Markdown that changed.
     public init(_ item: Item, previous: ItemDisplay?) {
         switch item {
-        case .user(let user):
-            let blocks = user.blocks
-            self = .user(user, text: blocks.text(), images: blocks.images)
+        case .user(let user): self = .user(UserDisplay(user))
         case .assistant(let message):
-            let text = message.text
-            let before: MarkdownDocument? =
+            let before: AssistantDisplay? =
                 switch previous {
-                case .assistant(_, _, let markdown)?: markdown
+                case .assistant(let display)?: display
                 case .user?, .tool?, .summary?, .notice?, .other?, nil: nil
                 }
-            self = .assistant(
-                message, activity: message.activity,
-                markdown: text.isEmpty
-                    ? nil : MarkdownDocument(text, streaming: message.streaming, reusing: before))
-        case .tool(let tool):
-            self = .tool(tool, summary: Self.summary(of: tool.args), preview: tool.preview.map(ImageNotes.strip))
+            self = .assistant(AssistantDisplay(message, previous: before))
+        case .tool(let tool): self = .tool(ToolDisplay(tool))
         case .summary(let summary): self = .summary(summary)
         case .notice(let notice): self = .notice(notice)
         case .other(let other): self = .other(other)
@@ -46,9 +36,9 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     /// The item it shows.
     public var item: Item {
         switch self {
-        case .user(let item, _, _): .user(item)
-        case .assistant(let item, _, _): .assistant(item)
-        case .tool(let item, _, _): .tool(item)
+        case .user(let display): .user(display.item)
+        case .assistant(let display): .assistant(display.item)
+        case .tool(let display): .tool(display.item)
         case .summary(let item): .summary(item)
         case .notice(let item): .notice(item)
         case .other(let item): .other(item)
@@ -57,14 +47,67 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
 
     public var id: ItemID {
         switch self {
-        case .user(let item, _, _): item.id
-        case .assistant(let item, _, _): item.id
-        case .tool(let item, _, _): item.id
+        case .user(let display): display.item.id
+        case .assistant(let display): display.item.id
+        case .tool(let display): display.item.id
         case .summary(let item): item.id
         case .notice(let item): item.id
         case .other(let item): item.id
         }
     }
+}
+
+/// A user message: its text without image notes (empty when it has none), and its images.
+public struct UserDisplay: Sendable, Hashable, Identifiable {
+    public let item: UserItem
+    public let text: String
+    public let images: [ImageRef]
+
+    public init(_ item: UserItem) {
+        let blocks = item.blocks
+        self.item = item
+        text = blocks.text()
+        images = blocks.images
+    }
+
+    public var id: ItemID { item.id }
+}
+
+/// An agent message: what it's doing, and its text as Markdown (nil when it has none).
+public struct AssistantDisplay: Sendable, Hashable, Identifiable {
+    public let item: AssistantItem
+    public let activity: AssistantItem.Activity
+    public let markdown: MarkdownDocument?
+
+    /// `previous` is the same message's display before its text changed: only the Markdown that changed is parsed.
+    public init(_ item: AssistantItem, previous: AssistantDisplay? = nil) {
+        let text = item.text
+        self.item = item
+        activity = item.activity
+        markdown =
+            text.isEmpty
+            ? nil : MarkdownDocument(text, streaming: item.streaming, reusing: previous?.markdown)
+    }
+
+    public var id: ItemID { item.id }
+
+    /// It shows nothing of its own: no text and no error (a message that only calls tools, or hasn't written yet).
+    public var silent: Bool { markdown == nil && item.error == nil }
+}
+
+/// A tool call: its most telling argument (a command, a path, a query), and its output preview without image notes.
+public struct ToolDisplay: Sendable, Hashable, Identifiable {
+    public let item: ToolItem
+    public let summary: String?
+    public let preview: String?
+
+    public init(_ item: ToolItem) {
+        self.item = item
+        summary = Self.summary(of: item.args)
+        preview = item.preview.map(ImageNotes.strip)
+    }
+
+    public var id: ItemID { item.id }
 
     /// The most telling argument: a command, a path, or a query.
     private static func summary(of args: JSON) -> String? {

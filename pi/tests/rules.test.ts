@@ -298,6 +298,71 @@ describe("native rules model delivery", () => {
             }
         })
 
+    it("stops the rest of a batch after a blocked edit, except reads, until the next turn", async () => {
+        const h = await nativeSessionFixture({ extensions, setup, tools: ["read", "write", "edit"] })
+        try {
+            h.respond(
+                // The scoped write is blocked; the unscoped write after it would run on the unchanged file, so it
+                // doesn't run either. The read after them still runs and delivers the rule.
+                call(
+                    { name: "write", arguments: { path: "target.txt", content: "premature" } },
+                    { name: "write", arguments: { path: "notes.md", content: "depends on the edit" } },
+                    { name: "read", arguments: { path: "target.txt" } },
+                ),
+                (context) => {
+                    assert.equal(fs.existsSync(path.join(h.root, "notes.md")), false)
+                    assert.ok(requestText(context).includes(body))
+                    // A new turn starts clean: both writes run.
+                    return call(
+                        { name: "write", arguments: { path: "target.txt", content: "after" } },
+                        { name: "write", arguments: { path: "notes.md", content: "done" } },
+                    )
+                },
+                answer("Done"),
+            )
+            await h.prompt("Apply the change and record it.")
+            const writes = toolResults(h.events, "write")
+            assert.deepEqual(
+                writes.map((event) => event.isError),
+                [true, true, false, false],
+            )
+            assert.match(
+                JSON.stringify(writes[1].result),
+                /earlier write of [^ ]*target\.txt in this batch was blocked/,
+            )
+            assert.equal(toolResults(h.events, "read")[0].isError, false)
+            assert.equal(fs.readFileSync(path.join(h.root, "target.txt"), "utf8"), "after")
+            assert.equal(fs.readFileSync(path.join(h.root, "notes.md"), "utf8"), "done")
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("stops a script's later calls after it catches a blocked edit", async () => {
+        const h = await nativeSessionFixture({ extensions, setup })
+        try {
+            h.respond(
+                call({
+                    name: "codemode",
+                    arguments: {
+                        code: 'try { await tools.write({path:"target.txt",content:"premature"}); } catch (_) {} try { await tools.write({path:"notes.md",content:"depends on the edit"}); } catch (e) { text(String(e)); }',
+                    },
+                }),
+                answer("Stopped"),
+            )
+            await h.prompt("Apply the change in a script.")
+            assert.equal(fs.existsSync(path.join(h.root, "notes.md")), false)
+            const writes = toolResults(h.events, "write")
+            assert.deepEqual(
+                writes.map((event) => event.isError),
+                [true, true],
+            )
+            assert.match(JSON.stringify(writes[1].result), /in this batch was blocked/)
+        } finally {
+            await h.cleanup()
+        }
+    })
+
     it("returns discarded nested rules to the model and retains them for later requests and known scopes", async () => {
         const h = await nativeSessionFixture({ extensions, setup })
         try {
@@ -539,6 +604,76 @@ describe("native rules model delivery", () => {
             )
             await h.prompt("Read both files in a script")
             assert.equal(h.requests.length, 2)
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("counts a rule the model wrote, or edited from a seen version, as seen in its new version", async () => {
+        const h = await nativeSessionFixture({ extensions, setup, tools: ["read", "write", "edit"] })
+        try {
+            h.respond(read(), answer("Rules received"))
+            await h.prompt("Read the target")
+            const rewritten = "Rewritten fixture contract: the model wrote this version itself."
+            h.respond(
+                // A write authors the whole file: its new version is seen, so the next edit in its scope goes through.
+                call({
+                    name: "write",
+                    arguments: {
+                        path: ".agents/rules/scoped.md",
+                        content: `---\npaths: ["*.txt"]\n---\n${rewritten}\n`,
+                    },
+                }),
+                write(),
+                // An edit from a seen version: the result is known too.
+                call({
+                    name: "edit",
+                    arguments: {
+                        path: ".agents/rules/scoped.md",
+                        edits: [{ oldText: "wrote this version itself", newText: "edited this version" }],
+                    },
+                }),
+                call({ name: "write", arguments: { path: "other.txt", content: "after" } }),
+                answer("Done"),
+            )
+            await h.prompt("Update the rule, then apply the change")
+            assert.deepEqual(
+                toolResults(h.events, "write").map((event) => event.isError),
+                [false, false, false],
+            )
+            assert.equal(fs.readFileSync(path.join(h.root, "target.txt"), "utf8"), "after")
+            assert.equal(fs.readFileSync(path.join(h.root, "other.txt"), "utf8"), "after")
+            // The edit landed, so the last write ran against the edited version, not the written one.
+            assert.equal(toolResults(h.events, "edit")[0].isError, false)
+            assert.match(fs.readFileSync(path.join(h.root, ".agents/rules/scoped.md"), "utf8"), /edited this version/)
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("keeps a rule unseen when the model edited a version it hadn't seen", async () => {
+        const h = await nativeSessionFixture({ extensions, setup, tools: ["read", "write", "edit"] })
+        try {
+            h.respond(
+                // The model never read the scoped rule: an edit changes text it doesn't know.
+                call({
+                    name: "edit",
+                    arguments: {
+                        path: ".agents/rules/scoped.md",
+                        edits: [{ oldText: "name the contract", newText: "state the contract" }],
+                    },
+                }),
+                write(),
+                read(),
+                write(),
+                answer("Done"),
+            )
+            await h.prompt("Edit the rule, then apply the change")
+            assert.equal(toolResults(h.events, "edit")[0].isError, false)
+            assert.deepEqual(
+                toolResults(h.events, "write").map((event) => event.isError),
+                [true, false],
+            )
         } finally {
             await h.cleanup()
         }

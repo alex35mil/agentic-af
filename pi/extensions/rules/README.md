@@ -76,7 +76,9 @@ The extension checks the actual projected model context, then confirms visibilit
 
 Edit/write calls are blocked before editor review or mutation while an applicable rule is unseen. A read earlier in the same pre-authored tool batch or script does not unlock the edit. The script must return to the model, which receives the rules before composing further work.
 
-Rule versions include the source path, patterns, and body. Changed rules require fresh delivery rather than inheriting an older version's visibility.
+A blocked edit stops the rest of its turn: every later call in the same batch, or later in the same script, is blocked too, except `read`, which is what the refusal asks for. Otherwise a command after the edit (a build, a test, a benchmark) would run on code the edit was meant to change. A call that started before the blocked edit is already running. The next turn starts clean.
+
+Rule versions include the source path, patterns, and body. Changed rules require fresh delivery rather than inheriting an older version's visibility, unless the model made the change: a rule file it wrote is seen in its new version, and so is one it edited from a version it had seen. An edit of a version it hadn't seen leaves the new version unseen, since it changed text it didn't know.
 
 ### Compaction
 

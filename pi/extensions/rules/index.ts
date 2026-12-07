@@ -36,6 +36,16 @@ interface RuntimeState extends RuleInventory {
     pendingRuleIds: Set<string>
     deliveryRuleIds: Set<string>
     visibleRuleIds: Set<string>
+    /**
+     * The edit this turn blocked for an unseen rule, if any. Calls after it in the same turn (siblings in one message,
+     * or a script's later calls) would run on code that edit was meant to change, so they're blocked too, reads aside.
+     */
+    blockedEdit: { tool: string; path: string } | undefined
+    /**
+     * Edits and writes of rule files in flight, by tool call: the file, and whether the model had seen the version the
+     * call changes. A rule file the model wrote, or edited from a version it had seen, is seen in its new version too.
+     */
+    ruleFileChanges: Map<string, { filePath: string; seenBefore: boolean }>
 }
 
 type ContentPart = TextContent | ImageContent
@@ -46,11 +56,14 @@ export default function (pi: ExtensionAPI) {
         pendingRuleIds: new Set(),
         deliveryRuleIds: new Set(),
         visibleRuleIds: new Set(),
+        blockedEdit: undefined,
+        ruleFileChanges: new Map(),
     }
     const syncState = (ctx: ExtensionContext) => refreshRuntimeState(runtime, ctx)
     const resetState = (ctx: ExtensionContext) => {
         runtime.pendingRuleIds.clear()
         runtime.deliveryRuleIds.clear()
+        runtime.blockedEdit = undefined
         syncState(ctx)
     }
 
@@ -100,9 +113,13 @@ export default function (pi: ExtensionAPI) {
         runtime.pendingRuleIds.clear()
         runtime.deliveryRuleIds.clear()
         runtime.visibleRuleIds.clear()
+        runtime.blockedEdit = undefined
         persistVisibleRuleState(pi, runtime)
     })
-    pi.on("turn_start", async (_event, ctx) => syncState(ctx))
+    pi.on("turn_start", async (_event, ctx) => {
+        runtime.blockedEdit = undefined
+        syncState(ctx)
+    })
 
     pi.registerCommand("rules", {
         description: "Show discovered rules and current activation state",
@@ -172,6 +189,13 @@ export default function (pi: ExtensionAPI) {
     })
 
     pi.on("tool_call", async (event, ctx) => {
+        // After a blocked edit, the rest of the turn waits for the rule: reading it is the one thing to do.
+        const blocked = runtime.blockedEdit
+        if (blocked && event.toolName !== "read")
+            return {
+                block: true,
+                reason: `Not run: an earlier ${blocked.tool} of ${blocked.path} in this batch was blocked by the rules extension. Read a matching file, return to the model, then redo that ${blocked.tool} and this call.`,
+            }
         if (event.toolName !== "edit" && event.toolName !== "write") return
 
         syncState(ctx)
@@ -183,19 +207,44 @@ export default function (pi: ExtensionAPI) {
         const missingRules = getConditionalRulesForTarget(runtime, targetPath).filter(
             (rule) => !runtime.visibleRuleIds.has(rule.id),
         )
-        if (missingRules.length === 0) return
+        if (missingRules.length === 0) {
+            if (isRuleFilePath(runtime, targetPath)) {
+                const current = runtime.rules.find((rule) => rule.filePath === targetPath)
+                runtime.ruleFileChanges.set(event.toolCallId, {
+                    filePath: targetPath,
+                    seenBefore: current === undefined || runtime.visibleRuleIds.has(current.id),
+                })
+            }
+            return
+        }
 
+        runtime.blockedEdit = { tool: event.toolName, path: targetPath }
         return {
             block: true,
             reason: [
                 `Blocked by rules extension before ${event.toolName} ${targetPath}.`,
-                "Read a matching file, then return to the model before editing or composing an editing script. Matching rule files:",
+                "Read a matching file, then return to the model before editing or composing an editing script. Later calls in this batch don't run, except reads. Matching rule files:",
                 ...missingRules.map((rule) => `- ${rule.filePath}`),
             ].join("\n"),
         }
     })
 
     pi.on("tool_result", async (event, ctx) => {
+        if (event.toolName === "edit" || event.toolName === "write") {
+            const change = runtime.ruleFileChanges.get(event.toolCallId)
+            runtime.ruleFileChanges.delete(event.toolCallId)
+            if (!change || event.isError) return
+            // The model wrote this version: a write authored it whole, and an edit knows it when it knew the version
+            // it changed. Either way the next edit in its scope needn't read it again.
+            if (event.toolName === "edit" && !change.seenBefore) return
+            syncState(ctx)
+            const updated = runtime.rules.find((rule) => rule.filePath === change.filePath)
+            if (!updated || updated.patterns.length === 0 || runtime.visibleRuleIds.has(updated.id)) return
+            runtime.visibleRuleIds.add(updated.id)
+            runtime.pendingRuleIds.delete(updated.id)
+            persistVisibleRuleState(pi, runtime)
+            return
+        }
         if (event.toolName !== "read" || event.isError) return
 
         syncState(ctx)
@@ -306,6 +355,15 @@ function getUnloadedConditionalRules(runtime: RuntimeState): RuleFile[] {
     return runtime.rules.filter((rule) => rule.patterns.length > 0 && !runtime.visibleRuleIds.has(rule.id))
 }
 
+/** Whether a path is a rule file: one the inventory has, or a new Markdown file in one of its rule folders. */
+function isRuleFilePath(runtime: RuntimeState, targetPath: string): boolean {
+    if (runtime.rules.some((rule) => rule.filePath === targetPath)) return true
+    return (
+        targetPath.endsWith(".md") &&
+        runtime.ruleDirs.some(({ dir }) => targetPath.startsWith(canonicalPath(path.resolve(dir)) + path.sep))
+    )
+}
+
 function getConditionalRulesForTarget(runtime: RuntimeState, targetPath: string): RuleFile[] {
     return runtime.rules.filter((rule) => rule.patterns.length > 0 && matchesRule(rule, targetPath, runtime.repoRoot))
 }
@@ -344,7 +402,7 @@ function buildRulesSystemPrompt(runtime: RuntimeState): string {
     if (conditionalRules.length > 0) {
         lines.push("")
         lines.push(
-            "Some rules are path-scoped. Read relevant files before composing an editing script. A read queues their rules for the next model response; a nested read or a read in the same pre-authored tool batch does not authorize edits. Return from the script to receive new rules before editing that scope. Already-visible scopes need no extra rule-loading round trip.",
+            "Some rules are path-scoped. Read relevant files before composing an editing script. A read queues their rules for the next model response; a nested read or a read in the same pre-authored tool batch does not authorize edits. Return from the script to receive new rules before editing that scope. A blocked edit stops the rest of its batch, except reads. Already-visible scopes need no extra rule-loading round trip.",
         )
     }
 

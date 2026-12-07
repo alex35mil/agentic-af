@@ -128,9 +128,9 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity)
                 }
                 if let model {
-                    ForEach(model.displays) { item in
-                        ItemView(item: item, store: store, session: session, images: images)
-                            .id(item.id)
+                    ForEach(model.entries) { entry in
+                        EntryView(entry: entry, store: store, session: session, images: images)
+                            .id(entry.id)
                     }
                 }
                 ForEach(store.outbox(for: session)) { message in
@@ -145,6 +145,8 @@ struct ConversationView: View {
             // The scroll view spans the conversation's area, so it scrolls with the pointer anywhere in it; the cards
             // keep to the column, as the box does.
             .inConversationColumn()
+            // An expanded tool block takes at most part of what shows of the conversation.
+            .environment(\.conversationHeight, scroll.metrics?.visible)
         }
         // No scroll bar, whatever the pointing device: with a mouse connected, the Mac's scroll bars are always shown
         // and take room, a bar down the middle of the window beside a centered column. The ↓ button above the box

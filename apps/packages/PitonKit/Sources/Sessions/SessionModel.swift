@@ -8,6 +8,9 @@ public struct SessionModel: Sendable, Hashable {
     /// redrawing does none of it.
     public private(set) var displays: [ItemDisplay] = []
     public var items: [Item] { displays.map(\.item) }
+    /// What the conversation draws: the items, with each run of consecutive tool calls as one block. Kept current with
+    /// `displays` (`ConversationEntry`).
+    public private(set) var entries: [ConversationEntry] = []
     public private(set) var state: ViewState?
     /// The last applied `seq`.
     public private(set) var seq: UInt64 = 0
@@ -38,6 +41,7 @@ public struct SessionModel: Sendable, Hashable {
     public mutating func apply(_ snapshot: Snapshot) throws(ApplyError) {
         guard snapshot.session == session else { throw .wrongSession(snapshot.session) }
         displays = snapshot.items.map(ItemDisplay.init)
+        regroup()
         state = snapshot.state
         seq = snapshot.seq
         hasMore = snapshot.hasMore
@@ -61,6 +65,7 @@ public struct SessionModel: Sendable, Hashable {
                 displays.append(ItemDisplay(item))
             }
         }
+        regroup()
         state = catchUp.state
         seq = catchUp.seq
     }
@@ -72,13 +77,15 @@ public struct SessionModel: Sendable, Hashable {
         switch line.change {
         case .append(let item):
             displays.append(ItemDisplay(item))
+            regroup()
         case .replace(let item):
             guard let index = displays.lastIndex(where: { $0.id == item.id }) else { throw .unknownItem(item.id) }
-            displays[index] = ItemDisplay(item, previous: displays[index])
+            update(at: index, ItemDisplay(item, previous: displays[index]))
         case .delta(let id, let index, let field, let text):
             guard let position = displays.lastIndex(where: { $0.id == id }),
-                case .assistant(var message, _, _) = displays[position]
+                case .assistant(let display) = displays[position]
             else { throw .unknownItem(id) }
+            var message = display.item
             while message.content.count <= index { message.content.append(.null) }
             let key =
                 switch field {
@@ -92,12 +99,28 @@ public struct SessionModel: Sendable, Hashable {
                 }
             block[key] = .string((block[key]?.string ?? "") + text)
             message.content[index] = .object(block)
-            displays[position] = ItemDisplay(.assistant(message), previous: displays[position])
+            update(at: position, ItemDisplay(.assistant(message), previous: displays[position]))
         case .state(let newState):
             state = newState
         case .reset:
             displays = []
+            entries = []
             view = nil
+        }
+    }
+
+    /// Groups every item again, keeping each block's id.
+    private mutating func regroup() {
+        entries = ConversationEntry.group(displays, keeping: entries)
+    }
+
+    /// One item changed: its entry is updated in place when it groups as before, else everything is grouped again.
+    private mutating func update(at index: Int, _ display: ItemDisplay) {
+        displays[index] = display
+        if let updated = ConversationEntry.updating(entries, with: display) {
+            entries = updated
+        } else {
+            regroup()
         }
     }
 
@@ -105,6 +128,7 @@ public struct SessionModel: Sendable, Hashable {
     public mutating func prepend(_ page: ConversationHistory) {
         let known = Set(displays.map(\.id))
         displays.insert(contentsOf: page.items.filter { !known.contains($0.id) }.map(ItemDisplay.init), at: 0)
+        regroup()
         hasMore = page.hasMore
     }
 
@@ -112,7 +136,7 @@ public struct SessionModel: Sendable, Hashable {
     public func tools(of message: ItemID) -> [ToolItem] {
         displays.compactMap { display in
             switch display {
-            case .tool(let tool, _, _) where tool.message == message: tool
+            case .tool(let tool) where tool.item.message == message: tool.item
             case .user, .assistant, .tool, .summary, .notice, .other: nil
             }
         }
