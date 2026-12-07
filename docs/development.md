@@ -173,7 +173,8 @@ blocks shipping, unless the user accepts it.
 
 What these show:
 
-- **The spinners cost nothing** (`working` equals `idle`).
+- **The spinners cost nothing** (`working` equals `idle`). `PitonSpinner` (#578) keeps it so: Core Animation runs its
+  bars, so the main thread does no work per frame.
 - **The thinking indicator's repeating symbol effect** costs about 11%. It's the same with 40 items or 200 and with the
   indicator in a fixed frame and its own geometry group, and about half of it remains in an empty window: it's the
   effect's own drawing, not the conversation laying out again.

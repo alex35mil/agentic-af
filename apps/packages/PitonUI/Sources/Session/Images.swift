@@ -281,7 +281,7 @@ struct ImageThumbnail: View {
     @ViewBuilder private var content: some View {
         switch load {
         case .loading?, nil:
-            ProgressView().controlSize(.small)
+            PitonSpinner(.header, label: "Loading")
         case .loaded(let image)?:
             Image(platformImage: image).resizable().scaledToFill()
                 .frame(width: 160, height: 120)
@@ -330,7 +330,7 @@ struct ImagePlaceholder: View {
             Button("Retry", systemImage: "arrow.clockwise", action: retry)
                 .buttonStyle(PitonButton(.outline))
         } else {
-            ProgressView()
+            PitonSpinner(.header, label: "Loading")
         }
     }
 }

@@ -72,7 +72,7 @@ public struct LoggingSettings: View {
             }
             switch activity {
             case .ready: EmptyView()
-            case .saving: ProgressView()
+            case .saving: PitonSpinner(.inline, label: "Saving")
             case .failed(let message): Text(message).foregroundStyle(.red)
             }
         }
