@@ -14,7 +14,7 @@ public enum CodeRow: Sendable, Hashable {
 
     /// A file review's diff: a whole file's lines with their old and new numbers, or each replacement's removed then
     /// added lines, unnumbered.
-    public static func diff(_ diff: FileReviewDiff.Diff) -> [CodeRow] {
+    public static func diff(_ diff: FileDiff.Diff) -> [CodeRow] {
         switch diff {
         case .files(let lines):
             return lines.map { line in

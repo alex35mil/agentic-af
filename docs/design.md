@@ -805,9 +805,30 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 - **Items** (flat list, conversation order, each with a daemon-assigned `id`):
   - `user {content}`: pi's content (string or blocks).
   - `assistant {content, streaming, stop_reason, error, model}`: pi's content blocks (`text`, `thinking`, `toolCall`).
-  - `tool {call_id, message, name, args, status, preview, truncated}`: one per tool call, `message` = the assistant
-    item that made it. `status`: `pending`, `running`, `done`, `error`. `preview` is the output's text tail (40 lines,
-    4 KB); the full result via `session.tool_output`. `truncated` is also set when the output has images.
+  - `tool {call_id, message, name, kind, view?, status, preview, truncated}`: one per tool call, `message` = the assistant
+    item that made it. `preview` is the output's text tail (40 lines, 4 KB); the full result via `session.tool_output`.
+    `truncated` is also set when the output has images. The core decides what each call shows
+    (`cli/src/session/tool_call.rs`), and clients only draw it:
+    - `kind`, tagged by `type`: `read {path, lines?}` (the lines it returned, once done: pi's count when pi cut the
+      file, else the text's, at most the `limit` asked for), `bash {command}`, `edit {path}`, `write {path}` (their
+      diff via `session.tool_diff`), `codemode {code, calls}`, and `other {input?}` for every other tool (its first
+      string argument among `url`, `path`, `file_path`, `query`, `command`, `cmd`, `pattern`, else its arguments as
+      compact JSON). pi's arguments stay in the core.
+    - `calls`: the calls a `codemode` script made, from pi's `details.calls` while it runs and in its persisted
+      result: `{name, args, status, duration_ms?, error?}`, `status` `running`, `done`, `error`, `cancelled`,
+      `rejected`, or `aborted`. Those calls emit their own tool events with `parentToolCallId`; the view ignores them,
+      so they're never items (as pi keeps them out of the transcript).
+    - `view`: a view the tool declared in its result's `details.view`, tagged by `type`
+      (`cli/src/session/tool_view.rs`; the pi package's convention is `extensions/__lib/tool-view.ts`). The core keys on
+      what the result declares, never on the tool's name, and sends a view only when it's one the core knows and it
+      matches exactly; otherwise there's none and the call draws by its kind. A later result without one keeps it.
+      Today's one view is `review {findings: [{id, title, severity: blocking|note, problem, use_case, impact,
+      resolution, user_decision?}], signoff: approved|blocked}`, which the `review` tool declares from its validated
+      report.
+    - `status`: `pending`, `running`, `done`, `error`, `rejected`, `aborted`. A finished result whose text starts with
+      `[accepted]`, `[rejected]`, or `[aborted]` (pi.nvim's convention, which the permissions extension follows) is
+      `done`, `rejected`, or `aborted` whatever pi's error flag says, and the prefix is cut from the preview;
+      otherwise the error flag decides. A finished call never goes back to running.
   - `summary {kind: compaction|branch, text}`, `notice {level, text}` (retries, failures, aborts, extension errors),
     `other {role, message}` (roles the view doesn't model, passed through).
   - System messages aren't shown.
@@ -886,6 +907,7 @@ arrive out of request order.
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
 | `session.image {session, image}` | `{mime_type, data}`: one image's base64 data, by the id in its reference |
 | `session.file_review {session, dialog}` | `{path, language?, diff}`: a pending file review's diff, highlighted. `diff` is `{kind: "files", lines}` (each `{kind: "same", old, new, runs}`, `{kind: "removed", old, runs}`, `{kind: "added", new, runs}`, or `{kind: "gap", lines}`) or `{kind: "hunks", hunks: [{removed, added}]}`, each side `{lines}`. Refused when the dialog isn't pending or isn't a file review. See "Code highlighting" |
+| `session.tool_diff {session, call_id}` | `{path, language?, diff}`, as `session.file_review`: an `edit` or `write` call's diff, highlighted, against the file before the change. Refused for an unknown call or another tool. See "Code highlighting" |
 | `code.highlight {language?, code}` | `{language?, lines}`: `code` as lines of runs `{text, meaning?}`; `language` is the one the name resolved to, absent when the code came back plain. See "Code highlighting" |
 | `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it |
 | `session.abort {session}` | `{}` |
@@ -1251,6 +1273,12 @@ meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonU
     but still correct.
   - `hunks` otherwise (the file is outside the workspace or unreadable, an edit that only pi's fuzzy matching would
     apply, a file that changed since): each replacement's own text, highlighted by itself.
+- **Tool diffs:** an `edit` or `write` call in the conversation shows its change through `session.tool_diff`, in the
+  same shape and with the same reading rules (`cli/src/session/file_change.rs` owns both). Until the call made its
+  change (pending, running, failed, rejected, aborted), the earlier version is the file now, as for a review. Once it
+  did (`done`), an edit is taken back out of the file (each `newText` found once, none overlapping, replaced by its
+  `oldText`), so the diff keeps the file's own line numbers; when that fails (the text changed since, or the edit
+  deleted it), `hunks`. A finished write's earlier content is gone: every line shows as added.
 - **The apps** draw every piece of code with one PitonUI component, `PitonCode`: lines of runs in the code font, with
   optional line numbers (one, or a diff's old and new), diff markers and backgrounds, folded gaps, and sideways
   scrolling, rows built lazily. PitonKit's `CodeRow` turns a `code.highlight` reply or a review's diff into its rows.
@@ -1391,10 +1419,19 @@ a spinner does; nothing once it finishes. Consecutive tool calls form one block:
 calls starts a new block, and an agent message that only calls tools adds no break. Its header shows the number of
 calls as a badge, and the number that failed as a red badge when any did. The indicator of a tool-only message
 that's thinking or responding is shown there too. Collapsed, as it starts, a block shows the call running now with its
-command or path and its newest output lines, or its last call once the run finishes. Expanded, it lists every call
-as its own expandable card, in a container that scrolls past 60% of the conversation's visible height. A block keeps
-its expanded state while calls join it, including when an earlier history page continues it. PitonKit groups the
-items (`ConversationEntry`) as they change; the views only draw the groups. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
+command or path (for `codemode`, its newest nested call) and, for `bash`, `codemode`, and other tools, its newest output
+lines; or its last call once the run finishes. Expanded, it lists its calls by kind, as pi.nvim does, in a container
+that scrolls past 60% of the conversation's visible height: consecutive `read` calls as one card of rows (`read path
+(42 lines)`); `bash` and other tools with their input and output, collapsed to the first input line and the last
+output line when longer; `codemode` with its script (10 lines), its nested calls (status, name, arguments, duration,
+error), and its output (5 lines), likewise; `edit` and `write` with their path and diff in `PitonCode` (the first 20
+rows until expanded). Rejected calls show in the warning color and aborted ones dim; the red badge counts only errors.
+A call that declared a view draws it instead of its kind: a review shows its signoff as a badge with its findings'
+counts, and expanded, each finding with its severity badge, id, and title, opening to its problem, use case, impact,
+resolution, and any decision it needs. One view (`ToolCallView`) picks the renderer: the declared view, else the
+call's kind. A block keeps its expanded state while calls join it,
+including when an earlier history page continues it. PitonKit groups the items (`ConversationEntry`) and the calls of
+an expanded block (`ToolRun.groups`) as they change; the views only draw the groups. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
 Return sends (steers while the session works) and Shift+Return or Option+Return breaks the line; the on-screen
 keyboard's Return breaks the line and the send button sends. Images show as thumbnails under a count
 (`photo.on.rectangle.angled`, "N images"); pi's notes for the model about resizing or converting an image (`[Image:

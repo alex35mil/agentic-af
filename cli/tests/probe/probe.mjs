@@ -323,6 +323,29 @@ const scenarios = {
         await pi.close();
     },
 
+    // A codemode script's calls: their own tool events (with parentToolCallId), the script's details.calls while it runs
+    // and when it ends, and what the persisted toolResult keeps.
+    async "nested"() {
+        const s = scratch();
+        const pi = startPi(s, ["--tools", "codemode,bash,read"]);
+        await pi.call({ type: "get_state" });
+        pi.send({ type: "prompt", message: "codemode await tools.bash({command: 'echo hi'}); return 1" });
+        await pi.wait((r) => r.type === "agent_settled", 30000);
+        const tools = pi.records.filter((r) => r.type?.startsWith("tool_execution"));
+        for (const r of tools) {
+            log(JSON.stringify({
+                type: r.type, id: r.toolCallId, tool: r.toolName, parent: r.parentToolCallId ?? null,
+                calls: (r.partialResult ?? r.result)?.details?.calls ?? null,
+            }));
+        }
+        const ent = await pi.call({ type: "get_entries" });
+        const results = ent.data.entries.filter((e) => e.message?.role === "toolResult").map((e) => e.message);
+        log("persisted results:", JSON.stringify(results.map((m) => ({
+            id: m.toolCallId, tool: m.toolName, details: m.details ?? null, nestedCalls: m.nestedCalls ?? null,
+        }))));
+        await pi.close();
+    },
+
     // Stop behavior: stdin close while idle and while streaming; timing.
     async "stop"() {
         for (const busy of [false, true]) {

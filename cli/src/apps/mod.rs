@@ -608,6 +608,29 @@ fn handle(
                 .boxed(),
             )
         }
+        ViewRequest::SessionToolDiff { session, call_id } => {
+            let handle = match find(session) {
+                Ok(handle) => handle,
+                Err(e) => return Err(e).into(),
+            };
+            let (tx, rx) = oneshot::channel();
+            if handle.tx.send(SessionCmd::ToolDiff { call_id, reply: tx }).is_err() {
+                return Err("session ended".to_string()).into();
+            }
+            // As a review's: reading the file, diffing, and highlighting happen off the session's task.
+            Handled::Later(
+                async move {
+                    let (change, before, workspace) = rx.await.map_err(|_| "session ended".to_string())??;
+                    tokio::task::spawn_blocking(move || {
+                        serde_json::to_value(crate::session::file_change::diff(&change, &before, &workspace))
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+                .boxed(),
+            )
+        }
         ViewRequest::CodeHighlight { language, code } => Handled::Later(
             async move {
                 tokio::task::spawn_blocking(move || {

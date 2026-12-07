@@ -3,8 +3,8 @@ import SwiftUI
 
 /// A run of consecutive tool calls as one block (`ToolRun`). Its header shows how many calls it has and how many failed.
 /// Collapsed, as it starts, it shows only the call it's on (`ToolRun.current`) and builds no views for the others.
-/// Expanded, it lists every call as its own expandable card, in a container that scrolls once it's taller than most of
-/// the conversation. Its expanded state is the view's own, so it stays while calls join the block (which keeps its id).
+/// Expanded, it lists its calls by kind (`ToolCallView`), consecutive one-line calls together, in a container that
+/// scrolls once it's taller than most of the conversation. Its expanded state is the view's own, so it stays while calls join the block (which keeps its id).
 struct ToolRunView: View {
     let run: ToolRun
     let store: Store
@@ -21,8 +21,14 @@ struct ToolRunView: View {
             if expanded {
                 FittedScroll(min: 0, max: conversationHeight.map { $0 * 0.6 } ?? .infinity) {
                     VStack(alignment: .leading, spacing: theme.space.s) {
-                        ForEach(run.calls) { call in
-                            ToolView(call: call, store: store, session: session, images: images)
+                        ForEach(run.groups) { group in
+                            switch group {
+                            case .lines(let calls):
+                                ToolLines(calls: calls)
+                            case .block(let call):
+                                ToolCallView(
+                                    call: call, presentation: .listed, store: store, session: session, images: images)
+                            }
                         }
                     }
                 }
@@ -33,7 +39,10 @@ struct ToolRunView: View {
                     // In its own compositing group: without it, the header's thinking indicator redrew the output's
                     // clipped text on every frame (`piton-bench`'s `thinking` phase: 240 → 395 M instructions/s; 252
                     // with it). The indicator alone in the header costs nothing more than in an agent message's.
-                    CurrentCall(call: run.current).contentShape(Rectangle()).compositingGroup()
+                    ToolCallView(
+                        call: run.current, presentation: .current, store: store, session: session, images: images
+                    )
+                    .contentShape(Rectangle()).compositingGroup()
                 }
                 .buttonStyle(.plain)
             }
@@ -69,50 +78,6 @@ struct ToolRunView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// The call a collapsed block shows: its status, name, and most telling argument, then the newest lines of its output.
-private struct CurrentCall: View {
-    let call: ToolDisplay
-    @Environment(\.theme) private var theme
-    @Environment(\.typography) private var typography
-
-    /// The output lines it shows, at most.
-    private static let lines: CGFloat = 6
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ToolStatusLabel(status: call.item.status)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(call.item.name).font(typography.data(.callout)).foregroundStyle(theme.text)
-                if let summary = call.summary {
-                    Text(summary)
-                        .font(typography.data(.caption))
-                        .foregroundStyle(theme.secondary)
-                        .lineLimit(1)
-                }
-            }
-            if let preview = call.preview, !preview.isEmpty {
-                // Its newest lines: the text at its full height, bottom-aligned in a frame of a few lines and clipped,
-                // so the view never splits the text into lines on a redraw.
-                Text(preview)
-                    .font(typography.data(.caption))
-                    .foregroundStyle(theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, maxHeight: outputHeight, alignment: .bottomLeading)
-                    .clipped()
-                    .padding(10)
-                    .background(theme.base)
-                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// Room for `lines` lines of caption text.
-    private var outputHeight: CGFloat {
-        Self.lines * (theme.length("font.caption.size") * 1.25 + theme.lineSpacing)
     }
 }
 

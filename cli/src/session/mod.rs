@@ -6,6 +6,7 @@ pub mod attachments;
 mod commands;
 pub mod context;
 mod draft;
+pub mod file_change;
 pub mod file_review;
 pub mod groups;
 mod lifecycle;
@@ -20,6 +21,8 @@ mod record;
 mod replay;
 pub mod scope;
 mod task;
+mod tool_call;
+mod tool_view;
 mod view;
 
 use std::{
@@ -227,6 +230,12 @@ pub enum SessionCmd {
     FileReview {
         dialog: String,
         reply: oneshot::Sender<Result<(file_review::ReviewTitle, PathBuf), String>>,
+    },
+    /// An `edit` or `write` call's change, where its earlier version is, and the session's workspace, for its diff
+    /// (`session.tool_diff`). The diff is worked out by the caller, off the session's task.
+    ToolDiff {
+        call_id: String,
+        reply: oneshot::Sender<Result<(file_change::FileChange, file_change::Before, PathBuf), String>>,
     },
     View {
         watcher: ClientId,

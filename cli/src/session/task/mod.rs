@@ -632,6 +632,14 @@ impl SessionTask {
                     .map(|review| (review, lock(&self.shared).workspace.clone()));
                 let _ = reply.send(review);
             }
+            SessionCmd::ToolDiff { call_id, reply } => {
+                let change = self
+                    .view
+                    .file_change(&call_id)
+                    .ok_or_else(|| format!("tool call {call_id} isn't an edit or a write"))
+                    .map(|(change, before)| (change, before, lock(&self.shared).workspace.clone()));
+                let _ = reply.send(change);
+            }
             SessionCmd::View {
                 watcher,
                 command,

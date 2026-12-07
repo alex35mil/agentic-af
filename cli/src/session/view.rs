@@ -4,7 +4,9 @@
 //! - Items are a flat list in conversation order. A tool call is its own item, linked to the assistant message that
 //!   made it (`message`) and to pi by `call_id`, so a client can render a timeline or nest tools under messages.
 //! - Message content stays pi's JSON content blocks; the view models structure, not content.
-//! - Tool output is a preview (tail, bounded); the full result is fetched on demand.
+//! - A tool call carries what its view needs (`tool_call.rs`): its kind, status, and output preview (tail, bounded); the
+//!   full result is fetched on demand. Calls a tool makes itself (a `codemode` script's) aren't items: pi marks their
+//!   events with `parentToolCallId`, and the calling tool lists them.
 //! - Image data never travels in items, changes, or tool output: each image block becomes a reference
 //!   `{"type": "image", "image": <id>, "mime_type"}`, fetched one at a time with `session.image`. A pasted screenshot is
 //!   about 1 MB of base64; inline, a few of them make a snapshot too large for a phone's WebSocket.
@@ -25,11 +27,14 @@ use std::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use super::tool_call::ToolStatus;
+use super::{
+    file_change::{Before, FileChange},
+    tool_call::{self, ToolKind},
+    tool_view::ToolView,
+};
 use crate::{launch::LaunchMode, session::SessionStatus};
 
-/// Tool output preview bounds.
-const PREVIEW_LINES: usize = 40;
-const PREVIEW_BYTES: usize = 4096;
 /// Snapshot and conversation-history window bounds.
 pub const DEFAULT_WINDOW: usize = 50;
 pub const MAX_WINDOW: usize = 200;
@@ -128,7 +133,13 @@ pub enum Item {
         /// The assistant item that made the call, when known.
         message: Option<ItemId>,
         name: String,
+        /// pi's arguments, kept for the call's kind and diff; clients get `kind`.
+        #[serde(skip)]
         args: Value,
+        kind: ToolKind,
+        /// A view the tool declared in its result (`tool_view.rs`), drawn in place of its kind.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        view: Option<ToolView>,
         status: ToolStatus,
         /// The tail of the output's text, bounded; `truncated` when there's more (fetch with `session.tool_output`).
         preview: Option<String>,
@@ -166,14 +177,15 @@ impl Item {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolStatus {
-    /// Called by the model, not started yet.
-    Pending,
-    Running,
-    Done,
-    Error,
+/// What a tool event says of a call.
+enum ToolProgress {
+    Started,
+    /// A partial result, when the update has one.
+    Running(Option<Value>),
+    Finished {
+        result: Value,
+        is_error: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -405,6 +417,24 @@ impl View {
 
     pub fn tool_output(&self, call_id: &str) -> Option<&Value> {
         self.outputs.get(call_id)
+    }
+
+    /// An `edit` or `write` call's change, and where its file's earlier version is: the file now, unless the call made
+    /// the change. `None` for an unknown call or any other tool.
+    pub fn file_change(&self, call_id: &str) -> Option<(FileChange, Before)> {
+        let id = self.tools.get(call_id)?;
+        let Some(Item::Tool { name, args, status, .. }) = self.items.iter().rev().find(|i| i.id() == *id) else {
+            return None;
+        };
+        let before = match status {
+            ToolStatus::Done => Before::Applied,
+            ToolStatus::Pending
+            | ToolStatus::Running
+            | ToolStatus::Error
+            | ToolStatus::Rejected
+            | ToolStatus::Aborted => Before::InFile,
+        };
+        Some((FileChange::of_call(name, args)?, before))
     }
 
     pub fn image(&self, id: ImageId) -> Option<&Image> {
@@ -648,18 +678,23 @@ impl View {
                 Some(Value::Object(message)) => self.on_message(message, true),
                 Some(_) | None => Vec::new(),
             },
-            "tool_execution_start" => self.on_tool_event(record, ToolStatus::Running, None),
+            // A call another tool made (a `codemode` script's): that tool lists it.
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end"
+                if record.contains_key("parentToolCallId") =>
+            {
+                Vec::new()
+            }
+            "tool_execution_start" => self.on_tool_event(record, ToolProgress::Started),
             "tool_execution_update" => {
                 let partial = record.get("partialResult").cloned();
-                self.on_tool_event(record, ToolStatus::Running, partial)
+                self.on_tool_event(record, ToolProgress::Running(partial))
             }
             "tool_execution_end" => {
-                let status = match record.get("isError").and_then(Value::as_bool) {
-                    Some(true) => ToolStatus::Error,
-                    Some(false) | None => ToolStatus::Done,
+                let progress = ToolProgress::Finished {
+                    result: record.get("result").cloned().unwrap_or(Value::Null),
+                    is_error: record.get("isError").and_then(Value::as_bool) == Some(true),
                 };
-                let result = record.get("result").cloned();
-                self.on_tool_event(record, status, result)
+                self.on_tool_event(record, progress)
             }
             "queue_update" => {
                 self.queue = Queue {
@@ -1023,17 +1058,21 @@ impl View {
                 let Some(call_id) = str_field(message, "toolCallId") else {
                     return Vec::new();
                 };
-                let status = match message.get("isError").and_then(Value::as_bool) {
-                    Some(true) => ToolStatus::Error,
-                    Some(false) | None => ToolStatus::Done,
+                // `details` too: a rebuilt `codemode` call keeps its calls, a `read` its line count.
+                let mut result = json!({"content": message.get("content").cloned().unwrap_or(Value::Null)});
+                if let (Some(details), Value::Object(map)) = (message.get("details"), &mut result) {
+                    map.insert("details".into(), details.clone());
+                }
+                let progress = ToolProgress::Finished {
+                    result,
+                    is_error: message.get("isError").and_then(Value::as_bool) == Some(true),
                 };
-                let result = json!({"content": message.get("content").cloned().unwrap_or(Value::Null)});
                 let mut changes = Vec::new();
                 if !self.tools.contains_key(&call_id) {
                     let call = json!({"id": call_id, "name": str_field(message, "toolName"), "arguments": {}});
                     changes.extend(self.ensure_tool(&call, None));
                 }
-                changes.extend(self.set_tool(&call_id, status, Some(result)));
+                changes.extend(self.set_tool(&call_id, progress));
                 changes
             }
             "compactionSummary" | "branchSummary" => {
@@ -1070,12 +1109,23 @@ impl View {
         if let Some(&existing) = self.tools.get(&call_id) {
             // Learned the arguments or the message later (a call first seen from its execution events).
             let args = call.get("arguments").cloned();
+            let result = self.outputs.get(&call_id).cloned();
             if let Some(Item::Tool {
-                args: a, message: m, ..
+                name,
+                args: a,
+                kind,
+                status,
+                message: m,
+                ..
             }) = self.get_mut(existing)
             {
                 if let Some(args) = args.filter(|a| a.as_object().is_some_and(|o| !o.is_empty())) {
                     *a = args;
+                    // Its kind again, from the arguments now known, with what its result gave it.
+                    *kind = ToolKind::of(name, a);
+                    if let Some(result) = &result {
+                        kind.with_result(a, result, *status);
+                    }
                 }
                 if m.is_none() {
                     *m = message;
@@ -1085,19 +1135,23 @@ impl View {
         }
         let id = self.next();
         self.tools.insert(call_id.clone(), id);
+        let name = call.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        let args = call.get("arguments").cloned().unwrap_or(Value::Null);
         vec![self.push(Item::Tool {
             id,
             call_id,
             message,
-            name: call.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-            args: call.get("arguments").cloned().unwrap_or(Value::Null),
+            kind: ToolKind::of(&name, &args),
+            view: None,
+            name,
+            args,
             status: ToolStatus::Pending,
             preview: None,
             truncated: false,
         })]
     }
 
-    fn on_tool_event(&mut self, record: &Map<String, Value>, status: ToolStatus, result: Option<Value>) -> Vec<Change> {
+    fn on_tool_event(&mut self, record: &Map<String, Value>, progress: ToolProgress) -> Vec<Change> {
         let Some(call_id) = str_field(record, "toolCallId") else {
             return Vec::new();
         };
@@ -1110,19 +1164,37 @@ impl View {
             });
             changes.extend(self.ensure_tool(&call, self.streaming));
         }
-        changes.extend(self.set_tool(&call_id, status, result));
+        changes.extend(self.set_tool(&call_id, progress));
         changes
     }
 
-    fn set_tool(&mut self, call_id: &str, status: ToolStatus, result: Option<Value>) -> Vec<Change> {
+    fn set_tool(&mut self, call_id: &str, progress: ToolProgress) -> Vec<Change> {
         let Some(&id) = self.tools.get(call_id) else {
             return Vec::new();
         };
-        let preview = result.as_ref().map(|r| preview(r.get("content").unwrap_or(r)));
-        if let Some(mut result) = result
-            && matches!(status, ToolStatus::Done | ToolStatus::Error)
+        // The status, the result (partial or final), and the preview's text: a final result's without its status prefix.
+        let (status, result, preview) = match progress {
+            ToolProgress::Started => (ToolStatus::Running, None, None),
+            ToolProgress::Running(partial) => {
+                let preview = partial.as_ref().map(|r| {
+                    let content = r.get("content").unwrap_or(r);
+                    tool_call::preview(&tool_call::text_of(content), tool_call::has_image(content))
+                });
+                (ToolStatus::Running, partial, preview)
+            }
+            ToolProgress::Finished { mut result, is_error } => {
+                let content = result.get("content").unwrap_or(&result);
+                let text = tool_call::text_of(content);
+                let (outcome, shown) = tool_call::finished(&text, is_error);
+                let preview = tool_call::preview(shown, tool_call::has_image(content));
+                self.detach_images(&mut result);
+                (outcome.into(), Some(result), Some(preview))
+            }
+        };
+        if let Some(result) = &result
+            && Self::finished(status)
         {
-            self.detach_images(&mut result);
+            let result = result.clone();
             // `tool_execution_end` and the `toolResult` message both carry the result: keep one copy of its images.
             if let Some(old) = self.outputs.insert(call_id.to_string(), result) {
                 let mut stale = Vec::new();
@@ -1133,6 +1205,9 @@ impl View {
             }
         }
         if let Some(Item::Tool {
+            args,
+            kind,
+            view,
             status: s,
             preview: p,
             truncated: t,
@@ -1140,9 +1215,15 @@ impl View {
         }) = self.get_mut(id)
         {
             // A finished tool stays finished: late `running` updates from a rebuild don't move it back.
-            let finished = matches!(*s, ToolStatus::Done | ToolStatus::Error);
-            if !(finished && matches!(status, ToolStatus::Running | ToolStatus::Pending)) {
+            if !(Self::finished(*s) && !Self::finished(status)) {
                 *s = status;
+            }
+            if let Some(result) = &result {
+                kind.with_result(args, result, *s);
+                // A view the result declares; a later result without one keeps it.
+                if let Some(declared) = ToolView::of(result.get("details")) {
+                    *view = Some(declared);
+                }
             }
             if let Some((text, truncated)) = preview {
                 *p = Some(text);
@@ -1150,6 +1231,13 @@ impl View {
             }
         }
         self.replace(id).into_iter().collect()
+    }
+
+    fn finished(status: ToolStatus) -> bool {
+        match status {
+            ToolStatus::Done | ToolStatus::Error | ToolStatus::Rejected | ToolStatus::Aborted => true,
+            ToolStatus::Pending | ToolStatus::Running => false,
+        }
     }
 }
 
@@ -1215,43 +1303,7 @@ fn image_refs(value: &Value, out: &mut Vec<ImageId>) {
     }
 }
 
-/// The tail of a result's text content, bounded; and whether it was cut.
-fn preview(content: &Value) -> (String, bool) {
-    let text = text_of(content);
-    let lines: Vec<&str> = text.lines().collect();
-    // Images aren't in the text: the full output has them.
-    let images = match content {
-        Value::Array(blocks) => blocks
-            .iter()
-            .any(|b| b.get("type").and_then(Value::as_str) == Some("image")),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => false,
-    };
-    let mut truncated = images || lines.len() > PREVIEW_LINES;
-    let mut out = lines[lines.len().saturating_sub(PREVIEW_LINES)..].join("\n");
-    if out.len() > PREVIEW_BYTES {
-        let mut cut = out.len() - PREVIEW_BYTES;
-        while !out.is_char_boundary(cut) {
-            cut += 1;
-        }
-        out = out[cut..].to_string();
-        truncated = true;
-    }
-    (out, truncated)
-}
-
-/// The text of a content value: a string, or the `text` of its text blocks joined.
-fn text_of(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
-    }
-}
+use tool_call::text_of;
 
 fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -1342,7 +1394,7 @@ mod tests {
         assert_eq!(items[2]["message"], items[1]["id"]);
         assert_eq!(items[2]["status"], "done");
         assert_eq!(items[2]["preview"], "a\nb");
-        assert_eq!(items[2]["args"]["command"], "ls");
+        assert_eq!(items[2]["kind"]["command"], "ls");
         assert_eq!(view.tool_output("c1").unwrap()["content"][0]["text"], "a\nb");
         assert_eq!(view.title().as_deref(), Some("run it"));
         // The newest message's time: the assistant's (the tool result is a tool item, which carries none).
@@ -1625,7 +1677,13 @@ mod tests {
         assert_eq!(only_state["state"]["status"], "idle");
         let tool = view.items.iter().find(|i| matches!(i, Item::Tool { .. })).unwrap().id();
         let first = view.items[0].id();
-        let changes = view.set_tool("c1", ToolStatus::Done, Some(json!({"content": "again"})));
+        let changes = view.set_tool(
+            "c1",
+            ToolProgress::Finished {
+                result: json!({"content": "again"}),
+                is_error: false,
+            },
+        );
         assert_eq!(changes.len(), 1);
         for change in changes {
             view.commit(change);
@@ -1673,15 +1731,218 @@ mod tests {
         assert_ne!(View::new(1).id, View::new(1).id);
     }
 
+    /// A call's kind goes on the wire, its arguments don't; a finished `read` counts its lines.
     #[test]
-    fn previews_are_bounded_tails() {
-        let long: String = (0..100).map(|i| format!("line{i}\n")).collect();
-        let (text, truncated) = preview(&json!([{"type":"text","text": long}]));
-        assert!(truncated);
-        assert!(text.ends_with("line99"));
-        assert_eq!(text.lines().count(), PREVIEW_LINES);
-        let (short, truncated) = preview(&json!("ok"));
-        assert_eq!((short.as_str(), truncated), ("ok", false));
+    fn tool_items_carry_their_kind() {
+        let mut view = View::new(1);
+        apply_all(&mut view, tool_turn());
+        let tool = &view.snapshot(50)["items"][2];
+        assert_eq!(tool["kind"], json!({"type": "bash", "command": "ls"}));
+        assert!(tool.get("args").is_none(), "{tool}");
+
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"r1","name":"read","arguments":{"path":"a.rs"}}],"timestamp":3}}),
+                json!({"type":"tool_execution_end","toolCallId":"r1","toolName":"read","result":{"content":[{"type":"text","text":"a\nb"}]},"isError":false}),
+            ],
+        );
+        assert_eq!(
+            view.snapshot(50)["items"][1]["kind"],
+            json!({"type": "read", "path": "a.rs", "lines": 2})
+        );
+    }
+
+    /// A result's status prefix decides its status over pi's error flag and leaves the preview, live and rebuilt.
+    #[test]
+    fn status_prefixes_decide_and_are_not_shown() {
+        let call = |id: &str| json!({"type":"toolCall","id":id,"name":"edit","arguments":{"path":"a","edits":[]}});
+        let assistant = json!({"role":"assistant","content":[call("a"), call("r"), call("x")],"timestamp":3});
+        let result = |id: &str, text: &str, is_error: bool| json!({"role":"toolResult","toolCallId":id,"toolName":"edit","content":[{"type":"text","text":text}],"isError":is_error,"timestamp":4});
+        let results = [
+            result("a", "[accepted] User approved the edit.", false),
+            result("r", "[rejected] User rejected the edit.", false),
+            result("x", "[aborted] Stopped.", true),
+        ];
+        let check = |view: &View| {
+            let snap = view.snapshot(50);
+            let tools: Vec<(String, String)> = snap["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["type"] == "tool")
+                .map(|i| {
+                    (
+                        i["status"].as_str().unwrap().into(),
+                        i["preview"].as_str().unwrap().into(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                tools,
+                [
+                    ("done".into(), "User approved the edit.".into()),
+                    ("rejected".into(), "User rejected the edit.".into()),
+                    ("aborted".into(), "Stopped.".into()),
+                ]
+            );
+        };
+        let mut live = View::new(1);
+        let mut records = vec![json!({"type":"message_end","message":assistant})];
+        records.extend(results.iter().map(|r| json!({"type":"message_end","message":r})));
+        apply_all(&mut live, records);
+        check(&live);
+        // A late `running` update doesn't move a rejected call back.
+        apply_all(
+            &mut live,
+            vec![json!({"type":"tool_execution_start","toolCallId":"r","toolName":"edit","args":{}})],
+        );
+        check(&live);
+
+        let mut list = vec![json!({"type":"message","id":"e1","parentId":null,"message":assistant})];
+        for (i, r) in results.iter().enumerate() {
+            let parent = list.last().unwrap()["id"].clone();
+            list.push(json!({"type":"message","id":format!("e{}", i + 2),"parentId":parent,"message":r}));
+        }
+        let mut rebuilt = View::new(1);
+        rebuilt.begin_reset();
+        rebuilt.finish_reset(&entries(list), &[]);
+        check(&rebuilt);
+    }
+
+    /// A `codemode` script's calls aren't items: pi 1.5.2 marks their events with `parentToolCallId`. The script's call
+    /// lists them from `details.calls`, live and from its persisted result.
+    #[test]
+    fn codemode_lists_its_calls_and_they_are_not_items() {
+        let call = json!({"type":"toolCall","id":"cm","name":"codemode","arguments":{"code":"await tools.bash({command:'ls'})"}});
+        let assistant = json!({"role":"assistant","content":[call],"timestamp":3});
+        let details =
+            json!({"calls":[{"id":"cm/1","name":"bash","args":"{\"command\":\"ls\"}","status":"ok","durationMs":5}]});
+        let content = json!([{"type":"text","text":"Script completed"}]);
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":assistant}),
+                json!({"type":"tool_execution_start","toolCallId":"cm","toolName":"codemode","args":call["arguments"]}),
+                json!({"type":"tool_execution_start","toolCallId":"cm/1","toolName":"bash","args":{"command":"ls"},"parentToolCallId":"cm"}),
+                json!({"type":"tool_execution_update","toolCallId":"cm","toolName":"codemode","args":{},"partialResult":{"content":[],"details":{"calls":[{"id":"cm/1","name":"bash","args":"{}","status":"running"}]}}}),
+                json!({"type":"tool_execution_end","toolCallId":"cm/1","toolName":"bash","result":{"content":[]},"isError":false,"parentToolCallId":"cm"}),
+            ],
+        );
+        let items = view.snapshot(50)["items"].clone();
+        assert_eq!(
+            items.as_array().unwrap().len(),
+            2,
+            "the nested call isn't an item: {items}"
+        );
+        assert_eq!(items[1]["kind"]["calls"][0]["status"], "running");
+        assert!(view.tool_output("cm/1").is_none());
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"tool_execution_end","toolCallId":"cm","toolName":"codemode","result":{"content":content,"details":details},"isError":false}),
+            ],
+        );
+        let expected = json!([{"name":"bash","args":"{\"command\":\"ls\"}","status":"done","duration_ms":5}]);
+        assert_eq!(view.snapshot(50)["items"][1]["kind"]["calls"], expected);
+
+        let result = json!({"role":"toolResult","toolCallId":"cm","toolName":"codemode","content":content,"details":details,"isError":false,"timestamp":4});
+        let mut rebuilt = View::new(1);
+        rebuilt.begin_reset();
+        rebuilt.finish_reset(
+            &entries(vec![
+                json!({"type":"message","id":"e1","parentId":null,"message":assistant}),
+                json!({"type":"message","id":"e2","parentId":"e1","message":result}),
+            ]),
+            &[],
+        );
+        assert_eq!(rebuilt.snapshot(50)["items"][1]["kind"]["calls"], expected);
+    }
+
+    /// A view the result declares goes on the item, live and rebuilt, and stays through a later result without one; an
+    /// invalid one is no view.
+    #[test]
+    fn tool_items_carry_the_view_their_result_declares() {
+        let call = json!({"type":"toolCall","id":"rv","name":"review","arguments":{"target":{"kind":"uncommitted"}}});
+        let assistant = json!({"role":"assistant","content":[call],"timestamp":3});
+        let finding = json!({"id":"F1","title":"T","severity":"note","problem":"P","useCase":"U","impact":"I","resolution":"R","userDecision":null});
+        let details = json!({"view":{"type":"review","findings":[finding],"signoff":"approved"}});
+        let content = json!([{"type":"text","text":"## Review findings"}]);
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":assistant}),
+                json!({"type":"tool_execution_end","toolCallId":"rv","toolName":"review","result":{"content":content,"details":details},"isError":false}),
+            ],
+        );
+        let item = &view.snapshot(50)["items"][1];
+        assert_eq!(item["view"]["type"], "review");
+        assert_eq!(item["view"]["findings"][0]["use_case"], "U");
+        assert_eq!(
+            item["kind"]["type"], "other",
+            "the kind stays: the view is drawn in its place"
+        );
+        // The `toolResult` message after the end, without details: the view stays.
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"rv","toolName":"review","content":content,"isError":false,"timestamp":4}}),
+            ],
+        );
+        assert_eq!(view.snapshot(50)["items"][1]["view"]["signoff"], "approved");
+
+        let result = json!({"role":"toolResult","toolCallId":"rv","toolName":"review","content":content,"details":details,"isError":false,"timestamp":4});
+        let mut rebuilt = View::new(1);
+        rebuilt.begin_reset();
+        rebuilt.finish_reset(
+            &entries(vec![
+                json!({"type":"message","id":"e1","parentId":null,"message":assistant}),
+                json!({"type":"message","id":"e2","parentId":"e1","message":result}),
+            ]),
+            &[],
+        );
+        assert_eq!(rebuilt.snapshot(50)["items"][1]["view"]["type"], "review");
+
+        let mut invalid = View::new(1);
+        apply_all(
+            &mut invalid,
+            vec![
+                json!({"type":"message_end","message":assistant}),
+                json!({"type":"tool_execution_end","toolCallId":"rv","toolName":"review","result":{"content":content,"details":{"view":{"type":"review","signoff":"approved"}}},"isError":false}),
+            ],
+        );
+        assert!(invalid.snapshot(50)["items"][1].get("view").is_none());
+    }
+
+    /// An edit's or write's change for `session.tool_diff`: against the file now until the call made it.
+    #[test]
+    fn file_changes_of_calls() {
+        let mut view = View::new(1);
+        let edit = json!({"type":"toolCall","id":"e","name":"edit","arguments":{"path":"a.rs","edits":[{"oldText":"a","newText":"b"}]}});
+        let bash = json!({"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls"}});
+        apply_all(
+            &mut view,
+            vec![json!({"type":"message_end","message":{"role":"assistant","content":[edit, bash],"timestamp":3}})],
+        );
+        assert!(matches!(
+            view.file_change("e"),
+            Some((FileChange::Edit { .. }, Before::InFile))
+        ));
+        assert!(view.file_change("b").is_none());
+        assert!(view.file_change("nope").is_none());
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"tool_execution_end","toolCallId":"e","toolName":"edit","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}),
+            ],
+        );
+        assert!(matches!(
+            view.file_change("e"),
+            Some((FileChange::Edit { .. }, Before::Applied))
+        ));
     }
 
     /// A user message with a pasted screenshot and a tool that returned an image, from a live turn and from entries.

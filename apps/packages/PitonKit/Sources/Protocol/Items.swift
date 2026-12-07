@@ -8,6 +8,168 @@ public enum ToolStatus: String, Codable, Sendable {
     case running
     case done
     case error
+    /// Refused, by the user or a rule.
+    case rejected
+    /// In flight when the turn was aborted.
+    case aborted
+}
+
+/// What kind of tool a call is, and what its view needs: the core decides it (`cli/src/session/tool_call.rs`).
+public enum ToolKind: Sendable, Hashable {
+    /// One line: the path and, once read, how many lines it returned.
+    case read(path: String, lines: Int?)
+    case bash(command: String)
+    /// The change is a diff, fetched with `session.tool_diff`.
+    case edit(path: String)
+    case write(path: String)
+    /// The script and the calls it made.
+    case codemode(code: String, calls: [NestedCall])
+    /// Any other tool: its most telling argument, else its arguments as JSON; nil when it has none.
+    case other(input: String?)
+}
+
+/// A call a `codemode` script made.
+public struct NestedCall: Codable, Sendable, Hashable {
+    public enum Status: String, Codable, Sendable {
+        case running, done, error, cancelled, rejected, aborted
+    }
+
+    public let name: String
+    /// Its arguments as compact JSON, cut short.
+    public let args: String
+    public let status: Status
+    public let durationMS: Int?
+    public let error: String?
+
+    public init(name: String, args: String, status: Status, durationMS: Int?, error: String?) {
+        self.name = name
+        self.args = args
+        self.status = status
+        self.durationMS = durationMS
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, args, status, error
+        case durationMS = "duration_ms"
+    }
+}
+
+/// A view a tool declared in its result, which the core validated (`cli/src/session/tool_view.rs`): drawn in place of the
+/// call's kind.
+public enum ToolView: Sendable, Hashable {
+    /// A review's report: its findings and signoff.
+    case review(findings: [ReviewFinding], signoff: ReviewSignoff)
+}
+
+public struct ReviewFinding: Codable, Sendable, Hashable {
+    public enum Severity: String, Codable, Sendable {
+        case blocking, note
+    }
+
+    public let id: String
+    public let title: String
+    public let severity: Severity
+    public let problem: String
+    public let useCase: String
+    public let impact: String
+    public let resolution: String
+    /// The decision only the user can make, when there is one.
+    public let userDecision: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, severity, problem, impact, resolution
+        case useCase = "use_case"
+        case userDecision = "user_decision"
+    }
+}
+
+public enum ReviewSignoff: String, Codable, Sendable {
+    case approved, blocked
+}
+
+extension ToolView: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case type, findings, signoff
+    }
+
+    private enum Kind: String, Codable {
+        case review
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .type) {
+        case .review:
+            self = .review(
+                findings: try container.decode([ReviewFinding].self, forKey: .findings),
+                signoff: try container.decode(ReviewSignoff.self, forKey: .signoff))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .review(let findings, let signoff):
+            try container.encode(Kind.review, forKey: .type)
+            try container.encode(findings, forKey: .findings)
+            try container.encode(signoff, forKey: .signoff)
+        }
+    }
+}
+
+extension ToolKind: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case type, path, lines, command, code, calls, input
+    }
+
+    private enum Kind: String, Codable {
+        case read, bash, edit, write, codemode, other
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .type) {
+        case .read:
+            self = .read(
+                path: try container.decode(String.self, forKey: .path),
+                lines: try container.decodeIfPresent(Int.self, forKey: .lines))
+        case .bash: self = .bash(command: try container.decode(String.self, forKey: .command))
+        case .edit: self = .edit(path: try container.decode(String.self, forKey: .path))
+        case .write: self = .write(path: try container.decode(String.self, forKey: .path))
+        case .codemode:
+            self = .codemode(
+                code: try container.decode(String.self, forKey: .code),
+                calls: try container.decode([NestedCall].self, forKey: .calls))
+        case .other: self = .other(input: try container.decodeIfPresent(String.self, forKey: .input))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .read(let path, let lines):
+            try container.encode(Kind.read, forKey: .type)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(lines, forKey: .lines)
+        case .bash(let command):
+            try container.encode(Kind.bash, forKey: .type)
+            try container.encode(command, forKey: .command)
+        case .edit(let path):
+            try container.encode(Kind.edit, forKey: .type)
+            try container.encode(path, forKey: .path)
+        case .write(let path):
+            try container.encode(Kind.write, forKey: .type)
+            try container.encode(path, forKey: .path)
+        case .codemode(let code, let calls):
+            try container.encode(Kind.codemode, forKey: .type)
+            try container.encode(code, forKey: .code)
+            try container.encode(calls, forKey: .calls)
+        case .other(let input):
+            try container.encode(Kind.other, forKey: .type)
+            try container.encodeIfPresent(input, forKey: .input)
+        }
+    }
 }
 
 public enum SummaryKind: String, Codable, Sendable {
@@ -81,14 +243,16 @@ public struct ToolItem: Codable, Sendable, Hashable {
     /// The assistant item that made the call.
     public let message: ItemID?
     public let name: String
-    public let args: JSON
+    public let kind: ToolKind
+    /// A view the tool declared, drawn in place of its kind.
+    public let view: ToolView?
     public let status: ToolStatus
     /// The tail of the output's text; `truncated` when there's more (`session.tool_output`).
     public let preview: String?
     public let truncated: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, message, name, args, status, preview, truncated
+        case id, message, name, kind, view, status, preview, truncated
         case callID = "call_id"
     }
 }
