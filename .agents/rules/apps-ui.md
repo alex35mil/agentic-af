@@ -10,11 +10,11 @@ Every screen, control, and surface the apps draw is built from Piton's own compo
 
 - **Use the components.** Buttons are `PitonButton` styles, fields `PitonTextField`/`PitonSearchField`, lists
   `PitonRow`, menus `PitonMenuList`, pickers `PitonPicker`, steppers `PitonStepper`, toggles, segmented controls, badges, keycaps, sections,
-  cards, banners, overlays, toasts, empty states, and selectors are the components of those names. Colors, fonts,
+  cards, spinners (`PitonSpinner`, for any working or loading state), banners, overlays, toasts, empty states, and selectors are the components of those names. Colors, fonts,
   spacing, corners, and borders come from the theme (`@Environment(\.theme)`), never literals.
 - **No default system chrome in a Piton surface:** no `.borderedProminent`/`.bordered` buttons, system `Menu` or
   `Picker` styles, `List`/`Form` default rows, `.toolbar` items drawn as the system's (Liquid Glass) buttons,
-  `.navigationTitle` as a screen's title, or `ProgressView` spinners where the component has a state. System
+  `.navigationTitle` as a screen's title, or `ProgressView` spinners (`PitonSpinner` replaces them). System
   presentation (a sheet, a popover) is fine; what's drawn in it is Piton's.
 - **Missing a component? Build it first.** When a screen needs something the library doesn't have, add the component
   (or extend one) in `Components/`, themed by tokens, then use it. Never inline a one-off look in the screen.
