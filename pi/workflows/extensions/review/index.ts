@@ -97,7 +97,7 @@ export type DeliverableReviewRound =
     | { phase: "interim"; subject?: string }
     | { phase: "final"; completionSnapshot: string }
     | { phase: "conflict-plan"; conflict: ConflictRecord; record: string }
-    | { phase: "conflict-merge"; conflict: ConflictRecord; merge: string; record: string }
+    | { phase: "conflict-merge"; conflict: ConflictRecord; merge: string; checks: string; record: string }
 
 const CONFLICT_RECORD_FILE = "conflict.json"
 const MERGE_RECORD_FILE = "merge.json"
@@ -124,6 +124,10 @@ const resolutionProperty = Type.String({
     minLength: 1,
     description:
         "conflict-plan only: the plain-words resolution plan, naming each conflicting file, what each side changed, and how each conflict is kept or combined, plus a Target changes to keep section listing each target commit that touches a conflicting file, with its SHA and PR, the fix or behavior that must survive, and how the resolution keeps it",
+})
+const checksProperty = Type.String({
+    minLength: 1,
+    description: "conflict-merge only: each check run on the merged tree before the commit, with its result",
 })
 // Only the categories whose finished cycle doesn't restart freely take it.
 const newReviewProperty = Type.String({
@@ -173,7 +177,10 @@ function deliverableRequests(directory: string) {
             },
             strict,
         ),
-        Type.Object({ ...base, phase: Type.Literal("conflict-merge"), ...optionalReviewerProperties }, strict),
+        Type.Object(
+            { ...base, phase: Type.Literal("conflict-merge"), checks: checksProperty, ...optionalReviewerProperties },
+            strict,
+        ),
     ] as const
 }
 
@@ -212,7 +219,10 @@ function epicRequests() {
             },
             strict,
         ),
-        Type.Object({ ...base, phase: Type.Literal("conflict-merge"), ...optionalReviewerProperties }, strict),
+        Type.Object(
+            { ...base, phase: Type.Literal("conflict-merge"), checks: checksProperty, ...optionalReviewerProperties },
+            strict,
+        ),
     ] as const
 }
 const EpicToolParameters = Type.Object(
@@ -220,6 +230,7 @@ const EpicToolParameters = Type.Object(
         entityDir: Type.String({ description: EPIC_DIRECTORY }),
         phase: Type.Enum(EPIC_PHASES, { type: "string" }),
         resolution: Type.Optional(resolutionProperty),
+        checks: Type.Optional(checksProperty),
         newReview: Type.Optional(newReviewProperty),
         ...optionalReviewerProperties,
     },
@@ -240,6 +251,7 @@ function deliverableToolParameters(directory: string) {
             phase: Type.Enum(REVIEW_PHASES, { type: "string" }),
             subject: Type.Optional(subjectProperty),
             resolution: Type.Optional(resolutionProperty),
+            checks: Type.Optional(checksProperty),
             newReview: Type.Optional(newReviewProperty),
             ...optionalReviewerProperties,
         },
@@ -704,7 +716,7 @@ export type PreparedDeliverableRound =
     | { phase: "interim"; subject?: string }
     | { phase: "final" }
     | { phase: "conflict-plan"; conflict: ConflictRecord }
-    | { phase: "conflict-merge"; conflict: ConflictRecord; merge: string; planRound: string }
+    | { phase: "conflict-merge"; conflict: ConflictRecord; merge: string; planRound: string; checks: string }
 
 function commitParents(root: string, commit: string): string[] {
     return Git.run(root, ["rev-parse", `${commit}^@`])
@@ -779,7 +791,11 @@ export async function prepareDeliverableRound(
                 conflict: conflictForPlan(project.resolveRootDir(cwd), entityDir, input.resolution),
             }
         case "conflict-merge":
-            return { phase: "conflict-merge", ...(await conflictForMerge(project.resolveRootDir(cwd), entityDir)) }
+            return {
+                phase: "conflict-merge",
+                ...(await conflictForMerge(project.resolveRootDir(cwd), entityDir)),
+                checks: input.checks,
+            }
     }
 }
 
@@ -836,8 +852,15 @@ export async function snapshotDeliverableRound(
             const record = await writeRoundRecord(entityDir, prepared.phase, round, MERGE_RECORD_FILE, {
                 merge: prepared.merge,
                 planRound: prepared.planRound,
+                checks: prepared.checks,
             })
-            return { phase: "conflict-merge", conflict: prepared.conflict, merge: prepared.merge, record }
+            return {
+                phase: "conflict-merge",
+                conflict: prepared.conflict,
+                merge: prepared.merge,
+                checks: prepared.checks,
+                record,
+            }
         }
     }
 }
@@ -900,7 +923,7 @@ function conflictRoundFocus(round: Extract<DeliverableReviewRound, { phase: "con
             return [
                 `Conflict merge focus: ${round.merge} merges the target into the branch and resolves the conflicts. Review it against the approved resolution plan below.`,
                 `Inspect the exact resolution: git_read show with ["--remerge-diff", "${round.merge}"] shows how the committed result differs from Git's automatic merge, including conflict markers. Use git_read diff and show on either parent for context.`,
-                "Check that the resolution follows the plan, loses no change from either side, adds no unrelated change, and leaves no conflict markers. Call out missing verification of the merged result.",
+                "Check that the resolution follows the plan, loses no change from either side, adds no unrelated change, and leaves no conflict markers. The checks run on the merged tree are listed below: check that they cover the conflicting areas.",
                 "Check the merged result against the plan's Target changes to keep section. A listed change that the merge drops or weakens is a blocking finding.",
             ].join("\n")
     }
@@ -1052,6 +1075,15 @@ export async function buildParentBranchPrompt(
 function conflictContext(round: Extract<DeliverableReviewRound, { phase: "conflict-plan" | "conflict-merge" }>) {
     const { conflict } = round
     const merge = round.phase === "conflict-merge" ? [`- Merge commit: ${round.merge}`] : []
+    const checks =
+        round.phase === "conflict-merge"
+            ? [
+                  "# Checks run on the merged tree",
+                  "",
+                  fence(truncate(round.checks, MAX_EMBEDDED_FILE_BYTES), "text"),
+                  "",
+              ]
+            : []
     return [
         "# Merge conflict",
         "",
@@ -1063,6 +1095,7 @@ function conflictContext(round: Extract<DeliverableReviewRound, { phase: "confli
         "",
         fence(truncate(conflict.resolution, MAX_EMBEDDED_FILE_BYTES), "markdown"),
         "",
+        ...checks,
     ]
 }
 

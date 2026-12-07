@@ -41,9 +41,10 @@ When the resolution needs a different approach than the approved plan, run `git 
 
 ## Review the merge
 
-1. Set Self-Review when Phase is configured, then call the review tool with `phase: "conflict-merge"`. It reviews the merge commit's `git show --remerge-diff` against the newest approved resolution plan.
+1. Set Self-Review when Phase is configured, then call the review tool with `phase: "conflict-merge"` and the checks run in Resolve step 3, each with its result, as `checks`. It reviews the merge commit's `git show --remerge-diff` against the newest approved resolution plan.
 2. Amend the unpushed merge commit for corrections within the approved plan. Rerun verification and the merge review after each one.
 3. A correction outside the approved plan goes back to planning. Approving the revised plan also approves `git reset --keep <first-parent>` on the unpushed branch, then the merge runs again.
+4. A change that doesn't touch the resolution, such as a reviewer's suggestion elsewhere, may be its own commit after the merge review approves. Verify it; it needs no merge review. Name it in the push summary.
 
 ## Push and record
 
