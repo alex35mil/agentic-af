@@ -136,6 +136,16 @@ appearance = "light"
 "color.success.fg" = "#0E7543"
 "color.danger.fg" = "#C01D3B"
 "color.warning.fg" = "#8A5A00"
+# Code: deepened as the status colors are, about 5:1 against the base and higher on the lighter surfaces.
+"color.syntax.keyword" = "#7A3EB1"
+"color.syntax.type" = "#00706A"
+"color.syntax.function" = "#1F5FBF"
+"color.syntax.property" = "#2F5675"
+"color.syntax.constant" = "#A8461C"
+"color.syntax.string" = "#3B6E12"
+"color.syntax.escape" = "#00667E"
+"color.syntax.tag" = "#B0263A"
+"color.syntax.attribute" = "#855A00"
 
 [defaults]
 light = "light"

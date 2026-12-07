@@ -2,7 +2,8 @@
 //! every client), then makes the change itself. The agent can ask (over `agent.sock`, see `socket.rs`) but never
 //! answer: answers come only from clients.
 //!
-//! A delete or rename shows a plain `select` that says what it does. A write's dialog is pi's file review format, so pi.nvim opens its diff view and the apps their review sheet: a `select`
+//! A delete or rename shows a plain `select` that says what it does. A write's dialog is pi's file review format
+//! (`session::file_review::ReviewTitle`), so pi.nvim opens its diff view and the apps their review card: a `select`
 //! whose title is `{"prompt", "toolName", "toolInput"}` with `toolName` `write` and `toolInput {path, content}`, plus
 //! `current` (the file's content now, null for a new file) so a client that can't read the file shows a diff. pi.nvim
 //! answers `"Reject"` or a JSON `{"result": "Accepted" | "AcceptModified" | "Rejected", "content"?, "notes"?}`; on
@@ -202,17 +203,23 @@ pub fn write_dialog(id: &str, path: &Path, controls: super::Controls, current: O
         Some(label) => format!("write (protected): {} ({label})", path.display()),
         None => format!("write (protected): {}", path.display()),
     };
-    let title = json!({
-        "prompt": prompt,
-        "toolName": "write",
-        "toolInput": {"path": path, "content": content},
-        "current": current,
-    });
+    use crate::session::file_review::{Current, ReviewChange, ReviewTitle};
+    let title = ReviewTitle {
+        prompt,
+        change: ReviewChange::Write {
+            path: path.to_path_buf(),
+            content: content.to_string(),
+        },
+        current: match current {
+            Some(text) => Current::Known(text.to_string()),
+            None => Current::Absent,
+        },
+    };
     json!({
         "type": "extension_ui_request",
         "id": id,
         "method": "select",
-        "title": title.to_string(),
+        "title": serde_json::to_string(&title).expect("a review title serializes"),
         "options": ["Accept", "Reject"],
     })
 }

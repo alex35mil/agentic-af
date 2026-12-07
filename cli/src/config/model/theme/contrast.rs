@@ -144,6 +144,39 @@ pub const PAIRS: &[Pair] = &[
     ),
 ];
 
+/// Code's colors on every surface code is drawn on: text, at text's ratio. One per `color.syntax.*` token (a test checks
+/// the list against `code::Meaning`).
+pub const SYNTAX_PAIRS: &[Pair] = &syntax_pairs([
+    "color.syntax.keyword",
+    "color.syntax.type",
+    "color.syntax.function",
+    "color.syntax.property",
+    "color.syntax.constant",
+    "color.syntax.number",
+    "color.syntax.string",
+    "color.syntax.escape",
+    "color.syntax.comment",
+    "color.syntax.operator",
+    "color.syntax.punctuation",
+    "color.syntax.tag",
+    "color.syntax.attribute",
+    "color.syntax.label",
+    "color.syntax.heading",
+    "color.syntax.link",
+]);
+
+const SYNTAX_SURFACES: [&str; 3] = ["color.surface.base", "color.surface.raised", "color.surface.overlay"];
+
+const fn syntax_pairs(tokens: [&'static str; 16]) -> [Pair; 48] {
+    let mut pairs = [pair("", "", TEXT, "code"); 48];
+    let mut i = 0;
+    while i < 48 {
+        pairs[i] = pair(tokens[i / 3], SYNTAX_SURFACES[i % 3], TEXT, "code");
+        i += 1;
+    }
+    pairs
+}
+
 /// A pair a palette doesn't keep, with its actual ratio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shortfall {
@@ -167,6 +200,7 @@ pub fn check(palette: &ResolvedPalette) -> Vec<Shortfall> {
     };
     PAIRS
         .iter()
+        .chain(SYNTAX_PAIRS)
         .filter_map(|pair| {
             let background = over(*colors.get(pair.background)?, over_base(base));
             let foreground = over(*colors.get(pair.foreground)?, background);
@@ -269,6 +303,20 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("; ")
             );
+        }
+    }
+
+    /// Every meaning code is tagged with has a token, and its contrast is checked.
+    #[test]
+    fn every_meaning_has_a_checked_syntax_token() {
+        let checked: std::collections::BTreeSet<&str> = SYNTAX_PAIRS.iter().map(|p| p.foreground).collect();
+        let meanings: std::collections::BTreeSet<String> = crate::code::Meaning::ALL
+            .iter()
+            .map(|m| format!("color.syntax.{}", m.name()))
+            .collect();
+        assert_eq!(checked, meanings.iter().map(String::as_str).collect());
+        for key in &meanings {
+            assert!(super::super::tokens::token_named(key).is_some(), "{key} has no token");
         }
     }
 

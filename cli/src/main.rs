@@ -1,5 +1,6 @@
 mod agent;
 mod apps;
+mod code;
 mod commands;
 mod config;
 mod daemon;

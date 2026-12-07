@@ -90,6 +90,7 @@ impl SessionTask {
             .pending_dialogs()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|d| d.get("id").and_then(Value::as_str) != rpc_only || rpc_only.is_none())
+            .map(super::super::file_review::with_review)
             .collect();
         let questions: Vec<Value> = block.iter().map(|(q, _)| q.question.view()).collect();
         let input = {

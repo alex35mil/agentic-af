@@ -821,8 +821,9 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
   (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
   supports), `thinking_level`, queue (`steering`, `follow_up`),
-  pending dialogs (pi's `extension_ui_request` records), and pending Piton questions (`questions`, typed; today the
-  block question for a command, `kind: "command"`, see "The block question").
+  pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
+  "Code highlighting"), and pending Piton questions (`questions`, typed; today the block question for a command,
+  `kind: "command"`, see "The block question").
 - **Window:** the newest `limit` items (default 50, max 200); `conversation.history` pages back.
 - **Resume:** every change has a `seq`. `session.watch {from}` sends the missed changes, or a snapshot when they aren't
   kept (5000 per session) or a reset happened since.
@@ -878,6 +879,8 @@ arrive out of request order.
 | `conversation.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
 | `session.image {session, image}` | `{mime_type, data}`: one image's base64 data, by the id in its reference |
+| `session.file_review {session, dialog}` | `{path, language?, diff}`: a pending file review's diff, highlighted. `diff` is `{kind: "files", lines}` (each `{kind: "same", old, new, runs}`, `{kind: "removed", old, runs}`, `{kind: "added", new, runs}`, or `{kind: "gap", lines}`) or `{kind: "hunks", hunks: [{removed, added}]}`, each side `{lines}`. Refused when the dialog isn't pending or isn't a file review. See "Code highlighting" |
+| `code.highlight {language?, code}` | `{language?, lines}`: `code` as lines of runs `{text, meaning?}`; `language` is the one the name resolved to, absent when the code came back plain. See "Code highlighting" |
 | `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it |
 | `session.abort {session}` | `{}` |
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
@@ -1208,6 +1211,36 @@ A view client counts as a session client (writer rule). Not yet: devices/presenc
 An app opens the sessions it creates from its own reply; asking the apps to open a session something else created
 (an agent, the CLI) is #427's.
 
+#### Code highlighting
+
+The daemon highlights code for the apps (`cli/src/code/`), so every client shows the same thing and the apps carry no
+grammars. Tree-sitter's grammars parse it; each grammar's highlight captures map onto one fixed set of meanings:
+`keyword`, `type`, `function`, `property`, `constant`, `number`, `string`, `escape`, `comment`, `operator`,
+`punctuation`, `tag`, `attribute`, `label`, `heading`, `link`. A run without a meaning is plain. The wire carries
+meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonUI's code view draws them.
+
+- **Languages:** Rust, Swift, TypeScript, TSX, JavaScript (with JSX), Lua, Python, Bash, JSON, TOML, YAML, Markdown,
+  HTML, CSS, Go, C. A name resolves case-insensitively with common aliases (`rs`, `ts`, `js`, `py`, `sh`, `zsh`,
+  `yml`, `md`, `h`, …); a file by its extension or shell startup name. Anything else comes back plain: there is no
+  guessing. Markdown highlights its fenced code by the fence's name and its inline markup; HTML its scripts and styles.
+  Adding a language is its grammar crate, a `Language` variant, and its queries (`cli/Cargo.toml` says where).
+- **Lines:** code comes back as lines of runs `{text, meaning?}`, split on `\n`; a comment or string spanning lines is
+  a run on each line, so every line can be drawn alone. Runs carry text, not offsets.
+- **Bounds:** code over 2 MB, or that takes over 2 s, comes back plain. A grammar is loaded on first use (Swift's takes
+  about 180 ms). All of it runs on blocking threads, never a session's task, and results are cached by content
+  (16 MB of code). The apps cache replies too, and ask once per finished block.
+- **File reviews:** a pending dialog in pi's file review format (pi's `write` and `edit` reviews, the daemon's
+  protected writes) carries `review {path, language?}` in the session state, so the apps show it without parsing its
+  title. `session.file_review` returns its diff:
+  - `files` when both versions of the whole file are known: a protected write's `current`, or the file read from the
+    session's workspace (resolving symlinks; nothing outside it is read) that a write replaces or an edit applies to
+    exactly (each `oldText` found once in the LF-normalized file, none overlapping, as pi's edit tool matches). Each
+    line keeps the meaning it has in its whole version, so a hunk never starts inside a comment or string. Unchanged
+    lines more than 3 from a change fold into gaps. The line diff (Myers) has a 2 s deadline, past which it is coarser
+    but still correct.
+  - `hunks` otherwise (the file is outside the workspace or unreadable, an edit that only pi's fuzzy matching would
+    apply, a file that changed since): each replacement's own text, highlighted by itself.
+
 ### Remote access (tailnet WebSocket)
 
 The `view` protocol also runs over WebSocket on this Mac's tailnet addresses (`[integrations.tailscale] port`, default 7357), one
@@ -1394,8 +1427,11 @@ and controls `control.<part or state>.<property>`
   (`Resources/built-in-theme.json`, written by the daemon's tests).
 - **Contrast:** every built-in palette keeps WCAG's ratios (a test over `theme/contrast.rs`'s pairs: text 4.5:1 on
   every surface; the accent 3:1; status colors 3:1, accepted below 4.5 since one color serves text, icons, and borders;
-  text on fills 4.5:1; a field's resting outline 1.75:1 and focus ring 3:1). A user's theme that falls short is used,
-  with a warning in Settings > Appearance.
+  text on fills 4.5:1; a field's resting outline 1.75:1 and focus ring 3:1; each code color 4.5:1 on the base, raised,
+  and overlay surfaces). A user's theme that falls short is used, with a warning in Settings > Appearance.
+- **Code colors:** one `color.syntax.<meaning>` token per meaning code is tagged with (see "Code highlighting"), in
+  every palette. The dark palettes share one set (comments are the tertiary text color, punctuation the secondary);
+  Light deepens them as it does the status colors. Plain code is the primary text color.
 - **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
   list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`). Only the
   keys select; a click or tap runs the row. The pointer shows a fainter wash (`row.hover.*`), and only once it moves
