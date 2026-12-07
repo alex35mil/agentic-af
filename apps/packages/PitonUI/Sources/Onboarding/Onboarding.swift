@@ -62,7 +62,10 @@
                         StepRow(step: step, working: working == step.step) { await fix(step) }
                     }
                 } else if error == nil {
-                    ProgressView("Checking this Mac…")
+                    HStack(spacing: 8) {
+                        PitonSpinner(.inline, label: "Checking")
+                        Text("Checking this Mac…")
+                    }
                 }
                 if let error {
                     Text(error).foregroundStyle(.red).textSelection(.enabled)
@@ -120,7 +123,7 @@
                 }
                 Spacer()
                 if working {
-                    ProgressView().controlSize(.small)
+                    PitonSpinner(.inline)
                 } else if let action {
                     Button(action) { Task { await fix() } }
                 }

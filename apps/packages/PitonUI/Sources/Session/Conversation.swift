@@ -116,7 +116,7 @@ struct AssistantView: View {
                 case .thinking:
                     ThinkingIndicator()
                 case .responding:
-                    ProgressView().controlSize(.mini).tint(theme.accent.fg)
+                    PitonSpinner(.header, label: "Responding")
                 case .finished:
                     EmptyView()
                 }
@@ -180,7 +180,7 @@ struct ToolView: View {
                         HStack(spacing: 8) {
                             SectionLabel(statusLabel, color: statusColor)
                             if case .running = tool.status {
-                                ProgressView().controlSize(.mini).tint(theme.accent.fg)
+                                PitonSpinner(.inline, label: "Running")
                             }
                         }
                         Text(tool.name).font(typography.data(.callout)).foregroundStyle(theme.text)

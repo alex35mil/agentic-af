@@ -60,7 +60,7 @@ struct CredentialRefreshSheet: View {
                     Label {
                         Text("Restarting…")
                     } icon: {
-                        ProgressView()
+                        PitonSpinner(.inline, label: "Restarting")
                     }
                 }
             case .none, .ended, .canceled:
@@ -75,7 +75,7 @@ struct CredentialRefreshSheet: View {
     @ViewBuilder private var choose: some View {
         switch listing {
         case nil:
-            if failed == nil { ProgressView() }
+            if failed == nil { PitonSpinner(.header, label: "Loading") }
         case .fnoxOff?:
             Section {
                 Text("No session runs behind fnox's credential proxy, so there's nothing to refresh.")
@@ -105,7 +105,7 @@ struct CredentialRefreshSheet: View {
             Label {
                 Text("Waiting for these sessions to be idle")
             } icon: {
-                ProgressView()
+                PitonSpinner(.inline, label: "Waiting")
             }
             ForEach(sessions) { session in
                 HStack {

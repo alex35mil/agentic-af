@@ -90,7 +90,7 @@ struct DeleteWorkerSheet: View {
                 } else if let failed {
                     Label(failed, systemImage: "exclamationmark.triangle").foregroundStyle(theme.danger.fg)
                 } else {
-                    ProgressView()
+                    PitonSpinner(.header, label: "Loading")
                 }
                 if let failed, check != nil {
                     Text(failed).foregroundStyle(theme.danger.fg).font(.caption)

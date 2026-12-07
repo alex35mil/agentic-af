@@ -172,7 +172,7 @@ struct ConversationView: View {
         // Until the snapshot comes, the spinner shows over the hidden conversation, centered in the column like the box: the
         // scroll view spans the whole area, whose center isn't the column's.
         .overlay {
-            if model == nil { ProgressView().inConversationColumn() }
+            if model == nil { PitonSpinner(.header, label: "Loading").inConversationColumn() }
         }
         // The user's own scroll (a wheel, a trackpad, a drag, its momentum): only they move it meanwhile, and where it
         // comes to rest decides whether it follows again (at the end) or stays (away from it).

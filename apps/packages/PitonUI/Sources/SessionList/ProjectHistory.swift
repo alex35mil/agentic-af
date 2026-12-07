@@ -26,7 +26,7 @@ struct ProjectHistoryView: View {
                 if let failed {
                     Label(failed, systemImage: "exclamationmark.triangle").foregroundStyle(theme.secondary)
                 } else if !loaded {
-                    ProgressView()
+                    PitonSpinner(.header, label: "Loading")
                 } else if sessions.isEmpty {
                     Text("No stopped sessions").foregroundStyle(theme.secondary)
                 }
