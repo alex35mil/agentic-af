@@ -17,7 +17,7 @@ import {
     type TrackerConfig,
 } from "../integrations/config.js"
 import { discussionFacts, githubComments, linearComments, type DiscussionComment } from "../integrations/discussion.js"
-import { issueProjectItem, issueProjectItemQuery } from "../integrations/github/project-reads.js"
+import { issueProjectItem, issueProjectItemQuery, projectAddress } from "../integrations/github/project-reads.js"
 import { issueParent, type ReadRequest } from "../integrations/issue-parent.js"
 import { KIND_GROUP_KEY } from "../integrations/labels/labels.js"
 import {
@@ -37,22 +37,26 @@ import { recordTaskDesign } from "../integrations/plan-tasks/task-design.js"
 import { requireProviderCall } from "../integrations/provider-evidence.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import type { Read as StepRead, ReadRequired, Stop } from "../__lib/steps.js"
-import type { ProviderMutation } from "../integrations/tracker-fields.js"
+import { planPriorityMutation, type ProviderMutation } from "../integrations/tracker-fields.js"
+import { createdTrackerItem } from "./created.js"
 import { initializeEntity } from "./entity.js"
 import { seedInitializedEntityResourceIds } from "./resource-ids.js"
 import { localParent } from "../__lib/entity.js"
 import { NEXT, routeIssue } from "./route.js"
 
 // Starts a Task from its tracker issue in one call: routes it, checks adoption, initializes it, and returns every
-// remaining board call in order, so the agent runs the start as one script. It decides from the reads it's given and
-// local artifacts; it calls no provider. The tools it folds (route_task, inspect_adoption, init_task,
-// initialize_integration, the board's prepare tools, record_task_design) stay for the cases this doesn't cover.
+// remaining board call in order, so the agent runs the start as one script. New work passes its create as
+// `reads.created`, as start_epic takes it: the issue is then new, not queued, and the create already set what it could.
+// It decides from the reads it's given and local artifacts; it calls no provider. The tools it folds (route_task,
+// inspect_adoption, init_task, initialize_integration, the board's prepare tools, record_task_design) stay for the
+// cases this doesn't cover.
 
 // The declaration is listed in the Codemode description and sent with every request, so it stays small: reads are
 // one map keyed by the `as` each `readRequired` read names, checked here against the shapes below.
 const ReadsSchema = Type.Object(
     {
         issue: EvidenceSchema,
+        created: Type.Optional(EvidenceSchema),
         hierarchy: Type.Optional(EvidenceSchema),
         parent: Type.Optional(EvidenceSchema),
         parentPlan: Type.Optional(Type.Array(EvidenceSchema)),
@@ -70,6 +74,8 @@ const IntakeSchema = Type.Object(
         slug: Type.String({ minLength: 1, pattern: "^[^\\r\\n]+$" }),
         kind: Type.Optional(DeliverableKindSchema),
         labels: Type.Optional(LabelSelectionSchema),
+        // New work on GitHub with a Project-scoped Priority: the Priority to set. Adopted work keeps the board's.
+        priority: Type.Optional(Type.String({ minLength: 1 })),
     },
     { additionalProperties: false },
 )
@@ -151,6 +157,8 @@ export interface StartFacts {
     description: string
     labels: string[]
     route: "standalone" | "planTask"
+    /** New work the agent just created (its create passed as `reads.created`), or a queued issue it adopts. */
+    origin: "new" | "adopted"
     parent?: string
     kind?: DeliverableKind
     priority?: string
@@ -161,7 +169,7 @@ export interface StartFacts {
 
 /** What follows a start: the board and blockers, then the branch, which the start already created. */
 const then = (branch: string) =>
-    `Run next in order, in one script. On read_blockers blocked, name each open blocker and ask whether to continue anyway. Then report the start in one line and run \`git switch ${branch}\` before implementation: start_task created the branch.`
+    `Run next in order, in one script, recording the add_project_item with record_resource_ids when it's there. On read_blockers blocked, name each open blocker and ask whether to continue anyway. Then report the start in one line and run \`git switch ${branch}\` before implementation: start_task created the branch.`
 
 export async function startTask(cwd: string, input: StartTaskInput, tools: McpToolCatalog): Promise<StartTask> {
     const root = project.resolveRootDir(cwd)
@@ -283,6 +291,7 @@ function route(
         description: facts.body,
         labels: facts.labels,
         route: decided.route,
+        origin: input.reads.created ? "new" : "adopted",
         comments: [],
     }
     switch (decided.route) {
@@ -383,6 +392,10 @@ async function startGitHub(
     const number = input.reads.issue.arguments.issue_number
     if (typeof number !== "number") throw new Error("the issue read must name its issue_number")
     const address = { ...tracker.repository, issue_number: number }
+    // New work: the create set the assignee and labels, and the issue isn't on the board yet.
+    const created = input.reads.created
+    if (created) createdTrackerItem(server, created, { provider: "github", tracker, issueNumber: number }, tools)
+    if (created) return startNewGitHub(root, cwd, tracker, input, address, tools)
 
     // Every read the start needs that doesn't depend on another, asked for together.
     const reads: Read[] = []
@@ -453,6 +466,70 @@ async function startGitHub(
     return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, skipped)
 }
 
+/**
+ * A GitHub issue the agent just created: the create set its assignee and labels, so the start adds it to the Project
+ * (recorded with record_resource_ids), sets the intake's Priority, then In Progress and Planning, and the blocker
+ * check. It counts as queued for routing, since it isn't on the board yet.
+ */
+async function startNewGitHub(
+    root: string,
+    cwd: string,
+    tracker: GitHubTracker,
+    input: StartTaskInput,
+    address: { owner: string; repo: string; issue_number: number },
+    tools: McpToolCatalog,
+): Promise<StartTask> {
+    const server = tracker.mcpServer
+    const reads: Read[] = []
+    if (!input.reads.hierarchy)
+        reads.push({ ...call(server, "issue_read", { method: "get_parent", ...address }, tools), as: "hierarchy" })
+    const discussion = githubComments(server, address, input.reads.comments ?? [], tools, { next: true })
+    if (discussion.state === "readRequired")
+        reads.push({ ...asCall(discussion.read, tools), as: "comments", list: true })
+    if (reads.length) return { state: "readRequired", reads }
+
+    const routed = route(root, tracker, input, tracker.fields.status.values.todo, tools)
+    if (routed.state !== "ready") return routed
+    const facts: StartFacts = { ...routed.facts, comments: discussionFacts(discussion) }
+    const kind = decideKind(routed, tracker, input.intake)
+    if (!input.intake || "ask" in kind)
+        return { state: "intakeRequired", facts, ...("ask" in kind ? { ask: kind.ask } : {}) }
+    const wanted = input.intake.priority ?? PRIORITY_NOT_SET
+    if (tracker.fields.priority.scope === "project" && !input.intake.priority)
+        return {
+            state: "intakeRequired",
+            facts,
+            ask: "pass intake.priority: the new Task's Priority, or `not set`",
+        }
+
+    const initialized = await initialize(cwd, input, kind.kind, undefined, routed.planKind !== undefined, tools)
+    const record = initialized.status.tracker
+    if (record.provider !== "github") throw new Error("unreachable: a GitHub start records a GitHub issue")
+    const resolveTool = (s: string, operation: string) => call(s, operation, {}, tools).tool
+    const entity = { entity: "task" as const, tracker: record }
+    const next: ProviderMutation[] = [
+        call(
+            server,
+            "projects_write",
+            {
+                method: "add_project_item",
+                ...projectAddress({ mcpServer: server, ...tracker.project }),
+                item_owner: tracker.repository.owner,
+                item_repo: tracker.repository.repo,
+                item_type: "issue",
+                issue_number: address.issue_number,
+            },
+            tools,
+        ),
+    ]
+    if (tracker.fields.priority.scope === "project" && wanted !== PRIORITY_NOT_SET)
+        next.push(planPriorityMutation(tracker, entity, wanted, resolveTool))
+    next.push(...planActivityWrites(tracker, entity, "inProgress", "planning", resolveTool))
+    next.push(blockerCheckCall(record))
+    const gate = planGate(tracker, { provider: "github", names: facts.labels })
+    return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
+}
+
 function meLogin(server: string, evidence: Static<typeof EvidenceSchema> | undefined, tools: McpToolCatalog) {
     if (!evidence) return undefined
     try {
@@ -479,17 +556,24 @@ async function startLinear(
     if (!issueId) throw new Error("the Linear issue read lacks its UUID")
     if (!inConfiguredTeam(tracker, issue))
         return { state: "stop", reason: `the issue isn't in the configured team ${tracker.team}; it can't start here` }
+    // New work: the create set In Progress, Planning, labels, and the assignee, so only the blocker check is left.
+    const created = input.reads.created
+    if (created) {
+        const ids = [issueId, ...(typeof issue.id === "string" ? [issue.id] : [])]
+        createdTrackerItem(server, created, { provider: "linear", operation: "save_issue", ids }, tools)
+    }
     const reads: Read[] = []
     const also: string[] = []
     const discussion = linearComments(server, { issueId }, input.reads.comments ?? [], tools, { next: true })
     if (discussion.state === "readRequired")
         reads.push({ ...asCall(discussion.read, tools), as: "comments", list: true })
-    if (!input.status) also.push("status: the issue's status name")
+    if (!created && !input.status) also.push("status: the issue's status name")
     if ((tracker.labels || tracker.phase) && !input.labels)
         also.push("labels: the issue label catalog and the issue's applied label IDs, with complete pagination")
     if (reads.length || also.length) return { state: "readRequired", reads, ...(also.length ? { also } : {}) }
 
-    const routed = route(root, tracker, input, input.status!, tools)
+    // A new issue counts as queued: its create already set In Progress, which routes started work elsewhere.
+    const routed = route(root, tracker, input, created ? tracker.statuses.issues.todo : input.status!, tools)
     if (routed.state !== "ready") return routed
     const facts: StartFacts = { ...routed.facts, comments: discussionFacts(discussion) }
     const kind = decideKind(routed, tracker, input.intake)
@@ -502,6 +586,9 @@ async function startLinear(
     const record = initialized.status.tracker
     if (record.provider !== "linear" || record.resource !== "issue")
         throw new Error("unreachable: a Linear start records a Linear issue")
+    const gate = input.labels ? planGate(tracker, linearGateLabels(input.labels)) : undefined
+    if (created)
+        return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, [blockerCheckCall(record)], [])
     // One save: In Progress with Planning (one write with the item's labels), the assignee, and the derived labels.
     const native = input.labels ? linearPhaseFacts(input.labels) : undefined
     const labelFacts = native?.provider === "linear" ? native : undefined
@@ -532,7 +619,6 @@ async function startLinear(
     }
     const next: ProviderMutation[] = [{ tool: activity.tool, arguments: fields }, blockerCheckCall(record)]
     // The label facts are the ones read before this start's writes, so they show a gate the user set.
-    const gate = input.labels ? planGate(tracker, linearGateLabels(input.labels)) : undefined
     return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
 }
 

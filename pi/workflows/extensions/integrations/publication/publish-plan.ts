@@ -88,11 +88,12 @@ export async function publishPlan(
     const record = (): Step["record"] => ({ tool: RECORD, arguments: { entityDir } })
 
     const given = input.reads === undefined ? {} : parse(ReadsValidator, input.reads)
-    const reads = given.published
     // The saved state picks the path: a pending first publication or note is recovered from the reads; otherwise reads
-    // are a published plan's current content, for an update.
+    // are a published plan's current content, for an update. An unpublished plan has nothing to compare against, so
+    // `published` reads passed with its first publication are ignored.
     const tracker = requireTrackerItem(status.tracker, "plan publication")
     const publication = trackerPlanPublication(tracker).state
+    const reads = publication === "unpublished" && tracker.planAnnouncement === undefined ? undefined : given.published
 
     // A Task's first publication reports the plan gate from the issue's fresh labels, read before anything is posted.
     // Updates don't: an approved plan doesn't wait again.

@@ -249,6 +249,43 @@ describe("start_task", () => {
         await assert.rejects(start(cwd, { reads: withoutParent }), /parent \(for parentPlan\)/)
     })
 
+    it("starts new GitHub work from its create: no board reads, then the add, Priority, Planning, and blockers", async () => {
+        const cwd = repo()
+        const issue = githubReads({ number: 4, labels: [kindLabelNames.chore] }).issue
+        const created = {
+            tool: "mcp__github__issue_write",
+            arguments: { method: "create", ...repository, title: "Issue 4", body: "Request 4." },
+            response: text({ id: "1004", url: "https://github.com/example/project/issues/4" }),
+        }
+        // A new issue isn't on the board and the create set its assignee: only the hierarchy and comments.
+        const asked = await start(cwd, { reads: { issue, created } })
+        assert.ok(asked.state === "readRequired", JSON.stringify(asked))
+        assert.deepEqual(
+            asked.reads.map((read) => read.as),
+            ["hierarchy", "comments"],
+        )
+        const reads = { issue, created, hierarchy: githubReads({ number: 4 }).hierarchy, comments: comments(4) }
+        const result = await start(cwd, { reads, intake: { ...intake, priority: "High" } })
+        assert.ok(result.state === "started", JSON.stringify(result))
+        assert.equal(result.facts.origin, "new")
+        assert.deepEqual(
+            result.next.map((call) => [
+                call.arguments.method ?? call.tool,
+                (call.arguments.updated_field as { name?: string } | undefined)?.name ?? "",
+            ]),
+            [
+                ["add_project_item", ""],
+                ["update_project_item", "Priority"],
+                ["update_project_item", "Status"],
+                ["update_project_item", "Phase"],
+                ["read_blockers", ""],
+            ],
+        )
+        // A create for another issue isn't this issue's.
+        const other = { ...created, response: text({ url: "https://github.com/example/project/issues/9" }) }
+        await assert.rejects(start(cwd, { reads: { issue, created: other } }), /different issue/)
+    })
+
     it("routes by the Project's Status, not the issue's own", async () => {
         const cwd = repo()
         const result = await start(cwd, { reads: githubStart(4, { status: "In Progress" }) })
@@ -541,6 +578,28 @@ describe("start_task", () => {
         assert.deepEqual(result.next[1], { tool: "read_blockers", arguments: { item: { issue: "ENG-4" } } })
         // This Linear project has no plan gate: no gate is reported.
         assert.equal(result.facts.gate, undefined)
+
+        // New work: the create set In Progress, Planning, labels, and the assignee, so only the blocker check is left,
+        // and the In Progress the create set doesn't hand it off as started work.
+        const fresh = linearReads({ identifier: "ENG-5", labels: ["Chore"] }).issue
+        const created = {
+            tool: "mcp__linear__save_issue",
+            arguments: { team: "Engineering", title: "Issue ENG-5", state: "In Progress" },
+            response: text({ id: "ENG-5", uuid: "eng-5-uuid" }),
+        }
+        const newWork = await start(cwd, {
+            reads: {
+                issue: fresh,
+                created,
+                comments: [{ ...listing, arguments: { issueId: "eng-5-uuid", limit: 250 } }],
+            },
+            labels: { catalog: catalogLabels, applied: ["planning", "chore"] },
+            status: "In Progress",
+            intake: { ...intake, kind: "chore", title: "Issue ENG-5", slug: "issue-eng-5" },
+        })
+        assert.ok(newWork.state === "started", JSON.stringify(newWork))
+        assert.equal(newWork.facts.origin, "new")
+        assert.deepEqual(newWork.next, [{ tool: "read_blockers", arguments: { item: { issue: "ENG-5" } } }])
     })
 
     it("hands off a resumed Task and the tracker being off", async () => {
