@@ -41,7 +41,10 @@ struct FileReviewCard: View {
             Group {
                 switch loaded {
                 case .loading:
-                    note("Loading diff…")
+                    HStack(spacing: 0) {
+                        PitonSpinner(.inline, label: "Loading diff").padding(.leading, theme.space.s)
+                        note("Loading diff…")
+                    }
                 case .rows(let rows):
                     PitonCode(rows)
                 case .failed(let error):
