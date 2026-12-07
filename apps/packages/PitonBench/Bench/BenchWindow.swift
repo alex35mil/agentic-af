@@ -34,6 +34,66 @@ final class BenchWindow {
             .max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
     }
 
+    /// A key with ⌥, as the user presses it in the window: through the app's event queue, so the keymap's key monitor
+    /// takes it (⌥↑ and ⌥↓ switch sessions).
+    func press(_ key: SwitchKey) {
+        guard
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .option,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: key.rawValue)
+        else { preconditionFailure("NSEvent couldn't make a key event") }
+        NSApp.postEvent(event, atStart: false)
+    }
+
+    enum SwitchKey: UInt16 {
+        case up = 126
+        case down = 125
+    }
+
+    /// Waits until the window shows another conversation than `previous` (a switch makes a new scroll view), visible
+    /// (not hidden while it opens). Returns its scroll view, when it first showed, and how far it then moved in the
+    /// second after: the points it first showed short of where it settled. Throws after 10 s.
+    func waitShown(after previous: NSScrollView, phase: String) async throws
+        -> (scroller: NSScrollView, at: ContinuousClock.Instant, short: Double)
+    {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while true {
+            if let scroller = conversationScroller(), scroller !== previous, drawsText(scroller) {
+                let at = ContinuousClock.now
+                let first = scroller.contentView.bounds.origin.y
+                try await Task.sleep(for: .seconds(1))
+                return (scroller, at, abs(scroller.contentView.bounds.origin.y - first))
+            }
+            guard ContinuousClock.now < deadline else { throw BenchError.notShown(phase) }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    /// Whether the window draws the conversation in `scroller`'s area: an opening conversation is hidden by SwiftUI's
+    /// opacity, which no AppKit view or layer property shows, so this looks at the pixels. Text is light on the dark
+    /// canvas; the canvas and its grid lines are dark: some light pixels means the conversation shows.
+    private func drawsText(_ scroller: NSScrollView) -> Bool {
+        guard let content = window.contentView else { return false }
+        let area = scroller.convert(scroller.bounds, to: content)
+        guard area.width > 0, area.height > 0, let bitmap = content.bitmapImageRepForCachingDisplay(in: area) else {
+            return false
+        }
+        content.cacheDisplay(in: area, to: bitmap)
+        var light = 0
+        var total = 0
+        // Every 4th pixel each way: enough to find text.
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                total += 1
+                guard let color = bitmap.colorAt(x: x, y: y), color.brightnessComponent > 0.6 else { continue }
+                light += 1
+            }
+        }
+        return total > 0 && Double(light) / Double(total) > 0.002
+    }
+
     /// The user's wheel over `scroller`: one gesture of `frames` events at 60 Hz, `delta` points each (positive scrolls
     /// toward the conversation's start). The scroll view reports its phases, so the conversation sees the user scrolling.
     func scroll(_ scroller: NSScrollView, delta: Int32, frames: Int) async {
@@ -108,9 +168,13 @@ struct Usage {
             main: seconds(info.user_time) + seconds(info.system_time), instructions: resources.ri_instructions)
     }
 
+    /// Millions of instructions the process retired since `start`.
+    func instructions(since start: Usage) -> Double {
+        Double(instructions - start.instructions) / 1e6
+    }
+
     func cost(since start: Usage) -> Cost {
-        let wall = start.wall.duration(to: self.wall)
-        let elapsed = Double(wall.components.seconds) + Double(wall.components.attoseconds) / 1e18
+        let elapsed = start.wall.seconds(to: wall)
         return Cost(
             cpu: (process - start.process) / elapsed * 100, main: (main - start.main) / elapsed * 100,
             instructions: Double(instructions - start.instructions) / elapsed / 1e6)
@@ -122,5 +186,13 @@ struct Usage {
 
     private static func seconds(_ time: time_value_t) -> Double {
         Double(time.seconds) + Double(time.microseconds) / 1e6
+    }
+}
+
+extension ContinuousClock.Instant {
+    /// Seconds from this instant to `later`.
+    func seconds(to later: ContinuousClock.Instant) -> Double {
+        let duration = duration(to: later)
+        return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
 }

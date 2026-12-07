@@ -50,36 +50,53 @@ public struct LongConversation: Sendable {
 
     // MARK: Lines
 
+    /// The title the conversation's session has.
+    public static let title = "Measure the conversation"
+
     /// The `snapshot` line, with every item.
     public func snapshot(seq: Int, status: SessionStatus) -> JSON {
+        Self.snapshot(session: Self.session, seq: seq, items: items, title: Self.title, status: status)
+    }
+
+    /// A `snapshot` line of `session` with `items`, all of them (nothing older to load).
+    public static func snapshot(
+        session: SessionKey, seq: Int, items: [JSON], title: String, status: SessionStatus
+    ) -> JSON {
         .object([
-            "type": .string("snapshot"), "session": .integer(Int64(Self.session)), "seq": .integer(Int64(seq)),
-            "items": .array(items), "has_more": .bool(false), "state": Self.state(status: status),
+            "type": .string("snapshot"), "session": .integer(Int64(session)), "seq": .integer(Int64(seq)),
+            "items": .array(items), "has_more": .bool(false), "state": state(status: status, title: title),
         ])
     }
 
     /// The `sessions` line: the one live session.
     public static func sessions(status: SessionStatus) -> JSON {
+        sessions([entry(session: session, title: title, status: status)])
+    }
+
+    /// The `sessions` line with `entries` (`entry`), all in the same project.
+    public static func sessions(_ entries: [JSON]) -> JSON {
         .object([
-            "type": .string("sessions"), "drafts": .array([]), "groups": .array([]),
-            "sessions": .array([
-                .object([
-                    "key": .integer(Int64(session)), "project": .string(workspace),
-                    "checkout": .object(["kind": .string("source")]), "workspace": .string(workspace),
-                    "mode": .string("host"), "title": .string("Measure the conversation"), "state": .string("live"),
-                    "status": .string(status.rawValue), "active_at": .integer(time), "clients": .integer(1),
-                    "updated_at": .integer(time), "message_at": .integer(time),
-                ])
-            ]),
+            "type": .string("sessions"), "drafts": .array([]), "groups": .array([]), "sessions": .array(entries),
+        ])
+    }
+
+    /// A live session's entry in the `sessions` line.
+    public static func entry(session: SessionKey, title: String, status: SessionStatus) -> JSON {
+        .object([
+            "key": .integer(Int64(session)), "project": .string(workspace),
+            "checkout": .object(["kind": .string("source")]), "workspace": .string(workspace),
+            "mode": .string("host"), "title": .string(title), "state": .string("live"),
+            "status": .string(status.rawValue), "active_at": .integer(time), "clients": .integer(1),
+            "updated_at": .integer(time), "message_at": .integer(time),
         ])
     }
 
     /// The session view's state.
-    public static func state(status: SessionStatus) -> JSON {
+    public static func state(status: SessionStatus, title: String = title) -> JSON {
         .object([
             "status": .string(status.rawValue), "workspace": .string(workspace), "mode": .string("host"),
             "session_id": .string("bench"), "session_file": .null, "session_name": .null,
-            "title": .string("Measure the conversation"),
+            "title": .string(title),
             "model": .object([
                 "provider": .string("anthropic"), "id": .string(model), "name": .string("Claude Opus"),
                 "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
@@ -91,7 +108,7 @@ public struct LongConversation: Sendable {
     }
 
     /// A `change` line.
-    public static func change(seq: Int, _ change: JSON) -> JSON {
+    public static func change(seq: Int, _ change: JSON, session: SessionKey = session) -> JSON {
         .object([
             "type": .string("change"), "session": .integer(Int64(session)), "seq": .integer(Int64(seq)),
             "change": change,

@@ -135,9 +135,10 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
 `mise run apps:bench` measures what showing a long conversation costs the Mac app. `piton-bench`
 (`apps/packages/PitonBench/`) opens the app's real window (`RootView`) on one session, through the app's own `Store`
 and WebSocket transport, to a fake daemon on loopback that serves a fixed conversation (`LongConversation`: 200 items,
-Markdown, code blocks, tool calls with output). It needs no daemon or pi and runs in a sandboxed worker, but needs a
-logged-in session that can show windows. It takes the window through five phases, each settled for 2 s, then
-measured:
+Markdown, code blocks, tool calls with output) and a short second session. The fake daemon keeps each session's items
+and change lines, so it resumes a reconnecting client as the daemon does. It needs no daemon or pi and runs in a
+sandboxed worker, but needs a logged-in session that can show windows. It takes the window through seven phases, each
+settled for 2 s, then measured:
 
 - `idle`: nothing changes.
 - `thinking`: the last agent message thinks, so only its indicator animates.
@@ -145,6 +146,10 @@ measured:
 - `streaming`: text deltas at 30 a second, then a tool's output preview 10 times a second, with the conversation following
   its end.
 - `scrolling`: wheel events scroll the conversation 6,000 points up and back at 60 Hz, as the user's scroll.
+- `returning`: the connection drops, and while the app is away the conversation goes on for about 2,000 changes (20
+  turns of streamed text and four tool calls each). The app reconnects on its own and resumes; measured until it has
+  every change, and 1 s after.
+- `switching`: ⌥↑ to the short session and ⌥↓ back to the conversation, five times.
 
 For each phase it prints the process's CPU and the main thread's busy time, as a percentage of one core, and the
 instructions the process retired per second, each the median of `--runs` runs (3 by default), each run in its own
@@ -152,6 +157,12 @@ process. CPU time swings by half between runs of the same code (clock speed, eff
 instructions vary about 1%, so compare those. The display must be awake: the bench keeps it awake while it runs, refuses
 to start when it's asleep, and fails a run whose window stopped drawing or whose wheel didn't scroll. `--json PATH` also writes them, `--screenshots DIR` saves the
 window as each phase starts and ends measuring, and `--items N` changes the conversation's length.
+
+For the two return phases it also prints how long a return took to show the conversation current, the instructions
+retired meanwhile, and how many points short of where it settled the conversation first showed (`returning`: from the
+resume reaching the fake daemon until the app's model has the last change; `switching`: from the key back until the
+conversation is drawn, the median of the five). SwiftUI's opacity, which hides an opening conversation, shows on no
+AppKit view or layer, so "drawn" is read from the window's pixels: light text on the dark canvas.
 
 PitonKit's `ConversationPerformanceTests` (run with `apps:test:unit`) time the model's share over the same
 conversation: applying a streaming turn, and working out what each item shows (`ItemDisplay`). They print averages

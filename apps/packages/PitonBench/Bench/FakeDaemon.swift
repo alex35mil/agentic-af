@@ -3,31 +3,34 @@ import Network
 import PitonBenchFixture
 import PitonKit
 
-/// The daemon's side of a `view` connection, as far as one conversation needs it, on a loopback WebSocket: the app's own
-/// `Store` and transport connect to it as they do to a host over the tailnet (`Endpoint.remote`). A sandboxed worker
+/// The daemon's side of a `view` connection, as far as the bench's sessions need it, on a loopback WebSocket: the app's
+/// own `Store` and transport connect to it as they do to a host over the tailnet (`Endpoint.remote`). A sandboxed worker
 /// can't connect to a Unix socket, but loopback TCP is open.
 ///
-/// It answers the hello and every request: an empty success, then for `sessions.subscribe` the session list and for
-/// `session.watch` the conversation's snapshot. It sends changes when the bench asks. Everything runs on its own queue,
-/// off the main thread the bench measures; its CPU time still counts in the process's.
+/// It answers the hello and every request: an empty success, then for `sessions.subscribe` the session list, and for
+/// `session.watch` the session's snapshot, or what changed since `from` as the daemon resumes a client. It sends a
+/// watched session's changes when the bench makes them, and can drop the connection to make the app reconnect.
+/// Everything runs on its own queue, off the main thread the bench measures; its CPU time still counts in the process's.
 final class FakeDaemon: @unchecked Sendable {
     // @unchecked: every mutable field is touched only on `queue`.
     private let queue = DispatchQueue(label: "piton-bench.daemon", qos: .userInitiated)
     private let listener: NWListener
-    private let conversation: LongConversation
     private var connection: NWConnection?
-    private var seq = 0
-    private var status = SessionStatus.idle
+    private var sessions: [SessionKey: BenchSession]
+    /// The sessions the current connection watches.
+    private var watching: Set<SessionKey> = []
     private var watch = Watch.waiting(nil)
+    /// When the last resuming watch (one with `from`) arrived.
+    private var resumedAt: ContinuousClock.Instant?
 
-    /// Whether the app has the snapshot yet, and who waits for it.
+    /// Whether the app has the first snapshot yet, and who waits for it.
     private enum Watch {
         case waiting(CheckedContinuation<Void, Never>?)
         case watched
     }
 
-    init(conversation: LongConversation) throws {
-        self.conversation = conversation
+    init(sessions: [BenchSession]) throws {
+        self.sessions = Dictionary(uniqueKeysWithValues: sessions.map { ($0.key, $0) })
         let parameters = NWParameters.tcp
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
@@ -60,7 +63,7 @@ final class FakeDaemon: @unchecked Sendable {
         return url
     }
 
-    /// Returns once the app has the conversation's snapshot.
+    /// Returns once the app has its first snapshot.
     func watched() async {
         await withCheckedContinuation { continuation in
             queue.async {
@@ -72,37 +75,61 @@ final class FakeDaemon: @unchecked Sendable {
         }
     }
 
-    /// Sends `changes` now, in order.
+    /// Makes `changes` to the bench's conversation now, in order.
     func apply(_ changes: [JSON]) {
-        queue.async { changes.forEach(self.commit) }
+        queue.async {
+            for change in changes { self.commit(change, to: LongConversation.session) }
+        }
     }
 
-    /// Sends each change at its time, in seconds from now.
+    /// Makes each change at its time, in seconds from now.
     func stream(_ changes: [(at: Double, change: JSON)]) {
         for (at, change) in changes {
-            queue.asyncAfter(deadline: .now() + at) { self.commit(change) }
+            queue.asyncAfter(deadline: .now() + at) { self.commit(change, to: LongConversation.session) }
         }
     }
 
-    /// The session's status: its list entry and its view's state.
+    /// The conversation's status: its list entry and its view's state.
     func set(status: SessionStatus) {
         queue.async {
-            self.status = status
-            self.send(LongConversation.sessions(status: status))
-            self.commit(.object(["op": .string("state"), "state": LongConversation.state(status: status)]))
+            self.sessions[LongConversation.session]?.status = status
+            self.sendSessions()
+            self.commit(
+                .object(["op": .string("state"), "state": LongConversation.state(status: status)]),
+                to: LongConversation.session)
         }
+    }
+
+    /// Drops the connection, then makes `changes` to the conversation while the app is away. The app reconnects on its
+    /// own and resumes. Returns the conversation's `seq` after them.
+    func drop(then changes: [JSON]) async -> UInt64 {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.connection?.cancel()
+                self.connection = nil
+                self.watching = []
+                for change in changes { self.commit(change, to: LongConversation.session) }
+                continuation.resume(returning: UInt64(self.sessions[LongConversation.session]?.seq ?? 0))
+            }
+        }
+    }
+
+    /// When the last resuming watch arrived.
+    func lastResume() async -> ContinuousClock.Instant? {
+        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: self.resumedAt) } }
     }
 
     private func accept(_ connection: NWConnection) {
         self.connection?.cancel()
         self.connection = connection
+        watching = []
         connection.start(queue: queue)
         receive(connection)
     }
 
     private func receive(_ connection: NWConnection) {
         connection.receiveMessage { [weak self] data, _, _, error in
-            guard let self, error == nil else { return }
+            guard let self, error == nil, self.connection === connection else { return }
             if let data, let request = try? JSONDecoder().decode(JSON.self, from: data) { self.handle(request) }
             self.receive(connection)
         }
@@ -114,19 +141,39 @@ final class FakeDaemon: @unchecked Sendable {
         send(.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": .object([:])]))
         switch request["type"]?.string {
         case "sessions.subscribe":
-            send(LongConversation.sessions(status: status))
+            sendSessions()
         case "session.watch":
-            send(conversation.snapshot(seq: seq, status: status))
+            guard case .integer(let key)? = request["session"], let session = sessions[SessionKey(key)] else { return }
+            watching.insert(session.key)
+            switch request["from"] {
+            case .integer(let from)?:
+                resumedAt = .now
+                // As the daemon resumes a client: the changes it missed, or a snapshot when it can't.
+                if let missed = session.changes(since: Int(from)) {
+                    for line in missed { send(line) }
+                } else {
+                    send(session.snapshot)
+                }
+            case nil, .null?, .bool?, .number?, .string?, .array?, .object?:
+                send(session.snapshot)
+            }
             if case .waiting(let waiting) = watch { waiting?.resume() }
             watch = .watched
+        case "session.unwatch":
+            guard case .integer(let key)? = request["session"] else { return }
+            watching.remove(SessionKey(key))
         default:
             break
         }
     }
 
-    private func commit(_ change: JSON) {
-        seq += 1
-        send(LongConversation.change(seq: seq, change))
+    private func sendSessions() {
+        send(LongConversation.sessions(sessions.values.sorted { $0.key > $1.key }.map(\.entry)))
+    }
+
+    private func commit(_ change: JSON, to key: SessionKey) {
+        guard let line = sessions[key]?.commit(change) else { return }
+        if watching.contains(key) { send(line) }
     }
 
     private func send(_ line: JSON) {
@@ -134,5 +181,71 @@ final class FakeDaemon: @unchecked Sendable {
         let context = NWConnection.ContentContext(
             identifier: "line", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
         connection.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+    }
+}
+
+/// A session as the fake daemon keeps it: its items, kept current with every change it makes, and its change lines, for
+/// resuming a client.
+struct BenchSession {
+    let key: SessionKey
+    let title: String
+    var status: SessionStatus = .idle
+    private(set) var items: [JSON]
+    private(set) var seq = 0
+    /// Every change line, in order: `log[n]` has seq `n + 1`.
+    private var log: [JSON] = []
+
+    init(key: SessionKey, title: String, items: [JSON]) {
+        self.key = key
+        self.title = title
+        self.items = items
+    }
+
+    var snapshot: JSON {
+        LongConversation.snapshot(session: key, seq: seq, items: items, title: title, status: status)
+    }
+
+    var entry: JSON { LongConversation.entry(session: key, title: title, status: status) }
+
+    /// The change lines after `seq`, or nil when `seq` is ahead.
+    func changes(since seq: Int) -> [JSON]? {
+        guard seq <= self.seq, seq >= 0 else { return nil }
+        return Array(log[seq...])
+    }
+
+    /// Applies `change` to the items and returns its line.
+    mutating func commit(_ change: JSON) -> JSON {
+        seq += 1
+        apply(change)
+        let line = LongConversation.change(seq: seq, change, session: key)
+        log.append(line)
+        return line
+    }
+
+    private mutating func apply(_ change: JSON) {
+        switch change["op"]?.string {
+        case "append":
+            if let item = change["item"] { items.append(item) }
+        case "replace":
+            guard let item = change["item"], let index = index(of: item["id"]) else { return }
+            items[index] = item
+        case "delta":
+            guard let index = index(of: change["item"]), case .integer(let block)? = change["index"],
+                let field = change["field"]?.string, let text = change["text"]?.string,
+                case .object(var item) = items[index], case .array(var content)? = item["content"],
+                content.indices.contains(Int(block)), case .object(var map) = content[Int(block)]
+            else { return }
+            map[field] = .string((map[field]?.string ?? "") + text)
+            content[Int(block)] = .object(map)
+            item["content"] = .array(content)
+            items[index] = .object(item)
+        default:
+            break
+        }
+    }
+
+    private func index(of id: JSON?) -> Int? {
+        guard let id else { return nil }
+        return items.lastIndex { $0["id"] == id }
     }
 }
