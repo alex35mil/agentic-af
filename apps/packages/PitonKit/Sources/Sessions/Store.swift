@@ -82,6 +82,17 @@ public final class Store {
     /// The device this app runs on: the host resolves client settings for it.
     public let device: ClientDevice
     private var connection: Connection?
+    /// Highlighted code by content (`highlight`).
+    @ObservationIgnored private lazy var highlights = CodeHighlights { [weak self] language, code in
+        guard let connection = await self?.connection else { throw Connection.RequestError.disconnected }
+        return try await connection.highlight(language: language, code: code)
+    }
+    /// Pending file reviews' diffs, by session and dialog (`fileReview`).
+    @ObservationIgnored private var reviews: [ReviewKey: FileReviewDiff] = [:]
+    private struct ReviewKey: Hashable {
+        let session: SessionKey
+        let dialog: String
+    }
     /// How many screens are watching each session. SwiftUI can show a new screen (watch) before it removes the old
     /// one (unwatch) for the same session, so a set would drop the newer screen's watch.
     private var watchers: [SessionKey: Int] = [:]
@@ -608,6 +619,30 @@ public final class Store {
             lastError = String(describing: error)
             return nil
         }
+    }
+
+    /// Code highlighted by the core, kept by content: ask once per finished block (a streaming block stays plain until
+    /// it's closed). Throws when the connection is down; the caller shows the code plain.
+    public func highlight(language: String?, code: String) async throws -> HighlightedCode {
+        try await highlights.highlight(language: language, code: code)
+    }
+
+    /// The highlighted code kept for `code`, if any: what a view shows before it asks.
+    public func cachedHighlight(language: String?, code: String) async -> HighlightedCode? {
+        await highlights.cached(language: language, code: code)
+    }
+
+    /// A pending file review's highlighted diff, kept per dialog: a dialog's content never changes while it's pending.
+    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileReviewDiff {
+        let key = ReviewKey(session: session, dialog: dialog)
+        if let kept = reviews[key] { return kept }
+        let diff = try await require().fileReview(session, dialog: dialog)
+        // Answered dialogs leave the state; keep only the reviews still pending.
+        let pending = Set(
+            models.flatMap { key, model in model.state?.dialogs.map { ReviewKey(session: key, dialog: $0.id) } ?? [] })
+        reviews = reviews.filter { pending.contains($0.key) }
+        reviews[key] = diff
+        return diff
     }
 
     // MARK: Connection

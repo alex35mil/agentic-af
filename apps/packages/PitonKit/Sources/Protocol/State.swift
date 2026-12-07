@@ -53,6 +53,9 @@ public struct Dialog: Codable, Sendable, Hashable, Identifiable {
     public let placeholder: String?
     public let prefill: String?
     public let timeout: Int?
+    /// Set when the core recognized the dialog as a file review: it's shown as one, with its diff from
+    /// `session.file_review`.
+    public let review: FileReview?
 }
 
 /// A question Piton asks, typed. Today one kind: the block question for a command.

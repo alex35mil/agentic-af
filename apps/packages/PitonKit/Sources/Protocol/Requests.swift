@@ -79,6 +79,10 @@ public enum Request: Sendable, Hashable {
     case sessionToolOutput(SessionKey, callID: String)
     /// One image's data, by the id in its reference block.
     case sessionImage(SessionKey, image: ImageID)
+    /// A pending file review's diff, highlighted, by the dialog's id.
+    case sessionFileReview(SessionKey, dialog: String)
+    /// `code` highlighted as `language` (a fence's name); plain without one the core knows.
+    case codeHighlight(language: String?, code: String)
     /// `messageID` is this client's id for the message: the daemon passes a message to pi once however often it's sent
     /// with the same id, so a send whose reply was lost can be repeated safely.
     /// A message; `draft` is the prompt box's draft, whose images go with it.
@@ -270,6 +274,14 @@ public enum Request: Sendable, Hashable {
             fields["type"] = .string("session.image")
             session(key)
             fields["image"] = .integer(Int64(image))
+        case .sessionFileReview(let key, let dialog):
+            fields["type"] = .string("session.file_review")
+            session(key)
+            fields["dialog"] = .string(dialog)
+        case .codeHighlight(let language, let code):
+            fields["type"] = .string("code.highlight")
+            if let language { fields["language"] = .string(language) }
+            fields["code"] = .string(code)
         case .sessionSend(let key, let messageID, let text, let mode, let draft):
             fields["type"] = .string("session.send")
             session(key)

@@ -227,6 +227,17 @@ pub enum ViewRequest {
     /// One image's data, by the id in its reference block (items and tool outputs never carry image data).
     #[serde(rename = "session.image")]
     SessionImage { session: u64, image: u64 },
+    /// A pending file review's diff, highlighted (`session::file_review::Review`), by the dialog's id.
+    #[serde(rename = "session.file_review")]
+    SessionFileReview { session: u64, dialog: String },
+    /// `code` highlighted as `language` (a Markdown fence's name, say): `{language?, lines}`, plain when there is no
+    /// language or no grammar for it. `language` in the reply is the one it resolved to.
+    #[serde(rename = "code.highlight")]
+    CodeHighlight {
+        #[serde(default)]
+        language: Option<String>,
+        code: String,
+    },
     /// Send a message. `message_id` is the client's id for it: a send repeated with the same id (a retry after the
     /// reply was lost) reaches pi once and gets the first one's reply.
     #[serde(rename = "session.send")]
@@ -433,5 +444,24 @@ mod tests {
             "id": "r5", "type": "session.set_thinking", "session": 3, "level": "extreme"
         }));
         assert!(unknown.is_err(), "a level pi doesn't have is refused at the boundary");
+    }
+
+    #[test]
+    fn code_requests_parse() {
+        let request = parse(serde_json::json!({"id": 1, "type": "code.highlight", "language": "rs", "code": "x"}));
+        assert!(
+            matches!(&request, ViewRequest::CodeHighlight { language: Some(l), code } if l == "rs" && code == "x"),
+            "{request:?}"
+        );
+        let request = parse(serde_json::json!({"id": 2, "type": "code.highlight", "code": "x"}));
+        assert!(
+            matches!(request, ViewRequest::CodeHighlight { language: None, .. }),
+            "{request:?}"
+        );
+        let request = parse(serde_json::json!({"id": 3, "type": "session.file_review", "session": 4, "dialog": "d1"}));
+        assert!(
+            matches!(&request, ViewRequest::SessionFileReview { session: 4, dialog } if dialog == "d1"),
+            "{request:?}"
+        );
     }
 }

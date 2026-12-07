@@ -229,6 +229,13 @@ const tests = {
         assert.equal(title.toolInput.path, realpathSync(ctx.ws) + "/.piton/config.toml");
         // The current content, so a client that can't read the file shows a diff (null: the file is new).
         assert.equal(title.current, null);
+        // The daemon marks it as a review, and serves its diff highlighted: a new file, every line added.
+        assert.deepEqual(dialog.review, { path: title.toolInput.path, language: "toml" });
+        const review = await c.req("session.file_review", { session: key, dialog: dialog.id });
+        assert.equal(review.language, "toml");
+        assert.equal(review.diff.kind, "files");
+        assert.deepEqual(review.diff.lines.map((l) => l.kind), ["added"]);
+        assert.ok(review.diff.lines[0].runs.some((r) => r.meaning === "string" && r.text === '"read"'), JSON.stringify(review));
         // One at a time: a second write waits its turn instead of being refused, and shows once the first is answered.
         const second = write(target, "{}");
         await sleep(300);
@@ -495,6 +502,17 @@ const tests = {
         assert.equal(st.change.state.status, "needs_input");
         const dialog = st.change.state.dialogs[0];
         assert.equal(dialog.method, "select");
+        // An ordinary select isn't a file review: no `review`, and its diff is refused.
+        assert.equal(dialog.review, undefined);
+        const notReview = await c.reqRaw("session.file_review", { session: key, dialog: dialog.id });
+        assert.equal(notReview.ok, false);
+        assert.match(notReview.error, /isn't a file review/);
+        // Code is highlighted by its name, and comes back plain without one it knows.
+        const code = await c.req("code.highlight", { language: "rs", code: "fn x() {}\n" });
+        assert.equal(code.language, "rust");
+        assert.deepEqual(code.lines[0][0], { text: "fn", meaning: "keyword" });
+        const plain = await c.req("code.highlight", { language: "haskell", code: "main = 1" });
+        assert.deepEqual(plain, { lines: [[{ text: "main = 1" }]] });
         await c.req("session.answer", { session: key, request_id: dialog.id, answer: { value: "beta" } });
         const late = await c.reqRaw("session.answer", { session: key, request_id: dialog.id, answer: { value: "alpha" } });
         assert.equal(late.ok, false, "a second answer is refused");

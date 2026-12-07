@@ -228,7 +228,7 @@ struct ConversationView: View {
                 }
             }
             ForEach(model?.state?.dialogs ?? []) { dialog in
-                DialogCard(dialog: dialog) { answer in
+                DialogCard(dialog: dialog, diff: { try await store.fileReview(session, dialog: dialog.id) }) { answer in
                     Task { await store.answer(session, dialog: dialog.id, with: answer) }
                 }
             }

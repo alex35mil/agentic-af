@@ -618,6 +618,20 @@ impl SessionTask {
                         .ok_or_else(|| format!("no image {image}")),
                 );
             }
+            SessionCmd::FileReview { dialog, reply } => {
+                let review = self
+                    .replay
+                    .pending_dialog(&dialog)
+                    .ok_or_else(|| format!("no pending dialog {dialog}"))
+                    .and_then(|line| {
+                        serde_json::from_str::<serde_json::Value>(line)
+                            .ok()
+                            .and_then(|record| super::file_review::ReviewTitle::of_dialog(&record))
+                            .ok_or_else(|| format!("dialog {dialog} isn't a file review"))
+                    })
+                    .map(|review| (review, lock(&self.shared).workspace.clone()));
+                let _ = reply.send(review);
+            }
             SessionCmd::View {
                 watcher,
                 command,

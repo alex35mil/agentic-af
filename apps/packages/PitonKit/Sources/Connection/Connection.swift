@@ -356,6 +356,14 @@ public actor Connection {
         try decode(try await send(.sessionImage(session, image: id)), as: ImageData.self)
     }
 
+    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileReviewDiff {
+        try decode(try await send(.sessionFileReview(session, dialog: dialog)), as: FileReviewDiff.self)
+    }
+
+    public func highlight(language: String?, code: String) async throws -> HighlightedCode {
+        try decode(try await send(.codeHighlight(language: language, code: code)), as: HighlightedCode.self)
+    }
+
     /// Sends a message. Repeating it with the same `id` (after a lost reply) reaches pi only once.
     public func sendMessage(
         _ session: SessionKey, text: String, mode: SendMode = .prompt, id: String = UUID().uuidString,

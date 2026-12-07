@@ -12,10 +12,12 @@ same folder name in each package. Swift packages pick up subfolders, so `apps/Pa
 - **PitonKit:**
   - `Connection/`: the daemon connection and its transports, JSON, request generations.
   - `Protocol/`: the `view` protocol's wire types, one file per area (`Sessions`, `Projects`, `Items`, `State`,
-    `Changes`, `Incoming`, `Settings`, `Workspaces`, `Tracker`, `Creation`, `Requests`). They mirror the daemon's
+    `Changes`, `Incoming`, `Settings`, `Workspaces`, `Tracker`, `Creation`, `Requests`, `Code`). They mirror the daemon's
     protocol files and change with them, so they stay here rather than in each feature's folder.
   - `Sessions/`, `Drafts/`, `NewSession/`, `Selector/`, `Settings/`, `Theme/`, `Logging/`, `Keyboard/`: each
     feature's models.
+  - `Code/`: what code views draw (`CodeRow`) and the cache of highlighted code (`CodeHighlights`), shared by every
+    surface that shows code; its view is PitonUI's `PitonCode` component.
 - **PitonUI:**
   - `Components/` and `Theme/`: the component library and theme (`.agents/rules/apps-ui.md`).
   - `Session/`, `SessionList/`, `NewSession/`, `Settings/`, `Onboarding/`, `Actions/`: the feature folders, matching

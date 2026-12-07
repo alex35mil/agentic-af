@@ -6,6 +6,7 @@ pub mod attachments;
 mod commands;
 pub mod context;
 mod draft;
+pub mod file_review;
 pub mod groups;
 mod lifecycle;
 mod lifts;
@@ -220,6 +221,12 @@ pub enum SessionCmd {
     Image {
         image: view::ImageId,
         reply: ViewReply,
+    },
+    /// A pending dialog that is a file review, and the session's workspace, for its diff (`session.file_review`). The
+    /// diff is worked out by the caller, off the session's task.
+    FileReview {
+        dialog: String,
+        reply: oneshot::Sender<Result<(file_review::ReviewTitle, PathBuf), String>>,
     },
     View {
         watcher: ClientId,

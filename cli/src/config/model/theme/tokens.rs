@@ -354,6 +354,88 @@ pub static TOKENS: &[Token] = &[
         "\"#00000059\"",
         "Behind an overlay over the window: the command palette.",
     ),
+    // Code: one color per meaning the core tags code with (`code::Meaning`). Plain code is `color.text.primary`.
+    token("color.syntax.keyword", Color, "\"#D4A5F5\"", "Code: keywords."),
+    token(
+        "color.syntax.type",
+        Color,
+        "\"#86E0CC\"",
+        "Code: types and constructors.",
+    ),
+    token(
+        "color.syntax.function",
+        Color,
+        "\"#94B8FF\"",
+        "Code: functions and methods.",
+    ),
+    token(
+        "color.syntax.property",
+        Color,
+        "\"#B4D0EC\"",
+        "Code: properties, fields, and keys.",
+    ),
+    token(
+        "color.syntax.constant",
+        Color,
+        "\"#FF9E80\"",
+        "Code: constants and booleans.",
+    ),
+    token(
+        "color.syntax.number",
+        Color,
+        "\"{color.syntax.constant}\"",
+        "Code: numbers.",
+    ),
+    token("color.syntax.string", Color, "\"#C8EC94\"", "Code: strings."),
+    token(
+        "color.syntax.escape",
+        Color,
+        "\"#8EE2FF\"",
+        "Code: escape sequences in strings.",
+    ),
+    token(
+        "color.syntax.comment",
+        Color,
+        "\"{color.text.tertiary}\"",
+        "Code: comments.",
+    ),
+    token(
+        "color.syntax.operator",
+        Color,
+        "\"{color.syntax.escape}\"",
+        "Code: operators.",
+    ),
+    token(
+        "color.syntax.punctuation",
+        Color,
+        "\"{color.text.secondary}\"",
+        "Code: brackets and delimiters.",
+    ),
+    token("color.syntax.tag", Color, "\"#FF8F96\"", "Code: markup tags."),
+    token(
+        "color.syntax.attribute",
+        Color,
+        "\"#FFD27F\"",
+        "Code: attributes and annotations.",
+    ),
+    token(
+        "color.syntax.label",
+        Color,
+        "\"{color.syntax.attribute}\"",
+        "Code: labels.",
+    ),
+    token(
+        "color.syntax.heading",
+        Color,
+        "\"{color.syntax.function}\"",
+        "Code: Markdown headings.",
+    ),
+    token(
+        "color.syntax.link",
+        Color,
+        "\"{color.syntax.type}\"",
+        "Code: Markdown links.",
+    ),
     // Type.
     token(
         "font.body.family",

@@ -185,6 +185,15 @@ impl Replay {
         self.dialogs.iter().filter(move |d| d.pending(now)).map(|d| &d.line)
     }
 
+    /// The pending dialog `id`'s `extension_ui_request` record.
+    pub fn pending_dialog(&self, id: &str) -> Option<&Arc<str>> {
+        let now = Instant::now();
+        self.dialogs
+            .iter()
+            .find(|d| d.id == id && d.pending(now))
+            .map(|d| &d.line)
+    }
+
     /// Whether a dialog of pi's own is pending: the session's questions wait until it closes.
     pub fn pi_dialog_pending(&self) -> bool {
         let now = Instant::now();

@@ -47,6 +47,8 @@ struct Theme: Equatable {
     var scrim: Color { color("color.scrim") }
     /// Behind the Mac's image viewer.
     var backdrop: Color { color("color.backdrop") }
+    /// Code of a meaning (`color.syntax.<meaning>`); plain code is `text`.
+    func syntax(_ meaning: CodeMeaning) -> Color { color("color.syntax.\(meaning.rawValue)") }
     /// How strongly a status dot glows, 0...1: the glow token's alpha.
     var glow: Double {
         palette.colors["color.glow"].flatMap(ThemeColor.init(hex:))?.alpha ?? 0
