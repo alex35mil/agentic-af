@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// Where a conversation's history is scrolled, as its scroll view reports it.
+/// Where a conversation is scrolled, as its scroll view reports it.
 public struct ScrollMetrics: Sendable, Equatable {
     /// The scroll offset, counting the top inset (negative at the very top under a toolbar).
     public let offset: CGFloat
@@ -19,10 +19,10 @@ public struct ScrollMetrics: Sendable, Equatable {
         self.insetBottom = insetBottom
     }
 
-    /// The furthest it scrolls, in content space (where `HistoryScrollCommand.to(y:)` is). `visible` is already without
+    /// The furthest it scrolls, in content space (where `ConversationScrollCommand.to(y:)` is). `visible` is already without
     /// the insets: under the Mac's toolbar (a 66 pt top inset), at the very end an AppKit probe reads offset 3280,
     /// container 454, content 3800, so position 3346 = content − container. Taking the insets off again put the end
-    /// 66 pt past where it is: the history never counted as at its end, so the ↓ button never went and following
+    /// 66 pt past where it is: the conversation never counted as at its end, so the ↓ button never went and following
     /// scrolled again on every change.
     public var furthest: CGFloat { content - visible }
 
@@ -33,18 +33,18 @@ public struct ScrollMetrics: Sendable, Equatable {
     public var atBottom: Bool { furthest <= 0 || furthest - position < 2 }
 }
 
-/// What the history's scroll view should do.
-public enum HistoryScrollCommand: Sendable, Equatable {
+/// What the conversation's scroll view should do.
+public enum ConversationScrollCommand: Sendable, Equatable {
     /// Scroll to the end.
     case toBottom
     /// Scroll to `y`, in content space.
     case to(y: CGFloat)
 }
 
-/// Who moves a conversation's history: it follows the conversation while it's at its end, and stays where the user put
+/// Who moves a conversation: it follows the newest items while it's at its end, and stays where the user put
 /// it once they scroll away.
 ///
-/// - `following`: the history stays at its end. A session opens following, and every change to the content or the
+/// - `following`: the conversation stays at its end. A session opens following, and every change to the content or the
 ///   frame (an item, an item measuring itself after it shows, the prompt box resizing) goes back to the end.
 /// - `scrolling`: the user's scroll (a wheel, a trackpad, a drag, the scroll bar, a page key, its momentum: everything
 ///   the scroll view reports a phase for) is moving it: nothing else does.
@@ -52,13 +52,13 @@ public enum HistoryScrollCommand: Sendable, Equatable {
 ///   box resizes its bottom edge's content stays put. Jumping to the bottom, sending a message, or scrolling back to
 ///   the end follows again.
 ///
-/// Only the user's scroll changes the mode; geometry alone never does. A lazy history moves its own offset as items
+/// Only the user's scroll changes the mode; geometry alone never does. A lazy conversation moves its own offset as items
 /// measure themselves (61 pt with the content unchanged, in an AppKit probe), which reading as the user's scroll stopped
 /// the following at random. And content that grows just as a scroll to the end comes to rest (the items above
 /// measuring) leaves it short of the end: where the user's own movement left it decides.
-public struct HistoryScroll: Sendable, Equatable {
+public struct ConversationScroll: Sendable, Equatable {
     public enum Mode: Sendable, Equatable {
-        /// The session just opened: its history is hidden while it settles at its end (the snapshot arriving, items
+        /// The session just opened: its conversation is hidden while it settles at its end (the snapshot arriving, items
         /// measuring themselves), so it shows already at the bottom instead of visibly scrolling there. It follows as
         /// `following` does, and shows once `settled` comes (the view waits for the geometry to rest).
         case opening
@@ -77,7 +77,7 @@ public struct HistoryScroll: Sendable, Equatable {
         case userIdle
         /// The scroll view's geometry changed.
         case geometry(ScrollMetrics)
-        /// The opening history has a snapshot and its geometry has rested: it shows.
+        /// The opening conversation has a snapshot and its geometry has rested: it shows.
         case settled
 
         /// The event's name, for a log line (without its geometry, which the line gives as position and end).
@@ -98,7 +98,7 @@ public struct HistoryScroll: Sendable, Equatable {
 
     public init() {}
 
-    /// Whether the history shows: not while it opens.
+    /// Whether the conversation shows: not while it opens.
     public var shows: Bool {
         switch mode {
         case .opening: false
@@ -116,7 +116,7 @@ public struct HistoryScroll: Sendable, Equatable {
     }
 
     /// Takes `event`, and says how to scroll for it, if at all.
-    public mutating func handle(_ event: Event) -> HistoryScrollCommand? {
+    public mutating func handle(_ event: Event) -> ConversationScrollCommand? {
         switch event {
         case .follow:
             switch mode {
@@ -135,7 +135,7 @@ public struct HistoryScroll: Sendable, Equatable {
             }
         case .userScrolling:
             switch mode {
-            // A hidden history isn't the user's to scroll.
+            // A hidden conversation isn't the user's to scroll.
             case .opening, .scrolling: break
             case .following, .reading: mode = .scrolling(atEnd: metrics?.atBottom ?? true)
             }
@@ -156,7 +156,7 @@ public struct HistoryScroll: Sendable, Equatable {
         }
     }
 
-    private mutating func changed(from old: ScrollMetrics?, to new: ScrollMetrics) -> HistoryScrollCommand? {
+    private mutating func changed(from old: ScrollMetrics?, to new: ScrollMetrics) -> ConversationScrollCommand? {
         switch mode {
         case .opening, .following:
             return Self.toEnd(new)
@@ -165,7 +165,7 @@ public struct HistoryScroll: Sendable, Equatable {
             if old?.offset != new.offset { mode = .scrolling(atEnd: new.atBottom) }
             return nil
         case .reading:
-            // Nothing left to scroll (the history got shorter than its frame): nothing to read away from.
+            // Nothing left to scroll (the conversation got shorter than its frame): nothing to read away from.
             if new.furthest <= 0 {
                 mode = .following
                 return nil
@@ -175,9 +175,9 @@ public struct HistoryScroll: Sendable, Equatable {
         }
     }
 
-    /// To the end, unless it's there or the history is too short to scroll: scrolling a short one anyway fed back into
+    /// To the end, unless it's there or the conversation is too short to scroll: scrolling a short one anyway fed back into
     /// layout until AppKit gave up on the window (a crash on a new session's two items).
-    private static func toEnd(_ new: ScrollMetrics) -> HistoryScrollCommand? {
+    private static func toEnd(_ new: ScrollMetrics) -> ConversationScrollCommand? {
         guard new.furthest > 0, abs(new.furthest - new.position) >= 1 else { return nil }
         return .toBottom
     }
@@ -186,10 +186,10 @@ public struct HistoryScroll: Sendable, Equatable {
     /// where it was. A bottom scroll anchor for size changes doesn't do this when the frame itself shrinks (checked in
     /// an AppKit probe).
     ///
-    /// With the box over the history (a bottom safe-area inset, so the history shows through around it), `visible` is the
-    /// part above the box: it shrinks as the box grows, and the history scrolls by as much, as before (checked in an
-    /// AppKit probe: the box growing 120 pt moved the history 120 pt; its inset's own report changes nothing).
-    private static func keepBottomEdge(from old: ScrollMetrics, to new: ScrollMetrics) -> HistoryScrollCommand? {
+    /// With the box over the conversation (a bottom safe-area inset, so the conversation shows through around it), `visible` is the
+    /// part above the box: it shrinks as the box grows, and the conversation scrolls by as much, as before (checked in an
+    /// AppKit probe: the box growing 120 pt moved the conversation 120 pt; its inset's own report changes nothing).
+    private static func keepBottomEdge(from old: ScrollMetrics, to new: ScrollMetrics) -> ConversationScrollCommand? {
         guard old.visible != new.visible, old.visible > 0, new.furthest > 0 else { return nil }
         let target = min(max(old.position + old.visible - new.visible, 0), new.furthest)
         guard abs(target - new.position) >= 1 else { return nil }

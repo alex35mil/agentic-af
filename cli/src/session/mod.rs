@@ -208,7 +208,7 @@ pub enum SessionCmd {
     Unwatch {
         watcher: ClientId,
     },
-    History {
+    ConversationHistory {
         before: view::ItemId,
         limit: usize,
         reply: ViewReply,

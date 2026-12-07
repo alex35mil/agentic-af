@@ -203,7 +203,7 @@ the real secrets into the requests its rules allow. Before that:
 fnox starts the command even when a secret can't be resolved, and refuses only the requests that need it. The
 session reads fnox's startup warnings from stderr (`StartupLog`; the format of fnox 1.48, pinned by a unit test) and
 shows the unresolved secrets where the user looks: a warning `notice` in the session view, kept after the loaded
-history through rebuilds (it isn't in pi's session file); and for attached clients a `notify` warning plus a
+conversation through rebuilds (it isn't in pi's session file); and for attached clients a `notify` warning plus a
 `setStatus` entry, both in pi's `extension_ui_request` format, so pi.nvim shows them unchanged and replay carries the
 status to later clients.
 
@@ -823,7 +823,7 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   supports), `thinking_level`, queue (`steering`, `follow_up`),
   pending dialogs (pi's `extension_ui_request` records), and pending Piton questions (`questions`, typed; today the
   block question for a command, `kind: "command"`, see "The block question").
-- **Window:** the newest `limit` items (default 50, max 200); `session.history` pages back.
+- **Window:** the newest `limit` items (default 50, max 200); `conversation.history` pages back.
 - **Resume:** every change has a `seq`. `session.watch {from}` sends the missed changes, or a snapshot when they aren't
   kept (5000 per session) or a reset happened since.
 
@@ -875,7 +875,7 @@ arrive out of request order.
 | `session.stop {session}` | `{forced}` |
 | `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change, and for a live session its `context` lines |
 | `session.unwatch {session}` | `{}` |
-| `session.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
+| `conversation.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
 | `session.image {session, image}` | `{mime_type, data}`: one image's base64 data, by the id in its reference |
 | `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it |
@@ -965,7 +965,7 @@ runs). An item's ↩ (Start) creates its session at once from the item's `prompt
 `ENG-12`, or a pasted link finds its item even when a worker is for it: that row's ↩ switches to the
 worker's latest session, and its second action opens a new session in that worker. It lists items only: an empty
 prompt is New Empty Session's or a project row's ⌘↩. A line under the selector's field sweeps while it waits on the
-host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no history, the prompt box at
+host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no conversation yet, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it.
 
@@ -988,29 +988,29 @@ its focus. Esc, any other key, removing the last image, a click in the box, a me
 focus ends the selection, and the keys are the text's (or whatever has them) again. The
 keys are logged (`prompt` category) when app logging is on.
 
-The box floats over the history's bottom (a bottom safe-area inset) with nothing behind it but the screen's canvas, so
-the history shows through around it. A band behind it, tinted or frosted, never matched the canvas and its grid
-lines. A new or failed session's box sits on its screen's canvas. The history's visible part ends at the box's top:
-as the box grows or shrinks, it shrinks or grows. The history's cards and the box share one inset (`space.l`) and one
+The box floats over the conversation's bottom (a bottom safe-area inset) with nothing behind it but the screen's canvas, so
+the conversation shows through around it. A band behind it, tinted or frosted, never matched the canvas and its grid
+lines. A new or failed session's box sits on its screen's canvas. The conversation's visible part ends at the box's top:
+as the box grows or shrinks, it shrinks or grows. The conversation's cards and the box share one inset (`space.l`) and one
 conversation column (`inConversationColumn`, below), so their edges line up. Every
 surface's outline is drawn inside its edge (`pitonShape` uses `strokeBorder`): centered on the edge, the outer half of
 a translucent outline sat outside the fill, and a card's outline showed through it under the box.
-One state decides who moves the history (`HistoryScroll`), and the view applies its commands to one scroll position:
+One state decides who moves the conversation (`ConversationScroll`), and the view applies its commands to one scroll position:
 
-- **Opening:** a session's history is hidden while it settles at its end (the snapshot arriving, items measuring
+- **Opening:** a session's conversation is hidden while it settles at its end (the snapshot arriving, items measuring
   themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly scrolls there
   on opening or on switching back. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames
   short of the end on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at
   most 1 s after its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the
-  split view cancels the detail's view tasks while it stays on screen, which left the history hidden for good. Until
-  the snapshot arrives, a spinner shows over the hidden history.
+  split view cancels the detail's view tasks while it stays on screen, which left the conversation hidden for good. Until
+  the snapshot arrives, a spinner shows over the hidden conversation.
   A change of mode is logged (`scroll` category, debug).
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
 - **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
   else moves it.
 - **Reading:** the user left it away from its end. New content arrives below without moving it, and when the box
-  resizes the history scrolls by as much, so its bottom edge's content stays where it was. (A bottom scroll anchor for
+  resizes the conversation scrolls by as much, so its bottom edge's content stays where it was. (A bottom scroll anchor for
   size changes doesn't do this when the frame itself shrinks: checked in an AppKit probe.) A ↓ button above the box, as far
   above it as the send button is inside it (`prompt.padding`): in a regular-width window (the Mac, an iPad) its
   trailing edge in line with the send button's, in a compact one (the iPhone, a narrow iPad window) centered. It's on
@@ -1018,17 +1018,17 @@ One state decides who moves the history (`HistoryScroll`), and the view applies 
   `floatingIcon`), goes back to the end and follows again, as do scrolling back to the end and sending a message.
 
 Only the user's scroll changes the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
-bar, and a page key alike (checked in an AppKit probe), and where that movement leaves the history decides. Geometry
-alone never does: a lazy history shifts its own offset as items measure themselves, and content that grows under the
+bar, and a page key alike (checked in an AppKit probe), and where that movement leaves the conversation decides. Geometry
+alone never does: a lazy conversation shifts its own offset as items measure themselves, and content that grows under the
 end as a scroll comes to rest would otherwise leave it short. The end is `content − containerSize`: SwiftUI's container
-size is already without the toolbar's inset. A history shorter than its frame is never scrolled: scrolling it anyway
+size is already without the toolbar's inset. A conversation shorter than its frame is never scrolled: scrolling it anyway
 fed back into layout until AppKit gave up on the window. On touch with
 no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a picker)
 doesn't take focus, so the keyboard stays as it was while it's open; with a hardware keyboard (an iPad's), menus take
 the arrows and ↩ as on the Mac.
 On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
 each model with `provider/id` under its name; the thinking picker, under the `ellipsis.bubble` that marks thinking in
-the history, offers the levels the model supports, and is disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
+the conversation, offers the levels the model supports, and is disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
 `PitonPicker`s, each symbol muted like its chevron so the label reads first. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
 symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
 the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
@@ -1036,7 +1036,7 @@ the row is a `PromptControl`: one height (`prompt.control.height`), one padding 
 and Host in the warning color. A disabled control is neutral and muted whatever it is, its symbol in the tertiary text
 color, so it reads (a faded accent didn't). The box's outline is neutral (`prompt.border.color`), focused or not; its
 spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, text, and controls, thumbnails
-`prompt.image.size`), and a conversation's box lines up with its history's cards in the conversation column. A
+`prompt.image.size`), and a conversation's box lines up with its cards in the conversation column. A
 picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
 (`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
@@ -1046,16 +1046,16 @@ when the last modal (the palette, a selector, a sheet, a dialog) closes, when a 
 area moves focus to the list, and when its window becomes key again (back from another app or window), unless a menu
 is open or another field (a question's pattern) is being edited; on iOS the keyboard comes up on a tap. A prompt
 longer than the box's line limit scrolls with the trackpad and the mouse wheel while the pointer is over it, and a
-scroll over a prompt that fits goes on to the history.
+scroll over a prompt that fits goes on to the conversation.
 
 Window layout (`SessionLayout`): the session list is the split view's sidebar at the window's left edge. Beside it,
-the history and the prompt box keep to one conversation column, at most `[layout] column_max_width` wide (the host's
+the conversation and the prompt box keep to one conversation column, at most `[layout] column_max_width` wide (the host's
 `config.client.toml`, per device; unset 860 pt; Settings > Appearance > Layout), so a wide window leaves room around
 it instead of stretching lines. The column is centered on the window, not on the area beside the sidebar, so the
 sidebar never pushes it off center (`ConversationLayout` in PitonKit places it from the window's width and the
 detail's, never the detail's position: a navigation transition slides the detail, and a column read from its moving
-position re-wrapped its text on every point of a slow back swipe, so the history jumped under the finger): when the
-area can't hold it centered, it moves only as far as it must, and only then narrows. The history's scroll
+position re-wrapped its text on every point of a slow back swipe, so the conversation jumped under the finger): when the
+area can't hold it centered, it moves only as far as it must, and only then narrows. The conversation's scroll
 view still spans the whole area, so it scrolls with the pointer anywhere; only its content keeps to the column. It
 shows no scroll bar (`.never`): with a mouse connected, the Mac's scroll bars are always shown and take room, a bar
 down the middle of the window beside a centered column; the ↓ button above the box goes back to the end. A new
@@ -1066,13 +1066,13 @@ it:
 - **Mac:** docked to the column's right edge, `layout.panel.width` wide; the column stays centered on the window and
   the panel hangs off its right. When the window can't hold both, the column moves left as far as it must, then
   narrows; when it would get narrower than `layout.column.min.width`, the panel isn't shown. It's shown only beside a
-  history: a live session. A centered screen (a new session, a session being created, failed, or stopped) or no
+  conversation: a live session. A centered screen (a new session, a session being created, failed, or stopped) or no
   selection has none, on touch too.
 - **Touch (iPhone, iPad):** the column is centered alone, and the panel slides in over it from the right edge, at
   most 85% of the width, over the scrim: a leftward swipe starting anywhere over the conversation pulls it in
   following the finger (past half or flicked, it opens), as a rightward one anywhere goes back to the list; a
   rightward swipe anywhere or a tap on the scrim puts it away. The swipe begins only once the finger moves mostly
-  sideways that way, so the history's vertical scroll and the back swipe keep theirs (`PanelSwipe`, a UIKit pan); it
+  sideways that way, so the conversation's vertical scroll and the back swipe keep theirs (`PanelSwipe`, a UIKit pan); it
   never begins over something that scrolls sideways (tool output, an image strip), and while the panel is open its
   push comes before the back swipe, so closing it never also goes back to the list. The session's "…" menu has Context to open it (not the list rows' menu, which acts on
   sessions that may not be shown). Changing the selection puts it away. Esc and ⌘W close it as a modal.
@@ -1166,7 +1166,7 @@ provider's login directory (`claude-code`: `PI_CLAUDE_CODE_CONFIG_DIR`, `CLAUDE_
 tell two accounts are one they stay apart (less fresh, never wrong); with more than one account for a provider, the box
 names which. Left out: an account re-logged in the same directory shares the old one's numbers until its next turn.
 
-Creating a session keeps one layout from the submit until the session is live: centered where the history will be,
+Creating a session keeps one layout from the submit until the session is live: centered where the conversation will be,
 its project, checkout, its item's reference, and "host" when it runs outside the sandbox, on one line (`SessionHeader`;
 sandbox, the default, isn't named; the window's title has the item's title),
 then what's happening under them, and the prompt box at the bottom (`CreationProgress`, `SessionStateView`). A new
@@ -1265,7 +1265,7 @@ Every connection starts with a hello declaring its protocol:
   - `sessions.list` (every session in any state), `sessions.subscribe` (list changes);
   - `projects.list`, `project.favorite`, `project.open`, `project.workers`, `project.sessions`; `draft.save`, `draft.retarget`;
     `session.create`, `session.retry`, `session.resume`, `session.discard`, `session.rename`, `session.stop {id}`;
-  - `session.watch {id, from?}` → snapshot + changes, `session.unwatch`, `session.history {id, before, limit}`;
+  - `session.watch {id, from?}` → snapshot + changes, `session.unwatch`, `conversation.history {id, before, limit}`;
   - `session.send {id, message_id, text, images?, mode: prompt|steer|follow_up}`, `session.abort {id}`,
     `session.answer {id, requestId, value|confirmed|cancelled}`, `session.decide {id, question, answer}` (a Piton
     question's typed answer);

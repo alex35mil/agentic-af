@@ -9,8 +9,8 @@ struct PromptControl: ButtonStyle {
         case label
         /// A symbol in a square: +, Send, Abort.
         case icon
-        /// A symbol in a square off the box, over the history (Scroll to Bottom): on the box's own surface and outline
-        /// (`prompt.border.color`), so it reads as the box's and not the history's.
+        /// A symbol in a square off the box, over the conversation (Scroll to Bottom): on the box's own surface and outline
+        /// (`prompt.border.color`), so it reads as the box's and not the conversation's.
         case floatingIcon
     }
 
@@ -65,7 +65,7 @@ struct PromptControl: ButtonStyle {
             case .label, .icon: EmptyView()
             case .floatingIcon:
                 PitonShape(.s, in: theme).fill(theme.raised)
-                // Inside the edge, as every surface's (`pitonShape`): over the history, a centered line showed it through.
+                // Inside the edge, as every surface's (`pitonShape`): over the conversation, a centered line showed it through.
                 PitonShape(.s, in: theme).strokeBorder(
                     theme.color("prompt.border.color"), lineWidth: theme.borderWidth)
             }

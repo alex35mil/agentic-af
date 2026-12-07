@@ -3,22 +3,22 @@ import Testing
 
 @testable import PitonKit
 
-/// A history 1,000 pt tall in a 400 pt frame, scrolled to `at` (content space, no insets).
+/// A conversation 1,000 pt tall in a 400 pt frame, scrolled to `at` (content space, no insets).
 private func metrics(at: CGFloat, content: CGFloat = 1000, visible: CGFloat = 400) -> ScrollMetrics {
     ScrollMetrics(offset: at, visible: visible, content: content, insetTop: 0, insetBottom: 0)
 }
 
-/// A history that opened and settled: following, shown.
-private func opened() -> HistoryScroll {
-    var scroll = HistoryScroll()
+/// A conversation that opened and settled: following, shown.
+private func opened() -> ConversationScroll {
+    var scroll = ConversationScroll()
     _ = scroll.handle(.settled)
     return scroll
 }
 
 /// A session opens hidden, following its end as the snapshot arrives and items measure themselves, and shows once it
-/// settles, already at the end: it no longer visibly scrolls there. The user can't scroll a hidden history.
+/// settles, already at the end: it no longer visibly scrolls there. The user can't scroll a hidden conversation.
 @Test func opensHiddenUntilItSettlesAtTheEnd() {
-    var scroll = HistoryScroll()
+    var scroll = ConversationScroll()
     #expect(!scroll.shows)
     #expect(scroll.handle(.follow) == .toBottom)
     #expect(scroll.mode == .opening, "still opening")
@@ -35,7 +35,7 @@ private func opened() -> HistoryScroll {
 
 /// Settling short of the end (the last growth came after the last scroll) catches up as it shows.
 @Test func settlingCatchesUp() {
-    var scroll = HistoryScroll()
+    var scroll = ConversationScroll()
     _ = scroll.handle(.geometry(metrics(at: 300)))
     #expect(scroll.handle(.settled) == .toBottom)
     #expect(scroll.handle(.settled) == nil, "once")
@@ -55,7 +55,7 @@ private func opened() -> HistoryScroll {
 
 /// SwiftUI's `containerSize` is already without the insets: under the Mac's toolbar (a 66 pt top inset) the end is at
 /// content − container, as an AppKit probe read it (offset 3280, container 454, content 3800). Counting the inset again
-/// put the end past where it is, so the history never counted as at its end.
+/// put the end past where it is, so the conversation never counted as at its end.
 @Test func theEndUnderAToolbar() {
     let end = ScrollMetrics(offset: 3280, visible: 454, content: 3800, insetTop: 66, insetBottom: 0)
     #expect(end.furthest == 3346)
@@ -66,15 +66,15 @@ private func opened() -> HistoryScroll {
     #expect(!scroll.offersBottom)
 }
 
-/// A history shorter than its frame is never scrolled: doing so fed back into layout until AppKit gave up.
-@Test func leavesAShortHistoryAlone() {
+/// A conversation shorter than its frame is never scrolled: doing so fed back into layout until AppKit gave up.
+@Test func leavesAShortConversationAlone() {
     var scroll = opened()
     _ = scroll.handle(.follow)
     #expect(scroll.handle(.geometry(metrics(at: 0, content: 200))) == nil)
     #expect(scroll.handle(.geometry(metrics(at: 0, content: 300))) == nil)
 }
 
-/// Geometry alone never stops the following: a lazy history moves its own offset as items measure themselves (61 pt
+/// Geometry alone never stops the following: a lazy conversation moves its own offset as items measure themselves (61 pt
 /// with the content unchanged, in an AppKit probe). Reading that as the user's scroll stopped the following at random.
 @Test func aLazyOffsetShiftKeepsFollowing() {
     var scroll = opened()
@@ -85,7 +85,7 @@ private func opened() -> HistoryScroll {
     #expect(!scroll.offersBottom)
 }
 
-/// The user scrolling up stops the following: new content doesn't move the history, the ↓ button shows, and a
+/// The user scrolling up stops the following: new content doesn't move the conversation, the ↓ button shows, and a
 /// resize of the box keeps the bottom edge's content where it was.
 @Test func readingStaysWhereTheUserLeftIt() {
     var scroll = opened()
@@ -132,8 +132,8 @@ private func opened() -> HistoryScroll {
     #expect(!scroll.offersBottom)
 }
 
-/// Reading a history that got shorter than its frame has nothing to read away from: it follows.
-@Test func readingAShortHistoryFollows() {
+/// Reading a conversation that got shorter than its frame has nothing to read away from: it follows.
+@Test func readingAShortConversationFollows() {
     var scroll = opened()
     _ = scroll.handle(.geometry(metrics(at: 600)))
     _ = scroll.handle(.userScrolling)

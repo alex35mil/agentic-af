@@ -11,7 +11,7 @@ use crate::session::{self, Lifecycle, Placement, SessionKey, WorkerPlacement, lo
 /// How many recent projects the apps get.
 pub const RECENT_LIMIT: usize = 10;
 /// How many stopped sessions a history page holds by default.
-pub const HISTORY_PAGE: usize = 20;
+pub const PROJECT_HISTORY_PAGE: usize = 20;
 
 /// A project the apps offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,7 +41,7 @@ pub struct Projects {
 /// file no record has.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum HistoryEntry {
+pub enum ProjectHistoryEntry {
     Session {
         key: SessionKey,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,20 +66,20 @@ pub enum HistoryEntry {
     },
 }
 
-impl HistoryEntry {
+impl ProjectHistoryEntry {
     fn updated_at(&self) -> u64 {
         match self {
-            HistoryEntry::Session { updated_at, .. }
-            | HistoryEntry::Archived { updated_at, .. }
-            | HistoryEntry::File { updated_at, .. } => *updated_at,
+            ProjectHistoryEntry::Session { updated_at, .. }
+            | ProjectHistoryEntry::Archived { updated_at, .. }
+            | ProjectHistoryEntry::File { updated_at, .. } => *updated_at,
         }
     }
 }
 
 /// A page of a project's history, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct History {
-    pub sessions: Vec<HistoryEntry>,
+pub struct ProjectHistory {
+    pub sessions: Vec<ProjectHistoryEntry>,
     pub has_more: bool,
 }
 
@@ -341,7 +341,7 @@ impl Daemon {
         project: &Path,
         before: Option<u64>,
         limit: usize,
-    ) -> Result<History, RouteError> {
+    ) -> Result<ProjectHistory, RouteError> {
         let roots = crate::apps::workspace_roots(&self.config().roots);
         let checked = crate::apps::check_workspace(&roots, project)
             .map_err(|e| RouteError::Project { message: e.to_string() })?;
@@ -356,13 +356,13 @@ impl Daemon {
             .filter_map(|s| s.snapshot().file)
             .collect();
         let older = |at: u64| before.is_none_or(|before| at < before);
-        let mut entries: Vec<HistoryEntry> = records
+        let mut entries: Vec<ProjectHistoryEntry> = records
             .iter()
             .filter(|r| older(r.updated_at))
             .filter_map(|r| match &r.placement {
                 Placement::Source {
                     lifecycle: Lifecycle::Stopped { .. },
-                } => Some(HistoryEntry::Session {
+                } => Some(ProjectHistoryEntry::Session {
                     key: r.key,
                     title: r.title.clone(),
                     checkout: session::ListedCheckout::Source,
@@ -374,7 +374,7 @@ impl Daemon {
                             name,
                             lifecycle: Lifecycle::Stopped { .. },
                         },
-                } => Some(HistoryEntry::Session {
+                } => Some(ProjectHistoryEntry::Session {
                     key: r.key,
                     title: r.title.clone(),
                     checkout: session::ListedCheckout::Worker { name: name.clone() },
@@ -382,7 +382,7 @@ impl Daemon {
                 }),
                 Placement::Worker {
                     worker: WorkerPlacement::Archived { name, .. },
-                } => Some(HistoryEntry::Archived {
+                } => Some(ProjectHistoryEntry::Archived {
                     key: r.key,
                     title: r.title.clone(),
                     worker: name.clone(),
@@ -430,7 +430,7 @@ impl Daemon {
             if (shared && summary.cwd != path) || !summary.has_messages {
                 continue;
             }
-            summaries.push(HistoryEntry::File {
+            summaries.push(ProjectHistoryEntry::File {
                 title: summary.title(),
                 file,
                 checkout,
@@ -441,7 +441,7 @@ impl Daemon {
         entries.sort_by_key(|e| std::cmp::Reverse(e.updated_at()));
         let has_more = entries.len() > limit;
         let sessions = entries.into_iter().take(limit).collect();
-        Ok(History { sessions, has_more })
+        Ok(ProjectHistory { sessions, has_more })
     }
 }
 

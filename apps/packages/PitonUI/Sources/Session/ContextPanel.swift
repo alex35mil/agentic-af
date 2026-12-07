@@ -23,7 +23,7 @@ struct ContextPanel: View {
                     PitonProgressBar(active: true)
                 }
             }
-            // No inset above: it starts where the conversation's area does. The history's inset on the far side; its
+            // No inset above: it starts where the conversation's area does. The conversation's inset on the far side; its
             // own cards' inset is the gap on this side.
             .padding(.trailing, theme.space.l)
             .padding(.bottom, theme.space.l)

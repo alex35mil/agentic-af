@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// One history item: a user message, an agent message, a tool call, a summary, or a notice.
+/// One conversation item: a user message, an agent message, a tool call, a summary, or a notice.
 struct ItemView: View {
     @Environment(\.theme) private var theme
     let item: Item

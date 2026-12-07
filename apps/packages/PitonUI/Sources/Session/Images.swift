@@ -41,7 +41,7 @@ extension Image {
 
 /// Where an image the app shows comes from: what it's fetched by.
 enum ImageSource: Hashable {
-    /// An image in a session's history (a message's, a tool result's).
+    /// An image in a session's conversation (a message's, a tool result's).
     case session(SessionKey, ImageID)
     /// An image attached to a prompt box's draft, not sent yet.
     case draft(key: String, image: String)
