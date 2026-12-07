@@ -4,7 +4,6 @@ import SwiftUI
 #if os(macOS)
     import AppKit
 #else
-    import GameController
     import UIKit
 #endif
 
@@ -130,7 +129,10 @@ struct PromptBox<Leading: View>: View {
                 #if os(macOS)
                     if state == .enabled { focused = true }
                 #else
-                    if state == .enabled, GCKeyboard.coalesced != nil { focused = true }
+                    switch HardwareKeyboard.shared.state {
+                    case .connected: if state == .enabled { focused = true }
+                    case .absent: break
+                    }
                 #endif
             }
         )
