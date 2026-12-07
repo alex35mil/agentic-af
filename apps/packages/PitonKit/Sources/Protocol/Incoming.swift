@@ -3,8 +3,25 @@ import Foundation
 // Lines the daemon sends on a `view` connection: snapshots, changes, history, replies, the session list.
 // Mirrored from the daemon: see `Protocol.swift`.
 
+/// A session view's identity: a `seq` means something only in the view that gave it. A session's view is new whenever its
+/// pi starts (a launch, a resume, a daemon restart).
+public typealias ViewID = UInt64
+
+/// A copy of a session view: the view it's of, and the last change it has. Sent as `session.watch`'s `from` to be
+/// caught up.
+public struct ResumePoint: Sendable, Hashable {
+    public let view: ViewID
+    public let seq: UInt64
+
+    public init(view: ViewID, seq: UInt64) {
+        self.view = view
+        self.seq = seq
+    }
+}
+
 public struct Snapshot: Codable, Sendable, Hashable {
     public let session: SessionKey
+    public let view: ViewID
     public let seq: UInt64
     public let items: [Item]
     public let hasMore: Bool
@@ -12,9 +29,19 @@ public struct Snapshot: Codable, Sendable, Hashable {
     public let state: ViewState?
 
     enum CodingKeys: String, CodingKey {
-        case session, seq, items, state
+        case session, view, seq, items, state
         case hasMore = "has_more"
     }
+}
+
+/// What a watcher coming back with a copy of the view gets instead of the changes it missed: the items changed since its
+/// `seq`, in their final form and in conversation order, and the state now. `seq` is the view's now.
+public struct CatchUp: Codable, Sendable, Hashable {
+    public let session: SessionKey
+    public let view: ViewID
+    public let seq: UInt64
+    public let items: [Item]
+    public let state: ViewState?
 }
 
 public struct ChangeLine: Codable, Sendable, Hashable {
@@ -181,6 +208,7 @@ public enum Incoming: Sendable, Hashable {
     case sessions(SessionList)
     case daemon(DaemonState)
     case snapshot(Snapshot)
+    case catchUp(CatchUp)
     case change(ChangeLine)
     case context(ContextLine)
 }
@@ -202,6 +230,7 @@ extension Incoming: Decodable {
         case "sessions": self = .sessions(try SessionList(from: decoder))
         case "daemon": self = .daemon(try c.decode(DaemonState.self, forKey: .state))
         case "snapshot": self = .snapshot(try Snapshot(from: decoder))
+        case "catch_up": self = .catchUp(try CatchUp(from: decoder))
         case "change": self = .change(try ChangeLine(from: decoder))
         case "context": self = .context(try ContextLine(from: decoder))
         default: throw UnknownVariant(kind: "line", value: type)

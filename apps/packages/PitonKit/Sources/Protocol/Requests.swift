@@ -73,7 +73,8 @@ public enum Request: Sendable, Hashable {
     /// The user's answer to a create that came back `trustNeeded`, for the grants they were shown.
     case trustDecide(workspace: String, decision: TrustDecision, grants: [String])
     case sessionStop(SessionKey)
-    case sessionWatch(SessionKey, from: UInt64?, limit: Int?)
+    /// Watches a session: a snapshot, or with `from` (a copy of its view) a catch-up.
+    case sessionWatch(SessionKey, from: ResumePoint?, limit: Int?)
     case sessionUnwatch(SessionKey)
     case conversationHistory(SessionKey, before: ItemID, limit: Int?)
     case sessionToolOutput(SessionKey, callID: String)
@@ -252,7 +253,9 @@ public enum Request: Sendable, Hashable {
         case .sessionWatch(let key, let from, let limit):
             fields["type"] = .string("session.watch")
             session(key)
-            if let from { fields["from"] = .integer(Int64(from)) }
+            if let from {
+                fields["from"] = .object(["view": .integer(Int64(from.view)), "seq": .integer(Int64(from.seq))])
+            }
             if let limit { fields["limit"] = .integer(Int64(limit)) }
         case .sessionUnwatch(let key):
             fields["type"] = .string("session.unwatch")

@@ -203,7 +203,7 @@ public final class Store {
         diagnostics.record("watch.requested session=\(session) watchers=\(count + 1) connected=\(connection != nil)")
         // Already watched by another screen: it shares the model.
         guard count == 0 else { return }
-        enqueue("watch session=\(session)") { try await $0.watch(session, from: nil) }
+        enqueue("watch session=\(session)") { try await $0.watch(session) }
     }
 
     /// A screen stops showing `session`; the daemon stops sending it when no screen shows it.

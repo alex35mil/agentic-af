@@ -34,7 +34,9 @@ pub use self::{
 };
 use crate::{
     daemon::Daemon,
-    session::{ClientId, DEFAULT_VIEW_WINDOW, SendMode, SessionCmd, SessionHandle, StopReason, ViewCommand, WatchFrom},
+    session::{
+        ClientId, DEFAULT_VIEW_WINDOW, SendMode, SessionCmd, SessionHandle, StopReason, ViewCommand, ViewId, WatchFrom,
+    },
 };
 
 /// Serves one view connection from a client on `device`, named `name` in its hello (the device's own name: the context
@@ -530,14 +532,21 @@ fn handle(
             };
             crate::log!(
                 "view client {watcher}: watch session {session}{}",
-                from.map_or_else(|| " (snapshot)".to_string(), |seq| format!(" from seq {seq}"))
+                from.map_or_else(
+                    || " (snapshot)".to_string(),
+                    |from| format!(" from view {} seq {}", from.view, from.seq)
+                )
             );
             if let Some(previous) = watching.remove(&session) {
                 let _ = previous.tx.send(SessionCmd::Unwatch { watcher });
             }
             let limit = limit.unwrap_or(DEFAULT_VIEW_WINDOW);
             let from = match from {
-                Some(seq) => WatchFrom::Seq { seq, limit },
+                Some(from) => WatchFrom::Resume {
+                    view: ViewId::new(from.view),
+                    seq: from.seq,
+                    limit,
+                },
                 None => WatchFrom::Snapshot { limit },
             };
             // The session task writes view lines straight to this connection.

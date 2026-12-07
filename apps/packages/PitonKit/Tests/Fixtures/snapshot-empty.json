@@ -1,6 +1,7 @@
 {
   "type": "snapshot",
   "session": 7,
+  "view": 1700000000000000,
   "seq": 0,
   "items": [],
   "has_more": false,

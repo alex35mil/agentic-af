@@ -8,14 +8,18 @@
 //! - Image data never travels in items, changes, or tool output: each image block becomes a reference
 //!   `{"type": "image", "image": <id>, "mime_type"}`, fetched one at a time with `session.image`. A pasted screenshot is
 //!   about 1 MB of base64; inline, a few of them make a snapshot too large for a phone's WebSocket.
-//! - Every change has a sequence number. A client that drops sends its last one and gets the changes it missed, or a
-//!   fresh snapshot when they're no longer kept. A conversation change (switch, new session, compaction) is a `reset`:
-//!   clients replace everything with a new snapshot.
+//! - Every change has a sequence number, and every view an id. A client coming back (a dropped connection, a session it
+//!   watches again) sends the view and the last sequence number it has, and gets a catch-up: the items changed since
+//!   then in their final form and the current state, in one line. A conversation change (switch, new session,
+//!   compaction) is a `reset`: clients replace everything with a new snapshot.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde::Serialize;
@@ -23,8 +27,6 @@ use serde_json::{Map, Value, json};
 
 use crate::{launch::LaunchMode, session::SessionStatus};
 
-/// Changes kept for resuming clients.
-const LOG_CAPACITY: usize = 5000;
 /// Tool output preview bounds.
 const PREVIEW_LINES: usize = 40;
 const PREVIEW_BYTES: usize = 4096;
@@ -34,6 +36,64 @@ pub const MAX_WINDOW: usize = 200;
 
 pub type ItemId = u64;
 pub type ImageId = u64;
+
+/// A view's identity: a client's sequence number means something only in the view that gave it. A session's view is new
+/// whenever its pi starts (a launch, a resume, a daemon restart), counting from 0 again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ViewId(u64);
+
+impl ViewId {
+    pub fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// A new id, never one an earlier daemon run gave: the count starts from the current time in milliseconds, times
+    /// 1000 so a daemon run can make a thousand views before its ids reach the next run's. Stays below 2^53, exact in
+    /// Swift's `UInt64` and JavaScript's doubles, for another hundred years.
+    fn next() -> Self {
+        static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.as_millis() as u64);
+            AtomicU64::new(ms * 1000)
+        });
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// What a client coming back gets, from `View::catch_up`.
+#[derive(Debug, Clone)]
+pub enum CatchUp {
+    /// The `catch_up` line: the items changed since its `seq`, in their final form, and the current state.
+    Items(Arc<str>),
+    /// It needs a snapshot instead.
+    Snapshot(SnapshotReason),
+}
+
+/// Why a client coming back needs a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotReason {
+    /// Its copy is of another view: the session's pi started again since.
+    OtherView,
+    /// Its `seq` is ahead of the view's.
+    Ahead,
+    /// The conversation was replaced since.
+    ResetSince,
+    /// More items changed than the largest window: a snapshot is no larger.
+    TooMany,
+}
+
+impl std::fmt::Display for SnapshotReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SnapshotReason::OtherView => "another view",
+            SnapshotReason::Ahead => "ahead of the view",
+            SnapshotReason::ResetSince => "a reset since",
+            SnapshotReason::TooMany => "too many changes",
+        })
+    }
+}
 
 /// An image cut out of the conversation, served by `session.image`.
 #[derive(Debug, Clone, Serialize)]
@@ -200,14 +260,17 @@ pub struct StateInput {
 /// A committed change, serialized once for every watcher.
 #[derive(Debug, Clone)]
 pub struct Committed {
-    pub seq: u64,
     pub line: Arc<str>,
+    /// It replaced the conversation: every watcher needs a new snapshot.
     pub reset: bool,
 }
 
 pub struct View {
     key: u64,
+    id: ViewId,
     items: Vec<Item>,
+    /// The `seq` of each item's last change: what a catch-up sends.
+    changed: HashMap<ItemId, u64>,
     next_id: ItemId,
     /// Tool items by pi's `toolCallId`.
     tools: HashMap<String, ItemId>,
@@ -219,7 +282,8 @@ pub struct View {
     /// The assistant item being streamed.
     streaming: Option<ItemId>,
     seq: u64,
-    log: VecDeque<Committed>,
+    /// The `seq` of the last reset: a client from before it needs a snapshot.
+    reset_seq: u64,
     /// Records received while a `get_entries` is in flight.
     pending_reset: Option<Vec<(String, Map<String, Value>)>>,
     session_name: Option<String>,
@@ -240,9 +304,15 @@ struct StartupNotice {
 
 impl View {
     pub fn new(key: u64) -> Self {
+        Self::with_id(key, ViewId::next())
+    }
+
+    fn with_id(key: u64, id: ViewId) -> Self {
         Self {
             key,
+            id,
             items: Vec::new(),
+            changed: HashMap::new(),
             next_id: 1,
             tools: HashMap::new(),
             outputs: HashMap::new(),
@@ -250,7 +320,7 @@ impl View {
             next_image: 1,
             streaming: None,
             seq: 0,
-            log: VecDeque::new(),
+            reset_seq: 0,
             pending_reset: None,
             session_name: None,
             model: None,
@@ -308,6 +378,7 @@ impl View {
         json!({
             "type": "snapshot",
             "session": self.key,
+            "view": self.id,
             "seq": self.seq,
             "items": &self.items[start..],
             "has_more": start > 0,
@@ -340,43 +411,65 @@ impl View {
         self.images.get(&id)
     }
 
-    /// Changes after `seq`, when they're all still kept and no reset happened since.
-    pub fn changes_since(&self, seq: u64) -> Option<Vec<Arc<str>>> {
+    /// What a client that has view `view` up to `seq` needs to be current: the items changed after `seq` in their final
+    /// form, in list order, and the current state, in one line; or a snapshot, when its copy is of another view, ahead
+    /// of this one, from before a reset, or more items changed than the largest window holds.
+    pub fn catch_up(&self, view: ViewId, seq: u64) -> CatchUp {
+        if view != self.id {
+            return CatchUp::Snapshot(SnapshotReason::OtherView);
+        }
         if seq > self.seq {
-            return None;
+            return CatchUp::Snapshot(SnapshotReason::Ahead);
         }
-        if seq == self.seq {
-            return Some(Vec::new());
+        if seq < self.reset_seq {
+            return CatchUp::Snapshot(SnapshotReason::ResetSince);
         }
-        let first = self.log.front()?;
-        if first.seq > seq + 1 {
-            return None;
+        let changed: Vec<&Item> = self
+            .items
+            .iter()
+            .filter(|item| self.changed.get(&item.id()).is_some_and(|&at| at > seq))
+            .collect();
+        if changed.len() > MAX_WINDOW {
+            return CatchUp::Snapshot(SnapshotReason::TooMany);
         }
-        let missed: Vec<&Committed> = self.log.iter().filter(|c| c.seq > seq).collect();
-        if missed.iter().any(|c| c.reset) {
-            return None;
-        }
-        Some(missed.into_iter().map(|c| c.line.clone()).collect())
+        let line = json!({
+            "type": "catch_up",
+            "session": self.key,
+            "view": self.id,
+            "seq": self.seq,
+            "items": changed,
+            "state": self.state,
+        });
+        CatchUp::Items(line.to_string().into())
     }
 
     // ----- Changing -----
 
+    /// Numbers `change` and serializes it once for every watcher. The item it touches records the change's `seq`, for
+    /// catching clients up.
     pub fn commit(&mut self, change: Change) -> Committed {
         self.seq += 1;
-        let reset = matches!(change, Change::Reset);
+        let reset = match &change {
+            Change::Append { item } | Change::Replace { item } => {
+                self.changed.insert(item.id(), self.seq);
+                false
+            }
+            Change::Delta { item, .. } => {
+                self.changed.insert(*item, self.seq);
+                false
+            }
+            Change::State { .. } => false,
+            Change::Reset => {
+                // The list was rebuilt: a client from before needs a snapshot, which has every item.
+                self.reset_seq = self.seq;
+                self.changed.clear();
+                true
+            }
+        };
         let line: Arc<str> = json!({"type": "change", "session": self.key, "seq": self.seq, "change": change})
             .to_string()
             .into();
-        let committed = Committed {
-            seq: self.seq,
-            line,
-            reset,
-        };
-        self.log.push_back(committed.clone());
-        if self.log.len() > LOG_CAPACITY {
-            self.log.pop_front();
-        }
-        committed
+        Committed { line, reset }
     }
 
     /// The state to publish, when it changed.
@@ -1465,19 +1558,119 @@ mod tests {
         assert_eq!(texts, ["one", "two"]);
     }
 
-    #[test]
-    fn resume_from_seq_or_snapshot() {
-        let mut view = View::new(1);
-        for change in apply_all(&mut view, tool_turn()) {
+    fn commit_all(view: &mut View, records: Vec<Value>) {
+        for change in apply_all(view, records) {
             view.commit(change);
         }
+    }
+
+    fn caught_up(view: &View, id: ViewId, seq: u64) -> Value {
+        match view.catch_up(id, seq) {
+            CatchUp::Items(line) => serde_json::from_str(&line).unwrap(),
+            CatchUp::Snapshot(reason) => panic!("a snapshot: {reason}"),
+        }
+    }
+
+    fn ids(line: &Value) -> Vec<u64> {
+        line["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn catching_up_sends_what_changed_in_its_final_form() {
+        let mut view = View::new(1);
+        let id = view.id;
+        commit_all(&mut view, tool_turn());
         let seq = view.seq();
-        assert_eq!(view.changes_since(seq).unwrap().len(), 0);
-        assert_eq!(view.changes_since(seq - 2).unwrap().len(), 2);
+        let current = caught_up(&view, id, seq);
+        assert_eq!(current["type"], "catch_up");
+        assert_eq!(current["view"], json!(id));
+        assert_eq!(current["seq"], seq);
+        assert!(ids(&current).is_empty(), "nothing changed since");
+
+        // A second turn: its user message, an assistant message streaming deltas, then finishing.
+        let user = json!({"type":"message_end","message":{"role":"user","content":"again","timestamp":5}});
+        let start = json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":6}});
+        let text = json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}});
+        let delta = |d: &str| json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":d}});
+        commit_all(&mut view, vec![user, start, text, delta("he"), delta("llo")]);
+        let line = caught_up(&view, id, seq);
+        assert_eq!(line["seq"], view.seq());
+        let items = line["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "the new user and assistant items, once each: {items:?}");
+        assert_eq!(items[0]["type"], "user");
+        assert_eq!(items[1]["content"][0]["text"], "hello", "the deltas applied");
+        assert_eq!(items[1]["streaming"], true);
+
+        // An earlier item changing again comes in list order, before the newer ones.
+        let before_state = view.seq();
+        let state = view
+            .publish_state(StateInput {
+                status: SessionStatus::Idle,
+                workspace: "/w".into(),
+                mode: LaunchMode::Host,
+                session_id: None,
+                session_file: None,
+                dialogs: Vec::new(),
+                questions: Vec::new(),
+            })
+            .unwrap();
+        view.commit(state);
+        let only_state = caught_up(&view, id, before_state);
+        assert!(ids(&only_state).is_empty(), "a state change touches no item");
+        assert_eq!(only_state["state"]["status"], "idle");
+        let tool = view.items.iter().find(|i| matches!(i, Item::Tool { .. })).unwrap().id();
+        let first = view.items[0].id();
+        let changes = view.set_tool("c1", ToolStatus::Done, Some(json!({"content": "again"})));
+        assert_eq!(changes.len(), 1);
+        for change in changes {
+            view.commit(change);
+        }
+        let all = ids(&caught_up(&view, id, seq));
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0], tool, "list order: {all:?}");
+        assert!(!all.contains(&first));
+    }
+
+    #[test]
+    fn catching_up_needs_a_snapshot_for_another_view_a_reset_or_too_much() {
+        let mut view = View::new(1);
+        let id = view.id;
+        commit_all(&mut view, tool_turn());
+        let seq = view.seq();
+        let snapshot = |catch_up: CatchUp| match catch_up {
+            CatchUp::Snapshot(reason) => Some(reason),
+            CatchUp::Items(_) => None,
+        };
+        assert_eq!(
+            snapshot(view.catch_up(ViewId::new(id.0 + 1), seq)),
+            Some(SnapshotReason::OtherView)
+        );
+        assert_eq!(snapshot(view.catch_up(id, seq + 1)), Some(SnapshotReason::Ahead));
         let reset = view.commit(Change::Reset);
         assert!(reset.reset);
-        assert!(view.changes_since(seq).is_none(), "a reset since forces a snapshot");
-        assert!(view.changes_since(view.seq() + 1).is_none());
+        assert_eq!(snapshot(view.catch_up(id, seq)), Some(SnapshotReason::ResetSince));
+        assert_eq!(
+            snapshot(view.catch_up(id, view.seq())),
+            None,
+            "from the reset on, it catches up"
+        );
+        for n in 0..=MAX_WINDOW {
+            let notice = json!({"type":"extension_error","extensionPath":"x","error":format!("{n}")});
+            commit_all(&mut view, vec![notice]);
+        }
+        assert_eq!(snapshot(view.catch_up(id, seq + 1)), Some(SnapshotReason::TooMany));
+        // The snapshot it gets is of this view, so the next catch-up works.
+        assert_eq!(view.snapshot(50)["view"], json!(id));
+    }
+
+    #[test]
+    fn views_are_never_the_same() {
+        assert_ne!(View::new(1).id, View::new(1).id);
     }
 
     #[test]
@@ -1552,7 +1745,8 @@ mod tests {
             launch::LaunchMode,
             session::{LiveInfo, SessionStatus},
         };
-        let mut view = View::new(7);
+        // A fixed view id, so the fixtures don't change with the clock.
+        let mut view = View::with_id(7, ViewId::new(1_700_000_000_000_000));
         let mut lines: Vec<String> = Vec::new();
         let state = |status, dialogs, questions| StateInput {
             status,
@@ -1601,6 +1795,13 @@ mod tests {
                 lines.push(view.commit(change).line.to_string());
             }
         }
+        // A client that has the turn up to its assistant item's first delta, caught up after the rest.
+        let caught_up_from = lines
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|l| l["change"]["op"] == "delta")
+            .and_then(|l| l["seq"].as_u64())
+            .unwrap();
         let dialog = json!({"type":"extension_ui_request","id":"d1","method":"select","title":"Allow?","options":["Allow","Block"],"timeout":30000});
         if let Some(change) = view.publish_state(state(SessionStatus::NeedsInput, vec![dialog], vec![question])) {
             lines.push(view.commit(change).line.to_string());
@@ -1614,6 +1815,11 @@ mod tests {
                 lines.push(view.commit(change).line.to_string());
             }
         }
+        let catch_up = match view.catch_up(view.id, caught_up_from) {
+            CatchUp::Items(line) => line.to_string(),
+            CatchUp::Snapshot(reason) => panic!("the fixture's catch-up got a snapshot: {reason}"),
+        };
+        let snapshot_after_turn = view.snapshot(50).to_string();
         lines.push(view.commit(Change::Reset).line.to_string());
         let info = LiveInfo {
             key: 7,
@@ -1746,8 +1952,10 @@ mod tests {
         let files: Vec<(&str, String)> = vec![
             ("snapshot-empty.json", snapshot_before),
             ("snapshot.json", view.snapshot(50).to_string()),
+            ("snapshot-turn.json", snapshot_after_turn),
+            ("catch-up.json", catch_up),
             ("snapshot-images.json", {
-                let mut images = View::new(8);
+                let mut images = View::with_id(8, ViewId::new(1_700_000_000_000_001));
                 apply_all(&mut images, image_turn());
                 images.snapshot(50).to_string()
             }),

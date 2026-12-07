@@ -50,7 +50,7 @@ pub use self::{
     live::{LiveInfo, LiveState, SessionStatus},
     record::{CheckoutOf, ListedCheckout, ListedDraft, Record, SessionEntry, TrackerItem, checkout_of, now_ms},
     task::spawn,
-    view::DEFAULT_WINDOW as DEFAULT_VIEW_WINDOW,
+    view::{DEFAULT_WINDOW as DEFAULT_VIEW_WINDOW, ViewId},
 };
 use self::{
     prompts::PromptQueue,
@@ -59,7 +59,7 @@ use self::{
         Unanswered,
     },
     replay::Replay,
-    view::{Change, StateInput, View},
+    view::{CatchUp, Change, StateInput, View},
 };
 use crate::{
     config::DaemonConfig,
@@ -82,13 +82,13 @@ pub type ClientTx = mpsc::UnboundedSender<Frame>;
 /// A native client watching the session view: JSON lines (snapshot, changes, replies).
 pub type WatchTx = mpsc::UnboundedSender<Arc<str>>;
 
-/// Where a watcher resumes from.
+/// Where a watcher starts from.
 #[derive(Debug, Clone, Copy)]
 pub enum WatchFrom {
     /// A snapshot of the newest `limit` items.
     Snapshot { limit: usize },
-    /// The changes after `seq`, or a snapshot when they're no longer kept.
-    Seq { seq: u64, limit: usize },
+    /// A copy of view `view` up to `seq`: a catch-up, or a snapshot when it can't be caught up (`View::catch_up`).
+    Resume { view: ViewId, seq: u64, limit: usize },
 }
 
 /// A command from a native client, turned into pi RPC by the session task.

@@ -824,8 +824,13 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   pending dialogs (pi's `extension_ui_request` records), and pending Piton questions (`questions`, typed; today the
   block question for a command, `kind: "command"`, see "The block question").
 - **Window:** the newest `limit` items (default 50, max 200); `conversation.history` pages back.
-- **Resume:** every change has a `seq`. `session.watch {from}` sends the missed changes, or a snapshot when they aren't
-  kept (5000 per session) or a reset happened since.
+- **Resume:** every change has a `seq`, and every view an id (`view`, new whenever the session's pi starts: a launch, a
+  resume, a daemon restart). A client coming back with a copy (a dropped connection, a session it watches again) sends
+  `session.watch {from: {view, seq}}` and gets one `catch_up` line: the items changed after `seq` in their final form,
+  in conversation order, and the state now. It isn't a replay of the changes: a busy session's thousands of streamed
+  deltas become the few items they changed, applied in one update. The daemon keeps no change log, only each item's
+  last change `seq`. A copy of another view, ahead of this one, from before a reset, or behind by more items than the
+  largest window (200) gets a snapshot instead.
 
 The same model drives the session list's titles and status; notifications next.
 
@@ -835,8 +840,9 @@ One JSON object per line after the hello `{"protocol":"view","version":1,"client
 (`device` required: it decides which client settings the connection sees). Requests carry an
 `id` and get exactly one `{"type":"reply","id","ok":true,"data"}` or `{"type":"reply","id","ok":false,"error"}`.
 Pushed lines have no id: `sessions {sessions}` (after `sessions.subscribe`, then on every change),
-`snapshot {session, seq, items, has_more, state}`, `change {session, seq, change}`, `context {session, context}` (a
-watched live session's context panel, see "Context panel").
+`snapshot {session, view, seq, items, has_more, state}`, `catch_up {session, view, seq, items, state}` (see
+"Resume" above), `change {session, seq, change}`, `context {session, context}` (a watched live session's context panel,
+see "Context panel").
 
 Requests are taken in the order they arrive: what one does to a session (a message queued for pi, a watch) happens
 before the next is read, so a client's messages reach pi in the order it sent them. Replies come when each request's
@@ -873,7 +879,7 @@ arrive out of request order.
 | `worker.delete {path, seen, delete_sessions?, update?}` | `{stopped, warning?}`, or `{refused, message}`: `changed` when the worker's sessions or leftovers differ from `seen` (check again), or a protected-files question about the source's update. Leftovers and live sessions don't refuse: the user confirmed them. See "Sessions" |
 | `trust.decide {workspace, decision, grants}` | `{trust}`: `decision` is `trusted` or `declined`, for the `grants` the user was shown; refused when the repository's grants changed since |
 | `session.stop {session}` | `{forced}` |
-| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or the changes since `from`) and every change, and for a live session its `context` lines |
+| `session.watch {session, from?, limit?}` | `{}`; then a `snapshot` (or, with `from: {view, seq}`, a `catch_up` when it can) and every change, and for a live session its `context` lines |
 | `session.unwatch {session}` | `{}` |
 | `conversation.history {session, before, limit?}` | `{items, has_more}`: items before item id `before` |
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |

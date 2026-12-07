@@ -52,6 +52,8 @@ public struct LongConversation: Sendable {
 
     /// The title the conversation's session has.
     public static let title = "Measure the conversation"
+    /// The view every snapshot is of: one fixed view for the whole run.
+    public static let view: ViewID = 1
 
     /// The `snapshot` line, with every item.
     public func snapshot(seq: Int, status: SessionStatus) -> JSON {
@@ -63,8 +65,9 @@ public struct LongConversation: Sendable {
         session: SessionKey, seq: Int, items: [JSON], title: String, status: SessionStatus
     ) -> JSON {
         .object([
-            "type": .string("snapshot"), "session": .integer(Int64(session)), "seq": .integer(Int64(seq)),
-            "items": .array(items), "has_more": .bool(false), "state": state(status: status, title: title),
+            "type": .string("snapshot"), "session": .integer(Int64(session)), "view": .integer(Int64(view)),
+            "seq": .integer(Int64(seq)), "items": .array(items), "has_more": .bool(false),
+            "state": state(status: status, title: title),
         ])
     }
 

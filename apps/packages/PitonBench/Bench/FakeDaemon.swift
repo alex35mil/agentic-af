@@ -145,16 +145,13 @@ final class FakeDaemon: @unchecked Sendable {
         case "session.watch":
             guard case .integer(let key)? = request["session"], let session = sessions[SessionKey(key)] else { return }
             watching.insert(session.key)
-            switch request["from"] {
-            case .integer(let from)?:
+            if let from = request["from"], case .integer(let view)? = from["view"],
+                case .integer(let seq)? = from["seq"]
+            {
                 resumedAt = .now
-                // As the daemon resumes a client: the changes it missed, or a snapshot when it can't.
-                if let missed = session.changes(since: Int(from)) {
-                    for line in missed { send(line) }
-                } else {
-                    send(session.snapshot)
-                }
-            case nil, .null?, .bool?, .number?, .string?, .array?, .object?:
+                // As the daemon catches a client up: what changed since in one line, or a snapshot when it can't.
+                send(session.catchUp(view: ViewID(view), since: Int(seq)) ?? session.snapshot)
+            } else {
                 send(session.snapshot)
             }
             if case .waiting(let waiting) = watch { waiting?.resume() }
@@ -184,16 +181,17 @@ final class FakeDaemon: @unchecked Sendable {
     }
 }
 
-/// A session as the fake daemon keeps it: its items, kept current with every change it makes, and its change lines, for
-/// resuming a client.
+/// A session as the fake daemon keeps it: its items, kept current with every change it makes, and the `seq` each item
+/// last changed at, for catching a client up as the daemon does (`View::catch_up`).
 struct BenchSession {
     let key: SessionKey
     let title: String
     var status: SessionStatus = .idle
     private(set) var items: [JSON]
     private(set) var seq = 0
-    /// Every change line, in order: `log[n]` has seq `n + 1`.
-    private var log: [JSON] = []
+    /// The `seq` each item last changed at, by its id.
+    private var changed: [JSON: Int] = [:]
+    private var state: JSON?
 
     init(key: SessionKey, title: String, items: [JSON]) {
         self.key = key
@@ -207,28 +205,36 @@ struct BenchSession {
 
     var entry: JSON { LongConversation.entry(session: key, title: title, status: status) }
 
-    /// The change lines after `seq`, or nil when `seq` is ahead.
-    func changes(since seq: Int) -> [JSON]? {
-        guard seq <= self.seq, seq >= 0 else { return nil }
-        return Array(log[seq...])
+    /// The `catch_up` line for a client that has `view` up to `seq`, or nil when it needs a snapshot.
+    func catchUp(view: ViewID, since seq: Int) -> JSON? {
+        guard view == LongConversation.view, seq <= self.seq, seq >= 0 else { return nil }
+        let changed = items.filter { item in item["id"].flatMap { self.changed[$0] }.map { $0 > seq } ?? false }
+        return .object([
+            "type": .string("catch_up"), "session": .integer(Int64(key)), "view": .integer(Int64(view)),
+            "seq": .integer(Int64(self.seq)), "items": .array(changed),
+            "state": state ?? LongConversation.state(status: status, title: title),
+        ])
     }
 
     /// Applies `change` to the items and returns its line.
     mutating func commit(_ change: JSON) -> JSON {
         seq += 1
         apply(change)
-        let line = LongConversation.change(seq: seq, change, session: key)
-        log.append(line)
-        return line
+        return LongConversation.change(seq: seq, change, session: key)
     }
 
     private mutating func apply(_ change: JSON) {
         switch change["op"]?.string {
         case "append":
-            if let item = change["item"] { items.append(item) }
+            guard let item = change["item"] else { return }
+            items.append(item)
+            if let id = item["id"] { changed[id] = seq }
         case "replace":
             guard let item = change["item"], let index = index(of: item["id"]) else { return }
             items[index] = item
+            if let id = item["id"] { changed[id] = seq }
+        case "state":
+            state = change["state"]
         case "delta":
             guard let index = index(of: change["item"]), case .integer(let block)? = change["index"],
                 let field = change["field"]?.string, let text = change["text"]?.string,
@@ -239,6 +245,7 @@ struct BenchSession {
             content[Int(block)] = .object(map)
             item["content"] = .array(content)
             items[index] = .object(item)
+            if let id = change["item"] { changed[id] = seq }
         default:
             break
         }
