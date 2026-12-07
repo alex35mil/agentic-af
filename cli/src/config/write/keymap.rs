@@ -1,13 +1,20 @@
 //! Editing `[[keyboard.shortcuts]]` in `config.client.toml` the way a person would: the apps' Settings changes bindings
 //! in the block it writes for one context and device (the last block with exactly that context and device and no
 //! `override`, or a new one at the end), and leaves every other block, comment, and key as written. A block's
-//! `bindings` may be an inline table (`bindings = { j = "next_session" }`) or a sub-table
-//! (`[keyboard.shortcuts.bindings]`); keys are matched by their parsed sequence, so `"command+shift+k"` and
-//! `"shift+command+k"` are the same key.
+//! `bindings` may be an inline table or a sub-table (`[keyboard.shortcuts.bindings]`). An inline table Settings writes
+//! to is laid out one binding per line (TOML 1.1), keeping the comments already between its lines:
+//!
+//! ```toml
+//! bindings = {
+//!     j = "next_session",
+//! }
+//! ```
+//!
+//! Keys are matched by their parsed sequence, so `"command+shift+k"` and `"shift+command+k"` are the same key.
 
 use std::path::Path;
 
-use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, RawString, Table, Value};
 
 use super::edit::{EditError, write_document};
 use crate::config::model::{
@@ -174,7 +181,7 @@ fn set(block: &mut Table, change: &BindingChange, path: &Path) -> Result<bool, E
     match bindings {
         Item::Value(Value::InlineTable(table)) => {
             let existing = table.iter().map(|(k, _)| k.to_string()).find(|k| same(k));
-            Ok(match (existing, value) {
+            let changed = match (existing, value) {
                 (Some(key), Some(value)) => {
                     let unchanged = table.get(&key).is_some_and(|old| same_value(old, &value));
                     let decor = table.get(&key).map(|old| old.decor().clone());
@@ -191,7 +198,11 @@ fn set(block: &mut Table, change: &BindingChange, path: &Path) -> Result<bool, E
                 }
                 (Some(key), None) => table.remove(&key).is_some(),
                 (None, None) => false,
-            })
+            };
+            if changed {
+                one_binding_per_line(table);
+            }
+            Ok(changed)
         }
         Item::Table(table) => {
             let existing = table.iter().map(|(k, _)| k.to_string()).find(|k| same(k));
@@ -221,6 +232,47 @@ fn set(block: &mut Table, change: &BindingChange, path: &Path) -> Result<bool, E
         Item::None | Item::Value(_) | Item::ArrayOfTables(_) => Err(not_a_table()),
     }
 }
+
+/// Lays out an inline bindings table one binding per line, each followed by a comma, and `}` on its own line; an
+/// empty one is `{}`. What a binding already on its own line has above it, and every comment, stay as written.
+fn one_binding_per_line(table: &mut InlineTable) {
+    if table.is_empty() {
+        table.set_trailing_comma(false);
+        table.set_trailing("");
+        return;
+    }
+    // A comment after a value, before its comma (the last binding's, when the table had no trailing comma), moves
+    // after the comma: to the start of the next binding's line gap, or before `}`.
+    let mut carried = String::new();
+    for (mut key, value) in table.iter_mut() {
+        let gap = raw_text(key.leaf_decor().prefix());
+        let gap = if gap.contains('\n') {
+            gap
+        } else {
+            format!("\n{BINDING_INDENT}")
+        };
+        key.leaf_decor_mut().set_prefix(format!("{carried}{gap}"));
+        key.leaf_decor_mut().set_suffix(" ");
+        value.decor_mut().set_prefix(" ");
+        carried = raw_text(value.decor().suffix()).trim_end().to_owned();
+        value.decor_mut().set_suffix("");
+    }
+    let closing = raw_text(Some(table.trailing()));
+    let closing = if closing.contains('\n') {
+        closing
+    } else {
+        "\n".to_owned()
+    };
+    table.set_trailing(format!("{carried}{closing}"));
+    table.set_trailing_comma(true);
+}
+
+/// The text of a parsed or set gap; empty when there is none.
+fn raw_text(raw: Option<&RawString>) -> String {
+    raw.and_then(RawString::as_str).unwrap_or("").to_owned()
+}
+
+const BINDING_INDENT: &str = "    ";
 
 fn same_value(old: &Value, new: &Value) -> bool {
     match (old, new) {
@@ -362,6 +414,129 @@ context = [\"session_list\"]
         let last = parsed.keyboard.shortcuts.last().unwrap();
         assert_eq!(last.bindings.len(), 1);
         assert!(!last.overrides);
+    }
+
+    #[test]
+    fn a_new_block_has_one_binding_per_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        write(&paths, "[appearance]\ntheme = \"neon\"\n");
+        edit_keymap(
+            &paths,
+            &list(),
+            Some(BlockDevice::Mac),
+            BlockTarget::Last,
+            &[change("x", action("stop_session"))],
+        )
+        .unwrap();
+        assert_eq!(
+            file(&paths),
+            "[appearance]\ntheme = \"neon\"\n\n\
+             [[keyboard.shortcuts]]\n\
+             context = [\"session_list\"]\n\
+             device = \"mac\"\n\
+             bindings = {\n    x = \"stop_session\",\n}\n"
+        );
+    }
+
+    #[test]
+    fn inline_bindings_are_laid_out_one_per_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        // A one-line table, with the stray spaces Settings used to write.
+        write(
+            &paths,
+            "[[keyboard.shortcuts]]\nbindings = { \"option+command+n\" = false , \"command+p\" = false }\n",
+        );
+        edit_keymap(
+            &paths,
+            &[],
+            None,
+            BlockTarget::Last,
+            &[
+                change("option+shift+command+n", BindingEdit::Off),
+                change("shift+command+n", action("new_empty_session")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            file(&paths),
+            "[[keyboard.shortcuts]]\nbindings = {\n\
+             \x20   \"option+command+n\" = false,\n\
+             \x20   \"command+p\" = false,\n\
+             \x20   \"option+shift+command+n\" = false,\n\
+             \x20   \"shift+command+n\" = \"new_empty_session\",\n\
+             }\n"
+        );
+        // Removing a binding takes its line; the rest stay as they are.
+        edit_keymap(
+            &paths,
+            &[],
+            None,
+            BlockTarget::Last,
+            &[change("shift+command+n", BindingEdit::Remove)],
+        )
+        .unwrap();
+        assert_eq!(
+            file(&paths),
+            "[[keyboard.shortcuts]]\nbindings = {\n\
+             \x20   \"option+command+n\" = false,\n\
+             \x20   \"command+p\" = false,\n\
+             \x20   \"option+shift+command+n\" = false,\n\
+             }\n"
+        );
+        // Removing every binding leaves an empty table.
+        edit_keymap(
+            &paths,
+            &[],
+            None,
+            BlockTarget::Last,
+            &[
+                change("option+command+n", BindingEdit::Remove),
+                change("command+p", BindingEdit::Remove),
+                change("option+shift+command+n", BindingEdit::Remove),
+            ],
+        )
+        .unwrap();
+        assert_eq!(file(&paths), "[[keyboard.shortcuts]]\nbindings = {}\n");
+    }
+
+    #[test]
+    fn a_multi_line_table_keeps_its_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let before = "\
+[[keyboard.shortcuts]]
+bindings = {
+  # vim
+  j = \"next_session\", # down
+  k = \"previous_session\" # up
+}
+";
+        write(&paths, before);
+        edit_keymap(
+            &paths,
+            &[],
+            None,
+            BlockTarget::Last,
+            &[change("x", action("stop_session"))],
+        )
+        .unwrap();
+        let text = file(&paths);
+        assert_eq!(
+            text,
+            "\
+[[keyboard.shortcuts]]
+bindings = {
+  # vim
+  j = \"next_session\", # down
+  k = \"previous_session\", # up
+    x = \"stop_session\",
+}
+"
+        );
+        let parsed: ClientFile = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.keyboard.shortcuts[0].bindings.len(), 3);
     }
 
     #[test]
