@@ -94,16 +94,12 @@ export function prepareMergeResolutionComment(
         throw new Error("merge-resolution comment requires the locally recorded PR; investigate and record it first")
     const root = project.resolveRootDir(cwd)
     const { head: branch, target } = context.scope
-    const merge = Git.run(root, ["rev-parse", `refs/heads/${branch}^{commit}`])
-    const parents = Git.run(root, ["rev-parse", `${merge}^@`])
-        .split("\n")
-        .filter(Boolean)
-    if (parents.length !== 2) throw new Error(`${branch} doesn't end in a merge commit with exactly two parents`)
     const targetRef = `refs/remotes/origin/${target}`
-    if (!Git.succeeds(root, ["merge-base", "--is-ancestor", parents[1], targetRef]))
-        throw new Error(`the merge's second parent isn't on ${targetRef}; it doesn't merge the stored target`)
     const pushed = Git.tryRun(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`])
-    if (pushed !== merge) throw new Error(`origin/${branch} isn't at the merge commit; push it before recording`)
+    if (!pushed) throw new Error(`origin/${branch} doesn't exist; push the branch before recording`)
+    const local = Git.run(root, ["rev-parse", `refs/heads/${branch}^{commit}`])
+    if (local !== pushed) throw new Error(`origin/${branch} isn't at ${branch}; push it before recording`)
+    const { merge, parents } = newestTargetMerge(root, pushed, targetRef, branch)
     const diff = remergeDiff(root, merge)
     if (!diff.trim()) throw new Error("the merge resolved no conflicts, so there is no resolution to record")
     const body = renderMergeResolutionComment({
@@ -121,6 +117,23 @@ export function prepareMergeResolutionComment(
             arguments: { ...context.scope.repository, issue_number: saved.value.number, body },
         },
     }
+}
+
+/**
+ * The newest merge of the target on the pushed branch: walking first parents back from its head over the commits the
+ * target doesn't have, the first with two parents whose second is on the target. Follow-up commits after the merge
+ * (a change outside the resolution) are allowed; the comment records the merge.
+ */
+function newestTargetMerge(root: string, head: string, targetRef: string, branch: string) {
+    const commits = Git.run(root, ["rev-list", "--first-parent", head, "--not", targetRef]).split("\n").filter(Boolean)
+    for (const commit of commits) {
+        const parents = Git.run(root, ["rev-parse", `${commit}^@`])
+            .split("\n")
+            .filter(Boolean)
+        if (parents.length === 2 && Git.succeeds(root, ["merge-base", "--is-ancestor", parents[1], targetRef]))
+            return { merge: commit, parents }
+    }
+    throw new Error(`no merge of ${targetRef.replace("refs/remotes/", "")} on origin/${branch}; nothing to record`)
 }
 
 export function parseMergeResolutionCommentInput(params: unknown): MergeResolutionCommentInput {

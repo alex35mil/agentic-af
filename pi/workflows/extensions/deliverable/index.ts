@@ -156,7 +156,7 @@ export default function (pi: ExtensionAPI): void {
         name: "prepare_merge_resolution_comment",
         label: "prepare_merge_resolution_comment",
         description:
-            "After an approved push of a Task merge-conflict resolution, render the PR comment that records it: the push-approved summary and the merge commit's git show --remerge-diff, folded in <details>. Validates that the stored branch ends in a pushed merge of the stored target that resolved conflicts. Returns the native comment call to run unchanged; never calls providers.",
+            "After an approved push of a Task merge-conflict resolution, render the PR comment that records it: the push-approved summary and the merge commit's git show --remerge-diff, folded in <details>. Validates that the pushed branch holds a merge of the stored target that resolved conflicts: the newest one, so a follow-up commit after it is fine. Returns the native comment call to run unchanged; never calls providers.",
         parameters: MergeResolutionCommentInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const result = prepareMergeResolutionComment(ctx.cwd, parseMergeResolutionCommentInput(params), catalog)

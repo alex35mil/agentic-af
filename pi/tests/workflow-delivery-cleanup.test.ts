@@ -917,7 +917,7 @@ describe("Deliverable merge-resolution comment", () => {
         const { parent, root, work } = await conflicted()
         try {
             const prepare = () => prepareMergeResolutionComment(root, { entityDir: work.directory, summary }, catalog)
-            assert.throws(prepare, /doesn't end in a merge commit/)
+            assert.throws(prepare, /no merge of origin\/main/)
             const merge = resolve(root, "branch\ntarget\n")
             assert.throws(prepare, /push it before recording/)
             git(root, ["push", "origin", work.branch])
@@ -937,6 +937,23 @@ describe("Deliverable merge-resolution comment", () => {
         }
     })
 
+    it("records the merge under a follow-up commit pushed after it", async () => {
+        const { parent, root, work } = await conflicted()
+        try {
+            const merge = resolve(root, "branch\ntarget\n")
+            // A reviewer's suggestion outside the resolution, committed on top of the merge.
+            fs.writeFileSync(path.join(root, "notes.txt"), "follow-up\n")
+            git(root, ["add", "notes.txt"])
+            git(root, ["commit", "-m", "follow-up"])
+            git(root, ["push", "origin", work.branch])
+            const prepared = prepareMergeResolutionComment(root, { entityDir: work.directory, summary }, catalog)
+            assert.equal(prepared.merge, merge)
+            assert.ok(prepared.mutation.arguments.body.endsWith(`<!-- merge-resolution:${merge} -->`))
+        } finally {
+            fs.rmSync(parent, { recursive: true, force: true })
+        }
+    })
+
     it("refuses a merge without conflicts, a merge of another branch, and a missing PR record", async () => {
         const { parent, root, work } = await conflicted()
         try {
@@ -950,7 +967,7 @@ describe("Deliverable merge-resolution comment", () => {
             git(root, ["switch", work.branch])
             git(root, ["merge", "--no-ff", "--no-edit", "side"])
             git(root, ["push", "origin", work.branch])
-            assert.throws(prepare, /isn't on refs\/remotes\/origin\/main/)
+            assert.throws(prepare, /no merge of origin\/main/)
             git(root, ["push", "origin", "side:main", "--force"])
             git(root, ["fetch", "origin"])
             assert.throws(prepare, /resolved no conflicts/)

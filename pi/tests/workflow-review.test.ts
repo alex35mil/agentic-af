@@ -775,8 +775,11 @@ describe("workflow reviewer isolation", () => {
             [{ phase: "conflict-plan", resolution: "Keep both lines." }, true],
             [{ phase: "conflict-plan" }, false],
             [{ phase: "conflict-plan", resolution: "" }, false],
-            [{ phase: "conflict-merge" }, true],
-            [{ phase: "conflict-merge", resolution: "Keep both lines." }, false],
+            [{ phase: "conflict-merge", checks: "tests passed" }, true],
+            // The merge review needs the checks run on the merged tree; no other category takes them.
+            [{ phase: "conflict-merge" }, false],
+            [{ phase: "final", checks: "tests passed" }, false],
+            [{ phase: "conflict-merge", checks: "tests passed", resolution: "Keep both lines." }, false],
             [{ phase: "final", resolution: "Keep both lines." }, false],
             [{ phase: "interim", subject: "Parser" }, true],
             [{ phase: "final", subject: "Parser" }, false],
@@ -786,7 +789,7 @@ describe("workflow reviewer isolation", () => {
             [{ phase: "final", newReview: "Behavior changed." }, true],
             [{ phase: "plan", newReview: "" }, false],
             [{ phase: "interim", newReview: "Scope grew." }, false],
-            [{ phase: "conflict-merge", newReview: "Scope grew." }, false],
+            [{ phase: "conflict-merge", checks: "tests passed", newReview: "Scope grew." }, false],
         ]
         for (const [input, valid] of checks)
             assert.equal(ReviewRequestValidator.check({ ...standalone, ...input }), valid, JSON.stringify(input))
@@ -795,7 +798,7 @@ describe("workflow reviewer isolation", () => {
         for (const [input, valid] of [
             [{ phase: "conflict-plan", resolution: "Keep both lines." }, true],
             [{ phase: "conflict-plan" }, false],
-            [{ phase: "conflict-merge" }, true],
+            [{ phase: "conflict-merge", checks: "tests passed" }, true],
             [{ phase: "interim" }, false],
             [{ phase: "plan", resolution: "Keep both lines." }, false],
         ] as const)
@@ -1212,9 +1215,12 @@ describe("workflow reviewer isolation", () => {
             assert.match(planPrompt, /Target changes to keep/)
 
             // No merge review before the newest plan round approves, or before the merge exists.
-            await assert.rejects(run({ phase: "conflict-merge" }), /newest conflict-plan round to be approved/)
+            await assert.rejects(
+                run({ phase: "conflict-merge", checks: "tests passed" }),
+                /newest conflict-plan round to be approved/,
+            )
             writeReviewRound(directory, "conflict-plan", 1, "approved")
-            await assert.rejects(run({ phase: "conflict-merge" }), /end in a merge commit/)
+            await assert.rejects(run({ phase: "conflict-merge", checks: "tests passed" }), /end in a merge commit/)
 
             // Conflict rounds record responses for Deliverables, and for parents, whose rounds merge the base
             // into the umbrella branch; an Epic has no interim or final round.
@@ -1319,15 +1325,22 @@ describe("workflow reviewer isolation", () => {
             assert.ok(!finalPrompt.includes(FINAL_CODE_LAYOUT_CHECKS))
 
             const merge = mergeTarget("a\nbranch\ntarget\nc\n")
-            await reachesReviewer({ phase: "conflict-merge" })
-            assert.deepEqual(recorded("conflict-merge", 1, "merge.json"), { merge, planRound: "conflict-plan-001" })
+            await reachesReviewer({ phase: "conflict-merge", checks: "tests passed" })
+            assert.deepEqual(recorded("conflict-merge", 1, "merge.json"), {
+                merge,
+                planRound: "conflict-plan-001",
+                checks: "tests passed",
+            })
             const mergePrompt = await buildDeliverableReviewPrompt(ctx, directory, {
                 phase: "conflict-merge",
                 conflict: firstConflict,
                 merge,
+                checks: "mise run test: 12 passed",
                 record: "merge.json",
             })
             assert.ok(mergePrompt.includes(`"--remerge-diff", "${merge}"`))
+            // The reviewer sees the checks run on the merged tree.
+            assert.ok(mergePrompt.includes("mise run test: 12 passed"))
             assert.match(mergePrompt, /Approved resolution plan/)
             assert.match(mergePrompt, /Target changes to keep/)
 
@@ -1336,21 +1349,24 @@ describe("workflow reviewer isolation", () => {
             assert.equal(recorded("conflict-plan", 2, "conflict.json").preMergeBase, branchHead)
             // An older approval never covers a newer, unapproved plan.
             writeReviewRound(directory, "conflict-plan", 2, "blocked")
-            await assert.rejects(run({ phase: "conflict-merge" }), /conflict-plan-002/)
+            await assert.rejects(run({ phase: "conflict-merge", checks: "tests passed" }), /conflict-plan-002/)
             // The corrected resolution is verified against the blocked round, and that approval counts.
             await reachesReviewer({ phase: "conflict-plan", resolution: "Keep only the target line." })
             assert.deepEqual(recorded("conflict-plan", 3, "pass.json"), { kind: "verification", of: 2 })
             writeReviewRound(directory, "conflict-plan", 3, "approved")
             git("reset", "-q", "--keep", `${merge}^1`)
             mergeTarget("a\ntarget\nc\n")
-            await reachesReviewer({ phase: "conflict-merge" })
+            await reachesReviewer({ phase: "conflict-merge", checks: "tests passed" })
             assert.equal(recorded("conflict-merge", 2, "merge.json").planRound, "conflict-plan-003")
 
             // A plan recorded for an earlier conflict never covers a later merge.
             git("push", "-q", "origin", branch)
             changeTarget("a\nnewer target\nc\n")
             mergeTarget("a\nnewer target\nc\n")
-            await assert.rejects(run({ phase: "conflict-merge" }), /parents don't match conflict-plan-003/)
+            await assert.rejects(
+                run({ phase: "conflict-merge", checks: "tests passed" }),
+                /parents don't match conflict-plan-003/,
+            )
 
             // A Task in parts: conflict rounds and the reviewer's branch line follow the current part's branch, not
             // the Task's first branch, which the first part's merge deleted.
