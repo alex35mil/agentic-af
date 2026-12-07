@@ -71,6 +71,7 @@ import {
     FINAL_CODE_LAYOUT_CHECKS,
     parentTaskListChecks,
     PLAN_CODE_LAYOUT_CHECKS,
+    PLAN_COMMIT_STEP_CHECKS,
     REVIEW_AUTHORITY_INSTRUCTIONS,
 } from "./checks.js"
 
@@ -942,7 +943,10 @@ function conflictRoundFocus(round: Extract<DeliverableReviewRound, { phase: "con
 function deliverableRoundFocus(round: DeliverableReviewRound, artifact: string, planned: boolean): string {
     switch (round.phase) {
         case "plan":
-            return "Plan review focus: would work that follows this plan ship a defect or break a stated requirement? Check hidden assumptions, risky files, missing verification of the behavior at stake, and product or domain decisions the plan makes without the user. Do not require boilerplate sections or more detail than the work needs."
+            return [
+                "Plan review focus: would work that follows this plan ship a defect or break a stated requirement? Check hidden assumptions, risky files, missing verification of the behavior at stake, and product or domain decisions the plan makes without the user. Do not require boilerplate sections or more detail than the work needs.",
+                PLAN_COMMIT_STEP_CHECKS,
+            ].join(" ")
         case "interim":
             return "Interim review focus: adversarially review current work or the requested subject. Inspect only what is needed and call out uncertainty, missing evidence, and concrete next actions."
         case "final":

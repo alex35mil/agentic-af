@@ -41,7 +41,11 @@ import { chooseReviewPass, reviewPassNotice, reviewPassPrompt } from "../workflo
 import type { ReviewAgentRunOptions, ReviewAgentRunResult } from "../extensions/review/engine/agent.ts"
 import { executeReviewRound, recordRoundResponse, renderReviewRoundResult } from "../extensions/review/engine/round.ts"
 import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../extensions/review/engine/prompt.ts"
-import { FINAL_CODE_LAYOUT_CHECKS, PLAN_CODE_LAYOUT_CHECKS } from "../workflows/extensions/review/checks.ts"
+import {
+    FINAL_CODE_LAYOUT_CHECKS,
+    PLAN_CODE_LAYOUT_CHECKS,
+    PLAN_COMMIT_STEP_CHECKS,
+} from "../workflows/extensions/review/checks.ts"
 import { writeConfig } from "./host-runtime.ts"
 
 function runResult(finalOutput: string, exitCode = 0): ReviewAgentRunResult {
@@ -1086,6 +1090,9 @@ describe("workflow reviewer isolation", () => {
 
             assert.ok((await plan()).includes(PLAN_CODE_LAYOUT_CHECKS))
             assert.ok((await final()).includes(FINAL_CODE_LAYOUT_CHECKS))
+            // Every plan round checks that planned commit steps build one at a time; other rounds don't.
+            assert.ok((await plan()).includes(PLAN_COMMIT_STEP_CHECKS))
+            assert.ok(!(await final()).includes(PLAN_COMMIT_STEP_CHECKS))
             assert.doesNotMatch(await interim(), /Code layout \(the code-structure rule is active\)/)
 
             // A plan that lists subtasks leaves layout to each subtask.
