@@ -609,6 +609,76 @@ describe("native rules model delivery", () => {
         }
     })
 
+    it("counts a rule the model wrote, or edited from a seen version, as seen in its new version", async () => {
+        const h = await nativeSessionFixture({ extensions, setup, tools: ["read", "write", "edit"] })
+        try {
+            h.respond(read(), answer("Rules received"))
+            await h.prompt("Read the target")
+            const rewritten = "Rewritten fixture contract: the model wrote this version itself."
+            h.respond(
+                // A write authors the whole file: its new version is seen, so the next edit in its scope goes through.
+                call({
+                    name: "write",
+                    arguments: {
+                        path: ".agents/rules/scoped.md",
+                        content: `---\npaths: ["*.txt"]\n---\n${rewritten}\n`,
+                    },
+                }),
+                write(),
+                // An edit from a seen version: the result is known too.
+                call({
+                    name: "edit",
+                    arguments: {
+                        path: ".agents/rules/scoped.md",
+                        edits: [{ oldText: "wrote this version itself", newText: "edited this version" }],
+                    },
+                }),
+                call({ name: "write", arguments: { path: "other.txt", content: "after" } }),
+                answer("Done"),
+            )
+            await h.prompt("Update the rule, then apply the change")
+            assert.deepEqual(
+                toolResults(h.events, "write").map((event) => event.isError),
+                [false, false, false],
+            )
+            assert.equal(fs.readFileSync(path.join(h.root, "target.txt"), "utf8"), "after")
+            assert.equal(fs.readFileSync(path.join(h.root, "other.txt"), "utf8"), "after")
+            // The edit landed, so the last write ran against the edited version, not the written one.
+            assert.equal(toolResults(h.events, "edit")[0].isError, false)
+            assert.match(fs.readFileSync(path.join(h.root, ".agents/rules/scoped.md"), "utf8"), /edited this version/)
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("keeps a rule unseen when the model edited a version it hadn't seen", async () => {
+        const h = await nativeSessionFixture({ extensions, setup, tools: ["read", "write", "edit"] })
+        try {
+            h.respond(
+                // The model never read the scoped rule: an edit changes text it doesn't know.
+                call({
+                    name: "edit",
+                    arguments: {
+                        path: ".agents/rules/scoped.md",
+                        edits: [{ oldText: "name the contract", newText: "state the contract" }],
+                    },
+                }),
+                write(),
+                read(),
+                write(),
+                answer("Done"),
+            )
+            await h.prompt("Edit the rule, then apply the change")
+            assert.equal(toolResults(h.events, "edit")[0].isError, false)
+            assert.deepEqual(
+                toolResults(h.events, "write").map((event) => event.isError),
+                [true, false],
+            )
+        } finally {
+            await h.cleanup()
+        }
+    })
+
     it("requires delivery of changed rule contents before another edit", async () => {
         const h = await nativeSessionFixture({ extensions, setup, tools: ["read", "write", "edit"] })
         try {
