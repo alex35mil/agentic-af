@@ -78,6 +78,9 @@ struct ConversationView: View {
     @State private var scroll: ConversationScroll
     /// The opening conversation's two waits to show it: its geometry resting, and the deadline after the snapshot.
     @State private var opening = OpeningTimers()
+    /// The prompt box's top, in global coordinates (0 until measured): a drag from the history that reaches it hides the
+    /// on-screen keyboard.
+    @State private var boxTop: CGFloat = 0
     @Environment(ActionHandler.self) private var actions
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var width
@@ -197,8 +200,9 @@ struct ConversationView: View {
         }
         .scrollPosition($position)
         .scrollContentBackground(.hidden)
-        // On iOS, scrolling or tapping the history hides the on-screen keyboard (not with a hardware keyboard).
-        .dismissesKeyboard()
+        // On iOS, a tap on the history, or a drag from it that reaches the box, hides the on-screen keyboard (not with a
+        // hardware keyboard).
+        .dismissesKeyboard(below: boxTop)
         .animation(.easeInOut(duration: 0.15), value: scroll.offersBottom)
         // Opening follows the conversation (hidden until it settles), as does sending a message.
         .onAppear { handle(.follow) }
@@ -276,6 +280,11 @@ struct ConversationView: View {
         // Room below only. Nothing behind the box but the screen's canvas: the conversation shows through around it. A band
         // of its own never matched the canvas, its grid lines included, whatever its tint.
         .padding(.bottom, theme.space.s)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.frame(in: .global).minY
+        } action: {
+            boxTop = $0
+        }
     }
 
     /// Where the ↓ button sits across the box, by the window's width, as the app's layout goes (`RemoteRoot`):
