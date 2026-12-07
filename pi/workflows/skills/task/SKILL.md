@@ -117,8 +117,7 @@ Follow the Deliverable resume steps. With a tracker item, first call `check_task
 New work, with no issue yet. Settle the [intake](../../references/intake.md), then:
 
 1. **Create:** call `preflight_task`, then create the issue as the [GitHub](../../references/integrations/tracker/github.md#new-work) or [Linear](../../references/integrations/tracker/linear.md#new-work) tracker reference describes.
-2. **Initialize:** read the created issue and call `init_task` with the intake values and its reads.
-3. **Before planning,** finish board setup and the blocker check as that section describes.
+2. **Start:** read the created issue and call `start_task` with it as `reads.issue` and the create call as `reads.created`, and follow its replies as [Initialize](#initialize) describes.
 
 #### Local Task
 

@@ -326,6 +326,19 @@ public struct Keymap: Sendable, Hashable {
             (KeySequence(KeyChord(.down, [.option])), .action(.nextSession)),
             (KeySequence(KeyChord(.up, [.option])), .action(.previousSession)),
         ]),
+        // The conversation's, so they work from its prompt box too. ⌥⌘ and the arrows: ⌘↑ and ⌘↓ are the box's own
+        // (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
+        KeymapBlock(
+            context: [.conversation],
+            bindings: [
+                (KeySequence(KeyChord(.up, [.option, .command])), .action(.scrollLinesUp)),
+                (KeySequence(KeyChord(.down, [.option, .command])), .action(.scrollLinesDown)),
+                (KeySequence(KeyChord(.up, [.option, .shift, .command])), .action(.scrollLineUp)),
+                (KeySequence(KeyChord(.down, [.option, .shift, .command])), .action(.scrollLineDown)),
+                (KeySequence(KeyChord(.left, [.option, .command])), .action(.scrollToFirstResponse)),
+                (KeySequence(KeyChord(.right, [.option, .command])), .action(.scrollToLastResponse)),
+                (KeySequence(KeyChord(.b, [.option, .command])), .action(.scrollToBottom)),
+            ]),
         KeymapBlock(
             context: [.prompt],
             bindings: [

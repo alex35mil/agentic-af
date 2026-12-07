@@ -337,13 +337,15 @@ public actor Connection {
         models[session]
     }
 
-    /// Loads older items into the watched model.
-    public func loadEarlier(_ session: SessionKey, limit: Int? = nil) async throws {
-        guard let first = models[session]?.items.first else { return }
+    /// Loads older items into the watched model, and returns the page; the model with it comes as an event, as every
+    /// change does. Nil when the model has no items to load before.
+    public func loadEarlier(_ session: SessionKey, limit: Int? = nil) async throws -> ConversationHistory? {
+        guard let first = models[session]?.items.first else { return nil }
         let page = try decode(
             try await send(.conversationHistory(session, before: first.id, limit: limit)), as: ConversationHistory.self)
         models[session]?.prepend(page)
         if let model = models[session] { continuation.yield(.session(model)) }
+        return page
     }
 
     public func toolOutput(_ session: SessionKey, callID: String) async throws -> JSON {

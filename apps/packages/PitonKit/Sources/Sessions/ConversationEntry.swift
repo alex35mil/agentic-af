@@ -129,6 +129,22 @@ public enum ToolGroup: Sendable, Hashable, Identifiable {
     }
 }
 
+extension [ConversationEntry] {
+    /// The agent's responses in the latest turn, oldest first: the agent messages after the last user message. A silent
+    /// message is part of a tool block, so it isn't one.
+    public var latestResponses: [ItemID] {
+        var responses: [ItemID] = []
+        for entry in reversed() {
+            switch entry {
+            case .user: return responses.reversed()
+            case .assistant(let message): responses.append(message.id)
+            case .tools, .summary, .notice, .other: break
+            }
+        }
+        return responses.reversed()
+    }
+}
+
 extension ConversationEntry {
     /// The entries for `displays`, oldest first. A run takes the id of the earliest run in `previous` whose id is one of
     /// its own calls, else its first call's: appended calls, earlier calls from a history page, and two runs merging keep

@@ -36,6 +36,8 @@ public final class ActionHandler {
     var tooltip: WindowTooltip?
     /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
     private(set) var promptRequests = PromptRequests()
+    /// The conversation's keys: the last move asked for, which the conversation on screen makes.
+    private(set) var scrollRequest: ScrollRequest?
     /// Projects whose stopped sessions the session list shows: the rows ⌥↓ and ⌥↑ move through follow it.
     private(set) var unfoldedProjects: Set<String> = []
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
@@ -119,6 +121,10 @@ public final class ActionHandler {
             return activeSelector?.model.action(for: action) != nil
         // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
+        // The conversation on screen: a live session's, with no modal over it.
+        case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom,
+            .scrollToFirstResponse, .scrollToLastResponse:
+            return modals.isEmpty && activeSession != nil
         }
     }
 
@@ -145,7 +151,18 @@ public final class ActionHandler {
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
         case .focusImages: promptRequests.focusImages += 1
+        case .scrollLineUp: scroll(.lines(-1))
+        case .scrollLineDown: scroll(.lines(1))
+        case .scrollLinesUp: scroll(.lines(-AppAction.scrollStep))
+        case .scrollLinesDown: scroll(.lines(AppAction.scrollStep))
+        case .scrollToBottom: scroll(.bottom)
+        case .scrollToFirstResponse: scroll(.firstResponse)
+        case .scrollToLastResponse: scroll(.lastResponse)
         }
+    }
+
+    private func scroll(_ move: ScrollRequest.Move) {
+        scrollRequest = ScrollRequest(move: move, count: (scrollRequest?.count ?? 0) + 1)
     }
 
     /// Runs `action` from a button or menu in the focused path.
@@ -370,6 +387,21 @@ struct NewPrompt: Hashable, Identifiable {
         self.saved = true
         self.sending = .afterEditing
     }
+}
+
+/// A move the keys asked of the conversation on screen. `count` tells a repeat of the same move from the last one.
+struct ScrollRequest: Equatable {
+    /// What the conversation works out into a `ConversationMove`: a line is its body text's.
+    enum Move: Equatable {
+        /// Down by this many lines, up when negative.
+        case lines(Int)
+        case bottom
+        case firstResponse
+        case lastResponse
+    }
+
+    let move: Move
+    let count: Int
 }
 
 /// Requests from the keys for the prompt box on screen: each count's change opens that control.
