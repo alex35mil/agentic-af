@@ -7,6 +7,7 @@ public struct SessionView: View {
     let store: Store
     let session: SessionKey
     @Environment(ActionHandler.self) private var actions
+    @Environment(\.imageLibraries) private var images
 
     public init(store: Store, session: SessionKey) {
         self.store = store
@@ -22,7 +23,9 @@ public struct SessionView: View {
                 // and back; a resume or a stopped session is another.
                 SessionStateView(store: store, session: entry).id("\(session)-\(entry.state.screen)")
             } else {
-                ConversationView(store: store, session: session, draft: entry?.draft)
+                ConversationView(
+                    store: store, session: session, draft: entry?.draft,
+                    images: images?.library(for: session) ?? ImageLibrary(store: store))
             }
         }
         .navigationTitle(entry?.displayTitle ?? "Session")
@@ -70,18 +73,19 @@ struct ConversationView: View {
     @State private var attachments: DraftImages
     /// The conversation's scroll position: the only way the app scrolls it, as `scroll` says.
     @State private var position = ScrollPosition()
-    /// Who moves the conversation: it follows the newest items at its end, or stays where the user scrolled it.
-    @State private var scroll = ConversationScroll()
+    /// Who moves the conversation: it follows the newest items at its end, or stays where the user scrolled it. A session
+    /// the store kept opens following, at once; one opened for the first time opens hidden until it settles.
+    @State private var scroll: ConversationScroll
     /// The opening conversation's two waits to show it: its geometry resting, and the deadline after the snapshot.
     @State private var opening = OpeningTimers()
     @Environment(ActionHandler.self) private var actions
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var width
     #endif
-    /// The session's images, fetched once while the conversation is open.
-    @State private var images: ImageLibrary
+    /// The session's images, fetched once while the store keeps the session (`ImageLibraries`).
+    let images: ImageLibrary
 
-    init(store: Store, session: SessionKey, draft: SessionDraft?) {
+    init(store: Store, session: SessionKey, draft: SessionDraft?, images: ImageLibrary) {
         self.store = store
         self.session = session
         self.hostDraft = draft
@@ -89,7 +93,8 @@ struct ConversationView: View {
             store: store, target: .session(session), key: draft?.key ?? UUID().uuidString, existing: draft?.text)
         _draft = State(initialValue: box)
         _attachments = State(initialValue: DraftImages(store: store, draft: box, attached: draft?.images ?? []))
-        _images = State(initialValue: ImageLibrary(store: store))
+        self.images = images
+        _scroll = State(initialValue: ConversationScroll(start: store.models[session] == nil ? .opening : .following))
     }
 
     private var model: SessionModel? { store.models[session] }
@@ -145,6 +150,9 @@ struct ConversationView: View {
         // and take room, a bar down the middle of the window beside a centered column. The ↓ button above the box
         // takes the conversation back to its end.
         .scrollIndicators(.never)
+        // Its first frame at the end: a kept session shows at once, with no hidden wait to get there.
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+
         // Every scroll the app makes goes through `scroll` (`ConversationScroll`), one state for who moves the conversation:
         // following its end, the user scrolling, or the user reading away from it. Its geometry and the user's scroll
         // phase are its inputs; a command it returns is applied to the one `position`. Two scrollers that each decided

@@ -670,8 +670,20 @@ struct IntegrationTests {
                     state: { "\(endpoint) round \(round): models=\(store.models.keys)" },
                     { store.models[session.key]?.resumePoint != nil })
                 store.unwatch(session.key)
-                #expect(store.models[session.key] == nil)
+                #expect(store.models[session.key] != nil, "kept after the unwatch, to show at once next time")
             }
+            // Something happens while it isn't watched: watching it again shows the kept copy at once, then catches it
+            // up.
+            let kept = try #require(store.models[session.key])
+            try await local.sendMessage(session.key, text: "while unwatched")
+            try await Task.sleep(for: .seconds(1))
+            store.watch(session.key)
+            #expect(store.models[session.key] == kept, "the kept copy shows before the daemon answers")
+            try await eventually(
+                state: { "\(endpoint): \(store.models[session.key].flatMap(assistantText) ?? "-")" },
+                { store.models[session.key].flatMap(assistantText) == "echo: while unwatched" })
+            #expect(store.models[session.key]?.resumePoint?.view == kept.resumePoint?.view, "caught up")
+            store.unwatch(session.key)
             // Back, then straight back in (old screen's unwatch, then the new screen's watch) on an idle session: no
             // new changes will come, so the model has to come from a snapshot after the re-watch.
             store.watch(session.key)

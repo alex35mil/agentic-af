@@ -83,6 +83,37 @@ enum ImageSource: Hashable {
     }
 }
 
+/// Each shown session's `ImageLibrary`, so a session switched back to has its images at once instead of fetching them
+/// again. One per window (`RootView` owns it, in the environment); a session's library lives as long as the store keeps
+/// its model (`Store.shown`), and a new run of the session (another view, whose image ids start again) gets a new one.
+@MainActor @Observable final class ImageLibraries {
+    @ObservationIgnored let store: Store
+    @ObservationIgnored private var libraries: [SessionKey: (view: ViewID?, library: ImageLibrary)] = [:]
+
+    init(store: Store) {
+        self.store = store
+    }
+
+    /// `session`'s library, for the view its model is of.
+    func library(for session: SessionKey) -> ImageLibrary {
+        let view = store.models[session]?.resumePoint?.view
+        if let kept = libraries[session], kept.view == view || view == nil { return kept.library }
+        let library = ImageLibrary(store: store)
+        libraries[session] = (view, library)
+        return library
+    }
+
+    /// Lets go of the libraries of sessions the store no longer keeps.
+    func prune(keeping shown: Set<SessionKey>) {
+        libraries = libraries.filter { shown.contains($0.key) }
+    }
+}
+
+extension EnvironmentValues {
+    /// The window's image libraries; nil outside a window (a preview), where each conversation fetches its own.
+    @Entry var imageLibraries: ImageLibraries?
+}
+
 /// A row of images open in the viewer, at `index`: a message's, or a prompt box's attachments.
 @MainActor @Observable final class ImageGallery {
     let images: [ImageSource]

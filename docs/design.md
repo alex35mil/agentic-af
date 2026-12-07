@@ -1003,14 +1003,19 @@ surface's outline is drawn inside its edge (`pitonShape` uses `strokeBorder`): c
 a translucent outline sat outside the fill, and a card's outline showed through it under the box.
 One state decides who moves the conversation (`ConversationScroll`), and the view applies its commands to one scroll position:
 
-- **Opening:** a session's conversation is hidden while it settles at its end (the snapshot arriving, items measuring
-  themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly scrolls there
-  on opening or on switching back. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames
-  short of the end on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at
-  most 1 s after its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the
-  split view cancels the detail's view tasks while it stays on screen, which left the conversation hidden for good. Until
-  the snapshot arrives, a spinner shows over the hidden conversation.
+- **Opening:** a session opened for the first time is hidden while it settles at its end (the snapshot arriving, items
+  measuring themselves), and shows once its geometry has rested 300 ms, already at the end: it no longer visibly
+  scrolls there. In an AppKit probe switching between two sessions, 120 ms showed a couple of frames short of the end
+  on every switch; 300 ms showed none. A session streaming faster than that never rests: it shows at most 1 s after
+  its snapshot, following its end. Both waits are unstructured tasks, not view tasks: on the iPhone the split view
+  cancels the detail's view tasks while it stays on screen, which left the conversation hidden for good. Until the
+  snapshot arrives, a spinner shows over the hidden conversation.
   A change of mode is logged (`scroll` category, debug).
+- **Switching back:** the app keeps the history (and images) of the last 5 sessions it stopped watching. Switching to
+  one shows it at once, following its end (the scroll view's initial offset anchored at the bottom), with no hidden
+  wait, and catches it up in one update ("Resume" under "Session view"). The bench's `switching` phase measures its
+  first frame 0 pt short of where it settles. Stopping watching still happens on every switch: watching costs the host
+  (streamed changes, the context panel's Git, tracker, and forge work). A kept session that stops or ends is let go.
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
 - **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
@@ -1271,7 +1276,7 @@ Every connection starts with a hello declaring its protocol:
   - `sessions.list` (every session in any state), `sessions.subscribe` (list changes);
   - `projects.list`, `project.favorite`, `project.open`, `project.workers`, `project.sessions`; `draft.save`, `draft.retarget`;
     `session.create`, `session.retry`, `session.resume`, `session.discard`, `session.rename`, `session.stop {id}`;
-  - `session.watch {id, from?}` → snapshot + changes, `session.unwatch`, `conversation.history {id, before, limit}`;
+  - `session.watch {id, from?}` → snapshot (or a catch-up) + changes, `session.unwatch`, `conversation.history {id, before, limit}`;
   - `session.send {id, message_id, text, images?, mode: prompt|steer|follow_up}`, `session.abort {id}`,
     `session.answer {id, requestId, value|confirmed|cancelled}`, `session.decide {id, question, answer}` (a Piton
     question's typed answer);

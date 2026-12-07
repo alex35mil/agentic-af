@@ -191,6 +191,17 @@ What these show:
 - **Streaming and scrolling** are SwiftUI laying out the conversation. Working out a message's text and Markdown once per
   change (`ItemDisplay`) instead of in `body` took 4% off streaming's instructions; the rest is layout.
 
+**Returning to a session** (#496, same machine, median of 5 runs). Before, a return replayed every missed change, each
+applied and drawn on its own, and a switch back reopened the session from a snapshot, hidden until it settled. After,
+the daemon catches the app up in one line and the app keeps the last 5 sessions it showed:
+
+| Return | Before: seconds | Before: M instructions | After: seconds | After: M instructions | Points short |
+| --- | --- | --- | --- | --- | --- |
+| returning (2,000 changes away) | 6.80 | 95,740 | 0.06 | 1,283 | 0 |
+| switching (⌥↑, ⌥↓ back) | 1.05 | 27,662 | 0.26 | 5,409 | 0 |
+
+The other phases stayed within 2% of their instructions per second.
+
 ## Getting the app on the iPhone and iPad
 
 Two ways to install the same app, both host-only (signing uses the login keychain; installs and uploads need the
