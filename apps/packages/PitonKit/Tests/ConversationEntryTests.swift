@@ -186,4 +186,17 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(model.entries.isEmpty)
 }
 
+/// The latest turn's responses are its agent messages with something of their own, after the last user message: a
+/// silent one is part of a tool block. Before any, there are none; a conversation without a user message has its all.
+@Test func latestResponses() throws {
+    let model = try conversation([
+        try user(1), try agent(2, text: "old"), try user(3), try agent(4, text: "first"), try agent(5), try tool(6),
+        try notice(7), try agent(8, text: "last"),
+    ])
+    #expect(model.entries.latestResponses == [4, 8])
+    #expect(try conversation([try user(1), try agent(2), try tool(3)]).entries.latestResponses.isEmpty)
+    #expect(try conversation([try agent(1, text: "a"), try user(2)]).entries.latestResponses.isEmpty)
+    #expect(try conversation([try agent(1, text: "a")]).entries.latestResponses == [1])
+}
+
 private struct Unexpected: Error {}

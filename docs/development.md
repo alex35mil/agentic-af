@@ -135,10 +135,10 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
 `mise run apps:bench` measures what showing a long conversation costs the Mac app. `piton-bench`
 (`apps/packages/PitonBench/`) opens the app's real window (`RootView`) on one session, through the app's own `Store`
 and WebSocket transport, to a fake daemon on loopback that serves a fixed conversation (`LongConversation`: 200 items,
-Markdown, code blocks, tool calls with output) and a short second session. The fake daemon keeps each session's items
-and change lines, so it resumes a reconnecting client as the daemon does. It needs no daemon or pi and runs in a
-sandboxed worker, but needs a logged-in session that can show windows. It takes the window through seven phases, each
-settled for 2 s, then measured:
+Markdown, code blocks, tool calls with output, and 400 older items `conversation.history` pages through) and a short
+second session. The fake daemon keeps each session's items and change lines, so it resumes a reconnecting client as the
+daemon does. It needs no daemon or pi and runs in a sandboxed worker, but needs a logged-in session that can show
+windows. It takes the window through eight phases, each settled for 2 s, then measured:
 
 - `idle`: nothing changes.
 - `thinking`: the last agent message thinks, so only its indicator animates.
@@ -150,6 +150,9 @@ settled for 2 s, then measured:
   turns of streamed text and four tool calls each). The app reconnects on its own and resumes; measured until it has
   every change, and 1 s after.
 - `switching`: ⌥↑ to the short session and ⌥↓ back to the conversation, five times.
+- `loading`: the wheel scrolls to the conversation's top, where four pages of 50 older items load, one after another.
+  The fake daemon holds each page until the conversation is at rest, then lets it land. A conversation that doesn't
+  load by itself gets the request a "Load earlier" button would make, once it's at the top.
 
 For each phase it prints the process's CPU and the main thread's busy time, as a percentage of one core, and the
 instructions the process retired per second, each the median of `--runs` runs (3 by default), each run in its own
@@ -163,6 +166,10 @@ retired meanwhile, and how many points short of where it settled the conversatio
 resume reaching the fake daemon until the app's model has the last change; `switching`: from the key back until the
 conversation is drawn, the median of the five). SwiftUI's opacity, which hides an opening conversation, shows on no
 AppKit view or layer, so "drawn" is read from the window's pixels: light text on the dark canvas.
+
+For `loading` it also prints how far what was shown moved as a page landed, the largest of every page and run: the
+window's pixel rows before and after, matched at the offset where they agree best. A move out of view counts as the
+view's height.
 
 PitonKit's `ConversationPerformanceTests` (run with `apps:test:unit`) time the model's share over the same
 conversation: applying a streaming turn, and working out what each item shows (`ItemDisplay`). They print averages
@@ -218,6 +225,21 @@ The conversation is taller (lists and code blocks take room raw text didn't: 34,
 
 Scrolling varies about 5% between sets of runs of the same code. Drawing paragraphs with a TextKit 2 `NSTextView` in
 place of `Text` (a probe, not kept) cost more: streaming 1,560 and scrolling 9,365.
+
+**Reading position, older history, and keyboard scrolling** (#582, same machine, median of 5; before: main at `9b1498c`
+with this Task's bench). Older history loads by itself near the top, with what's shown kept in place as each page lands;
+the conversation reports each entry's frame, so a spot can be kept and placed.
+
+| Phase | Before: M instructions/s | After: M instructions/s |
+| --- | --- | --- |
+| thinking | 266 | 265 |
+| streaming | 1,044 | 1,082 |
+| scrolling | 7,534 | 7,095 |
+| returning | 834 | 830 |
+| switching | 4,049 | 4,004 |
+| loading | 8,948 | 8,996 |
+
+A page landing moved what was shown by 900 points before (out of view: the view's height), and 0 after.
 
 ## Getting the app on the iPhone and iPad
 

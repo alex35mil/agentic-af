@@ -78,6 +78,9 @@ public final class Store {
     public private(set) var contexts: [SessionKey: SessionContext] = [:]
     /// The context boxes switched in each session, kept while the app runs; a session's switches outlive its watch.
     public var contextModes = ContextBoxModes()
+    /// Where the user left each conversation reading, while the app runs: it opens there again. A conversation left
+    /// following its end has none. Not observed: the conversation reads it as it opens, and writes it as it scrolls.
+    @ObservationIgnored public var readingSpots: [SessionKey: ReadingSpot] = [:]
     /// The last failed request, for the UI to show.
     public var lastError: String?
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it
@@ -258,6 +261,7 @@ public final class Store {
         models[session] = nil
         _ = kept.take(session)
         contexts[session] = nil
+        readingSpots[session] = nil
         for index in outbox.indices where outbox[index].session == session && outbox[index].state == .sending {
             outbox[index].state = .failed("the session ended")
         }
@@ -621,8 +625,16 @@ public final class Store {
         try await require().workspaceTree()
     }
 
-    public func loadEarlier(_ session: SessionKey) async {
-        await attempt { try await self.require().loadEarlier(session) }
+    /// Loads the page of older items before the watched model's first. The model with the page comes after, as every
+    /// change does: `models` may not have it yet when this returns.
+    public func loadEarlier(_ session: SessionKey) async -> EarlierLoad {
+        do {
+            guard let page = try await require().loadEarlier(session) else { return .loaded(more: false) }
+            return .loaded(more: page.hasMore)
+        } catch {
+            lastError = String(describing: error)
+            return .failed
+        }
     }
 
     public func toolOutput(_ session: SessionKey, callID: String) async -> JSON? {

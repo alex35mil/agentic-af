@@ -105,6 +105,49 @@ final class BenchWindow {
         scroller.scrollWheel(with: Self.wheel(0, phase: .ended))
     }
 
+    /// What `scroller`'s visible area shows, row by row: the share of light pixels (text) in each pixel row. Two of these
+    /// compared (`shift`) say how far the shown content moved.
+    func rows(_ scroller: NSScrollView) -> [Double] {
+        guard let content = window.contentView else { return [] }
+        let area = scroller.convert(scroller.bounds, to: content)
+        guard area.width > 0, area.height > 0, let bitmap = content.bitmapImageRepForCachingDisplay(in: area) else {
+            return []
+        }
+        content.cacheDisplay(in: area, to: bitmap)
+        return (0..<bitmap.pixelsHigh).map { y in
+            var light = 0
+            var total = 0
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                total += 1
+                if let color = bitmap.colorAt(x: x, y: y), color.brightnessComponent > 0.6 { light += 1 }
+            }
+            return total > 0 ? Double(light) / Double(total) : 0
+        }
+    }
+
+    /// How many points the content shown in `before` moved to show `after`: the vertical offset at which the two match
+    /// best, over at least half the area; the area's height when nothing matches (the content moved out of view).
+    func shift(from before: [Double], to after: [Double]) -> Double {
+        let height = min(before.count, after.count)
+        guard height > 0 else { return 0 }
+        let scale = window.backingScaleFactor
+        var best: (offset: Int, error: Double) = (0, .infinity)
+        for offset in -(height / 2)...(height / 2) {
+            var error = 0.0
+            var count = 0
+            for y in max(0, -offset)..<min(height, height - offset) {
+                error += abs(before[y] - after[y + offset])
+                count += 1
+            }
+            let mean = error / Double(max(count, 1))
+            if mean < best.error { best = (offset, mean) }
+        }
+        // Text covers a few percent of a row; a match whose rows differ that much on average is no match.
+        let ink = before.reduce(0, +) / Double(height)
+        guard best.error < ink * 0.25 else { return Double(height) / scale }
+        return Double(abs(best.offset)) / scale
+    }
+
     /// The window's content as `<name>.png` in `folder`, when there is one: what a phase measured.
     func screenshot(to folder: URL?, _ name: String) {
         guard let url = folder?.appendingPathComponent("\(name).png"), let view = window.contentView,

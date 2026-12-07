@@ -33,6 +33,10 @@ enum Phase: String, CaseIterable {
     /// ⌥↑ to a short second session and ⌥↓ back to the conversation, five times. Measured from each switch back until
     /// the conversation shows.
     case switching
+    /// The user's wheel scrolls to the top of the conversation, where older history loads: four pages of 50 items, each
+    /// one landing while the conversation is at rest. Measured over the whole phase; also how far each landing moved what
+    /// was shown.
+    case loading
 }
 
 /// How long the conversation settles before a phase is measured, and how long it's measured.
@@ -47,9 +51,11 @@ struct Run {
     let screenshots: URL?
 
     func measure() async throws -> Measurement {
-        let conversation = LongConversation(count: items)
+        let conversation = LongConversation(count: items, older: Script.older)
         let daemon = try FakeDaemon(sessions: [
-            BenchSession(key: LongConversation.session, title: LongConversation.title, items: conversation.items),
+            BenchSession(
+                key: LongConversation.session, title: LongConversation.title, items: conversation.items,
+                older: conversation.older),
             BenchSession(key: Script.other, title: "Another session", items: LongConversation(count: 3).items),
         ])
         let store = Store(endpoint: .remote(url: try await daemon.start()), client: "piton-bench", device: .mac)
@@ -67,9 +73,13 @@ struct Run {
             try await Task.sleep(for: settle)
             window.screenshot(to: screenshots, "\(phase.rawValue)-start")
             let start = Usage.now(main: mainThread)
-            let returns = try await script.run(phase, daemon, store, window, scroller, mainThread)
+            let outcome = try await script.run(phase, daemon, store, window, scroller, mainThread)
             measurement.costs[phase.rawValue] = Usage.now(main: mainThread).cost(since: start)
-            if let returns { measurement.returns[phase.rawValue] = returns }
+            switch outcome {
+            case .measured: break
+            case .returned(let returns): measurement.returns[phase.rawValue] = returns
+            case .landed(let moved): measurement.landings[phase.rawValue] = moved
+            }
             // A display that slept meanwhile drew nothing: the phase measured less than it costs.
             guard window.window.occlusionState.contains(.visible), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
                 throw BenchError.notDrawn(phase.rawValue)
@@ -84,10 +94,21 @@ struct Run {
     }
 }
 
-/// What one run measured: each phase's cost, and how long the return phases took to show the conversation.
+/// What one run measured: each phase's cost, how long the return phases took to show the conversation, and how far
+/// loading earlier history moved what was shown.
 struct Measurement: Codable {
     var costs: [String: Cost] = [:]
     var returns: [String: Return] = [:]
+    var landings: [String: Double] = [:]
+}
+
+/// What a phase measured besides its cost.
+enum Outcome {
+    case measured
+    case returned(Return)
+    /// Points the conversation's shown content moved as a page of older items landed, the largest of the phase's pages;
+    /// the conversation's visible height when it moved out of view.
+    case landed(Double)
 }
 
 /// A return to the conversation: how long it took to show it current, and how far short of its end it first showed.
@@ -118,12 +139,18 @@ struct Script {
     /// The short second session the switching phase goes to: listed above the conversation (keys order the list, newest
     /// first), so ⌥↑ goes to it and ⌥↓ back.
     static let other: SessionKey = LongConversation.session + 1
+    /// Older items before the conversation's window, for the loading phase: eight pages of 50.
+    static let older = 400
+    /// The pages the loading phase lands.
+    static let pages = 4
 
     /// What starts the phase: changes made before it settles, which aren't measured.
     func enter(_ phase: Phase, _ daemon: FakeDaemon) {
         switch phase {
         case .idle, .returning, .switching:
             break
+        case .loading:
+            daemon.holdHistory()
         case .thinking:
             daemon.apply([
                 append(
@@ -156,15 +183,15 @@ struct Script {
     func run(
         _ phase: Phase, _ daemon: FakeDaemon, _ store: Store, _ window: BenchWindow, _ scroller: NSScrollView,
         _ mainThread: thread_act_t
-    ) async throws -> Return? {
+    ) async throws -> Outcome {
         switch phase {
         case .idle, .thinking, .working:
             try await Task.sleep(for: .seconds(measured))
-            return nil
+            return .measured
         case .streaming:
             daemon.stream(streaming())
             try await Task.sleep(for: .seconds(measured))
-            return nil
+            return .measured
         case .scrolling:
             let from = scroller.contentView.bounds.origin.y
             await window.scroll(scroller, delta: 40, frames: 150)
@@ -172,7 +199,32 @@ struct Script {
             await window.scroll(scroller, delta: -40, frames: 150)
             // A wheel that didn't move the conversation measured nothing: fail rather than report it.
             guard from - top > 3000 else { throw BenchError.didNotScroll(from: Int(from), to: Int(top)) }
-            return nil
+            return .measured
+        case .loading:
+            var moved: Double = 0
+            for _ in 0..<Self.pages {
+                // Up until a page is asked for: the conversation asks near its top. A conversation that doesn't load
+                // by itself (a "Load earlier" button) gets the request the button would make, once at the top.
+                let deadline = ContinuousClock.now + .seconds(20)
+                while await daemon.heldHistory() == 0 {
+                    guard ContinuousClock.now < deadline else { throw BenchError.noHistoryRequest }
+                    await window.scroll(scroller, delta: 200, frames: 20)
+                    try await Task.sleep(for: .milliseconds(300))
+                    if scroller.contentView.bounds.origin.y + scroller.contentInsets.top < 1,
+                        await daemon.heldHistory() == 0
+                    {
+                        Task { await store.loadEarlier(LongConversation.session) }
+                        try await Task.sleep(for: .milliseconds(200))
+                    }
+                }
+                // At rest, then the page lands: what was shown should stay where it was.
+                try await Task.sleep(for: .milliseconds(600))
+                let before = window.rows(scroller)
+                daemon.releaseHistory()
+                try await Task.sleep(for: .milliseconds(800))
+                moved = max(moved, window.shift(from: before, to: window.rows(scroller)))
+            }
+            return .landed(moved)
         case .returning:
             let before = Usage.now(main: mainThread)
             let target = await daemon.drop(then: away())
@@ -188,9 +240,10 @@ struct Script {
             // What drawing the caught-up conversation costs too.
             try await Task.sleep(for: .seconds(1))
             let short = abs(window.conversationScroller().map { $0.contentView.bounds.origin.y - first } ?? 0)
-            return Return(
-                seconds: resumed.seconds(to: caughtUp.wall), short: short,
-                instructions: caughtUp.instructions(since: before))
+            return .returned(
+                Return(
+                    seconds: resumed.seconds(to: caughtUp.wall), short: short,
+                    instructions: caughtUp.instructions(since: before)))
         case .switching:
             var seconds: [Double] = []
             var instructions: [Double] = []
@@ -209,9 +262,10 @@ struct Script {
                 short = max(short, shown.short)
                 try await Task.sleep(for: .milliseconds(500))
             }
-            return Return(
-                seconds: seconds.sorted()[seconds.count / 2], short: short,
-                instructions: instructions.sorted()[instructions.count / 2])
+            return .returned(
+                Return(
+                    seconds: seconds.sorted()[seconds.count / 2], short: short,
+                    instructions: instructions.sorted()[instructions.count / 2]))
         }
     }
 
@@ -305,6 +359,7 @@ enum BenchError: Error, CustomStringConvertible {
     case badOutput
     case notCaughtUp(String)
     case notShown(String)
+    case noHistoryRequest
 
     var description: String {
         switch self {
@@ -316,6 +371,7 @@ enum BenchError: Error, CustomStringConvertible {
         case .badOutput: "a run printed no costs"
         case .notCaughtUp(let phase): "the conversation didn't catch up within 60 s during \(phase)"
         case .notShown(let phase): "a switch didn't show its session within 10 s during \(phase)"
+        case .noHistoryRequest: "the conversation didn't ask for older history within 20 s of scrolling to its top"
         }
     }
 }
@@ -390,6 +446,11 @@ func report(_ options: Options) throws {
             seconds: median(back.map(\.seconds)), short: back.map(\.short).max() ?? 0,
             instructions: median(back.map(\.instructions)))
     }
+    var landings: [String: Double] = [:]
+    for phase in Phase.allCases {
+        let moved = runs.compactMap { $0.landings[phase.rawValue] }
+        if let largest = moved.max() { landings[phase.rawValue] = largest }
+    }
     let machine =
         "\(sysctl("hw.model")), \(sysctl("machdep.cpu.brand_string")), \(ProcessInfo.processInfo.processorCount) cores"
     print("piton-bench: commit \(options.commit); \(machine); median of \(options.runs) runs")
@@ -405,6 +466,12 @@ func report(_ options: Options) throws {
         let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
         print(String(format: "%@ %9.2f %16.0f %14.0f", name, back.seconds, back.instructions, back.short))
     }
+    print("landing      points moved (largest of every page and run)")
+    for phase in Phase.allCases {
+        guard let moved = landings[phase.rawValue] else { continue }
+        let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
+        print(String(format: "%@ %9.0f", name, moved))
+    }
     if let path = options.json {
         struct Report: Encodable {
             let commit: String
@@ -412,11 +479,14 @@ func report(_ options: Options) throws {
             let runs: Int
             let phases: [String: Cost]
             let returns: [String: Return]
+            let landings: [String: Double]
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(
-            Report(commit: options.commit, machine: machine, runs: options.runs, phases: medians, returns: returns)
+            Report(
+                commit: options.commit, machine: machine, runs: options.runs, phases: medians, returns: returns,
+                landings: landings)
         )
         .write(to: URL(fileURLWithPath: path))
     }

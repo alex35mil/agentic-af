@@ -74,11 +74,17 @@ struct ConversationView: View {
     /// The conversation's scroll position: the only way the app scrolls it, as `scroll` says.
     @State private var position = ScrollPosition()
     /// Who moves the conversation: it follows the newest items at its end, or stays where the user scrolled it. A session
-    /// the store kept opens following, at once; one opened for the first time opens hidden until it settles.
+    /// the user left reading opens hidden at that spot; one the store kept otherwise opens following, at once; one
+    /// opened for the first time opens hidden until it settles.
     @State private var scroll: ConversationScroll
     /// The opening conversation's two waits to show it: its geometry resting, and the deadline after the snapshot.
     @State private var opening = OpeningTimers()
+    /// Where each entry is in the conversation's content, as it last laid out.
+    @State private var frames = EntryFrames()
+    /// A line of the conversation's text, measured: a keyboard step's unit.
+    @State private var line: CGFloat = 20
     @Environment(ActionHandler.self) private var actions
+    @Environment(\.typography) private var typography
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var width
     #endif
@@ -94,7 +100,11 @@ struct ConversationView: View {
         _draft = State(initialValue: box)
         _attachments = State(initialValue: DraftImages(store: store, draft: box, attached: draft?.images ?? []))
         self.images = images
-        _scroll = State(initialValue: ConversationScroll(start: store.models[session] == nil ? .opening : .following))
+        let start: ConversationScroll.Start =
+            if let spot = store.readingSpots[session] { .spot(spot) } else if store.models[session] == nil {
+                .opening
+            } else { .following }
+        _scroll = State(initialValue: ConversationScroll(start: start))
     }
 
     private var model: SessionModel? { store.models[session] }
@@ -115,6 +125,10 @@ struct ConversationView: View {
                 draft.follow(session: host)
             }
             .onChange(of: hostDraft?.images) { _, images in attachments.follow(images) }
+            // The keys' moves, from anywhere in the window while this conversation is on screen.
+            .onChange(of: actions.scrollRequest) { _, request in
+                if let request { move(request.move) }
+            }
         // Watching is driven by the selection in RootView, not by this view's lifecycle: on iPhone the split view
         // reports the detail as gone right after showing it (onDisappear, task cancellation), while it stays visible.
     }
@@ -122,15 +136,24 @@ struct ConversationView: View {
     private var conversation: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if model?.hasMore == true {
-                    Button("Load earlier") { Task { await store.loadEarlier(session) } }
-                        .buttonStyle(PitonButton(.outline, role: .quiet))
-                        .frame(maxWidth: .infinity)
-                }
                 if let model {
                     ForEach(model.entries) { entry in
                         EntryView(entry: entry, store: store, session: session, images: images)
                             .id(entry.id)
+                            // Where it is in the content: reading spots are read from these, and placed by them.
+                            // Content-space frames change only on layout, not as the conversation scrolls.
+                            .onGeometryChange(for: CGRect.self) {
+                                $0.frame(in: .named(Self.content))
+                            } action: {
+                                frame in
+                                frames.frames[entry.id] = frame
+                                frames.laidOut = true
+                                if scroll.placing?.entry == entry.id {
+                                    handle(.entry(entry.id, top: frame.minY, bottom: frame.maxY))
+                                }
+                            }
+                            // Out of the lazy stack: its frame goes stale as entries around it change.
+                            .onDisappear { frames.frames[entry.id] = nil }
                     }
                 }
                 ForEach(store.outbox(for: session)) { message in
@@ -145,6 +168,18 @@ struct ConversationView: View {
             // The scroll view spans the conversation's area, so it scrolls with the pointer anywhere in it; the cards
             // keep to the column, as the box does.
             .inConversationColumn()
+            // The content's own space: the scroll view's content starts here, so a frame in it is a content y.
+            .coordinateSpace(.named(Self.content))
+            // A line of the conversation's text, as a keyboard step: measured, as the theme's font and spacing make it.
+            .background(alignment: .topLeading) {
+                Text("Line").font(typography.content()).lineSpacing(theme.lineSpacing).hidden()
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height + theme.lineSpacing
+                    } action: {
+                        line = $0
+                    }
+                    .accessibilityHidden(true)
+            }
             // An expanded tool block takes at most part of what shows of the conversation.
             .environment(\.conversationHeight, scroll.metrics?.visible)
         }
@@ -169,12 +204,31 @@ struct ConversationView: View {
                 insetBottom: geometry.contentInsets.bottom)
         } action: { _, new in
             handle(.geometry(new))
+            // A spot being placed: is it there now? Its entry reports only when it lays out, not when the scroll moves.
+            // Not before the stack laid out after the change: until then its frame is the old layout's.
+            if let spot = scroll.placing, frames.laidOut, let frame = frames.frames[spot.entry] {
+                handle(.entry(spot.entry, top: frame.minY, bottom: frame.maxY))
+            }
             if model != nil, !scroll.shows { opening.rested { handle(.settled) } }
+        }
+        // Whether there's older history to load: the snapshot says, and each page after it.
+        .onChange(of: model?.hasMore, initial: true) { _, more in
+            if let more { handle(.hasEarlier(more)) }
+        }
+        // Items went in above (a page of older history): what was at the visible top stays there. The frames are still
+        // the last layout's when this runs (checked in an AppKit probe), so the spot is the one the user saw.
+        .onChange(of: model?.entries.first?.id) { old, new in
+            // Older ids only: a reset's new items have higher ids, and replace the old ones rather than go above them.
+            guard let old, let new, new < old, let spot = frames.spot(at: scroll.metrics?.position) else { return }
+            frames.laidOut = false
+            handle(.itemsAbove(spot))
         }
         // At most 1 s after the snapshot, whatever it does: a session streaming faster than every 300 ms never rests,
         // and it shows then, following its end as any following conversation does.
         .onChange(of: model == nil, initial: true) { _, missing in
             guard !missing, !scroll.shows else { return }
+            // The items are here: to the target again (a spot's entry wasn't there to scroll to before).
+            handle(.appear)
             opening.deadline { handle(.settled) }
             opening.rested { handle(.settled) }
         }
@@ -183,6 +237,16 @@ struct ConversationView: View {
         // scroll view spans the whole area, whose center isn't the column's.
         .overlay {
             if model == nil { PitonSpinner(.header, label: "Loading").inConversationColumn() }
+        }
+        // While older history loads, a spinner over the conversation's top: an overlay, so it doesn't push the content.
+        .overlay(alignment: .top) {
+            switch scroll.history {
+            case .loading:
+                PitonSpinner(.inline, label: "Loading earlier messages").padding(.top, theme.space.s)
+                    .inConversationColumn()
+            case .none, .available, .failed:
+                EmptyView()
+            }
         }
         // The user's own scroll (a wheel, a trackpad, a drag, its momentum): only they move it meanwhile, and where it
         // comes to rest decides whether it follows again (at the end) or stays (away from it).
@@ -198,8 +262,8 @@ struct ConversationView: View {
         .scrollPosition($position)
         .scrollContentBackground(.hidden)
         .animation(.easeInOut(duration: 0.15), value: scroll.offersBottom)
-        // Opening follows the conversation (hidden until it settles), as does sending a message.
-        .onAppear { handle(.follow) }
+        // Opening goes to its target (hidden until it settles), and sending a message follows the conversation.
+        .onAppear { handle(.appear) }
         .onChange(of: store.outbox(for: session).count) { old, new in
             if new > old { handle(.follow) }
         }
@@ -211,6 +275,7 @@ struct ConversationView: View {
         let before = scroll.mode
         let command = scroll.handle(event)
         apply(command)
+        save()
         guard scroll.mode != before || command != nil else { return }
         let at =
             scroll.metrics.map { "position=\(Int($0.offset + $0.insetTop)) end=\(Int($0.furthest))" } ?? "no geometry"
@@ -223,9 +288,46 @@ struct ConversationView: View {
         switch command {
         case .toBottom?: position.scrollTo(edge: .bottom)
         case .to(let y)?: position.scrollTo(y: y)
+        case .toEntry(let id)?: position.scrollTo(id: id, anchor: .top)
+        case .loadEarlier?:
+            Task {
+                let load = await store.loadEarlier(session)
+                handle(.loadedEarlier(load))
+            }
         case nil: break
         }
     }
+
+    /// Keeps where the user left the conversation for the session, as it changes: the spot while reading, none while
+    /// following. Not on disappearing: on the iPhone the split view reports the detail as gone while it's still shown.
+    private func save() {
+        switch scroll.saving {
+        case .unchanged: break
+        case .following: store.readingSpots[session] = nil
+        case .reading: store.readingSpots[session] = frames.spot(at: scroll.metrics?.position)
+        }
+    }
+
+    /// A move the keys asked for, as the conversation's state takes it.
+    private func move(_ request: ScrollRequest.Move) {
+        let move: ConversationMove? =
+            switch request {
+            case .lines(let count): .by(points: CGFloat(count) * line)
+            case .bottom: .bottom
+            case .firstResponse: model?.entries.latestResponses.first.map(ConversationMove.reveal)
+            case .lastResponse: model?.entries.latestResponses.last.map(ConversationMove.reveal)
+            }
+        guard let move else { return }
+        let top: CGFloat? =
+            switch move {
+            case .reveal(let id): frames.frames[id]?.minY
+            case .by, .bottom: nil
+            }
+        handle(.move(move, entryTop: top))
+    }
+
+    /// The conversation's content coordinate space.
+    private static let content = "conversation.content"
 
     private var box: some View {
         VStack(spacing: 8) {
@@ -343,6 +445,25 @@ struct ConversationView: View {
         guard images == 0 else { return }
         let draft = draft
         Task { await draft.commit() }
+    }
+}
+
+/// Where each entry is in the conversation's content, as it last laid out: a reference, so recording a frame never
+/// redraws the conversation.
+@MainActor
+private final class EntryFrames {
+    var frames: [ItemID: CGRect] = [:]
+    /// False from items going in above until an entry reports its frame again: until then the frames are the layout's
+    /// from before.
+    var laidOut = true
+
+    /// The entry at content `y` (the first whose bottom is below it, so the gap above an entry counts as its), and how far
+    /// into it `y` is.
+    func spot(at y: CGFloat?) -> ReadingSpot? {
+        guard let y,
+            let (id, frame) = frames.filter({ $0.value.maxY > y }).min(by: { $0.value.minY < $1.value.minY })
+        else { return nil }
+        return ReadingSpot(entry: id, offset: y - frame.minY)
     }
 }
 
