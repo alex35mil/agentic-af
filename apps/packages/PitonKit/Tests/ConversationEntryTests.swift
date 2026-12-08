@@ -292,19 +292,29 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
 }
 
 /// A block runs while its current call runs, from that call's start; once every call ended it's finished (or stopped,
-/// when the last was aborted), over the first call's start to the last call's end. Without the core's times, no span.
+/// when the last was aborted), over its calls' durations added up: the model's time between them isn't the tools'.
+/// Without any call's duration, no total.
 @Test func aToolRunsProgressFollowsItsCalls() throws {
     let running = try conversation([
         tool(1, started: 1_000, duration: 500), tool(2, .running, started: 2_000),
     ])
     #expect(try run(running, 0).progress == .running(started: 2_000))
     let finished = try conversation([
-        tool(1, started: 1_000, duration: 500), tool(2, .error, started: 2_000, duration: 1_500),
+        tool(1, started: 1_000, duration: 500), tool(2, .error, started: 60_000, duration: 1_500),
     ])
-    #expect(try run(finished, 0).progress == .finished(span: 2_500))
+    #expect(try run(finished, 0).progress == .finished(total: 2_000))
     let stopped = try conversation([tool(1, started: 1_000, duration: 500), tool(2, .aborted, started: 9_000)])
-    #expect(try run(stopped, 0).progress == .stopped(span: nil))
-    #expect(try run(try conversation([tool(1)]), 0).progress == .finished(span: nil))
+    #expect(try run(stopped, 0).progress == .stopped(total: 500))
+    #expect(try run(try conversation([tool(1)]), 0).progress == .finished(total: nil))
+}
+
+/// A call's time reads finer under 10 seconds, so short calls add up to their block's total.
+@Test func preciseDurationsReadShortCalls() {
+    #expect(Durations.precise(milliseconds: 52) == "52ms")
+    #expect(Durations.precise(milliseconds: 1_000) == "1s")
+    #expect(Durations.precise(milliseconds: 1_349) == "1.3s")
+    #expect(Durations.precise(milliseconds: 9_960) == "10s")
+    #expect(Durations.precise(milliseconds: 63_900) == "1m 3s")
 }
 
 private struct Unexpected: Error {}

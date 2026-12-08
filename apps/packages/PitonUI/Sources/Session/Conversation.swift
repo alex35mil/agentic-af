@@ -116,8 +116,8 @@ struct RunLineView: View {
 }
 
 /// The run pi is working on, after the conversation's last entry: the spinner, the active verb the core picked
-/// ("Cooking spaghetti…"), and what it's doing now, muted ("· thinking", "· bash", "· writing"): the conversation's one
-/// live indicator. It redraws only when what the run does changes.
+/// ("Cooking spaghetti…"), and "· thinking", muted, while the model thinks: the conversation's one live indicator. It
+/// redraws only when what the run does changes.
 struct ActiveRunView: View {
     @Environment(\.theme) private var theme
     let run: ActiveRun
@@ -139,13 +139,12 @@ struct ActiveRunView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// What it's doing, in a word: the tool's name while a call runs.
+    /// What it's doing, in a word: only thinking, which nothing else shows. Text being written and a tool running show
+    /// right above the line.
     private var doing: String? {
         switch run.doing {
         case .thinking?: "thinking"
-        case .writing?: "writing"
-        case .tool(let name)?: name
-        case nil: nil
+        case .writing?, .tool?, nil: nil
         }
     }
 }
@@ -250,8 +249,10 @@ struct AssistantView: View {
                 RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.accent.fg)
             } trailing: {
                 if markdown != nil {
+                    // At the message's right edge, its hit room past it.
+                    Spacer(minLength: theme.space.s)
                     PitonCopyButton("Copy message", text: text)
-                        .glyphEdge(.vertical)
+                        .glyphEdge([.vertical, .trailing])
                 }
             }
             if let markdown {

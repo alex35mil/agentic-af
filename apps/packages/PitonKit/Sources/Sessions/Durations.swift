@@ -24,4 +24,16 @@ public enum Durations {
     public static func human(milliseconds: Int64) -> String {
         human(seconds: milliseconds / 1000)
     }
+
+    /// A tool call's time, finer than `human` under 10 seconds, so short calls read as what they took and a block's
+    /// total adds up from them: "52ms", "1.3s", then as `human` ("12s", "1m 3s").
+    public static func precise(milliseconds: Int64) -> String {
+        let ms = max(milliseconds, 0)
+        if ms < 1000 { return "\(ms)ms" }
+        if ms < 10_000 {
+            let tenths = (ms + 50) / 100
+            return tenths % 10 == 0 ? "\(tenths / 10)s" : "\(tenths / 10).\(tenths % 10)s"
+        }
+        return human(milliseconds: ms)
+    }
 }

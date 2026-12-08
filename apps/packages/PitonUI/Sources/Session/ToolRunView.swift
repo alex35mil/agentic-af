@@ -81,12 +81,12 @@ struct ToolRunView: View {
                         ToolLine(call: run.current)
                         if let started { Elapsed(since: started) }
                     }
-                case .finished(let span):
-                    Text(span.map { "Finished in \(Durations.human(milliseconds: $0))" } ?? "Finished")
+                case .finished(let total):
+                    Text(total.map { "Finished in \(Durations.precise(milliseconds: $0))" } ?? "Finished")
                         .font(theme.typography.content(.footnote))
                         .foregroundStyle(theme.dim)
-                case .stopped(let span):
-                    Text(span.map { "Stopped after \(Durations.human(milliseconds: $0))" } ?? "Stopped")
+                case .stopped(let total):
+                    Text(total.map { "Stopped after \(Durations.precise(milliseconds: $0))" } ?? "Stopped")
                         .font(theme.typography.content(.footnote))
                         .foregroundStyle(theme.warning.fg)
                 }
@@ -177,7 +177,7 @@ private struct ToolCallRow: View {
         case .pending, .running:
             if let started = item.startedAt { Elapsed(since: started) }
         case .done, .error, .rejected, .aborted:
-            let time = item.durationMS.map { Durations.human(milliseconds: $0) }
+            let time = item.durationMS.map { Durations.precise(milliseconds: $0) }
             let words = [item.summary, time].compactMap { $0 }.joined(separator: " \u{b7} ")
             if !words.isEmpty {
                 Text(words)

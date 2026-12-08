@@ -1542,18 +1542,18 @@ text changes, one top-level segment at a time, so a streaming delta parses only 
 renders as Markdown too, each newline a line break (CommonMark's hard break), where the agent's single newline is a
 space. The agent's header is pi.nvim's robot (Material Design Icons' `robot`, Apache 2.0, its notice shipped beside it),
 "Agent", and the time; nothing in it animates. The run's line at the conversation's end carries the one live
-indicator: its spinner, the verb, and what the run does now, muted ("Cooking spaghetti… · thinking", "· bash", "·
-writing"). Notices and an agent message's error are rows by level (`PitonBanner`'s `.row`): the level's icon, the
+indicator: its spinner, the verb, and "· thinking", muted, while the model thinks ("Cooking spaghetti… · thinking");
+text being written and a tool running show right above it, so it doesn't repeat them. Notices and an agent message's error are rows by level (`PitonBanner`'s `.row`): the level's icon, the
 message in readable text, the level's tint and a full-height marker. Consecutive tool calls form one block: agent text
 (or an agent error) between calls starts a new block, and an agent message that only calls tools adds no break. It
 takes two lines: its header (the number of calls as a badge, and the number that failed as a red badge when any did),
 then where it stands (`ToolRunProgress`). While a call runs, its tool and what it works on (a command, a path; for
 `codemode`, its newest nested call) with its time ticking, and a light sweeping along the block's bottom edge
 (`PitonEdgeLight`, Core Animation, as the spinner), the marker in the accent. Once every call ended, "Finished in 1m
-42s" (the first call's start to the last's end) in the dim color, the marker dim: failures show in the red badge. A
+42s" (its calls' times added up: the model's time between them isn't the tools') in the dim color, the marker dim: failures show in the red badge. A
 run stopped mid-call reads "Stopped after 38s" in the warning color. Expanded, in a container that scrolls past 60% of
 the conversation's visible height, each call is a row: a status dot, the tool, what it works on, and its `summary`
-and time ("exit 101 · 9s", "42 lines", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`
+and time, finer under 10 seconds so short calls add up to the total ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`
 its path; `bash` and other tools their input and output, collapsed to the first input line and the last output line
 when longer; `codemode` its script (10 lines), its nested calls (status, name, arguments, duration, error), and its
 output (5 lines), likewise; `edit` and `write` their path and diff in `PitonCode` (the first 20 rows until expanded).

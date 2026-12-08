@@ -89,11 +89,11 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
 public enum ToolRunProgress: Sendable, Hashable {
     /// Its current call is pending or running; `started` is when that call started (Unix ms), when known.
     case running(started: Int64?)
-    /// Every call ended, the last as it should. `span` is the first call's start to the last call's end, in
-    /// milliseconds, when the core knows both.
-    case finished(span: Int64?)
+    /// Every call ended, the last as it should. `total` is how long its calls ran, added up, in milliseconds (the time
+    /// between them is the model's, not the tools'), when the core knows any call's.
+    case finished(total: Int64?)
     /// Every call ended, the last aborted: the run was stopped.
-    case stopped(span: Int64?)
+    case stopped(total: Int64?)
 
     init(calls: [ToolDisplay], current: ToolDisplay) {
         switch current.item.status {
@@ -103,15 +103,11 @@ public enum ToolRunProgress: Sendable, Hashable {
         case .done, .error, .rejected, .aborted: break
         }
         let last = calls[calls.count - 1].item
-        var span: Int64?
-        if let start = calls.lazy.compactMap(\.item.startedAt).first, let lastStart = last.startedAt,
-            let lastDuration = last.durationMS
-        {
-            span = max(lastStart + lastDuration - start, 0)
-        }
+        let durations = calls.compactMap(\.item.durationMS)
+        let total = durations.isEmpty ? nil : durations.reduce(0, +)
         switch last.status {
-        case .aborted: self = .stopped(span: span)
-        case .pending, .running, .done, .error, .rejected: self = .finished(span: span)
+        case .aborted: self = .stopped(total: total)
+        case .pending, .running, .done, .error, .rejected: self = .finished(total: total)
         }
     }
 }
