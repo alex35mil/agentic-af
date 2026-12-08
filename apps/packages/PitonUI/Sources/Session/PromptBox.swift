@@ -314,10 +314,12 @@ struct PromptBox<Leading: View>: View {
         }
     }
 
-    /// Nothing to send: no text, no images (or images still uploading).
+    /// Nothing to send: no text, no images (or images still uploading). A queued message open in the box always sends:
+    /// sent empty, the core removes it from the queue.
     private var empty: Bool {
-        draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
-            || !images.uploading.isEmpty
+        if !images.uploading.isEmpty { return true }
+        if case .live(_, _, _, _?, _) = send { return false }
+        return draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
     }
 
     @ViewBuilder private var buttons: some View {
