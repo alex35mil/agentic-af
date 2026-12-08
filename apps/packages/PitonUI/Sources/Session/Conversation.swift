@@ -16,8 +16,8 @@ struct EntryView: View {
         switch entry {
         case .user(let user):
             UserView(
-                text: user.text, refs: user.images, timestamp: user.item.timestamp, delivery: user.item.delivery,
-                session: session, images: images)
+                markdown: user.markdown, refs: user.images, timestamp: user.item.timestamp,
+                delivery: user.item.delivery, session: session, images: images, highlighter: CodeHighlighter(store))
         case .assistant(let message):
             AssistantView(
                 model: message.item.model, timestamp: message.item.timestamp, activity: message.activity,
@@ -68,14 +68,14 @@ struct MessageHeader<Leading: View, Trailing: View>: View {
 
 struct UserView: View {
     @Environment(\.theme) private var theme
-    /// The message's text, without pi's image notes.
-    let text: String
+    /// The message's text as Markdown, each newline a line break; nil when it has none.
+    let markdown: MarkdownDocument?
     let refs: [ImageRef]
     let timestamp: Int64?
     let delivery: Delivery?
     let session: SessionKey
     let images: ImageLibrary
-    @Environment(\.typography) private var typography
+    let highlighter: CodeHighlighter
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -88,11 +88,8 @@ struct UserView: View {
                 case nil: EmptyView()
                 }
             }
-            if !text.isEmpty {
-                Text(text)
-                    .font(typography.content())
-                    .foregroundStyle(theme.text)
-                    .textSelection(.enabled)
+            if let markdown {
+                PitonMarkdown(document: markdown, highlighter: highlighter)
             }
             if !refs.isEmpty {
                 ImageStrip(session: session, refs: refs, library: images)

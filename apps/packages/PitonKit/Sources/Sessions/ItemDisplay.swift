@@ -61,16 +61,19 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     }
 }
 
-/// A user message: its text without image notes (empty when it has none), and its images.
+/// A user message: its text without image notes (empty when it has none) and as Markdown, each newline a line break (nil
+/// when it has no text), and its images.
 public struct UserDisplay: Sendable, Hashable, Identifiable {
     public let item: UserItem
     public let text: String
+    public let markdown: MarkdownDocument?
     public let images: [ImageRef]
 
     public init(_ item: UserItem) {
         let blocks = item.blocks
         self.item = item
         text = blocks.text()
+        markdown = text.isEmpty ? nil : MarkdownDocument(text, streaming: false, breaks: .hard)
         images = blocks.images
     }
 
