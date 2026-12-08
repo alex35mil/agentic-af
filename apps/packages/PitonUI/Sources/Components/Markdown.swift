@@ -35,10 +35,22 @@ private struct MarkdownBlocks: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.space.s) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 MarkdownBlockView(block: block, highlighter: highlighter)
+                    .padding(.top, index == 0 ? 0 : gap(blocks[index - 1], block))
             }
+        }
+    }
+
+    /// The room between two blocks: a paragraph's from the next paragraph, more around everything else (lists, quotes,
+    /// tables, code, rules) and before a heading, so a message reads as separate blocks.
+    private func gap(_ before: MarkdownBlock, _ after: MarkdownBlock) -> CGFloat {
+        switch (before, after) {
+        case (.paragraph, .paragraph), (.heading, .paragraph): theme.space.s
+        case (_, .heading): theme.space.l
+        case (.heading, _), (.paragraph, _), (.list, _), (.quote, _), (.table, _), (.rule, _), (.code, _):
+            theme.space.m
         }
     }
 }
@@ -53,7 +65,6 @@ private struct MarkdownBlockView: View {
         case .heading(let level, let text):
             InlineText(text: text, size: Self.size(level))
                 .fontWeight(level <= 2 ? .bold : .semibold)
-                .padding(.top, level <= 2 ? theme.space.xs : 0)
         case .paragraph(let text):
             InlineText(text: text)
         case .list(let list):
@@ -68,7 +79,7 @@ private struct MarkdownBlockView: View {
         case .table(let table):
             MarkdownTableView(table: table)
         case .rule:
-            PitonDivider().padding(.vertical, theme.space.xs)
+            PitonDivider()
         case .code(let code):
             MarkdownCodeView(code: code, highlighter: highlighter)
         }
