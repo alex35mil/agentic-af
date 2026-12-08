@@ -276,6 +276,68 @@ const scenarios = {
         await pi.close();
     },
 
+    // Editing the queue over RPC (#586): clear_queue and send again, mid-stream and while pi takes a message. The faux
+    // extension's slow `turn_start` holds the turn boundary open: pi has taken the queued message from its agent
+    // queue (after `turn_end`) but still lists it until the message starts.
+    async "edit-queue"() {
+        const s = scratch();
+        const pi = startPi(s, [], { PITON_FAUX_TPS: "20", PITON_FAUX_TURN_START_MS: "1500" });
+        await pi.call({ type: "get_state" });
+        let runs = 0;
+        const settled = () => {
+            runs += 1;
+            const n = runs;
+            return pi.wait((r) => r.type === "agent_settled" && pi.records.filter((x) => x.type === "agent_settled").length === n, 60000);
+        };
+        const order = (from) =>
+            pi.records
+                .slice(from)
+                .filter((r) => ["response", "queue_update", "message_start", "turn_start", "turn_end", "agent_end"].includes(r.type))
+                .filter((r) => r.type !== "message_start" || r.message.role === "user")
+                .map((r) => {
+                    const o = short(r);
+                    if (r.type === "response") Object.assign(o, { data: r.data });
+                    if (r.type === "queue_update") Object.assign(o, { steering: r.steering, followUp: r.followUp });
+                    if (r.message?.role === "user") o.text = r.message.content[0]?.text;
+                    return JSON.stringify(o);
+                })
+                .join("\n");
+
+        // Mid-stream: the queue_update for a queued prompt comes before its response; clear and send again.
+        let from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 40" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "s1", streamingBehavior: "steer" });
+        await pi.call({ type: "prompt", message: "f1", streamingBehavior: "followUp" });
+        await pi.call({ type: "prompt", message: "f2", streamingBehavior: "followUp" });
+        await pi.call({ type: "clear_queue" });
+        await pi.call({ type: "prompt", message: "s1 edited", streamingBehavior: "steer" });
+        await pi.call({ type: "prompt", message: "f2", streamingBehavior: "followUp" });
+        await settled();
+        log("--- mid-stream edit of s1, removal of f1:\n" + order(from));
+
+        // A steer pi took at the boundary: clear_queue after turn_end, before the message starts.
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 10" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "taken steer", streamingBehavior: "steer" });
+        await pi.wait((r) => r.type === "turn_end" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "clear_queue" });
+        await settled();
+        log("--- clear_queue while pi takes a steer:\n" + order(from));
+
+        // A follow-up pi took when the run would stop.
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 10" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "taken follow-up", streamingBehavior: "followUp" });
+        await pi.wait((r) => r.type === "turn_end" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "clear_queue" });
+        await settled();
+        log("--- clear_queue while pi takes a follow-up:\n" + order(from));
+        await pi.close();
+    },
+
     // Compaction: its events, and get_entries after it.
     async "compaction"() {
         const s = scratch();

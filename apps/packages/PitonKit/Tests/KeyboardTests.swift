@@ -369,3 +369,18 @@ private let conversation: [KeymapContext] = [.app, .conversation]
         #expect(keymap.resolve(try seq("escape"), on: path) == .unbound)
     }
 }
+
+/// The prompt box sends on ↩ (a steer while the agent works) and follows up on ⌥↩, by default; ↩ binds nowhere else a
+/// field types, and other plain keys stay refused in the box.
+@Test func returnSendsFromTheBox() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let prompt: [KeymapContext] = [.app, .conversation, .prompt]
+    #expect(keymap.resolve(try seq("return"), on: prompt) == .action(.steer))
+    #expect(keymap.resolve(try seq("option+return"), on: prompt) == .action(.followUp))
+    #expect(keymap.resolve(try seq("shift+return"), on: prompt) == .unbound, "⇧↩ breaks the line")
+    #expect(keymap.resolved(on: prompt).flatMap(\.issues).isEmpty)
+    #expect(
+        keymap.check(try seq("return"), for: .followUp, in: .prompt, device: nil) == .conflict(.steer, .prompt, .mac))
+    #expect(keymap.check(try seq("k"), for: .steer, in: .prompt, device: nil) == .plainKey)
+    #expect(keymap.check(try seq("return"), for: .newSession, in: .conversation, device: nil) == .plainKey)
+}

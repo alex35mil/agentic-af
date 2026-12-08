@@ -155,6 +155,15 @@ export default async function (pi: ExtensionAPI) {
 
     pi.registerProvider(faux.provider);
 
+    // A slow turn boundary: pi has already taken a queued message from its agent queue when `turn_start` runs, and
+    // reports it delivered only at its `message_start` (docs/pi-findings.md, "Editing the queue").
+    const turnStartDelay = Number(process.env.PITON_FAUX_TURN_START_MS ?? 0);
+    if (turnStartDelay > 0) {
+        pi.on("turn_start", async () => {
+            await new Promise((resolve) => setTimeout(resolve, turnStartDelay));
+        });
+    }
+
     pi.registerTool({
         name: "faux_ask",
         label: "Faux ask",

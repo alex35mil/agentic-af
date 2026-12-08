@@ -79,6 +79,34 @@ For one prompt, in order: the `prompt` response (`disposition: "started"`), `age
   resizes, per `_normalizeQueuedMessageImages`).
 - Nothing in the persisted entry says the message was queued, or how: the steer/follow-up kind is known only live.
 - `clear_queue` emits one `queue_update` with the queues empty, and no user message follows for what it removed.
+
+## Editing the queue (`edit-queue`, pi 1.5.2, 2026-12-08)
+
+pi's RPC can't edit or remove one queued message: it has `prompt` (with `streamingBehavior`), `steer`, `follow_up`,
+and `clear_queue`, which empties both lanes and returns their text. `queue_update` and `clear_queue` list text only: a
+queued message's images are on pi's agent queue, and an extension's queued custom messages (`sendMessage` with
+`deliverAs`) aren't in the lists at all, so a clear drops them silently.
+
+- **Clear-and-resend races delivery.** pi's agent loop takes the next steer from its queue right after `turn_end`
+  (follow-ups when the run would stop, and at a run's start and after `agent_end` when it continues), but removes its
+  text from the lists only at that message's `message_start`. In between (the `turn_start` handlers and
+  `prepareNextTurn`, which auto-compacts: milliseconds, or as long as a compaction takes) a `clear_queue` response
+  still lists the message, and pi delivers it anyway, with no `queue_update` before it. The probe holds `turn_start`
+  (the faux extension's `PITON_FAUX_TURN_START_MS`) and shows it for a steer and a follow-up. Mid-stream, with nothing
+  taken, a clear and resend delivers exactly the new queue.
+- **What pi-queue-steer and pi-queue-picker do:** both keep their own queue in an extension (an `input` handler takes
+  queued input as `handled`) and hand each message to pi at a boundary with `sendUserMessage(..., {deliverAs})`.
+  Neither uses RPC; pi-queue-steer limits itself to the TUI.
+- **Handing over at a boundary works** (a throwaway extension, real pi): pi awaits `turn_end` and `agent_end` handlers,
+  async ones too (a 300 ms wait), before it reads its queue, so a steer handed over at `turn_end` is delivered at that
+  boundary, and a follow-up handed over at `agent_end` continues the same run (one `agent_settled`). The `input`
+  handler must leave `source: "extension"` alone, or it takes its own hand-off. An `input` handler that waits lets the
+  run pass its boundaries meanwhile (a follow-up then starts a second run), so taking input answers at once.
+- pi drains its own queue by its `steeringMode`/`followUpMode` (`one-at-a-time` by default), which only
+  `set_steering_mode`/`set_follow_up_mode` change, and those save to pi's settings. Handing over one message per
+  boundary works whatever the mode.
+- `sendUserMessage` defaults to `expandPromptTemplates: false`; a queued `/skill:` or template expands only with it
+  `true`, as a queued `prompt` does. pi expands only at a message's start.
 - A retried run (a retryable error): `message_end` (`stopReason: "error"`), `agent_end {willRetry: true}`,
   `auto_retry_start`, a second `agent_start` (no `agent_settled` before it), the retried turn, `auto_retry_end`,
   `agent_end {willRetry: false}`, `agent_settled`. One `agent_start`..`agent_settled` span can hold several

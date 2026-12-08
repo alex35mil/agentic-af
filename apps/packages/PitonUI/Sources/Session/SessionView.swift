@@ -188,6 +188,12 @@ struct ConversationView: View {
                 ForEach(store.outbox(for: session)) { message in
                     OutgoingView(message: message, store: store)
                 }
+                // What waits for the agent, until it's delivered: editable, removable, switchable.
+                if let queue = model?.state?.queue, !queue.messages.isEmpty {
+                    QueuedMessagesView(
+                        queue: queue, session: session, images: images, change: { change($0) },
+                        edit: { open($0) })
+                }
                 // What pi is doing now: a compaction (also one inside a run) says so over the run's verb.
                 if let compaction = model?.state?.compaction {
                     ActiveCompactionView(compaction: compaction)
@@ -448,7 +454,10 @@ struct ConversationView: View {
                 placeholder: isWorking ? "Steer or follow up…" : "Message",
                 send: .live(
                     working: isWorking, send: { mode, text in send(mode, text) },
-                    abort: { Task { await store.abort(session) } })
+                    abort: { Task { await store.abort(session) } },
+                    editing: editing.map { message in
+                        QueueEditing(lane: message.lane) { change(.cancelEdit(draft: draft.key)) }
+                    })
             ) {
                 ModelControls(
                     store: store, source: .live(session), choice: .defaults,
@@ -517,6 +526,37 @@ struct ConversationView: View {
         }
     }
 
+    /// The queued message open in the prompt box, as the state shows it.
+    private var editing: QueuedMessage? {
+        model?.state?.queue.messages.first { $0.state == .editing }
+    }
+
+    /// Opens a queued message in the prompt box: what the box had comes back when the edit ends. Text typed here and not
+    /// saved yet is saved first, so it's what comes back.
+    private func open(_ message: QueuedMessage) {
+        Task {
+            await draft.commit()
+            await apply(store.changeQueue(session, .edit(message.id, draft: draft.key)))
+        }
+    }
+
+    private func change(_ change: QueueChange) {
+        Task { await apply(store.changeQueue(session, change)) }
+    }
+
+    /// A queue change's outcome: the box shows what the daemon put in it, or the refusal.
+    private func apply(_ outcome: QueueOutcome?) async {
+        switch outcome {
+        case .box(let host)?:
+            draft.follow(session: host.map { HostDraft(key: $0.key, text: $0.text) })
+            attachments.follow(host?.images)
+        case .refused(_, let message)?:
+            store.lastError = message
+        case .done?, nil:
+            break
+        }
+    }
+
     private var isWorking: Bool {
         switch model?.state?.status ?? live?.status ?? .idle {
         case .working, .needsInput: true
@@ -537,6 +577,18 @@ struct ConversationView: View {
     }
 
     private func send(_ mode: SendMode, _ text: String) {
+        // A queued message open in the box is saved as edited, in its place and lane; the box gets back what it had.
+        if editing != nil {
+            let draft = draft
+            Task {
+                await draft.commit()
+                switch await store.saveEdit(session, text: text, draft: draft.key) {
+                case .edited(let box)?: await apply(.box(box))
+                case .delivered?, nil: break
+                }
+            }
+            return
+        }
         // The store keeps it until the daemon confirms it, re-sending after a reconnect. The host drops the draft when
         // the message is sent; the box empties now, and saves that so it follows the host's copy again.
         // The images go with it: the host reads them from the draft when it sends, and drops them with it.

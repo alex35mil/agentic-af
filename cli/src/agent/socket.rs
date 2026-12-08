@@ -154,6 +154,9 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) {
             daemon.context_changed(session, server);
             send(&mut write, &ChangedResponse::Ok).await;
         }
+        Authorized::Queue { session, op } => {
+            send(&mut write, &super::queue::serve(&daemon, session, op).await).await;
+        }
     }
 }
 

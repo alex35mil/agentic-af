@@ -87,8 +87,20 @@
     },
     "thinking_level": "high",
     "queue": {
-      "steering": [],
-      "follow_up": []
+      "messages": [
+        {
+          "id": 2,
+          "lane": "follow_up",
+          "text": "and then this",
+          "images": [
+            {
+              "image": 1,
+              "mime_type": "image/png"
+            }
+          ],
+          "state": "waiting"
+        }
+      ]
     },
     "dialogs": [
       {

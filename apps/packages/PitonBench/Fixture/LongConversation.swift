@@ -158,7 +158,7 @@ public struct LongConversation: Sendable {
                     "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
                 ]),
                 "thinking_level": .string("high"),
-                "queue": .object(["steering": .array([]), "follow_up": .array([])]),
+                "queue": .object(["messages": .array([])]),
                 "dialogs": .array([]), "questions": .array([]), "run": run,
             ])
     }

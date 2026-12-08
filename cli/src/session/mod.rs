@@ -19,6 +19,7 @@ mod network;
 mod notice;
 mod prompts;
 mod questions;
+pub mod queue;
 mod record;
 mod replay;
 pub mod runs;
@@ -130,6 +131,32 @@ pub enum ViewCommand {
     SetModel(crate::pi::models::ModelRef),
     /// The thinking level pi uses from its next turn (`session.set_thinking`), clamped to the model's.
     SetThinking(crate::pi::models::ThinkingLevel),
+}
+
+/// What a client does with a queued message. The session's prompt box (its draft) is the daemon's: an edit's content
+/// goes there, and what it had comes back, through the outcome.
+#[derive(Debug, Clone)]
+pub enum QueueCommand {
+    Remove(queue::MessageId),
+    /// Moves it to the other lane.
+    Switch(queue::MessageId),
+    /// Opens it in the session's prompt box, which had `previous`: [`QueueOutcome::Content`] is what the box shows now.
+    Edit {
+        message: queue::MessageId,
+        previous: queue::BoxContent,
+    },
+    /// Leaves the edit: the message stays as it was; [`QueueOutcome::Content`] is what the box had.
+    CancelEdit,
+    /// Sends it now: first at the next boundary while the agent works, a run of its own when idle.
+    SendNow(queue::MessageId),
+}
+
+/// What a queue command did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueueOutcome {
+    Done,
+    /// What the prompt box shows now.
+    Content(queue::BoxContent),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,6 +326,16 @@ pub enum SessionCmd {
     },
     /// pi's `lifts` stream.
     Lifts(LiftsEvent),
+    /// The queue extension's request (agent.sock `queue`): a message to hold, or the one to hand pi at a boundary.
+    Queue {
+        op: crate::agent::queue::QueueOp,
+        reply: oneshot::Sender<crate::agent::queue::QueueResponse>,
+    },
+    /// A client's change to a queued message (`queue.*`, and `session.send` while one is being edited).
+    QueueChange {
+        command: QueueCommand,
+        reply: oneshot::Sender<Result<QueueOutcome, queue::QueueError>>,
+    },
 }
 
 /// What happens on pi's `lifts` stream.

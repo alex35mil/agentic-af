@@ -35,7 +35,8 @@ pub use self::{
 use crate::{
     daemon::Daemon,
     session::{
-        ClientId, DEFAULT_VIEW_WINDOW, SendMode, SessionCmd, SessionHandle, StopReason, ViewCommand, ViewId, WatchFrom,
+        ClientId, DEFAULT_VIEW_WINDOW, QueueCommand, QueueOutcome, SendMode, SessionCmd, SessionHandle, StopReason,
+        ViewCommand, ViewId, WatchFrom,
     },
 };
 
@@ -662,7 +663,7 @@ fn handle(
             };
             // The box's images go with the message. A repeat of a sent message (the same id) is answered by the
             // session before it reads them, and its draft is gone by then.
-            let images = match draft.map(|key| daemon.images_for_pi(&key)).transpose() {
+            let images = match draft.as_ref().map(|key| daemon.images_for_pi(key)).transpose() {
                 Ok(images) => images.unwrap_or_default(),
                 Err(e) => return Handled::Now(Err(e.to_string())),
             };
@@ -677,12 +678,30 @@ fn handle(
                 Handled::Now(result) => Handled::Now(result),
                 Handled::Later(outcome) => Handled::Later(
                     async move {
-                        let result = outcome.await;
-                        match &result {
-                            Ok(_) => {
+                        let mut result = outcome.await;
+                        match &mut result {
+                            Ok(data) => {
                                 crate::log!("view client {watcher}: message acknowledged for session {session}");
-                                // Sent: the composer's draft is done.
+                                // Sent: the composer's draft is done. A queued message sent as edited gives the box
+                                // back what it had before the edit.
+                                let box_key = daemon.session_box_key(session);
                                 daemon.message_sent(session);
+                                let restore = data.as_object_mut().and_then(|d| d.remove("restore"));
+                                // Under the box's key: the one sent, else the session's draft's (a box sends its key
+                                // only with images), else a new one.
+                                let key = draft.or(box_key).or_else(|| {
+                                    crate::session::DraftKey::parse(&format!("restored-{}", crate::session::now_ms()))
+                                });
+                                if let (Some(restore), Some(key)) = (restore, key) {
+                                    let content = crate::session::queue::BoxContent {
+                                        text: restore["text"].as_str().unwrap_or_default().to_string(),
+                                        images: restore["images"].as_array().cloned().unwrap_or_default(),
+                                    };
+                                    match daemon.fill_session_box(session, key, &content) {
+                                        Ok(kept) => data["draft"] = json!(kept),
+                                        Err(e) => crate::log!("session {session}: can't restore its prompt box: {e}"),
+                                    }
+                                }
                             }
                             Err(_) => crate::log!("view client {watcher}: message refused for session {session}"),
                         }
@@ -693,6 +712,35 @@ fn handle(
             }
         }
         ViewRequest::SessionAbort { session } => view_command(find(session), watcher, ViewCommand::Abort),
+        ViewRequest::QueueRemove { session, message } => {
+            queue_change(daemon, find(session), session, QueueCommand::Remove(message), None)
+        }
+        ViewRequest::QueueSwitch { session, message } => {
+            queue_change(daemon, find(session), session, QueueCommand::Switch(message), None)
+        }
+        ViewRequest::QueueSend { session, message } => {
+            queue_change(daemon, find(session), session, QueueCommand::SendNow(message), None)
+        }
+        ViewRequest::QueueEdit {
+            session,
+            message,
+            draft,
+        } => {
+            let previous = match daemon.session_box(session) {
+                Ok(previous) => previous,
+                Err(e) => return Handled::Now(Err(e.to_string())),
+            };
+            queue_change(
+                daemon,
+                find(session),
+                session,
+                QueueCommand::Edit { message, previous },
+                Some(draft),
+            )
+        }
+        ViewRequest::QueueCancelEdit { session, draft } => {
+            queue_change(daemon, find(session), session, QueueCommand::CancelEdit, Some(draft))
+        }
         ViewRequest::SessionAnswer {
             session,
             request_id,
@@ -745,6 +793,43 @@ fn view_command(handle: Result<SessionHandle, String>, watcher: ClientId, comman
         command,
         reply,
     })
+}
+
+/// A change to a queued message. Replies `{}`, `{draft?}` when it changed the prompt box (`draft` is the box's key:
+/// the box shows the queued message, or gets back what it had), or `{refused: {code, ...}, message}` when the queue
+/// refused it (the message was sent, removed, or is being edited).
+fn queue_change(
+    daemon: &Arc<Daemon>,
+    handle: Result<SessionHandle, String>,
+    session: u64,
+    command: QueueCommand,
+    draft: Option<crate::session::DraftKey>,
+) -> Handled {
+    let handle = match handle {
+        Ok(handle) => handle,
+        Err(e) => return Handled::Now(Err(e)),
+    };
+    let (reply, outcome) = oneshot::channel();
+    if handle.tx.send(SessionCmd::QueueChange { command, reply }).is_err() {
+        return Handled::Now(Err("session ended".to_string()));
+    }
+    let daemon = daemon.clone();
+    Handled::Later(
+        async move {
+            match outcome.await.map_err(|_| "session ended".to_string())? {
+                Ok(QueueOutcome::Done) => Ok(json!({})),
+                Ok(QueueOutcome::Content(content)) => {
+                    let Some(key) = draft else { return Ok(json!({})) };
+                    let kept = daemon
+                        .fill_session_box(session, key, &content)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({"draft": kept}))
+                }
+                Err(refusal) => Ok(json!({"refused": refusal, "message": refusal.to_string()})),
+            }
+        }
+        .boxed(),
+    )
 }
 
 /// Queues a command on the session now, in request order; its reply is waited for later.

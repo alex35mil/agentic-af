@@ -101,6 +101,11 @@ impl SessionTask {
             self.route_response(kind == "response", record);
             return;
         }
+        if kind == "queue_update" {
+            // pi's queue holds only what the queue extension handed it at a boundary, for a moment: the queue clients see
+            // is the daemon's (`handover.rs`).
+            return;
+        }
         let line: Arc<str> = line.into();
         for ended in self.calls.track(&kind, &record) {
             if let Some(network) = &mut self.network {
@@ -111,8 +116,13 @@ impl SessionTask {
         for tx in self.clients.values() {
             let _ = tx.send(Frame::Record(line.clone()));
         }
+        let queued = self.view.queue_mut().messages().len();
         let changes = self.view.apply(&kind, &record);
         self.broadcast(changes);
+        if self.view.queue_mut().messages().len() != queued {
+            // pi delivered a hand-off.
+            self.queue_changed();
+        }
         if kind == "message_end" {
             // A message joined the conversation: its time is the session's last activity.
             self.report_identity();

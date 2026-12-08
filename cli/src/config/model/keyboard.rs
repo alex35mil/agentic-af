@@ -169,6 +169,8 @@ pub const ACTIONS: &[&str] = &[
     "change_thinking",
     "attach_images",
     "focus_images",
+    "steer",
+    "follow_up",
     "scroll_line_up",
     "scroll_line_down",
     "scroll_lines_up",

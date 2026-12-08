@@ -256,6 +256,31 @@ pub enum ViewRequest {
     },
     #[serde(rename = "session.abort")]
     SessionAbort { session: u64 },
+    /// Removes a queued message (the state's `queue`). Refused with a `code` (`already_sent`, `sending`,
+    /// `being_edited`) when it can't be.
+    #[serde(rename = "queue.remove")]
+    QueueRemove { session: u64, message: u64 },
+    /// Moves a queued message to the other lane (steer or follow-up), at that lane's end.
+    #[serde(rename = "queue.switch")]
+    QueueSwitch { session: u64, message: u64 },
+    /// Opens a queued message in the session's prompt box: the box's draft (`draft`, the box's key) takes its text and
+    /// images, and what the box had comes back when the edit ends. It's never sent while it's open; sending the box
+    /// (`session.send`) sends it as edited.
+    #[serde(rename = "queue.edit")]
+    QueueEdit {
+        session: u64,
+        message: u64,
+        draft: crate::session::DraftKey,
+    },
+    /// Leaves the edit: the message stays as it was, and the box gets back what it had.
+    #[serde(rename = "queue.cancel_edit")]
+    QueueCancelEdit {
+        session: u64,
+        draft: crate::session::DraftKey,
+    },
+    /// Sends a queued message now: first at the next boundary while the agent works, a run of its own when idle.
+    #[serde(rename = "queue.send")]
+    QueueSend { session: u64, message: u64 },
     /// Answer a pending dialog with pi's `extension_ui_response` fields: `value`, `confirmed`, or `cancelled`.
     #[serde(rename = "session.answer")]
     SessionAnswer {

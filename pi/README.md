@@ -25,6 +25,7 @@ Nothing outside [`workflows/`](workflows/) imports from it (`tests/package-bound
 - [**mcp**](extensions/mcp/) — MCP server integration
 - [**permissions**](extensions/permissions/) — tool execution control with allow/deny/ask rules
 - [**piton-context**](extensions/piton-context/) — Piton's one system-prompt section, `<piton>`, that features contribute short notes to (the workflows today)
+- [**queue**](extensions/queue/) — hands the session's queue to piton's daemon, so the apps show each queued steer and follow-up and can edit, remove, or switch it until it's delivered
 - [**review**](extensions/review/) — `review` tool: an independent read-only review of uncommitted work, a commit, a range, a branch, or files; its engine also runs the workflows' reviews
 - [**rules**](extensions/rules/) — rule files injected into system prompt, starting with the package's base rules (`rules/`); turn one off with `[rules] <name> = false` in `config.toml`
 - [**status**](extensions/status/) — runtime and rate-limit status entries for pi.nvim
