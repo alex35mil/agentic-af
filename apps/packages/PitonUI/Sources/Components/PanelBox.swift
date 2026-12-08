@@ -199,15 +199,52 @@ struct PitonBoxRow<Trailing: View>: View {
                 }
             }
         case .flow(let from, let to):
-            // The target (`main`) keeps its width; a long source is what's cut.
-            HStack(spacing: theme.space.xs) {
+            // Both names share the room (`SourceTargetLayout`): a long target (an Epic's umbrella branch) is cut too,
+            // rather than squeezing the source to an empty badge.
+            SourceTargetLayout(spacing: theme.space.xs) {
                 PitonBadge(from, lettering: .verbatim)
                 Image(systemName: "arrow.right")
                     .font(theme.typography.data(.label))
                     .foregroundStyle(theme.dim)
-                PitonBadge(to, lettering: .verbatim).fixedSize()
+                PitonBadge(to, lettering: .verbatim)
             }
         }
+    }
+}
+
+/// A source, an arrow, and a target in one line. Uncut when they fit. When they don't, the source keeps its whole width
+/// if it can and the target takes the rest, but a target never gets less than `targetShare` of the room: a long source
+/// is cut to what's left. A target shorter than its share stays whole. Neither name is squeezed to nothing.
+private struct SourceTargetLayout: Layout {
+    var spacing: CGFloat
+    /// The least of the room the target keeps when both can't fit.
+    var targetShare: CGFloat = 0.4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = self.widths(proposal.width, subviews)
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: widths.reduce(0, +) + spacing * CGFloat(max(subviews.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(bounds.width, subviews)) {
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
+    }
+
+    /// Each subview's width: the source, the arrow, the target.
+    private func widths(_ available: CGFloat?, _ subviews: Subviews) -> [CGFloat] {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard subviews.count == 3, let available else { return ideal }
+        let (source, arrow, target) = (ideal[0], ideal[1], ideal[2])
+        let room = max(available - arrow - spacing * 2, 0)
+        guard source + target > room else { return ideal }
+        let targetWidth = min(target, max(room - source, room * targetShare))
+        return [max(room - targetWidth, 0), arrow, targetWidth]
     }
 }
 
