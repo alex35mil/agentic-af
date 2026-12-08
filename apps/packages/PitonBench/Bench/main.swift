@@ -9,6 +9,9 @@ import PitonKit
 // several runs. Each run is a fresh process, so every run starts from the same state.
 //
 //   piton-bench [--runs N] [--json PATH] [--commit REV] [--screenshots DIR] [--items N] [--paging entries|items]
+//               [--phase NAME]...
+//
+// `--phase` measures only the named phases (repeat it for several), with the phases each builds on run unmeasured first.
 //
 // `--paging items` cuts windows and pages by raw items, as the daemon did before #624, for before numbers.
 //
@@ -41,6 +44,30 @@ enum Phase: String, CaseIterable {
     /// ⌥↑ twice, to a busy session opened for the first time: 300 items of turns, then one run of 300 tool calls. Measured
     /// from the second key until the conversation shows, and the `conversation.history` requests it made by 3 s after.
     case opening
+    /// Back to the conversation, then four times: the wheel scrolls it up (800, 3,000, 8,000, 20,000 points), ⌥↑ to the short
+    /// session and ⌥↓ back. Also how far what shows on return moved from what showed when left, the largest of the four.
+    case restoring
+}
+
+extension Phase {
+    /// The phases this one builds on: what they leave behind (an item it changes, the session on screen) is where it
+    /// starts.
+    var requires: [Phase] {
+        switch self {
+        case .idle, .thinking, .returning, .switching, .loading, .opening: []
+        case .working: [.thinking]
+        case .streaming: [.thinking, .working]
+        case .scrolling: [.thinking, .working, .streaming]
+        // It starts from the busy session the opening phase leaves on screen.
+        case .restoring: [.opening]
+        }
+    }
+
+    /// Every phase to run for `measured`, in the bench's order: each one and what it requires.
+    static func run(measuring measured: [Phase]) -> [Phase] {
+        let needed = Set(measured.flatMap { [$0] + $0.requires })
+        return allCases.filter(needed.contains)
+    }
 }
 
 /// How long the conversation settles before a phase is measured, and how long it's measured.
@@ -53,17 +80,25 @@ struct Run {
     let mainThread: thread_act_t
     let items: Int
     let paging: Paging
+    /// The phases to measure.
+    let phases: [Phase]
     let screenshots: URL?
 
     func measure() async throws -> Measurement {
         let conversation = LongConversation(count: items, older: Script.older)
-        let daemon = try FakeDaemon(sessions: [
-            BenchSession(
-                key: LongConversation.session, title: LongConversation.title,
-                items: conversation.older + conversation.items, paging: paging, window: conversation.items.count),
-            BenchSession(key: Script.other, title: "Another session", items: LongConversation(count: 3).items),
-            BenchSession(key: Script.busy, title: "A busy session", items: LongConversation.busy(), paging: paging),
-        ])
+        let daemon = try FakeDaemon(
+            sessions: [
+                BenchSession(
+                    key: LongConversation.session, title: LongConversation.title,
+                    items: conversation.older + conversation.items, paging: paging, window: conversation.items.count),
+                BenchSession(key: Script.other, title: "Another session", items: LongConversation(count: 3).items),
+                BenchSession(key: Script.busy, title: "A busy session", items: LongConversation.busy(), paging: paging),
+            ]
+                + Script.reading.map { key in
+                    BenchSession(
+                        key: key, title: "Reading \(key)", items: conversation.items, paging: paging,
+                        window: conversation.items.count)
+                })
         let store = Store(endpoint: .remote(url: try await daemon.start()), client: "piton-bench", device: .mac)
         store.start()
         let window = BenchWindow(store: store, session: LongConversation.session)
@@ -72,11 +107,16 @@ struct Run {
         try await Task.sleep(for: .seconds(3))
         let script = Script(base: conversation.nextID)
         var measurement = Measurement()
-        for phase in Phase.allCases {
+        for phase in Phase.run(measuring: phases) {
             // A switch makes a new scroll view: the phase takes the one on screen.
             guard let scroller = window.conversationScroller() else { throw BenchError.noConversation }
             script.enter(phase, daemon)
             try await Task.sleep(for: settle)
+            // A prerequisite of a measured phase runs for what it leaves behind, unmeasured.
+            guard phases.contains(phase) else {
+                _ = try await script.run(phase, daemon, store, window, scroller, mainThread)
+                continue
+            }
             window.screenshot(to: screenshots, "\(phase.rawValue)-start")
             let start = Usage.now(main: mainThread)
             let outcome = try await script.run(phase, daemon, store, window, scroller, mainThread)
@@ -86,6 +126,9 @@ struct Run {
             case .returned(let returns): measurement.returns[phase.rawValue] = returns
             case .landed(let moved): measurement.landings[phase.rawValue] = moved
             case .opened(let opening): measurement.openings[phase.rawValue] = opening
+            case .restored(let moved, let seconds):
+                measurement.landings[phase.rawValue] = moved
+                measurement.restores[phase.rawValue] = seconds
             }
             // A display that slept meanwhile drew nothing: the phase measured less than it costs.
             guard window.window.occlusionState.contains(.visible), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
@@ -108,6 +151,8 @@ struct Measurement: Codable {
     var returns: [String: Return] = [:]
     var landings: [String: Double] = [:]
     var openings: [String: Opening] = [:]
+    /// Seconds from the key until a return to a reading spot showed, the median of a phase's returns.
+    var restores: [String: Double] = [:]
 }
 
 /// A session opened for the first time: how long until it showed, and how many history pages it asked for.
@@ -125,6 +170,8 @@ enum Outcome {
     /// the conversation's visible height when it moved out of view.
     case landed(Double)
     case opened(Opening)
+    /// The largest shift of a phase's returns to a reading spot, and the median seconds from the key until it showed.
+    case restored(moved: Double, seconds: Double)
 }
 
 /// A return to the conversation: how long it took to show it current, and how far short of its end it first showed.
@@ -157,6 +204,11 @@ struct Script {
     static let other: SessionKey = LongConversation.session + 1
     /// The busy session the opening phase opens: listed above the short one.
     static let busy: SessionKey = LongConversation.session + 2
+    /// How far up the restoring phase leaves each of its sessions, in points. Every return finds the app keeping the
+    /// session's history; a return after it was let go isn't measured here.
+    static let distances = [800, 3000, 8000, 20000]
+    /// The restoring phase's sessions, one per distance, listed above the busy one in order.
+    static let reading: [SessionKey] = distances.indices.map { busy + 1 + SessionKey($0) }
     /// Older items before the conversation's window, for the loading phase: enough for its four pages by entries (about
     /// 125 items each in this conversation) or by items (50).
     static let older = 1000
@@ -166,7 +218,7 @@ struct Script {
     /// What starts the phase: changes made before it settles, which aren't measured.
     func enter(_ phase: Phase, _ daemon: FakeDaemon) {
         switch phase {
-        case .idle, .returning, .switching, .opening:
+        case .idle, .returning, .switching, .opening, .restoring:
             break
         case .loading:
             daemon.holdHistory()
@@ -298,6 +350,37 @@ struct Script {
                 Opening(
                     seconds: pressed.seconds(to: shown.at),
                     pages: Double(await daemon.historyRequests(Self.busy))))
+        case .restoring:
+            // Each distance in a session of its own, opened fresh (`Script.reading`): one the earlier phases scrolled
+            // through has its rows measured, and a return to it lands whatever the opening does. From the busy session
+            // (the opening phase's), ⌥↑ to the first; ⌥↓ to the one below and ⌥↑ back is the return.
+            var current = scroller
+            var moved: Double = 0
+            var seconds: [Double] = []
+            for up in Self.distances {
+                window.press(.up)
+                current = try await window.waitShown(after: current, phase: phase.rawValue).scroller
+                try await Task.sleep(for: .seconds(1))
+                var left = up
+                while left > 0 {
+                    let step = min(left, 1200)
+                    await window.scroll(current, delta: 40, frames: step / 40)
+                    left -= step
+                    try await Task.sleep(for: .milliseconds(400))
+                }
+                try await Task.sleep(for: .seconds(1))
+                let before = window.rows(current)
+                window.press(.down)
+                current = try await window.waitShown(after: current, phase: phase.rawValue).scroller
+                try await Task.sleep(for: .milliseconds(400))
+                let pressed = ContinuousClock.now
+                window.press(.up)
+                let back = try await window.waitShown(after: current, phase: phase.rawValue)
+                current = back.scroller
+                seconds.append(pressed.seconds(to: back.at))
+                moved = max(moved, window.shift(from: before, to: window.rows(current)))
+            }
+            return .restored(moved: moved, seconds: seconds.sorted()[seconds.count / 2])
         }
     }
 
@@ -420,6 +503,8 @@ struct Options {
     var items = 200
     /// How the fake daemon cuts windows and pages: by entries (the daemon's), or by items (before #624).
     var paging = Paging.entries
+    /// The phases to measure (`--phase`, repeated); every phase by default. Each runs with the phases it requires.
+    var phases: [Phase] = []
     /// One run in this process, its costs printed as JSON: what the parent starts each run as.
     var single = false
 
@@ -432,6 +517,13 @@ struct Options {
             case "--commit": commit = rest.next() ?? commit
             case "--screenshots": screenshots = rest.next()
             case "--items": items = rest.next().flatMap(Int.init).map { max($0, 10) } ?? items
+            case "--phase":
+                guard let value = rest.next().flatMap(Phase.init(rawValue:)) else {
+                    let names = Phase.allCases.map(\.rawValue).joined(separator: ", ")
+                    FileHandle.standardError.write(Data("piton-bench: --phase takes one of \(names)\n".utf8))
+                    exit(2)
+                }
+                phases.append(value)
             case "--paging":
                 guard let value = rest.next().flatMap(Paging.init(rawValue:)) else {
                     FileHandle.standardError.write(Data("piton-bench: --paging takes entries or items\n".utf8))
@@ -456,6 +548,7 @@ func report(_ options: Options) throws {
         process.executableURL = Bundle.main.executableURL
         process.arguments =
             ["--run", "--items", "\(options.items)", "--paging", options.paging.rawValue]
+            + options.phases.flatMap { ["--phase", $0.rawValue] }
             + (index == 1 ? options.screenshots.map { ["--screenshots", $0] } ?? [] : [])
         let output = Pipe()
         process.standardOutput = output
@@ -477,6 +570,8 @@ func report(_ options: Options) throws {
     var returns: [String: Return] = [:]
     for phase in Phase.allCases {
         let costs = runs.compactMap { $0.costs[phase.rawValue] }
+        // A phase left out (`--phase`) has nothing to report.
+        guard !costs.isEmpty else { continue }
         medians[phase.rawValue] = Cost(
             cpu: median(costs.map(\.cpu)), main: median(costs.map(\.main)),
             instructions: median(costs.map(\.instructions)))
@@ -496,6 +591,11 @@ func report(_ options: Options) throws {
         openings[phase.rawValue] = Opening(
             seconds: median(opened.map(\.seconds)), pages: median(opened.map(\.pages)))
     }
+    var restores: [String: Double] = [:]
+    for phase in Phase.allCases {
+        let restored = runs.compactMap { $0.restores[phase.rawValue] }
+        if !restored.isEmpty { restores[phase.rawValue] = median(restored) }
+    }
     let machine =
         "\(sysctl("hw.model")), \(sysctl("machdep.cpu.brand_string")), \(ProcessInfo.processInfo.processorCount) cores"
     print(
@@ -513,7 +613,7 @@ func report(_ options: Options) throws {
         let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
         print(String(format: "%@ %9.2f %16.0f %14.0f", name, back.seconds, back.instructions, back.short))
     }
-    print("landing      points moved (largest of every page and run)")
+    print("landing      points moved (largest of every page or return, and run)")
     for phase in Phase.allCases {
         guard let moved = landings[phase.rawValue] else { continue }
         let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
@@ -525,6 +625,12 @@ func report(_ options: Options) throws {
         let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
         print(String(format: "%@ %15.2f %15.1f", name, opened.seconds, opened.pages))
     }
+    print("restore      seconds to show")
+    for phase in Phase.allCases {
+        guard let seconds = restores[phase.rawValue] else { continue }
+        let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
+        print(String(format: "%@ %15.2f", name, seconds))
+    }
     if let path = options.json {
         struct Report: Encodable {
             let commit: String
@@ -535,13 +641,15 @@ func report(_ options: Options) throws {
             let returns: [String: Return]
             let landings: [String: Double]
             let openings: [String: Opening]
+            let restores: [String: Double]
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(
             Report(
                 commit: options.commit, machine: machine, runs: options.runs, phases: medians,
-                paging: options.paging.rawValue, returns: returns, landings: landings, openings: openings)
+                paging: options.paging.rawValue, returns: returns, landings: landings, openings: openings,
+                restores: restores)
         )
         .write(to: URL(fileURLWithPath: path))
     }
@@ -583,7 +691,7 @@ let screenshots = options.screenshots.map { URL(fileURLWithPath: $0, isDirectory
 if let screenshots { try? FileManager.default.createDirectory(at: screenshots, withIntermediateDirectories: true) }
 let run = Run(
     mainThread: pthread_mach_thread_np(pthread_self()), items: options.items, paging: options.paging,
-    screenshots: screenshots)
+    phases: options.phases.isEmpty ? Phase.allCases : options.phases, screenshots: screenshots)
 Task { @MainActor in
     do {
         let measurement = try await run.measure()

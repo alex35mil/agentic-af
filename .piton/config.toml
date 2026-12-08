@@ -8,6 +8,11 @@ skip = ["apps/.build/index-build"]
 deny = [
     "read(*mise.local.toml)"
 ]
+# The bench takes over the user's screen while it runs (AGENTS.md): every run waits for the user.
+ask = [
+    "bash(mise run apps:bench*)",
+    "bash(*piton-bench*)"
+]
 allow = [
     "mcp(github, hint: readOnly)",
     "mcp(github, projects_write)",

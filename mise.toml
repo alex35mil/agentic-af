@@ -250,6 +250,7 @@ flag "--runs <n>" help="Runs, each in its own process; each phase reports their 
 flag "--json <path>" help="Also write the report as JSON"
 flag "--screenshots <dir>" help="Save the window as each phase starts and ends measuring (the first run)"
 flag "--paging <how>" help="How the fake daemon cuts windows and pages: entries (the daemon's), or items (before #624)" default="entries"
+flag "--phase <name>" var=#true help="Measure only this phase (repeat for several), with the phases it builds on run first"
 '''
 run = """
 #!/usr/bin/env bash
@@ -260,6 +261,11 @@ swift build -c release --product piton-bench $flag
 args=(--runs "${usage_runs?}" --paging "${usage_paging?}" --commit "$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo -dirty)")
 [ -z "${usage_json:-}" ] || args+=(--json "$usage_json")
 [ -z "${usage_screenshots:-}" ] || args+=(--screenshots "$usage_screenshots")
+# A repeated flag's values arrive space-separated, each shell-quoted.
+if [ -n "${usage_phase:-}" ]; then
+  eval "phases=($usage_phase)"
+  for phase in "${phases[@]}"; do args+=(--phase "$phase"); done
+fi
 # AppKit logs a harmless line for each table row the session list sizes before it has a height: left out.
 .build/release/piton-bench "${args[@]}" 2> >(grep -v setRowHeight >&2)
 """

@@ -45,6 +45,10 @@ Each area's code structure (where a new module, file, or type goes, and how it's
   `mise tasks` lists them. Tests are grouped by what they need (`pi:test:unit`, `pi:test:sockets`, `cli:test:unit`,
   `cli:test:sockets`, `cli:test:host`, `apps:test:unit`, `apps:test:e2e`): the aggregates run what the environment
   allows and list the groups they skipped (`docs/development.md`).
+- `apps:bench` (`piton-bench`) takes over the user's screen while it runs: its window stays in front and receives the
+  scroll and key events it sends. Never run it to debug or explore; debug with unit tests and probes that don't take the
+  screen. A Task runs it at most once before and once after its change, only for the phases its change can affect
+  (`--phase`), after asking the user with how long it takes (`docs/development.md`, "Measuring the conversation").
 - `apps/Piton.xcodeproj` and `apps/*/Info.plist` are generated from `apps/project.yml` by XcodeGen. Never edit or
   commit them; Info.plist keys go in the target's `info.properties`.
 - Piton must not change how pi works: the daemon runs `pi --mode rpc` as the user would and never touches pi's

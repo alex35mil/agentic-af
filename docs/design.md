@@ -1059,8 +1059,14 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
     are grouped anew, its calls' ids don't). An item older than what's loaded (the model was let go, and the snapshot
     doesn't reach back that far) loads earlier pages, hidden, one at a time, up to 10 (500 entries). The opening's waits
     don't run meanwhile. A spot of another view, not found, past the bound, or a failed page opens at the end.
+  - **starts at its entry:** the scroll view's initial position is the entry's top, not the conversation's end, and once
+    the entry is found after the scroll view started (the snapshot came, or a page loaded toward it), the hidden scroll
+    view is made again starting there. Started at the end, the entry sat among heights the lazy stack only estimated for
+    rows it hadn't drawn: the scroll to it landed where they put it, the entry never laid out, and the conversation
+    opened at its end or far from the spot (#636: the bench's `restoring` phase showed 900 pt off, out of view; 0 after).
   - **scrolls to its entry,** and sends that scroll again every 30 ms until the entry reports a frame from within the
-    view. iOS drops a scroll sent while the compact split view pushes the conversation: in a probe on the iPhone
+    view. iOS ignores the initial position while the split view pushes the conversation (a simulator probe: it opens at
+    the top, also when the scroll view is made again after the push), so the iPhone reaches the entry this way. iOS drops a scroll sent while the compact split view pushes the conversation: in a probe on the iPhone
     simulator, one sent on appear, its first geometry, or its view task never landed, and the same scroll 30–40 ms
     later did. The iPhone's log showed every return falling back to the end this way. The iPad and the Mac took the
     first scroll.
@@ -1070,6 +1076,8 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
     the content grows. When the opening settles first, it shows reading there, never following, and the next rest ends
     the wait: a spot that's really past the end (a tool block that reopened collapsed) reads from where the content
     ends.
+  The `scroll` log (debug) records each step: `spot saved` (the entry, offset, its top, the content height), `spot seek`
+  (each scroll to the entry, the first and every fifth resend, with the entry's frame or none), and `spot placed`.
   A session left following has no spot and opens following.
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
