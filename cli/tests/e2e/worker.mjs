@@ -257,4 +257,76 @@ await runTests({
         assert.ok(!existsSync(worker), "deleted though the requester ended");
         c.close();
     },
+
+    // The workflow tools record relations over the channel, from pi's process; each answer is what's stored.
+    async "a session records and reads work relations"(ctx) {
+        const trusted = await cli(ctx, ["trust", "status", "--json"]);
+        await cli(ctx, ["trust", "allow", "--grants", JSON.stringify(trusted.json.trust.grants)]);
+        const c = viewClient(join(ctx.dir, "state/piton.sock"));
+        const { key, token, relay } = await piSession(c, ctx.source);
+        const ask = (request) => agentRequest(relay, token, request);
+        const local = join(ctx.source, ".piton/.local");
+        const item = (n) => ({ id: `github:o/r#${n}`, reference: `#${n}`, title: `Item ${n}` });
+
+        const epic = await ask({
+            type: "entity_started",
+            directory: join(local, "epics/10-e"),
+            owner: { kind: "tracked", item: item(10) },
+            shape: { kind: "epic", branches: { base: "main", umbrella: "10-e", relation: "umbrella" } },
+        });
+        assert.equal(epic.type, "relations", JSON.stringify(epic));
+        assert.equal(epic.entity.directory, "epics/10-e");
+        assert.deepEqual(epic.entity.sessions, [key]);
+        const planned = await ask({ type: "children_planned", parent: "github:o/r#10", children: [item(11)] });
+        assert.deepEqual(planned.entity.children.map((child) => child.id), ["github:o/r#11"]);
+        const task = await ask({
+            type: "entity_started",
+            directory: join(local, "epics/10-e/tasks/11-t"),
+            owner: { kind: "tracked", item: item(11) },
+            shape: { kind: "task", branch: { name: "11-t", start: "10-e", target: "10-e" } },
+            parent: "github:o/r#10",
+        });
+        assert.equal(task.entity.parent.directory, "epics/10-e");
+        const pull = await ask({
+            type: "pull_recorded",
+            directory: join(local, "epics/10-e/tasks/11-t"),
+            repository: "o/r",
+            number: 3,
+            url: "https://github.com/o/r/pull/3",
+            head: "11-t",
+            target: "10-e",
+        });
+        assert.deepEqual(pull.entity.pulls.map((p) => p.number), [3]);
+        const status = await ask({ type: "item_status", item: "github:o/r#11", status: "in_review" });
+        assert.equal(status.type, "item");
+        assert.deepEqual(status.item.status.value, { kind: "lifecycle", lifecycle: "in_review" });
+        assert.deepEqual(status.item.status.source, { kind: "intent", session: key });
+        const merged = await ask({ type: "pull_state", repository: "O/R", number: 3, state: "merged" });
+        assert.equal(merged.pull.state.value, "merged");
+        const read = await ask({ type: "relations", by: { kind: "directory", directory: join(local, "epics/10-e") } });
+        assert.deepEqual(read.entity.children.map((child) => [child.id, child.status.value.lifecycle, child.directory]), [
+            ["github:o/r#11", "in_review", "epics/10-e/tasks/11-t"],
+        ]);
+
+        // Refusals name why; nothing changes.
+        const outside = await ask({ type: "plan_published", directory: join(ctx.source, "src"), url: "https://p" });
+        assert.equal(outside.type, "refused_relation");
+        assert.equal(outside.refusal.why, "outside_shared");
+        const unknown = await ask({ type: "item_phase", item: "github:o/r#99", phase: "planning" });
+        assert.equal(unknown.refusal.why, "unknown_item");
+        const invalid = await ask({ type: "item_phase", item: "KID-5", phase: "planning" });
+        assert.equal(invalid.type, "refused");
+        assert.equal(invalid.why, "invalid");
+
+        // A worker the daemon creates and deletes keeps its row in step.
+        const created = await cli(ctx, ["worker", "create", "rel", "--item-id", "github:o/r#11", "--json"]);
+        assert.equal(created.code, 0, created.err);
+        const rows = () =>
+            execFileSync("sqlite3", [join(ctx.dir, "state/piton.db"), "SELECT path, item, base FROM workers"], { encoding: "utf8" }).trim();
+        assert.equal(rows(), `${created.json.worker.path}|github:o/r#11|${created.json.worker.base.branch}`);
+        const deleted = await cli(ctx, ["worker", "delete", created.json.worker.path, "--json"]);
+        assert.equal(deleted.code, 0, deleted.err);
+        assert.equal(rows(), "");
+        c.close();
+    },
 });

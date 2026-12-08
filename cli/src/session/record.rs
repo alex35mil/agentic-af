@@ -9,18 +9,7 @@ use super::{
     SessionKey,
     lifecycle::{Lifecycle, PendingWorkerStatus, Placement, Run, Step, StepError, WorkerPlacement},
 };
-use crate::launch::LaunchMode;
-
-/// The tracker item a session was created for: it names the new worker and becomes its item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrackerItem {
-    /// Its stable ID (`github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`, `linear:project:<uuid>`).
-    pub id: String,
-    /// `#12` or `ENG-12`; none for a Linear Project.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference: Option<String>,
-    pub title: String,
-}
+use crate::{launch::LaunchMode, relations::TrackerItem};
 
 /// A session as the daemon keeps it.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +19,7 @@ pub struct Record {
     pub project: PathBuf,
     pub mode: LaunchMode,
     pub title: Option<String>,
+    /// The tracker item it was created for: it names the new worker and becomes its item.
     pub item: Option<TrackerItem>,
     /// Where it runs and its state there.
     pub placement: Placement,

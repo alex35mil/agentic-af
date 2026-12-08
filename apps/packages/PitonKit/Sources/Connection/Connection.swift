@@ -220,7 +220,7 @@ public actor Connection {
         -> CreateOutcome
     {
         let key = UUID().uuidString
-        let item = SessionItem(id: "test:\(key)", reference: nil, title: title)
+        let item = SessionItem(id: "linear:issue:test-\(key)", reference: nil, title: title)
         let target = NewSession(project: project, checkout: .source, mode: mode, item: item).target
         _ = try await saveDraft(key: key, target: target, text: prompt, at: UInt64(Date().timeIntervalSince1970 * 1000))
         return try await create(draft: key)

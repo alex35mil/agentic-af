@@ -145,7 +145,9 @@ impl Daemon {
                 return Err(refusal);
             }
         };
-        blocking(move || cloned.reset(&git)).await
+        let worker = blocking(move || cloned.reset(&git)).await?;
+        self.worker_created(&worker);
+        Ok(worker)
     }
 
     /// The live sessions in `worker` or a folder inside it.
@@ -280,6 +282,7 @@ impl Daemon {
         // without the user seeing them, but check again unless forced.
         let warning =
             blocking(move || crate::project::remove_worker(&removal, mise.as_ref(), source_git(&git))).await?;
+        self.worker_deleted(&worker.path);
         self.archive_worker_sessions(&name, held, sessions);
         Ok(Deleted { stopped, warning })
     }

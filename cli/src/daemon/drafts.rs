@@ -52,7 +52,7 @@ pub enum TargetRequest {
         #[serde(default)]
         mode: Option<LaunchMode>,
         #[serde(default)]
-        item: Option<crate::session::TrackerItem>,
+        item: Option<crate::relations::TrackerItem>,
         /// The model and thinking level; left out, pi's defaults.
         #[serde(default)]
         choice: crate::pi::models::ModelChoice,

@@ -382,7 +382,7 @@ impl Daemon {
             tokio::task::spawn_blocking(move || {
                 let work = item
                     .as_ref()
-                    .and_then(|item| crate::project::work_for(&source, &item.id));
+                    .and_then(|item| crate::project::work_for(&source, &item.id.to_string()));
                 let branch = crate::project::diff::branch(&workspace);
                 let diff = base.as_deref().and_then(|base| {
                     crate::project::diff::read(&workspace, base)
@@ -408,9 +408,8 @@ impl Daemon {
         let live = match cached {
             Some(live) => live,
             None => {
-                let read = self
-                    .read_live(&workspace, item.as_ref().map(|i| i.id.as_str()), &pulls)
-                    .await;
+                let item_id = item.as_ref().map(|i| i.id.to_string());
+                let read = self.read_live(&workspace, item_id.as_deref(), &pulls).await;
                 let mut reads = lock(&self.context_reads);
                 let entry = reads.sessions.get_mut(&key);
                 let live = read.over(entry.as_ref().and_then(|e| e.live.as_ref()).map(|(_, l)| l));

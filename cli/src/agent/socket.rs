@@ -154,6 +154,20 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) {
             daemon.context_changed(session, server);
             send(&mut write, &ChangedResponse::Ok).await;
         }
+        Authorized::Relation { session, request } => {
+            // One short transaction on the state database, off the runtime.
+            let answer = {
+                let daemon = daemon.clone();
+                tokio::task::spawn_blocking(move || super::relations::serve(&daemon, session, request)).await
+            };
+            match answer {
+                Ok(answer) => send(&mut write, &answer).await,
+                Err(e) => {
+                    let failed = super::relations::RelationAnswer::Failed { message: e.to_string() };
+                    send(&mut write, &failed).await
+                }
+            };
+        }
     }
 }
 

@@ -1841,8 +1841,7 @@ mod tests {
         // protected-files question, a stopped one, and a failed resume.
         let entries = {
             use crate::session::{
-                Lifecycle, PendingWorkerStatus, Placement, Record, Run, SessionEntry, Step, StepError, TrackerItem,
-                WorkerPlacement,
+                Lifecycle, PendingWorkerStatus, Placement, Record, Run, SessionEntry, Step, StepError, WorkerPlacement,
             };
             let file = || std::path::PathBuf::from("/s.jsonl");
             let record = |key, placement| Record {
@@ -1882,10 +1881,11 @@ mod tests {
             let live = SessionEntry::of(&talked, Some(info.clone()), typed("composer-7", "and then"));
             let mut drafted = record(8, pending(PendingWorkerStatus::Creating { step: Step::Title }));
             drafted.title = None;
-            drafted.item = Some(TrackerItem {
-                id: "github:me/app#12".into(),
+            drafted.item = Some(crate::relations::TrackerItem {
+                id: "github:me/app#12".parse().unwrap(),
                 reference: Some("#12".into()),
                 title: "Fix login".into(),
+                url: None,
             });
             let draft = SessionEntry::of(&drafted, None, typed("first-8", "/task #12 Fix login "));
             let creating = SessionEntry::of(
@@ -2081,10 +2081,11 @@ mod tests {
                         project: "/Users/me/Projects/app".into(),
                         checkout: crate::session::NewCheckout::NewWorker,
                         mode: LaunchMode::Sandbox,
-                        item: Some(crate::session::TrackerItem {
-                            id: "github:me/app#12".into(),
+                        item: Some(crate::relations::TrackerItem {
+                            id: "github:me/app#12".parse().unwrap(),
                             reference: Some("#12".into()),
                             title: "Fix login".into(),
+                            url: None,
                         }),
                         choice: Default::default(),
                     },
