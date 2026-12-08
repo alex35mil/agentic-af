@@ -1,9 +1,10 @@
 import PitonKit
 import SwiftUI
 
-/// The messages waiting for the agent, at the end of the conversation: each as the user's message it'll be, tagged Steer
-/// or Follow-up, until it's delivered. A message open in the prompt box says so; one kept after an abort says it waits
-/// for the user. Each has its actions in a menu: Edit, Send Now, Switch, Remove.
+/// The messages waiting for the agent, at the end of the conversation, drawn as pending: a "Queued · N" divider ("Paused ·
+/// N" after an abort), then each message with a dashed outline, no fill, and dimmed text, its lane badge the only color.
+/// Each has its actions in a menu (Edit, Send Now while the agent is idle, Switch, Remove); the one open in the prompt box
+/// shows `bubble.and.pencil` in the menu's place.
 struct QueuedMessagesView: View {
     let queue: Queue
     let session: SessionKey
@@ -12,10 +13,29 @@ struct QueuedMessagesView: View {
     let change: (QueueChange) -> Void
     /// Opens a message in the prompt box.
     let edit: (QueuedMessage) -> Void
+    @Environment(\.theme) private var theme
+
+    /// After an abort, what waits is kept until the user sends it.
+    private var paused: Bool { queue.messages.contains { $0.state == .paused } }
 
     var body: some View {
+        QueueDivider(text: "\(paused ? "Paused" : "Queued") · \(queue.messages.count)", paused: paused)
         ForEach(queue.messages) { message in
             QueuedMessageView(message: message, session: session, images: images, change: change, edit: edit)
+        }
+    }
+}
+
+/// "Queued · 2" and a rule to the column's edge.
+private struct QueueDivider: View {
+    let text: String
+    let paused: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.space.s) {
+            SectionLabel(text, color: paused ? theme.color("queued.paused.color") : theme.dim)
+            Rectangle().fill(theme.hairline).frame(height: theme.borderWidth)
         }
     }
 }
@@ -34,29 +54,18 @@ private struct QueuedMessageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: theme.space.s) {
-                SectionLabel("You", color: theme.accent.fg)
                 switch message.lane {
                 case .steer: PitonBadge("Steer", role: .accent)
                 case .followUp: PitonBadge("Follow-up", role: .info)
                 }
                 Text(status).font(theme.typography.data(.label)).foregroundStyle(theme.dim).lineLimit(1)
                 Spacer(minLength: theme.space.s)
-                if message.changeable {
-                    Button("Actions", systemImage: "ellipsis") { openMenu() }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
-                        .help("Edit, send now, switch, or remove")
-                        .onGeometryChange(for: CGRect.self) {
-                            $0.frame(in: .global)
-                        } action: {
-                            frame = $0
-                        }
-                }
+                trailing
             }
             if !message.text.isEmpty {
                 Text(message.text)
                     .font(typography.content())
-                    .foregroundStyle(theme.secondary)
+                    .foregroundStyle(theme.color("queued.text.color"))
                     .textSelection(.enabled)
             }
             if !message.images.isEmpty {
@@ -65,8 +74,17 @@ private struct QueuedMessageView: View {
                     library: images)
             }
         }
-        // The user's message it'll be, quieter than a delivered one, with a dim marker at its edge.
-        .pitonCard(border: theme.accent.fg.opacity(0.3), fill: theme.accent.fill.opacity(0.04), marker: theme.dim)
+        .padding(theme.space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Pending, not sent: no fill, a dashed outline.
+        .overlay {
+            let dash = theme.length("queued.border.dash")
+            PitonShape(.l, in: theme)
+                .inset(by: theme.borderWidth / 2)
+                .stroke(
+                    theme.color("queued.border.color"),
+                    style: StrokeStyle(lineWidth: theme.borderWidth, dash: [dash, dash]))
+        }
         .opacity(message.state == .sending ? 0.6 : 1)
         #if os(macOS)
             .contextMenu {
@@ -79,28 +97,55 @@ private struct QueuedMessageView: View {
         #endif
     }
 
+    /// The menu's button, or, while the message is open in the prompt box, a plain indicator in its place.
+    @ViewBuilder private var trailing: some View {
+        switch message.state {
+        case .editing:
+            Image(systemName: "bubble.and.pencil")
+                .foregroundStyle(theme.dim)
+                .help("Being edited in the prompt box")
+                .accessibilityLabel("Being edited")
+        case .waiting, .paused:
+            Button("Actions", systemImage: "ellipsis") { openMenu() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
+                .help(message.sendable ? "Edit, send now, switch, or remove" : "Edit, switch, or remove")
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .global)
+                } action: {
+                    frame = $0
+                }
+        case .sending:
+            EmptyView()
+        }
+    }
+
     private var status: String {
         switch message.state {
-        case .waiting:
-            message.lane == .steer ? "queued for the next turn" : "queued for after this run"
-        case .paused: "kept after the abort: send it when you're ready"
-        case .editing: "being edited"
+        case .waiting: message.lane == .steer ? "next turn" : "after this run"
+        case .paused: "paused"
+        case .editing: message.lane == .steer ? "next turn" : "after this run"
         case .sending: "sending"
         }
     }
 
     private var entries: [MenuEntry] {
         let other = message.lane == .steer ? "Switch to Follow-up" : "Switch to Steer"
-        return [
-            MenuEntry(id: "edit", title: "Edit", systemImage: "pencil") { edit(message) },
-            MenuEntry(id: "send", title: "Send Now", systemImage: "arrow.up") { change(.sendNow(message.id)) },
+        var entries = [MenuEntry(id: "edit", title: "Edit", systemImage: "pencil") { edit(message) }]
+        // Only while the agent is idle (the core says): during a run it would go no sooner than its turn.
+        if message.sendable {
+            entries.append(
+                MenuEntry(id: "send", title: "Send Now", systemImage: "arrow.up") { change(.sendNow(message.id)) })
+        }
+        entries.append(
             MenuEntry(id: "switch", title: other, systemImage: "arrow.left.arrow.right") {
                 change(.switchLane(message.id))
-            },
+            })
+        entries.append(
             MenuEntry(id: "remove", title: "Remove", systemImage: "trash", role: .danger) {
                 change(.remove(message.id))
-            },
-        ]
+            })
+        return entries
     }
 
     private func openMenu() {

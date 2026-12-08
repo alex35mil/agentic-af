@@ -304,6 +304,8 @@ struct RunLine {
 /// What the session task supplies when the view's state is published.
 pub struct StateInput {
     pub status: SessionStatus,
+    /// A run or a compaction is active: what the queue's Send Now is refused for, so what `sendable` says.
+    pub working: bool,
     pub workspace: PathBuf,
     pub mode: LaunchMode,
     pub session_id: Option<String>,
@@ -622,7 +624,7 @@ impl View {
             title: self.title(),
             model: self.model.clone(),
             thinking_level: self.thinking_level,
-            queue: self.queue.state(),
+            queue: self.queue.state(input.working),
             dialogs: input.dialogs,
             questions: input.questions,
             run: self.run.active_verb().map(|verb| ActiveRun { verb: verb.to_string() }),
@@ -1697,6 +1699,7 @@ mod tests {
     fn state_now(view: &mut View) -> Option<ViewState> {
         view.publish_state(StateInput {
             status: SessionStatus::Working,
+            working: true,
             workspace: "/w".into(),
             mode: LaunchMode::Host,
             session_id: None,
@@ -2193,6 +2196,7 @@ mod tests {
         let state = view
             .publish_state(StateInput {
                 status: SessionStatus::Idle,
+                working: false,
                 workspace: "/w".into(),
                 mode: LaunchMode::Host,
                 session_id: None,
@@ -2541,6 +2545,7 @@ mod tests {
         let mut lines: Vec<String> = Vec::new();
         let state = |status, dialogs, questions| StateInput {
             status,
+            working: false,
             workspace: "/Users/me/Projects/app".into(),
             mode: LaunchMode::Sandbox,
             session_id: Some("01a1-session".into()),

@@ -47,13 +47,14 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     /// Whether `self` is `other` or inside it.
     public func isWithin(_ other: KeymapContext) -> Bool { path.contains(other) }
 
-    /// Whether a binding starting with `chord` here would take a key the focused text field types: one without ⌘, ⌃, or
-    /// ⌥ that isn't a function key, where a field can have focus. Return in the prompt box types nothing (it sends;
-    /// ⇧↩ breaks the line), so it can be bound there.
-    public func takesTyping(_ chord: KeyChord) -> Bool {
+    /// Whether binding `action` to a sequence starting with `chord` here would take a key the focused text field types:
+    /// one without ⌘, ⌃, or ⌥ that isn't a function key, where a field can have focus. In the prompt box, Return types
+    /// nothing (it sends; ⇧↩ breaks the line), and an action that passes its key on when it can't run (↑ to edit a
+    /// queued message, only in an empty box) leaves the caret its keys.
+    public func takesTyping(_ chord: KeyChord, for action: AppAction) -> Bool {
         guard !chord.hasCommandModifier, !chord.key.isFunctionKey, acceptsText else { return false }
         switch self {
-        case .prompt: return chord != KeyChord(.return)
+        case .prompt: return chord != KeyChord(.return) && !action.passesThroughWhenUnavailable
         case .app, .sessionList, .conversation, .selector: return true
         }
     }
@@ -116,6 +117,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case steer
     /// Sends the prompt box as a follow-up while the agent works (after its run), a message when it's idle.
     case followUp = "follow_up"
+    /// In an empty prompt box: opens the queued message closest to the box for editing.
+    case editQueued = "edit_queued"
     /// The conversation on screen, up or down by one line (`ConversationMove`).
     case scrollLineUp = "scroll_line_up"
     case scrollLineDown = "scroll_line_down"
@@ -158,6 +161,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .focusImages: "Select Images"
         case .steer: "Send or Steer"
         case .followUp: "Send or Follow Up"
+        case .editQueued: "Edit Last Queued Message"
         case .scrollLineUp: "Scroll Up a Line"
         case .scrollLineDown: "Scroll Down a Line"
         case .scrollLinesUp: "Scroll Up \(Self.scrollStep) Lines"
@@ -177,7 +181,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionExistingWorker, .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions,
             .selectorMenu:
             .selector
-        case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp: .prompt
+        case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .editQueued: .prompt
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
             .scrollToLastResponse:
             .conversation
@@ -192,9 +196,24 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .newSessionExistingWorker,
             .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
             .changeThinking,
-            .attachImages, .focusImages, .steer, .followUp, .scrollLineUp, .scrollLineDown, .scrollLinesUp,
+            .attachImages, .focusImages, .steer, .followUp, .editQueued, .scrollLineUp, .scrollLineDown, .scrollLinesUp,
             .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
             Set(ClientDevice.allCases)
+        }
+    }
+
+    /// Whether its key goes on to the focused view when it can't run, instead of being taken: an action bound to a key
+    /// the view has its own meaning for (↑ moves the caret in a box with text).
+    public var passesThroughWhenUnavailable: Bool {
+        switch self {
+        case .editQueued: true
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .newSessionExistingWorker,
+            .changeProject, .renameSession, .stopSession, .refreshCredentials, .commandPalette, .switchSession,
+            .nextSession, .previousSession, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu,
+            .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .scrollLineUp,
+            .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
+            .scrollToLastResponse:
+            false
         }
     }
 

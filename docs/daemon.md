@@ -293,7 +293,8 @@ and `bindings` from a key sequence to an action (`new_session`, `new_empty_sessi
 `scroll_to_first_response` and `scroll_to_last_response` (the latest turn's, ⌥⌘← and ⌥⌘→), and `scroll_to_bottom`
 (⌥⌘B); in `prompt`, a prompt box's
 `change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), `focus_images` (⇧⌘I), `steer` (↩: sends,
-steering while the agent works), and `follow_up` (⌥↩: sends, as a follow-up while it works)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+steering while the agent works), `follow_up` (⌥↩: sends, as a follow-up while it works), and `edit_queued` (↑: in an empty box, opens the
+queued message closest to it)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from

@@ -213,9 +213,11 @@ struct ConversationView: View {
             .coordinateSpace(.named(Self.content))
             // A line of the conversation's text, as a keyboard step: measured, as the theme's font and spacing make it.
             .background(alignment: .topLeading) {
-                Text("Line").font(typography.content()).lineSpacing(theme.lineSpacing).hidden()
+                // Read here, on the main actor: the geometry closure isn't.
+                let spacing = theme.lineSpacing
+                Text("Line").font(typography.content()).lineSpacing(spacing).hidden()
                     .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height + theme.lineSpacing
+                        $0.size.height + spacing
                     } action: {
                         line = $0
                     }
@@ -432,7 +434,8 @@ struct ConversationView: View {
     }
 
     /// The conversation's content coordinate space.
-    private static let content = "conversation.content"
+    /// A constant, so the geometry closures (which aren't on the main actor) can read it.
+    nonisolated private static let content = "conversation.content"
 
     private var box: some View {
         VStack(spacing: 8) {
@@ -457,6 +460,10 @@ struct ConversationView: View {
                     abort: { Task { await store.abort(session) } },
                     editing: editing.map { message in
                         QueueEditing(lane: message.lane) { change(.cancelEdit(draft: draft.key)) }
+                    },
+                    // The queued message closest to the box: the last one shown that can still change.
+                    editLast: model?.state?.queue.messages.last(where: \.changeable).map { message in
+                        { open(message) }
                     })
             ) {
                 ModelControls(

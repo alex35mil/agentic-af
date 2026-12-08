@@ -19,8 +19,11 @@ enum PromptSend {
     /// The first prompt: a new session's submit, or a failed first run's retry.
     case first((String) -> Void)
     /// A live session's message: `working` shows Steer (Follow up in its menu) and Abort instead of Send. `editing` is
-    /// the queued message open in the box, sent back to the queue as edited.
-    case live(working: Bool, send: (SendMode, String) -> Void, abort: () -> Void, editing: QueueEditing?)
+    /// the queued message open in the box, sent back to the queue as edited. `editLast` opens the queued message closest
+    /// to the box (↑ in an empty box), when there is one.
+    case live(
+        working: Bool, send: (SendMode, String) -> Void, abort: () -> Void, editing: QueueEditing?,
+        editLast: (() -> Void)?)
 }
 
 /// A queued message open in the prompt box: shown above its text with Cancel, which leaves it as it was.
@@ -80,7 +83,7 @@ struct PromptBox<Leading: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
-            if case .live(_, _, _, let editing?) = send {
+            if case .live(_, _, _, let editing?, _) = send {
                 EditingBar(editing: editing)
             }
             if !images.isEmpty {
@@ -107,6 +110,18 @@ struct PromptBox<Leading: View>: View {
         // ↩ and ⌥↩ (the keymap's `steer` and `follow_up`) while focus is in it.
         .onChange(of: actions.promptRequests.send) { _, request in
             if focused { submit(request.mode) }
+        }
+        // ↑ in an empty box (the keymap's `edit_queued`): the queued message closest to it opens here.
+        .onChange(of: actions.promptRequests.editQueued) {
+            if focused, case .live(_, _, _, _, let editLast?) = send { editLast() }
+        }
+        // Whether ↑ opens a queued message: the keys read it before the text field sees the key.
+        .onChange(of: upEdits, initial: true) { _, edits in
+            if focused, actions.promptBox.editable != edits { actions.promptBox.editable = edits }
+        }
+        .onChange(of: focused) { _, now in
+            let edits = now && upEdits
+            if actions.promptBox.editable != edits { actions.promptBox.editable = edits }
         }
         // ⇧⌘I: the first image selected; the selection takes the keys until it ends.
         .onChange(of: actions.promptRequests.focusImages) {
@@ -290,6 +305,15 @@ struct PromptBox<Leading: View>: View {
         }
     }
 
+    /// ↑ opens the queued message closest to the box: the box is empty (no text, no images) and one can be edited.
+    private var upEdits: Bool {
+        guard state == .enabled, draft.text.isEmpty, images.isEmpty else { return false }
+        switch send {
+        case .live(_, _, _, nil, _?): return true
+        case .live, .first: return false
+        }
+    }
+
     /// Nothing to send: no text, no images (or images still uploading).
     private var empty: Bool {
         draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
@@ -302,7 +326,7 @@ struct PromptBox<Leading: View>: View {
             Button("Send", systemImage: "arrow.up") { submit(.prompt) }
                 .buttonStyle(PromptControl(kind: .icon, primary: true))
                 .disabled(empty)
-        case .live(let working, _, let abort, _):
+        case .live(let working, _, let abort, _, _):
             if working {
                 Button("Abort", systemImage: "stop.fill", action: abort)
                     .buttonStyle(PromptControl(kind: .icon, role: .danger))
@@ -370,7 +394,7 @@ struct PromptBox<Leading: View>: View {
         saving = nil
         switch send {
         case .first(let first): first(draft.text)
-        case .live(let working, let live, _, _): live(working ? mode : .prompt, text)
+        case .live(let working, let live, _, _, _): live(working ? mode : .prompt, text)
         }
     }
 

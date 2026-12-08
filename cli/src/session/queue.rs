@@ -209,6 +209,9 @@ pub enum QueueError {
     /// No message is open in the prompt box.
     #[error("no queued message is being edited")]
     NotEditing,
+    /// Send Now while the agent works: the message goes at its boundary anyway.
+    #[error("the agent is working: the message goes when its turn comes")]
+    AgentWorking { message: MessageId },
 }
 
 /// One of pi's boundaries, as the extension reports it.
@@ -252,15 +255,6 @@ pub enum Sent {
     Edited { previous: BoxContent },
     /// No message was being edited: the caller sends the box as a new message.
     New,
-}
-
-/// What a client's "send now" does with a queued message.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SendNow {
-    /// The agent works: it goes first at the next boundary, as a steer.
-    Next,
-    /// The agent is idle: it left the queue, and the caller starts a run with it.
-    Start(Handover),
 }
 
 /// The session's queue.
@@ -398,22 +392,20 @@ impl MessageQueue {
     }
 
     /// The user sends a queued message now; like any send, it resumes what an abort kept.
-    pub fn send_now(&mut self, id: MessageId, working: bool) -> Result<SendNow, QueueError> {
+    /// Only while the agent is idle: it leaves the queue, and the caller starts a run with it. While the agent works it
+    /// couldn't go any sooner than its boundary, so it's refused.
+    pub fn send_now(&mut self, id: MessageId, working: bool) -> Result<Handover, QueueError> {
         let at = self.position(id)?;
+        if working {
+            return Err(QueueError::AgentWorking { message: id });
+        }
         self.apply(at, HeldEvent::SendNow)?;
         self.resume();
-        let mut message = self.messages.remove(at);
-        match working {
-            true => {
-                message.lane = Lane::Steer;
-                self.messages.insert(0, message);
-                Ok(SendNow::Next)
-            }
-            false => Ok(SendNow::Start(Handover {
-                lane: message.lane,
-                content: message.content(),
-            })),
-        }
+        let message = self.messages.remove(at);
+        Ok(Handover {
+            lane: message.lane,
+            content: message.content(),
+        })
     }
 
     /// pi reached `boundary` after a turn or run that `ended` so: the one message to hand it, if any.
@@ -567,7 +559,8 @@ impl MessageQueue {
     }
 
     /// The queue as the view state shows it.
-    pub fn state(&self) -> QueueState {
+    /// `working`: the agent is working, so no message can be sent now.
+    pub fn state(&self, working: bool) -> QueueState {
         QueueState {
             messages: self
                 .messages
@@ -590,6 +583,7 @@ impl MessageQueue {
                         Held::Editing { .. } => EntryState::Editing,
                         Held::Handed => EntryState::Sending,
                     },
+                    sendable: !working && m.held.after(HeldEvent::SendNow).is_ok(),
                 })
                 .collect(),
         }
@@ -642,6 +636,8 @@ pub struct QueueEntry {
     pub text: String,
     pub images: Vec<QueueImage>,
     pub state: EntryState,
+    /// Whether Send Now applies: the agent is idle and the message is waiting or kept after an abort.
+    pub sendable: bool,
 }
 
 /// An image reference, as items carry them: fetched with `session.image`.
@@ -678,7 +674,7 @@ mod tests {
     }
 
     fn listed(q: &MessageQueue) -> Vec<(Lane, String, EntryState)> {
-        q.state()
+        q.state(false)
             .messages
             .into_iter()
             .map(|m| (m.lane, m.text, m.state))
@@ -803,10 +799,8 @@ mod tests {
         // The user sends a paused one while idle: out of the queue, to start a run; the rest wait for their boundaries
         // again.
         let f = q.messages()[1].id;
-        match q.send_now(f, false).unwrap() {
-            SendNow::Start(handover) => assert_eq!(handover.content.text, "f"),
-            SendNow::Next => panic!("idle starts a run"),
-        }
+        assert!(q.state(false).messages.iter().all(|m| m.sendable));
+        assert_eq!(q.send_now(f, false).unwrap().content.text, "f");
         assert_eq!(q.remove(f), Err(QueueError::AlreadySent { message: f }));
         assert_eq!(listed(&q), [(Lane::Steer, "s".into(), EntryState::Waiting)]);
     }
@@ -837,13 +831,20 @@ mod tests {
     }
 
     #[test]
-    fn send_now_while_working_goes_first_at_the_next_boundary() {
+    fn send_now_only_while_idle() {
         let mut q = queue(&[(Lane::Steer, "s"), (Lane::FollowUp, "f")]);
         let f = q.messages()[1].id;
-        assert_eq!(q.send_now(f, true).unwrap(), SendNow::Next);
+        assert!(
+            q.state(true).messages.iter().all(|m| !m.sendable),
+            "nothing goes sooner while it works"
+        );
+        assert_eq!(q.send_now(f, true), Err(QueueError::AgentWorking { message: f }));
+        assert_eq!(listed(&q).len(), 2, "unchanged");
+        // Open in the box, or with pi: not sendable even when idle.
+        q.edit(f, content("")).unwrap();
         assert_eq!(
-            text(q.next(Boundary::TurnEnd, Ended::Normally)).as_deref(),
-            Some("f\n\ns")
+            q.state(false).messages.iter().map(|m| m.sendable).collect::<Vec<_>>(),
+            [true, false]
         );
     }
 

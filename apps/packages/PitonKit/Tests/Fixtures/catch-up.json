@@ -98,7 +98,8 @@
               "mime_type": "image/png"
             }
           ],
-          "state": "waiting"
+          "state": "waiting",
+          "sendable": true
         }
       ]
     },

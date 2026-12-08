@@ -98,6 +98,7 @@ impl SessionTask {
             let shared = lock(&self.shared);
             StateInput {
                 status: shared.status,
+                working: self.replay.working(),
                 workspace: shared.workspace.clone(),
                 mode: shared.mode,
                 session_id: shared.id.clone(),

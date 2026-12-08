@@ -36,6 +36,9 @@ public final class ActionHandler {
     var tooltip: WindowTooltip?
     /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
     private(set) var promptRequests = PromptRequests()
+    /// What the prompt box on screen allows, as it last said: whether ↑ opens a queued message (empty, and something
+    /// queued to open). Observed: iOS registers ↑'s shortcut only while it does (`TouchKeyShortcuts`).
+    var promptBox = PromptBoxState()
     /// The conversation's keys: the last move asked for, which the conversation on screen makes.
     private(set) var scrollRequest: ScrollRequest?
     /// Projects whose stopped sessions the session list shows: the rows ⌥↓ and ⌥↑ move through follow it.
@@ -123,6 +126,8 @@ public final class ActionHandler {
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
         // The box on the focus path sends, unless a menu or a modal is open.
         case .steer, .followUp: return modals.isEmpty && menu == nil
+        // The box on the focus path is empty, and its session has a queued message to open.
+        case .editQueued: return modals.isEmpty && menu == nil && promptBox.editable
         // The conversation on screen: a live session's, with no modal over it.
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom,
             .scrollToFirstResponse, .scrollToLastResponse:
@@ -153,6 +158,7 @@ public final class ActionHandler {
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
         case .focusImages: promptRequests.focusImages += 1
+        case .editQueued: promptRequests.editQueued += 1
         case .steer: promptRequests.send = PromptRequests.Send(mode: .steer, count: promptRequests.send.count + 1)
         case .followUp:
             promptRequests.send = PromptRequests.Send(mode: .followUp, count: promptRequests.send.count + 1)
@@ -270,7 +276,12 @@ public final class ActionHandler {
     func press(_ chord: KeyChord) -> SequenceMatcher.Outcome {
         guard dispatching else { return .passThrough }
         let outcome = matcher.press(chord, keymap: keymap, path: path)
-        if case .run(let action) = outcome { perform(action, on: path) }
+        if case .run(let action) = outcome {
+            // A key that only sometimes means an action (↑ edits a queued message only in an empty box) goes on to the
+            // focused view when it can't run.
+            if action.passesThroughWhenUnavailable, !canRun(action, on: path) { return .passThrough }
+            perform(action, on: path)
+        }
         return outcome
     }
 
@@ -409,6 +420,12 @@ struct ScrollRequest: Equatable {
     let count: Int
 }
 
+/// What the prompt box on screen allows the keys.
+struct PromptBoxState: Equatable {
+    /// ↑ opens the queued message closest to it: the box is empty, and its session has one that can be edited.
+    var editable = false
+}
+
 /// Requests from the keys for the prompt box on screen: each count's change opens that control.
 struct PromptRequests: Equatable {
     var model = 0
@@ -417,6 +434,8 @@ struct PromptRequests: Equatable {
     var focusImages = 0
     /// The box sends: as a steer or a follow-up while the agent works, a message when it's idle.
     var send = Send(mode: .steer, count: 0)
+    /// The box opens the queued message closest to it.
+    var editQueued = 0
 
     struct Send: Equatable {
         let mode: SendMode

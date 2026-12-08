@@ -1629,8 +1629,12 @@ const tests = {
             await c.wait(() => c.model(key).items.some((i) => i.type === "assistant" && i.streaming), 20000);
             await c.req("session.send", { session: key, message_id: "q-kept", text: "kept", mode: "follow_up" });
             await c.wait(() => queue().length === 1);
+            // While the agent works, Send Now can't make it go sooner: refused, and not offered.
+            assert.equal(queue()[0].sendable, false);
+            const early = await c.req("queue.send", { session: key, message: id("kept") });
+            assert.equal(early.refused?.code, "agent_working", JSON.stringify(early));
             await c.req("session.abort", { session: key });
-            await c.wait(() => c.model(key).state?.status === "idle" && queue()[0]?.state === "paused", 20000);
+            await c.wait(() => c.model(key).state?.status === "idle" && queue()[0]?.state === "paused" && queue()[0]?.sendable, 20000);
             await sleep(500);
             assert.equal(queue().length, 1, "nothing sent by itself");
             await c.req("queue.send", { session: key, message: id("kept") });
