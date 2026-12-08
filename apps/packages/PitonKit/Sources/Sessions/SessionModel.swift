@@ -132,6 +132,15 @@ public struct SessionModel: Sendable, Hashable {
         hasMore = page.hasMore
     }
 
+    /// Where a saved spot's item is: in an entry that's loaded, older than the first loaded item (an earlier page may have
+    /// it), or not to be found (another view's, or not in this one).
+    public func locate(_ saved: SavedSpot) -> SpotLookup {
+        guard saved.view == view else { return .missing }
+        if let entry = entries.entry(holding: saved.spot.entry) { return .found(entry) }
+        guard let first = displays.first?.id, saved.spot.entry < first else { return .missing }
+        return .older
+    }
+
     /// The tool items of an assistant item, in order.
     public func tools(of message: ItemID) -> [ToolItem] {
         displays.compactMap { display in

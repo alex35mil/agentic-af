@@ -6,6 +6,7 @@ pub mod attachments;
 mod commands;
 pub mod context;
 mod draft;
+mod entries;
 pub mod file_change;
 pub mod file_review;
 pub mod groups;

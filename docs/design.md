@@ -845,14 +845,21 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
   "Code highlighting"), and pending Piton questions (`questions`, typed; today the block question for a command,
   `kind: "command"`, see "The block question").
-- **Window:** the newest `limit` items (default 50, max 200); `conversation.history` pages back.
+- **Window:** the items of the newest `limit` entries (default 50, max 200); `conversation.history` pages back the same
+  way from `before`. An entry is what the apps draw as one unit (`cli/src/session/entries.rs`): a run of consecutive tool
+  calls, with the silent agent messages among them (no non-empty text block, no error), is one; every other item is
+  its own, and a silent message with no call after it stands alone. Counting items, a busy session's 50 newest were
+  often one run, so it opened on a block and a message. A window never splits a run, except at its cap of 400 items
+  (`MAX_ITEMS`): a run that would pass it is cut to the room left, its newest calls, and the app joins a run that
+  continues across pages. 400 of the bench's items weigh about 0.87 MB. A `before` inside a run counts the rest of the
+  run as one entry. The apps group by the same rule, checked against the core's through the `entries.json` fixture.
 - **Resume:** every change has a `seq`, and every view an id (`view`, new whenever the session's pi starts: a launch, a
   resume, a daemon restart). A client coming back with a copy (a dropped connection, a session it watches again) sends
   `session.watch {from: {view, seq}}` and gets one `catch_up` line: the items changed after `seq` in their final form,
   in conversation order, and the state now. It isn't a replay of the changes: a busy session's thousands of streamed
   deltas become the few items they changed, applied in one update. The daemon keeps no change log, only each item's
-  last change `seq`. A copy of another view, ahead of this one, from before a reset, or behind by more items than the
-  largest window (200) gets a snapshot instead.
+  last change `seq`. A copy of another view, ahead of this one, from before a reset, or behind by more items than a
+  window holds (400) gets a snapshot instead.
 
 The same model drives the session list's titles and status; notifications next.
 
@@ -1041,15 +1048,28 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   wait, and catches it up in one update ("Resume" under "Session view"). The bench's `switching` phase measures its
   first frame 0 pt short of where it settles. Stopping watching still happens on every switch: watching costs the host
   (streamed changes, the context panel's Git, tracker, and forge work). A kept session that stops or ends is let go.
-- **Where the user was reading:** a session left reading returns to the same line, for as long as the app runs
-  (`Store.readingSpots`, dropped when the session ends). A spot is an entry and how far the visible top is into it
-  (`ReadingSpot`), not a content y: a lazy stack estimates the heights of entries it hasn't drawn, differently in each
-  view, and a probe restoring a spot by y landed about 400 pt off. It's saved as the conversation changes (the user's
-  scroll at rest, a keyboard move, a spot placed), never as the view goes away, which the iPhone's split view reports
-  while the detail still shows. Coming back, the conversation opens hidden, scrolls to the spot's entry, adds the offset
-  once that entry reports its frame, and shows: within 25 ms, at the exact point, in a probe. A spot whose entry isn't
-  loaded (the model was let go and the snapshot doesn't reach back that far) opens at the end once the opening settles
-  (its geometry rests, or the 1 s deadline passes).
+- **Where the user was reading:** a session left reading returns to the same line, on every device, for as long as the
+  app runs (`Store.readingSpots`, dropped when the session ends). A spot is an entry and how far the visible top is into
+  it (`ReadingSpot`), not a content y: a lazy stack estimates the heights of entries it hasn't drawn, differently in
+  each view, and a probe restoring a spot by y landed about 400 pt off. It's kept with the view its item is of
+  (`SavedSpot`): ids mean something only in one view. It's saved as the conversation changes (the user's scroll at
+  rest, a keyboard move, a spot placed), never as the view goes away, which the iPhone's split view reports while the
+  detail still shows. Coming back, the conversation opens hidden and:
+  - **finds the spot:** the entry that holds its item now (`SessionModel.locate`: a run's id can change when its items
+    are grouped anew, its calls' ids don't). An item older than what's loaded (the model was let go, and the snapshot
+    doesn't reach back that far) loads earlier pages, hidden, one at a time, up to 10 (500 entries). The opening's waits
+    don't run meanwhile. A spot of another view, not found, past the bound, or a failed page opens at the end.
+  - **scrolls to its entry,** and sends that scroll again every 30 ms until the entry reports a frame from within the
+    view. iOS drops a scroll sent while the compact split view pushes the conversation: in a probe on the iPhone
+    simulator, one sent on appear, its first geometry, or its view task never landed, and the same scroll 30–40 ms
+    later did. The iPhone's log showed every return falling back to the end this way. The iPad and the Mac took the
+    first scroll.
+  - **adds the offset, unclamped:** while the stack measures the entries below, the content's end is an estimate (a Mac
+    log: a spot 2,300 pt into its entry, the end at 2,319, then 11,724 two seconds later). Clamping the spot to it took
+    that end for the spot and followed. Short of the spot, it goes as far as the content reaches and places the spot as
+    the content grows. When the opening settles first, it shows reading there, never following, and the next rest ends
+    the wait: a spot that's really past the end (a tool block that reopened collapsed) reads from where the content
+    ends.
   A session left following has no spot and opens following.
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
@@ -1064,7 +1084,9 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   `floatingIcon`), goes back to the end and follows again, as do scrolling back to the end and sending a message.
 - **Older history** loads by itself: within one visible height of the top, with more above (`has_more`), the next
   `conversation.history` page is asked for, one at a time, with a spinner over the conversation's top meanwhile (an
-  overlay, so nothing moves). A failed load waits for the user's next scroll. When the page goes in above, the spot at
+  overlay, so nothing moves). It's asked for on a geometry change, and once as an opening conversation shows: one shorter
+  than its frame (a run of more than 400 calls opens on its newest calls, one block) has no geometry change after to ask.
+  A failed load waits for the user's next scroll. When the page goes in above, the spot at
   the visible top is placed again as a returning session's is: to its entry, then its offset once the entry reports a
   frame from within the view. A frame reported before the entry is in view is among estimated heights (a page of 50 put
   the reading entry about 10,000 pt short of where it laid out) and is ignored. The bench's `loading` phase measures
@@ -1456,7 +1478,9 @@ counts, and expanded, each finding with its severity badge, id, and title, openi
 resolution, and any decision it needs. One view (`ToolCallView`) picks the renderer: the declared view, else the
 call's kind. A block keeps its expanded state while calls join it,
 including when an earlier history page continues it. PitonKit groups the items (`ConversationEntry`) and the calls of
-an expanded block (`ToolRun.groups`) as they change; the views only draw the groups. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
+an expanded block (`ToolRun.groups`) as they change; the views only draw the groups. The grouping rule is the core's
+(`cli/src/session/entries.rs`, which counts windows by it; "Window" under "Session view"), and PitonKit's tests check
+it against the core's `entries.json`. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
 Return sends (steers while the session works) and Shift+Return or Option+Return breaks the line; the on-screen
 keyboard's Return breaks the line and the send button sends. Images show as thumbnails under a count
 (`photo.on.rectangle.angled`, "N images"); pi's notes for the model about resizing or converting an image (`[Image:

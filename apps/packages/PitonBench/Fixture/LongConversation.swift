@@ -61,6 +61,20 @@ public struct LongConversation: Sendable {
     /// The next item id after the conversation's.
     public var nextID: Int { older.count + items.count + 1 }
 
+    /// A busy session's items, ids from 1: `older` items of turns, then a prompt and one agent message running `calls`
+    /// tool calls, every one finished. The conversation draws the run as one block, so a window of raw items opens on
+    /// little but that block.
+    public static func busy(older: Int = 300, calls: Int = 300) -> [JSON] {
+        var random = SeededRandom(seed: 0xB05E_0624)
+        var items = turns(count: older, from: 1, calls: "busy-older", &random)
+        items.append(user(id: items.count + 1, text: Words.prompt(&random)))
+        let message = items.count + 1
+        let run = (0..<calls).map { ToolCall.random(id: "busy-\($0)", &random) }
+        items.append(assistant(id: message, text: nil, calls: run, streaming: false))
+        for call in run { items.append(call.item(id: items.count + 1, message: message, status: .finished)) }
+        return items
+    }
+
     // MARK: Lines
 
     /// The title the conversation's session has.
@@ -85,20 +99,23 @@ public struct LongConversation: Sendable {
         ])
     }
 
-    /// The reply to `conversation.history`: the newest `limit` of `older` before item `before`.
-    public static func history(older: [JSON], before: Int, limit: Int) -> JSON {
-        let end =
-            older.firstIndex { item in
-                switch item["id"] {
-                case .integer(let id)?: id >= before
-                case .null?, .bool?, .number?, .string?, .array?, .object?, nil: false
-                }
-            } ?? older.count
-        let start = max(end - limit, 0)
-        return .object([
+    /// The reply to `conversation.history` with `items`, a slice of the session's items: more remain before it unless it
+    /// starts at the first.
+    public static func history(session: SessionKey, _ items: ArraySlice<JSON>) -> JSON {
+        .object([
             "type": .string("conversation_history"), "session": .integer(Int64(session)),
-            "items": .array(Array(older[start..<end])), "has_more": .bool(start > 0),
+            "items": .array(Array(items)), "has_more": .bool(items.startIndex > 0),
         ])
+    }
+
+    /// Where the items before item `before` end in `items`: the index of the first item at or after it.
+    public static func end(of items: [JSON], before: Int) -> Int {
+        items.firstIndex { item in
+            switch item["id"] {
+            case .integer(let id)?: id >= before
+            case .null?, .bool?, .number?, .string?, .array?, .object?, nil: false
+            }
+        } ?? items.count
     }
 
     /// The `sessions` line: the one live session.

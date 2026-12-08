@@ -87,12 +87,21 @@ public struct AssistantDisplay: Sendable, Hashable, Identifiable {
         markdown =
             text.isEmpty
             ? nil : MarkdownDocument(text, streaming: item.streaming, reusing: previous?.markdown)
+        silent =
+            item.error == nil
+            && !item.blocks.contains { block in
+                switch block {
+                case .text(let text): !text.isEmpty
+                case .thinking, .toolCall, .image, .other: false
+                }
+            }
     }
 
     public var id: ItemID { item.id }
 
-    /// It shows nothing of its own: no text and no error (a message that only calls tools, or hasn't written yet).
-    public var silent: Bool { markdown == nil && item.error == nil }
+    /// It shows nothing of its own: no non-empty text block and no error (a message that only calls tools, or hasn't
+    /// written yet). The core's rule (`cli/src/session/entries.rs`), so the entries drawn are the ones its windows count.
+    public let silent: Bool
 }
 
 /// A tool call, and its output preview without image notes. What it shows of its input is its kind's (`ToolItem.kind`).

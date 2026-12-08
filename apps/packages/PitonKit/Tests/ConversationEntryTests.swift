@@ -105,6 +105,21 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(shape(model) == ["u1", "t3[3,4,6|2,5]", "a7", "t8[8|]", "a9", "t10[10|]", "n11", "t12[12|]", "u13"])
 }
 
+/// A saved spot is found by its item: an entry's own id, or a call of a run (whose id can change), older than what's
+/// loaded, or missing (another view's, or a gap in this one).
+@Test func locatingASavedSpot() throws {
+    let model = try conversation([try user(10), try agent(11), try tool(12), try tool(13), try agent(14, text: "ok")])
+    let spot = { (item: ItemID, view: ViewID) in SavedSpot(view: view, spot: ReadingSpot(entry: item, offset: 0)) }
+    #expect(model.locate(spot(10, view)) == .found(10))
+    #expect(model.locate(spot(13, view)) == .found(12), "a call: the run that holds it")
+    #expect(model.locate(spot(11, view)) == .found(12), "a silent message in the run")
+    #expect(model.locate(spot(4, view)) == .older)
+    #expect(model.locate(spot(10, view + 1)) == .missing)
+    #expect(model.locate(spot(99, view)) == .missing)
+    // An empty snapshot (the conversation was replaced since): nothing to look in, so the spot opens at the end.
+    #expect(try conversation([]).locate(spot(10, view)) == .missing)
+}
+
 /// A silent agent message with no call after it stands alone: a run that just started, before it writes or calls.
 @Test func silentMessageAloneStandsAlone() throws {
     var model = try conversation([try user(1), try thinking(2)])

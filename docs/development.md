@@ -135,10 +135,12 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
 `mise run apps:bench` measures what showing a long conversation costs the Mac app. `piton-bench`
 (`apps/packages/PitonBench/`) opens the app's real window (`RootView`) on one session, through the app's own `Store`
 and WebSocket transport, to a fake daemon on loopback that serves a fixed conversation (`LongConversation`: 200 items,
-Markdown, code blocks, tool calls with output, and 400 older items `conversation.history` pages through) and a short
-second session. The fake daemon keeps each session's items and change lines, so it resumes a reconnecting client as the
-daemon does. It needs no daemon or pi and runs in a sandboxed worker, but needs a logged-in session that can show
-windows. It takes the window through eight phases, each settled for 2 s, then measured:
+Markdown, code blocks, tool calls with output, and 1,000 older items `conversation.history` pages through), a short
+second session, and a busy one (300 items of turns, then one run of 300 tool calls). The fake daemon keeps each
+session's items and change lines, so it resumes a reconnecting client as the daemon does, and cuts pages by entries as
+the daemon does (`--paging items` cuts them by raw items, as before #624, for before numbers). It needs no daemon or pi
+and runs in a sandboxed worker, but needs a logged-in, unlocked session that can show windows. It takes the window
+through nine phases, each settled for 2 s, then measured:
 
 - `idle`: nothing changes.
 - `thinking`: the last agent message thinks, so only its indicator animates.
@@ -150,9 +152,12 @@ windows. It takes the window through eight phases, each settled for 2 s, then me
   turns of streamed text and four tool calls each). The app reconnects on its own and resumes; measured until it has
   every change, and 1 s after.
 - `switching`: ⌥↑ to the short session and ⌥↓ back to the conversation, five times.
-- `loading`: the wheel scrolls to the conversation's top, where four pages of 50 older items load, one after another.
+- `loading`: the wheel scrolls to the conversation's top, where four pages of older items load, one after another.
   The fake daemon holds each page until the conversation is at rest, then lets it land. A conversation that doesn't
   load by itself gets the request a "Load earlier" button would make, once it's at the top.
+- `opening`: ⌥↑ twice, to the busy session, opened for the first time. It prints how long from the second key until the
+  conversation shows, and how many `conversation.history` pages it asked for by 3 s after (auto-load filling the
+  screen).
 
 For each phase it prints the process's CPU and the main thread's busy time, as a percentage of one core, and the
 instructions the process retired per second, each the median of `--runs` runs (3 by default), each run in its own
@@ -240,6 +245,24 @@ the conversation reports each entry's frame, so a spot can be kept and placed.
 | loading | 8,948 | 8,996 |
 
 A page landing moved what was shown by 900 points before (out of view: the view's height), and 0 after.
+
+**Paging by entries and restoring the reading spot** (#624, same machine, median of 5; before: this branch with
+`--paging items`, the daemon's paging before). Windows and pages count entries, and an opening spot is looked for, sought
+again until its entry reports, and placed without clamping.
+
+| Phase | Before: M instructions/s | After: M instructions/s |
+| --- | --- | --- |
+| thinking | 296 | 297 |
+| streaming | 1,062 | 1,071 |
+| scrolling | 7,668 | 7,713 |
+| returning | 851 | 858 |
+| switching | 4,376 | 4,379 |
+| loading | 9,642 | 9,250 |
+| opening | 6,744 | 6,461 |
+
+The busy session showed 1.27 s after the key before and 1.21 s after, with no history page asked for either way.
+Before, it opened on one collapsed block (50 items of its run) with empty space below, and asked for nothing more. After,
+it opens with 50 entries: the turns before the run, and the whole run.
 
 ## Getting the app on the iPhone and iPad
 

@@ -29,15 +29,19 @@ use serde_json::{Map, Value, json};
 
 pub use super::tool_call::ToolStatus;
 use super::{
+    entries,
     file_change::{Before, FileChange},
     tool_call::{self, ToolKind},
     tool_view::ToolView,
 };
 use crate::{launch::LaunchMode, session::SessionStatus};
 
-/// Snapshot and conversation-history window bounds.
+/// Snapshot and conversation-history window bounds, in entries (`entries.rs`: a run of tool calls is one).
 pub const DEFAULT_WINDOW: usize = 50;
 pub const MAX_WINDOW: usize = 200;
+/// The most items a window holds, whatever its entries: a run of hundreds of calls is cut here (the apps join a run that
+/// continues across pages), so a payload stays small enough for a phone's connection.
+pub const MAX_ITEMS: usize = 400;
 
 pub type ItemId = u64;
 pub type ImageId = u64;
@@ -85,7 +89,7 @@ pub enum SnapshotReason {
     Ahead,
     /// The conversation was replaced since.
     ResetSince,
-    /// More items changed than the largest window: a snapshot is no larger.
+    /// More items changed than a window holds (`MAX_ITEMS`): a snapshot is no larger.
     TooMany,
 }
 
@@ -384,9 +388,9 @@ impl View {
         })
     }
 
+    /// The newest `limit` entries' items.
     pub fn snapshot(&self, limit: usize) -> Value {
-        let limit = limit.clamp(1, MAX_WINDOW);
-        let start = self.items.len().saturating_sub(limit);
+        let start = self.window_start(self.items.len(), limit);
         json!({
             "type": "snapshot",
             "session": self.key,
@@ -398,21 +402,25 @@ impl View {
         })
     }
 
-    /// Items before `before`, newest `limit`.
+    /// The items of the newest `limit` entries before item `before`. A `before` inside a run counts the rest of the run as
+    /// one entry.
     pub fn conversation_history(&self, before: ItemId, limit: usize) -> Value {
-        let limit = limit.clamp(1, MAX_WINDOW);
         let end = self
             .items
             .iter()
             .position(|i| i.id() >= before)
             .unwrap_or(self.items.len());
-        let start = end.saturating_sub(limit);
+        let start = self.window_start(end, limit);
         json!({
             "type": "conversation_history",
             "session": self.key,
             "items": &self.items[start..end],
             "has_more": start > 0,
         })
+    }
+
+    fn window_start(&self, end: usize, limit: usize) -> usize {
+        entries::window_start(&self.items, end, limit.clamp(1, MAX_WINDOW), MAX_ITEMS)
     }
 
     pub fn tool_output(&self, call_id: &str) -> Option<&Value> {
@@ -443,7 +451,7 @@ impl View {
 
     /// What a client that has view `view` up to `seq` needs to be current: the items changed after `seq` in their final
     /// form, in list order, and the current state, in one line; or a snapshot, when its copy is of another view, ahead
-    /// of this one, from before a reset, or more items changed than the largest window holds.
+    /// of this one, from before a reset, or more items changed than a window holds.
     pub fn catch_up(&self, view: ViewId, seq: u64) -> CatchUp {
         if view != self.id {
             return CatchUp::Snapshot(SnapshotReason::OtherView);
@@ -459,7 +467,7 @@ impl View {
             .iter()
             .filter(|item| self.changed.get(&item.id()).is_some_and(|&at| at > seq))
             .collect();
-        if changed.len() > MAX_WINDOW {
+        if changed.len() > MAX_ITEMS {
             return CatchUp::Snapshot(SnapshotReason::TooMany);
         }
         let line = json!({
@@ -1717,7 +1725,7 @@ mod tests {
             None,
             "from the reset on, it catches up"
         );
-        for n in 0..=MAX_WINDOW {
+        for n in 0..=MAX_ITEMS {
             let notice = json!({"type":"extension_error","extensionPath":"x","error":format!("{n}")});
             commit_all(&mut view, vec![notice]);
         }
@@ -2225,6 +2233,7 @@ mod tests {
                 json!({"type":"reply","id":"c9","ok":true,"data":Image { mime_type: Some("image/png".into()), data: "AAAA".into() }}).to_string(),
             ),
             ("conversation-history.json", view.conversation_history(3, 50).to_string()),
+            ("entries.json", entries_fixture()),
             ("changes.jsonl", lines.join("\n")),
             ("context.json", {
                 use crate::session::{context::*, limits::WindowNow};
@@ -2729,6 +2738,34 @@ mod tests {
         );
     }
 
+    /// Items covering every grouping case, and the entries the core makes of them (each as its items' ids): PitonKit's
+    /// grouping is checked against it, so the apps draw the entries the windows count.
+    fn entries_fixture() -> String {
+        let mut view = View::with_id(9, ViewId::new(1_700_000_000_000_002));
+        let call = |id: &str| json!({"type":"toolCall","id":id,"name":"bash","arguments":{"command":"ls"}});
+        let agent = |content: Value| json!({"type":"message_end","message":{"role":"assistant","content":content}});
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"user","content":"go"}}),
+                // A silent message and its calls, and another inside the same run.
+                agent(json!([call("a"), call("b")])),
+                agent(json!([call("c")])),
+                // Text ends the run; its own call starts the next.
+                agent(json!([{"type":"text","text":"Done."}, call("d")])),
+                // An error shows something of its own.
+                json!({"type":"message_end","message":{"role":"assistant","content":[],"errorMessage":"overloaded"}}),
+                agent(json!([call("e")])),
+                json!({"type":"extension_error","extensionPath":"x","error":"boom"}),
+                // Silent messages with no call after them stand alone: an empty text block is no text.
+                agent(json!([{"type":"text","text":""}])),
+                agent(json!([{"type":"thinking","thinking":"hm"}])),
+                json!({"type":"message_end","message":{"role":"user","content":"again"}}),
+            ],
+        );
+        json!({"items": view.items, "entries": entries::spans(&view.items)}).to_string()
+    }
+
     #[test]
     fn conversation_history_pages_backwards() {
         let mut view = View::new(1);
@@ -2745,5 +2782,42 @@ mod tests {
         assert_eq!(page["items"].as_array().unwrap().len(), 5);
         assert_eq!(page["has_more"], true);
         assert_eq!(page["items"][4]["content"], "m6");
+    }
+
+    /// A busy turn's run is one entry: the window opens with the turns before it, not only the run.
+    #[test]
+    fn windows_count_entries() {
+        let mut view = View::new(1);
+        let mut records = Vec::new();
+        for turn in 0..3 {
+            records.push(json!({"type":"message_end","message":{"role":"user","content":format!("turn {turn}")}}));
+            let calls: Vec<Value> = (0..60)
+                .map(|n| json!({"type":"toolCall","id":format!("t{turn}-{n}"),"name":"bash","arguments":{"command":"ls"}}))
+                .collect();
+            records.push(json!({"type":"message_end","message":{"role":"assistant","content":calls}}));
+            records.push(
+                json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+            );
+        }
+        apply_all(&mut view, records);
+        // Per turn: the prompt, a silent message with its 60 calls (one entry), the answer.
+        assert_eq!(view.items.len(), 3 * 63);
+        let snap = view.snapshot(4);
+        let items = snap["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1 + 62 + 1, "the previous answer, then the last turn");
+        assert_eq!(items[1]["type"], "user");
+        assert_eq!(snap["has_more"], true);
+        assert_eq!(view.snapshot(50)["items"].as_array().unwrap().len(), 3 * 63);
+        assert_eq!(view.snapshot(50)["has_more"], false);
+        // A page before a call inside the last run: the rest of the run, then the entries before it.
+        let inside = items[30]["id"].as_u64().unwrap();
+        let page = view.conversation_history(inside, 2);
+        let page = page["items"].as_array().unwrap();
+        assert_eq!(
+            page.len(),
+            1 + 28,
+            "the prompt, and the run's silent message and calls before the cut"
+        );
+        assert_eq!(page[0]["type"], "user");
     }
 }

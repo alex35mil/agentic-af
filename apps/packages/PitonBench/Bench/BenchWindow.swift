@@ -26,12 +26,12 @@ final class BenchWindow {
         window.orderFrontRegardless()
     }
 
-    /// The conversation's scroll view: the tallest content in the window (the session list and the prompt box are short
-    /// next to a long conversation).
+    /// The conversation's scroll view: the one that takes the most of the window (it fills the detail area). Not the
+    /// tallest content: a conversation opened on one tool block is shorter than the session list.
     func conversationScroller() -> NSScrollView? {
         guard let content = window.contentView else { return nil }
         return Self.descendants(of: content).compactMap { $0 as? NSScrollView }
-            .max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
+            .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
     /// A key with ⌥, as the user presses it in the window: through the app's event queue, so the keymap's key monitor
