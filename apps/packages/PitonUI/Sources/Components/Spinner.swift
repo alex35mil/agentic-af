@@ -8,14 +8,15 @@ import SwiftUI
 #endif
 
 /// Work in progress: four accent bars rising and falling out of step, like a level meter, glowing as much as the
-/// palette says. `.header` sits beside a header's title or alone in an empty area; `.inline` in a row, beside a label.
+/// palette says. `.standalone` stands alone in an empty area (a loading screen); `.header` sits beside a header's title;
+/// `.inline` in a row, beside a label.
 ///
 /// Core Animation runs the bars (layer animations in a small platform view), so no SwiftUI view, this one's included,
 /// updates or lays out per frame: the conversation around a running tool stays still (`piton-bench`'s `working` phase).
 /// With Reduce Motion the bars stand still at uneven heights.
 struct PitonSpinner: View {
     enum Size {
-        case header, inline
+        case standalone, header, inline
     }
 
     let size: Size
@@ -39,6 +40,7 @@ struct PitonSpinner: View {
     /// The square's side: a type size from the theme, so it follows the theme's text.
     private var side: CGFloat {
         switch size {
+        case .standalone: theme.space.xl
         case .header: theme.length(TextSize.footnote.token)
         case .inline: theme.length(TextSize.label.token)
         }

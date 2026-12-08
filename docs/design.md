@@ -954,7 +954,10 @@ symbol; at a row's trailing end (`glyphEdge()`) that room reaches past the row's
 cards under it. Cards are tiles (`PitonTile`): solid fills without an outline; nothing lightens under the pointer, the
 Mac's pointer becomes a hand over what's clickable (`pointingCursor`), a card or a panel link; selection
 is the selected fill, square leading corners in every corner style (`PitonShape.squaredLeading`), and a straight
-accent bar the card's full height at its leading edge, without the native Mac row highlight. A card's symbols (draft,
+accent bar the card's full height at its leading edge, without the native Mac row highlight; the bar is as wide as the
+project header's marker (`tile.selected.indicator.width` defaults to `{marker.width}`), so a top-level card's bar
+continues the header's line. The list leaves room after its last row and shows no scroll bar, as the conversation
+doesn't (below). A card's symbols (draft,
 host, clients) take no height of their own and each line keeps its text's height, so a mark appearing never changes a
 card's height (some symbols are taller than the text in some fonts). Their density is `[layout] session_cards` (per
 device; Settings > Appearance > Layout):
@@ -1217,10 +1220,14 @@ app's memory until it quits; the setting is never written from there. A box with
   of badges (`PitonFlow`): the presets, each client by name with its kind's symbol (the kind in its tooltip), each
   secret the proxy injects.
 
-A click anywhere on a box's header switches its mode; its mark is a chevron that bends into a flat line when Extended.
-Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
-pointer rests briefly, on touch for a few seconds after a tap; a text cut off with … shows in full in one, only while
-it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
+A click anywhere on a box's header switches its mode; its mark is a flat chevron (about 41°, flatter than SF Symbols'
+`chevron.down`) that bends into a flat line when Extended. A box whose extended form would show nothing more (a Work box without a plan,
+checks, or finished pull requests to add; a Diff box without files or a footer; `ContextBox.extends(in:)`) has no
+chevron and its header switches nothing. Tooltips are Piton's, drawn over the window in the menus' colors and never
+taking a click: on the Mac after the pointer rests briefly, gone when it leaves; a click on the view, or a tap on touch,
+toggles it (on touch it also hides after a few seconds). Where the click is the container's (`TooltipTap`), the Mac
+shows it on hover alone: a mode-switching header's age and warning mark (a tap on touch still toggles them), a link
+row's cut label (on touch the tap opens the link). A text cut off with … shows in full in one, only while it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
 (`Updated 10:42`); the age ticks every minute, like a session card's time (`PitonBoxNote`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
 forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
 cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),

@@ -10,16 +10,29 @@ struct WindowTooltip: Identifiable {
     let anchor: CGRect
 }
 
+/// What a click or a tap on a view with a tooltip does.
+enum TooltipTap {
+    /// Toggles the tooltip.
+    case toggles
+    /// A click is its container's (a box header that switches modes): the Mac shows the tooltip on hover alone. Touch has
+    /// no hover, so a tap still toggles it: the only way to read it there.
+    case containerClicks
+    /// A click and a tap are its container's (a link row opens): the Mac shows the tooltip on hover alone, touch never.
+    case containerTaps
+}
+
 extension View {
     /// Details for a view, in a Piton tooltip: on the Mac after the pointer rests on the view briefly (much sooner than
-    /// the system's) and gone when it leaves; on touch a tap shows them for a few seconds. `text` nil: no tooltip.
-    func pitonTooltip(_ text: String?) -> some View {
-        modifier(Tooltip(text: text))
+    /// the system's) and gone when it leaves; a click, or a tap on touch, toggles it, unless `tap` gives them to the
+    /// container. On touch a tooltip a tap shows hides after a few seconds. `text` nil: no tooltip.
+    func pitonTooltip(_ text: String?, tap: TooltipTap = .toggles) -> some View {
+        modifier(Tooltip(text: text, tap: tap))
     }
 }
 
 private struct Tooltip: ViewModifier {
     let text: String?
+    let tap: TooltipTap
     @State private var frame: CGRect = .zero
     @State private var pending: Task<Void, Never>?
     @State private var shown: UUID?
@@ -31,7 +44,7 @@ private struct Tooltip: ViewModifier {
     private static let touchFor: Duration = .seconds(3)
 
     func body(content: Content) -> some View {
-        if let text {
+        if let text, shows {
             content
                 .contentShape(Rectangle())
                 .onGeometryChange(for: CGRect.self) {
@@ -48,16 +61,9 @@ private struct Tooltip: ViewModifier {
                             if !Task.isCancelled { show(text) }
                         }
                     }
-                #else
-                    .onTapGesture {
-                        pending?.cancel()
-                        show(text)
-                        pending = Task { @MainActor in
-                            try? await Task.sleep(for: Self.touchFor)
-                            if !Task.isCancelled { hide() }
-                        }
-                    }
                 #endif
+                // Off where the click is the container's: its own gesture (a header's switch, a link) takes it.
+                .gesture(TapGesture().onEnded { toggle(text) }, including: togglesOnTap ? .all : .subviews)
                 .onDisappear {
                     pending?.cancel()
                     hide()
@@ -65,6 +71,46 @@ private struct Tooltip: ViewModifier {
         } else {
             content
         }
+    }
+
+    /// Whether this platform shows it at all: always on the Mac (hover takes no click); on touch unless the tap is the
+    /// container's.
+    private var shows: Bool {
+        #if os(macOS)
+            true
+        #else
+            switch tap {
+            case .toggles, .containerClicks: true
+            case .containerTaps: false
+            }
+        #endif
+    }
+
+    /// Whether a click, or a tap on touch, toggles it rather than reaching the container.
+    private var togglesOnTap: Bool {
+        switch tap {
+        case .toggles: true
+        case .containerTaps: false
+        case .containerClicks:
+            #if os(macOS)
+                false
+            #else
+                true
+            #endif
+        }
+    }
+
+    /// Hides its own tooltip when it shows, else shows it now (no hover delay); on touch it hides by itself later.
+    private func toggle(_ text: String) {
+        pending?.cancel()
+        if let shown, actions.tooltip?.id == shown { return hide() }
+        show(text)
+        #if !os(macOS)
+            pending = Task { @MainActor in
+                try? await Task.sleep(for: Self.touchFor)
+                if !Task.isCancelled { hide() }
+            }
+        #endif
     }
 
     private func show(_ text: String) {
@@ -133,25 +179,18 @@ extension View {
     }
 }
 
-/// What a tap on a cut text does on touch.
-enum CutTextTap {
-    /// Shows the full text: nothing else takes the tap.
-    case showsFullText
-    /// Belongs to the row (a link opens): the full text is the Mac's tooltip alone, so the tap still opens it.
-    case belongsToRow
-}
-
 extension View {
     /// A one-line text cut off with … shows `full` in a tooltip, only while it's cut. Every cut text in a panel goes
-    /// through this, so they all follow one rule.
-    func tooltipWhenCut(_ full: String, tap: CutTextTap = .showsFullText) -> some View {
+    /// through this, so they all follow one rule. `tap` as `pitonTooltip`'s: a link row's label gives its taps to the
+    /// row (`.containerTaps`).
+    func tooltipWhenCut(_ full: String, tap: TooltipTap = .toggles) -> some View {
         modifier(CutTextTooltip(full: full, tap: tap))
     }
 }
 
 private struct CutTextTooltip: ViewModifier {
     let full: String
-    let tap: CutTextTap
+    let tap: TooltipTap
     @State private var ideal: CGFloat = 0
     @State private var given: CGFloat = 0
 
@@ -165,20 +204,8 @@ private struct CutTextTooltip: ViewModifier {
                     .hidden()
                     .onGeometryChange(for: CGFloat.self, of: \.size.width) { ideal = $0 }
             )
-            .pitonTooltip(cut && shows ? full : nil)
+            .pitonTooltip(cut ? full : nil, tap: tap)
     }
 
     private var cut: Bool { ideal > given + 0.5 }
-
-    /// Whether this platform shows it: always on the Mac (hover takes no click); on touch only when the tap is free.
-    private var shows: Bool {
-        #if os(macOS)
-            true
-        #else
-            switch tap {
-            case .showsFullText: true
-            case .belongsToRow: false
-            }
-        #endif
-    }
 }

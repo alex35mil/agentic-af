@@ -12,11 +12,13 @@ struct WorkBox: View {
     /// Failed tracker or forge reads: the live facts shown are the last good ones. A warning mark in the header says so.
     let problems: [SessionContext.Problem]
     @Binding var extended: Bool
+    /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
+    let extends: Bool
 
     var body: some View {
         PitonBox(
             title: "Work", note: checkedAt.map { PitonBoxNote(updated: date($0)) }, problem: problem,
-            extended: $extended
+            extended: extends ? $extended : nil
         ) {
             PitonBoxRow(
                 work.item.reference ?? work.item.title, detail: work.item.reference == nil ? nil : work.item.title,
@@ -54,16 +56,9 @@ struct WorkBox: View {
         }
     }
 
-    /// The sublist's rows: all of them when extended; otherwise the open ones (open or draft, or not read yet), since a
-    /// parent's finished children's PRs can be many.
+    /// The sublist's rows: all of them when extended; otherwise the default form's (`collapsedPullRequests`).
     private var listedPulls: [SessionContext.PullRequest] {
-        guard !extended else { return work.pullRequests }
-        return work.pullRequests.filter { pull in
-            switch pull.state {
-            case .open?, .draft?, nil: true
-            case .merged?, .closed?: false
-            }
-        }
+        extended ? work.pullRequests : work.collapsedPullRequests
     }
 
     /// How many are merged of all: what's finished, so a parent whose children all shipped reads `10/10 merged`
@@ -139,10 +134,12 @@ extension SessionContext.PullState {
 struct DiffBox: View {
     let diff: SessionContext.Diff
     @Binding var extended: Bool
+    /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
+    let extends: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(title: "Diff vs \(diff.base)", extended: $extended) {
+        PitonBox(title: "Diff vs \(diff.base)", extended: extends ? $extended : nil) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space.m) {
                 Text("+\(diff.added)").foregroundStyle(theme.success.fg)
                 Text("−\(diff.removed)").foregroundStyle(theme.danger.fg)

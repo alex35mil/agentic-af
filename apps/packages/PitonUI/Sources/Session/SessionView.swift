@@ -297,7 +297,7 @@ struct ConversationView: View {
         // Until the snapshot comes, the spinner shows over the hidden conversation, centered in the column like the box: the
         // scroll view spans the whole area, whose center isn't the column's.
         .overlay {
-            if model == nil { PitonSpinner(.header, label: "Loading").inConversationColumn() }
+            if model == nil { PitonSpinner(.standalone, label: "Loading").inConversationColumn() }
         }
         // While older history loads, a spinner over the conversation's top: an overlay, so it doesn't push the content.
         .overlay(alignment: .top) {
