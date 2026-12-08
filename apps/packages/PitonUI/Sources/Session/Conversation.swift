@@ -21,7 +21,8 @@ struct EntryView: View {
         case .assistant(let message):
             AssistantView(
                 model: message.item.model, timestamp: message.item.timestamp, activity: message.activity,
-                markdown: message.markdown, error: message.item.error, highlighter: CodeHighlighter(store))
+                markdown: message.markdown, text: { message.item.text }, error: message.item.error,
+                highlighter: CodeHighlighter(store))
         case .tools(let run):
             ToolRunView(run: run, store: store, session: session, images: images)
         case .summary(let summary):
@@ -233,6 +234,8 @@ struct AssistantView: View {
     let activity: AssistantItem.Activity
     /// The message's text, nil when it has none.
     let markdown: MarkdownDocument?
+    /// Its Markdown source, as the copy button copies it: read only when copied.
+    let text: () -> String
     let error: String?
     let highlighter: CodeHighlighter
     @Environment(\.typography) private var typography
@@ -249,6 +252,10 @@ struct AssistantView: View {
                     PitonSpinner(.header, label: "Responding")
                 case .finished:
                     EmptyView()
+                }
+                if markdown != nil {
+                    PitonCopyButton("Copy message", text: text)
+                        .glyphEdge(.vertical)
                 }
             }
             if let markdown {
