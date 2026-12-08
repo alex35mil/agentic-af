@@ -10,24 +10,42 @@ struct PitonEmptyState: View {
         case compact
     }
 
+    /// What it shows above the title.
+    enum Symbol {
+        /// An SF Symbol, by name.
+        case system(String)
+        /// The agent's robot (`RobotMark`).
+        case robot
+    }
+
     let title: String
-    var systemImage: String
+    var symbol: Symbol
     var hint: String?
     var size: Size
     @Environment(\.theme) private var theme
 
     init(_ title: String, systemImage: String, hint: String? = nil, size: Size = .regular) {
+        self.init(title, symbol: .system(systemImage), hint: hint, size: size)
+    }
+
+    init(_ title: String, symbol: Symbol, hint: String? = nil, size: Size = .regular) {
         self.title = title
-        self.systemImage = systemImage
+        self.symbol = symbol
         self.hint = hint
         self.size = size
     }
 
     var body: some View {
         VStack(spacing: size == .regular ? theme.space.s : theme.space.xs) {
-            Image(systemName: systemImage)
-                .font(.system(size: symbolSize, weight: .light))
-                .foregroundStyle(theme.dim)
+            Group {
+                switch symbol {
+                case .system(let name):
+                    Image(systemName: name).font(.system(size: symbolSize, weight: .light))
+                case .robot:
+                    RobotMark(size: symbolSize)
+                }
+            }
+            .foregroundStyle(theme.dim)
             Text(title)
                 .font(theme.typography.content(size == .regular ? .headline : .callout))
                 // A compact one is muted like the symbol: it's a note in a list, not a screen's message.

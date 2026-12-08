@@ -20,7 +20,7 @@ struct EntryView: View {
                 delivery: user.item.delivery, session: session, images: images, highlighter: CodeHighlighter(store))
         case .assistant(let message):
             AssistantView(
-                model: message.item.model, timestamp: message.item.timestamp, activity: message.activity,
+                timestamp: message.item.timestamp, activity: message.activity,
                 markdown: message.markdown, text: { message.item.text }, error: message.item.error,
                 highlighter: CodeHighlighter(store))
         case .tools(let run):
@@ -42,7 +42,7 @@ struct EntryView: View {
     }
 }
 
-/// A message's header: who sent it, a detail (the agent's model), when, and a tag (how a queued message was sent).
+/// A message's header: who sent it (the agent with its robot), when, and a tag (how a queued message was sent).
 struct MessageHeader<Leading: View, Trailing: View>: View {
     @Environment(\.theme) private var theme
     let label: String
@@ -226,7 +226,6 @@ struct SummaryView: View {
 /// indicator, and it leaves no trace once the message moves on.
 struct AssistantView: View {
     @Environment(\.theme) private var theme
-    let model: String?
     let timestamp: Int64?
     let activity: AssistantItem.Activity
     /// The message's text, nil when it has none.
@@ -239,8 +238,8 @@ struct AssistantView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MessageHeader(label: model.map { "Agent · \($0)" } ?? "Agent", timestamp: timestamp) {
-                Image(systemName: "diamond").font(.system(size: 9, weight: .bold)).foregroundStyle(theme.accent.fg)
+            MessageHeader(label: "Agent", timestamp: timestamp) {
+                RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.accent.fg)
             } trailing: {
                 switch activity {
                 case .thinking:
