@@ -130,6 +130,17 @@ public enum ToolGroup: Sendable, Hashable, Identifiable {
 }
 
 extension [ConversationEntry] {
+    /// The id of the entry that holds `item`: the item's own, or a run's that has it among its calls or messages. A run's
+    /// id can change when items are grouped anew (a snapshot keeps nothing from before), its calls' ids don't.
+    public func entry(holding item: ItemID) -> ItemID? {
+        last { entry in
+            switch entry {
+            case .tools(let run): run.id == item || run.holds(item)
+            case .user, .assistant, .summary, .notice, .other: entry.id == item
+            }
+        }?.id
+    }
+
     /// The agent's responses in the latest turn, oldest first: the agent messages after the last user message. A silent
     /// message is part of a tool block, so it isn't one.
     public var latestResponses: [ItemID] {

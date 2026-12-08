@@ -79,8 +79,9 @@ public final class Store {
     /// The context boxes switched in each session, kept while the app runs; a session's switches outlive its watch.
     public var contextModes = ContextBoxModes()
     /// Where the user left each conversation reading, while the app runs: it opens there again. A conversation left
-    /// following its end has none. Not observed: the conversation reads it as it opens, and writes it as it scrolls.
-    @ObservationIgnored public var readingSpots: [SessionKey: ReadingSpot] = [:]
+    /// following its end has none. Not observed: the conversation reads it as it opens, and writes it as it scrolls. Kept
+    /// with the view its item is of, so a spot from before pi started again is never looked for among new ids.
+    @ObservationIgnored public var readingSpots: [SessionKey: SavedSpot] = [:]
     /// The last failed request, for the UI to show.
     public var lastError: String?
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it

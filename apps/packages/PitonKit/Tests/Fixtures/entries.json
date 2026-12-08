@@ -1,0 +1,257 @@
+{
+  "items": [
+    {
+      "type": "user",
+      "id": 1,
+      "timestamp": null,
+      "content": "go"
+    },
+    {
+      "type": "assistant",
+      "id": 2,
+      "timestamp": null,
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "a",
+          "name": "bash",
+          "arguments": {
+            "command": "ls"
+          }
+        },
+        {
+          "type": "toolCall",
+          "id": "b",
+          "name": "bash",
+          "arguments": {
+            "command": "ls"
+          }
+        }
+      ],
+      "streaming": false,
+      "stop_reason": null,
+      "error": null,
+      "model": null
+    },
+    {
+      "type": "tool",
+      "id": 3,
+      "call_id": "a",
+      "message": 2,
+      "name": "bash",
+      "kind": {
+        "type": "bash",
+        "command": "ls"
+      },
+      "status": "pending",
+      "preview": null,
+      "truncated": false
+    },
+    {
+      "type": "tool",
+      "id": 4,
+      "call_id": "b",
+      "message": 2,
+      "name": "bash",
+      "kind": {
+        "type": "bash",
+        "command": "ls"
+      },
+      "status": "pending",
+      "preview": null,
+      "truncated": false
+    },
+    {
+      "type": "assistant",
+      "id": 5,
+      "timestamp": null,
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "c",
+          "name": "bash",
+          "arguments": {
+            "command": "ls"
+          }
+        }
+      ],
+      "streaming": false,
+      "stop_reason": null,
+      "error": null,
+      "model": null
+    },
+    {
+      "type": "tool",
+      "id": 6,
+      "call_id": "c",
+      "message": 5,
+      "name": "bash",
+      "kind": {
+        "type": "bash",
+        "command": "ls"
+      },
+      "status": "pending",
+      "preview": null,
+      "truncated": false
+    },
+    {
+      "type": "assistant",
+      "id": 7,
+      "timestamp": null,
+      "content": [
+        {
+          "type": "text",
+          "text": "Done."
+        },
+        {
+          "type": "toolCall",
+          "id": "d",
+          "name": "bash",
+          "arguments": {
+            "command": "ls"
+          }
+        }
+      ],
+      "streaming": false,
+      "stop_reason": null,
+      "error": null,
+      "model": null
+    },
+    {
+      "type": "tool",
+      "id": 8,
+      "call_id": "d",
+      "message": 7,
+      "name": "bash",
+      "kind": {
+        "type": "bash",
+        "command": "ls"
+      },
+      "status": "pending",
+      "preview": null,
+      "truncated": false
+    },
+    {
+      "type": "assistant",
+      "id": 9,
+      "timestamp": null,
+      "content": [],
+      "streaming": false,
+      "stop_reason": null,
+      "error": "overloaded",
+      "model": null
+    },
+    {
+      "type": "assistant",
+      "id": 10,
+      "timestamp": null,
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "e",
+          "name": "bash",
+          "arguments": {
+            "command": "ls"
+          }
+        }
+      ],
+      "streaming": false,
+      "stop_reason": null,
+      "error": null,
+      "model": null
+    },
+    {
+      "type": "tool",
+      "id": 11,
+      "call_id": "e",
+      "message": 10,
+      "name": "bash",
+      "kind": {
+        "type": "bash",
+        "command": "ls"
+      },
+      "status": "pending",
+      "preview": null,
+      "truncated": false
+    },
+    {
+      "type": "notice",
+      "id": 12,
+      "level": "error",
+      "text": "Extension error (x): boom"
+    },
+    {
+      "type": "assistant",
+      "id": 13,
+      "timestamp": null,
+      "content": [
+        {
+          "type": "text",
+          "text": ""
+        }
+      ],
+      "streaming": false,
+      "stop_reason": null,
+      "error": null,
+      "model": null
+    },
+    {
+      "type": "assistant",
+      "id": 14,
+      "timestamp": null,
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "hm"
+        }
+      ],
+      "streaming": false,
+      "stop_reason": null,
+      "error": null,
+      "model": null
+    },
+    {
+      "type": "user",
+      "id": 15,
+      "timestamp": null,
+      "content": "again"
+    }
+  ],
+  "entries": [
+    [
+      1
+    ],
+    [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    [
+      7
+    ],
+    [
+      8
+    ],
+    [
+      9
+    ],
+    [
+      10,
+      11
+    ],
+    [
+      12
+    ],
+    [
+      13
+    ],
+    [
+      14
+    ],
+    [
+      15
+    ]
+  ]
+}

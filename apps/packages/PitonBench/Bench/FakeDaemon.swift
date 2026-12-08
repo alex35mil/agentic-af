@@ -26,6 +26,8 @@ final class FakeDaemon: @unchecked Sendable {
     private var resumedAt: ContinuousClock.Instant?
     /// Whether `conversation.history` replies go at once, or wait for the bench (`releaseHistory`).
     private var history = HistoryReplies.immediate
+    /// How many `conversation.history` requests came, per session.
+    private var historyRequests: [SessionKey: Int] = [:]
 
     /// How `conversation.history` is answered.
     private enum HistoryReplies {
@@ -159,6 +161,13 @@ final class FakeDaemon: @unchecked Sendable {
         }
     }
 
+    /// How many `conversation.history` requests `session` got so far.
+    func historyRequests(_ session: SessionKey) async -> Int {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.historyRequests[session] ?? 0) }
+        }
+    }
+
     /// When the last resuming watch arrived.
     func lastResume() async -> ContinuousClock.Instant? {
         await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: self.resumedAt) } }
@@ -194,9 +203,10 @@ final class FakeDaemon: @unchecked Sendable {
             let limit: Int =
                 switch request["limit"] {
                 case .integer(let limit)?: Int(limit)
-                case .null?, .bool?, .number?, .string?, .array?, .object?, nil: 50
+                case .null?, .bool?, .number?, .string?, .array?, .object?, nil: Paging.limit
                 }
-            let page = LongConversation.history(older: session.older, before: Int(before), limit: limit)
+            historyRequests[session.key, default: 0] += 1
+            let page = session.history(before: Int(before), limit: limit)
             let reply = JSON.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": page])
             switch history {
             case .immediate: send(reply)
@@ -276,29 +286,44 @@ final class FakeDaemon: @unchecked Sendable {
 }
 
 /// A session as the fake daemon keeps it: its items, kept current with every change it makes, and the `seq` each item
-/// last changed at, for catching a client up as the daemon does (`View::catch_up`).
+/// last changed at, for catching a client up as the daemon does (`View::catch_up`). It opens with a window of them and
+/// pages back through the rest, cut by `paging`.
 struct BenchSession {
     let key: SessionKey
     let title: String
     var status: SessionStatus = .idle
+    /// Every item, oldest first.
     private(set) var items: [JSON]
-    /// Older items, before the snapshot's: loading earlier history pages through them.
-    let older: [JSON]
+    let paging: Paging
+    /// How many items a snapshot holds, when fixed: the bench's main conversation opens on its whole `count` window, so
+    /// every phase draws the same items whatever the paging. Nil: the paging's window, as the daemon cuts it.
+    let window: Int?
     private(set) var seq = 0
     /// The `seq` each item last changed at, by its id.
     private var changed: [JSON: Int] = [:]
     private var state: JSON?
 
-    init(key: SessionKey, title: String, items: [JSON], older: [JSON] = []) {
+    init(key: SessionKey, title: String, items: [JSON], paging: Paging = .entries, window: Int? = nil) {
         self.key = key
         self.title = title
         self.items = items
-        self.older = older
+        self.paging = paging
+        self.window = window
     }
 
     var snapshot: JSON {
-        LongConversation.snapshot(
-            session: key, seq: seq, items: items, hasMore: !older.isEmpty, title: title, status: status)
+        let start =
+            window.map { max(items.count - $0, 0) }
+            ?? paging.start(end: items.count, limit: Paging.limit, starts: Paging.entryStarts(items))
+        return LongConversation.snapshot(
+            session: key, seq: seq, items: Array(items[start...]), hasMore: start > 0, title: title, status: status)
+    }
+
+    /// The `conversation.history` reply: the page of `limit` before item `before`.
+    func history(before: Int, limit: Int) -> JSON {
+        let end = LongConversation.end(of: items, before: before)
+        let start = paging.start(end: end, limit: limit, starts: Paging.entryStarts(Array(items[..<end])))
+        return LongConversation.history(session: key, items[start..<end])
     }
 
     var entry: JSON { LongConversation.entry(session: key, title: title, status: status) }

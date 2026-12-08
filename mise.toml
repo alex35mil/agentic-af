@@ -249,6 +249,7 @@ usage = '''
 flag "--runs <n>" help="Runs, each in its own process; each phase reports their median" default="3"
 flag "--json <path>" help="Also write the report as JSON"
 flag "--screenshots <dir>" help="Save the window as each phase starts and ends measuring (the first run)"
+flag "--paging <how>" help="How the fake daemon cuts windows and pages: entries (the daemon's), or items (before #624)" default="entries"
 '''
 run = """
 #!/usr/bin/env bash
@@ -256,7 +257,7 @@ set -euo pipefail
 flag=
 [ "$("{{config_root}}/cli/target/debug/piton" sandbox inside)" != true ] || flag=--disable-sandbox
 swift build -c release --product piton-bench $flag
-args=(--runs "${usage_runs?}" --commit "$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo -dirty)")
+args=(--runs "${usage_runs?}" --paging "${usage_paging?}" --commit "$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo -dirty)")
 [ -z "${usage_json:-}" ] || args+=(--json "$usage_json")
 [ -z "${usage_screenshots:-}" ] || args+=(--screenshots "$usage_screenshots")
 # AppKit logs a harmless line for each table row the session list sizes before it has a height: left out.

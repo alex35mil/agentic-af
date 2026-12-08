@@ -51,6 +51,44 @@ public struct ReadingSpot: Sendable, Hashable {
     }
 }
 
+/// The spot a session was left reading at, kept by the store across the conversation going away: with the view its items
+/// are of, since item ids mean something only in one view (a pi that started again numbers them anew).
+public struct SavedSpot: Sendable, Hashable {
+    public let view: ViewID
+    public let spot: ReadingSpot
+
+    public init(view: ViewID, spot: ReadingSpot) {
+        self.view = view
+        self.spot = spot
+    }
+}
+
+/// Where a saved spot's item is in a session's model (`SessionModel.locate`).
+public enum SpotLookup: Sendable, Equatable {
+    /// Loaded, in this entry (its id now: a run's can change when its items are grouped anew).
+    case found(ItemID)
+    /// Older than what's loaded: an earlier page may have it.
+    case older
+    /// Not to be found: of another view, or gone from it.
+    case missing
+}
+
+/// How far a spot being placed has come.
+public enum Placement: Sendable, Equatable {
+    /// Scrolled to its entry, which hasn't reported a frame from within the view yet. The scroll is sent again
+    /// (`Event.retry`) until it does: iOS drops a scroll sent while the compact split view pushes the conversation.
+    case seeking(ReadingSpot)
+    /// Its entry reported where it is from within the view: scrolled to the spot, or as far toward it as the content
+    /// reaches while the lazy stack still estimates the heights below.
+    case reaching(ReadingSpot)
+
+    public var spot: ReadingSpot {
+        switch self {
+        case .seeking(let spot), .reaching(let spot): spot
+        }
+    }
+}
+
 /// A move the user asks for from the keyboard (`AppAction`'s scrolling actions).
 public enum ConversationMove: Sendable, Equatable {
     /// By `points`, up when negative.
@@ -73,6 +111,9 @@ public enum ConversationScrollCommand: Sendable, Equatable {
     /// Ask for the page of older items before the first one.
     case loadEarlier
 }
+
+/// The most pages an opening conversation loads, hidden, looking for the spot it was left at: 500 entries.
+let pagesTowardSpot = 10
 
 /// Who moves a conversation: it follows the newest items while it's at its end, and stays where the user put
 /// it once they scroll away.
@@ -102,17 +143,35 @@ public struct ConversationScroll: Sendable, Equatable {
         case opening(Target)
         case following
         /// `atEnd`: the user's movement last left it at the end; growth under it since doesn't count. `placing`: a spot
-        /// to keep, from a page that went in above meanwhile.
+        /// to keep, from a page that went in above meanwhile, placed once.
         case scrolling(atEnd: Bool, placing: ReadingSpot?)
-        /// `placing`: a spot being placed (a page went in above, or a revealed entry wasn't laid out).
-        case reading(placing: ReadingSpot?)
+        /// `placing`: a spot being placed (a page went in above, a revealed entry wasn't laid out, or the spot it opened
+        /// at is past where the content reaches yet).
+        case reading(placing: Placement?)
     }
 
     /// Where an opening conversation settles.
     public enum Target: Sendable, Equatable {
         case end
         /// Where the user left it reading.
-        case spot(ReadingSpot)
+        case spot(SpotOpening)
+    }
+
+    /// An opening conversation on its way to the spot it was left at.
+    public enum SpotOpening: Sendable, Equatable {
+        /// Looking for the spot's item: in what's loaded, then in earlier pages, loaded one at a time while it's hidden.
+        case finding(SpotSearch)
+        /// The item is loaded: its entry's spot is being placed.
+        case placing(Placement)
+    }
+
+    /// The search for a saved spot's item.
+    public struct SpotSearch: Sendable, Equatable {
+        public let saved: SavedSpot
+        /// Pages loaded toward it so far.
+        public let pages: Int
+        /// A page is on its way.
+        public let loading: Bool
     }
 
     /// Older history above what's loaded.
@@ -143,6 +202,10 @@ public struct ConversationScroll: Sendable, Equatable {
         case hasEarlier(Bool)
         /// The page asked for came, or didn't.
         case loadedEarlier(EarlierLoad)
+        /// Where the spot being looked for is in the model (`SessionModel.locate`), as the model changes and after a page.
+        case located(SpotLookup)
+        /// The scroll to a spot's entry that hasn't reported from within the view yet is sent again (`Placement.seeking`).
+        case retry
         /// Items went in above: `spot` is what was at the visible top just before, and is kept there.
         case itemsAbove(ReadingSpot)
         /// An entry reported where it is, in content space: a spot being placed is placed from its entry's.
@@ -161,6 +224,8 @@ public struct ConversationScroll: Sendable, Equatable {
             case .settled: "settled"
             case .hasEarlier: "has_earlier"
             case .loadedEarlier: "loaded_earlier"
+            case .located: "located"
+            case .retry: "retry"
             case .itemsAbove: "items_above"
             case .entry: "entry"
             case .move: "move"
@@ -174,8 +239,8 @@ public struct ConversationScroll: Sendable, Equatable {
         case opening
         /// The store kept it (a session switched back to): shown at once, following its end.
         case following
-        /// The user left it reading at `spot`: hidden until the spot is placed.
-        case spot(ReadingSpot)
+        /// The user left it reading at `spot`: hidden until the spot is placed, or found not to be there.
+        case spot(SavedSpot)
     }
 
     /// What the view keeps for the session as the conversation changes.
@@ -198,7 +263,7 @@ public struct ConversationScroll: Sendable, Equatable {
             switch start {
             case .opening: .opening(.end)
             case .following: .following
-            case .spot(let spot): .opening(.spot(spot))
+            case .spot(let saved): .opening(.spot(.finding(SpotSearch(saved: saved, pages: 0, loading: false))))
             }
     }
 
@@ -222,9 +287,27 @@ public struct ConversationScroll: Sendable, Equatable {
     /// The spot being placed: its entry's frame places it (`Event.entry`).
     public var placing: ReadingSpot? {
         switch mode {
-        case .opening(.spot(let spot)): spot
-        case .opening(.end), .following: nil
-        case .scrolling(_, let placing), .reading(let placing): placing
+        case .opening(.spot(.placing(let placement))): placement.spot
+        case .opening(.spot(.finding)), .opening(.end), .following: nil
+        case .scrolling(_, let placing): placing
+        case .reading(let placement): placement?.spot
+        }
+    }
+
+    /// How far the spot being placed has come, outside the user's scroll: while it's `seeking`, the view sends `retry`.
+    public var placement: Placement? {
+        switch mode {
+        case .opening(.spot(.placing(let placement))): placement
+        case .reading(let placement): placement
+        case .opening(.spot(.finding)), .opening(.end), .following, .scrolling: nil
+        }
+    }
+
+    /// The saved spot being looked for: the view reports where its item is (`Event.located`).
+    public var searching: SavedSpot? {
+        switch mode {
+        case .opening(.spot(.finding(let search))): search.saved
+        case .opening(.spot(.placing)), .opening(.end), .following, .scrolling, .reading: nil
         }
     }
 
@@ -244,8 +327,17 @@ public struct ConversationScroll: Sendable, Equatable {
         case .appear:
             switch mode {
             case .opening(.end), .following: return .toBottom
-            case .opening(.spot(let spot)): return .toEntry(spot.entry)
+            // The view reports where the spot is (`located`) once the model is there.
+            case .opening(.spot(.finding)): return nil
+            case .opening(.spot(.placing(let placement))): return .toEntry(placement.spot.entry)
             case .scrolling, .reading: return nil
+            }
+        case .located(let lookup):
+            return located(lookup)
+        case .retry:
+            switch placement {
+            case .seeking(let spot)?: return .toEntry(spot.entry)
+            case .reaching?, nil: return nil
             }
         case .follow:
             switch mode {
@@ -256,10 +348,25 @@ public struct ConversationScroll: Sendable, Equatable {
             return .toBottom
         case .settled:
             switch mode {
-            // A spot whose entry never reported where it is (it isn't in the loaded items) opens at the end.
-            case .opening:
+            // Still looking for the spot: pages take as long as they take.
+            case .opening(.spot(.finding)):
+                return nil
+            // On its way to a spot past where the content reaches yet (the lazy stack still estimates the heights below):
+            // it shows reading, and the spot is placed as the content grows. Never following: that end is an estimate.
+            case .opening(.spot(.placing(.reaching(let spot)))):
+                mode = .reading(placing: .reaching(spot))
+                return nil
+            // A spot whose entry never reported where it is opens at the end. A conversation shorter than its frame
+            // asks for older history as it shows: no geometry change may come after to ask for it (a run of more than
+            // 400 calls opens on its newest calls alone, one collapsed block).
+            case .opening(.end), .opening(.spot(.placing(.seeking))):
                 mode = .following
-                return metrics.flatMap(Self.toEnd)
+                return metrics.flatMap(Self.toEnd) ?? loadIfNear()
+            // Shown and still reaching for a spot when the content rests again: it grew all it will, so the spot stays
+            // where the content ends (a block that reopened collapsed), and the conversation reads from there.
+            case .reading(placing: .reaching?):
+                mode = .reading(placing: nil)
+                return nil
             case .following, .scrolling, .reading:
                 return nil
             }
@@ -279,7 +386,8 @@ public struct ConversationScroll: Sendable, Equatable {
         case .userIdle:
             switch mode {
             case .scrolling(let atEnd, let placing):
-                mode = atEnd ? .following : .reading(placing: placing)
+                // A spot from a page under the scroll that wasn't placed yet is placed once it rests.
+                mode = atEnd ? .following : .reading(placing: placing.map(Placement.seeking))
                 // Content that grew under the end meanwhile is caught up with.
                 return atEnd ? metrics.flatMap(Self.toEnd) : loadIfNear()
             case .opening, .following, .reading:
@@ -301,13 +409,26 @@ public struct ConversationScroll: Sendable, Equatable {
             case .loaded(let more): history = more ? .available : .none
             case .failed: history = .failed
             }
+            switch mode {
+            // A page toward the spot came: the view reports where the spot is now (`located`).
+            case .opening(.spot(.finding(let search))):
+                switch load {
+                case .loaded:
+                    mode = .opening(
+                        .spot(.finding(SpotSearch(saved: search.saved, pages: search.pages, loading: false))))
+                case .failed:
+                    mode = .opening(.end)
+                    return .toBottom
+                }
+            case .opening(.spot(.placing)), .opening(.end), .following, .scrolling, .reading: break
+            }
             return nil
         case .itemsAbove(let spot):
             switch mode {
             // Following, it stays at its end; opening, it settles at its own target.
             case .opening, .following: return nil
             case .scrolling(let atEnd, _): mode = .scrolling(atEnd: atEnd, placing: spot)
-            case .reading: mode = .reading(placing: spot)
+            case .reading: mode = .reading(placing: .seeking(spot))
             }
             return .toEntry(spot.entry)
         case .entry(let id, let top, let bottom):
@@ -316,11 +437,22 @@ public struct ConversationScroll: Sendable, Equatable {
             // of 50 just gone in above put its first entry 1,097 pt down, about 10,000 pt short of where it lay out once
             // shown). The scroll to the entry (`toEntry`) brings it into view, where its frame is real.
             guard bottom > metrics.position, top < metrics.position + metrics.visible else { return nil }
-            let target = metrics.clamped(top + spot.offset)
+            let wanted = max(top + spot.offset, 0)
+            // Not clamped to the end: while the stack measures the entries below, the content's end is an estimate (a
+            // Mac log: a spot 2,300 pt into its entry, the end at 2,319, then 11,724 two seconds later). Short of the
+            // spot, it goes as far as the content reaches and waits for it to grow.
+            let reachable = wanted <= max(metrics.furthest, 0) + 1
+            let target = reachable ? wanted : max(metrics.furthest, 0)
+            // Its frame is real now: no more scrolling to the entry, only toward the spot.
+            switch mode {
+            case .opening(.spot(.placing)): mode = .opening(.spot(.placing(.reaching(spot))))
+            case .reading(.some): mode = .reading(placing: .reaching(spot))
+            case .opening(.spot(.finding)), .opening(.end), .following, .scrolling, .reading(nil): break
+            }
             // There: the scroll to it landed (an entry doesn't report again when only the scroll moves, so the view
             // sends its last frame with each geometry while a spot is placed).
             guard abs(target - metrics.position) >= 1 else {
-                placed(at: metrics)
+                if reachable { placed(at: metrics) }
                 return nil
             }
             switch mode {
@@ -332,6 +464,32 @@ public struct ConversationScroll: Sendable, Equatable {
             return .to(y: target)
         case .move(let move, let entryTop):
             return moved(move, entryTop: entryTop)
+        }
+    }
+
+    /// Where the spot looked for is: placed once found, another page while it's older and the search may go on, else the
+    /// end.
+    private mutating func located(_ lookup: SpotLookup) -> ConversationScrollCommand? {
+        guard case .opening(.spot(.finding(let search))) = mode, !search.loading else { return nil }
+        switch lookup {
+        case .found(let entry):
+            let spot = ReadingSpot(entry: entry, offset: search.saved.spot.offset)
+            mode = .opening(.spot(.placing(.seeking(spot))))
+            return .toEntry(entry)
+        case .older:
+            switch history {
+            case .available where search.pages < pagesTowardSpot:
+                history = .loading
+                mode = .opening(
+                    .spot(.finding(SpotSearch(saved: search.saved, pages: search.pages + 1, loading: true))))
+                return .loadEarlier
+            case .available, .none, .loading, .failed:
+                mode = .opening(.end)
+                return .toBottom
+            }
+        case .missing:
+            mode = .opening(.end)
+            return .toBottom
         }
     }
 
@@ -361,7 +519,7 @@ public struct ConversationScroll: Sendable, Equatable {
         case .reveal(let entry):
             guard let top = entryTop else {
                 // Not laid out (far above): to it first, then its top at the top once it reports where it is.
-                mode = .reading(placing: ReadingSpot(entry: entry, offset: 0))
+                mode = .reading(placing: .seeking(ReadingSpot(entry: entry, offset: 0)))
                 return .toEntry(entry)
             }
             target = metrics.clamped(top)
@@ -395,7 +553,7 @@ public struct ConversationScroll: Sendable, Equatable {
         switch mode {
         case .opening(.end), .following:
             return Self.toEnd(new)
-        // Waiting for the spot's entry to report where it is.
+        // Looking for the spot, or waiting for its entry to report where it is.
         case .opening(.spot):
             return nil
         case .scrolling(_, let placing):

@@ -8,7 +8,9 @@ import PitonKit
 // it through each `Phase`, and reports the process's CPU and the main thread's busy time in each, as the median of
 // several runs. Each run is a fresh process, so every run starts from the same state.
 //
-//   piton-bench [--runs N] [--json PATH] [--commit REV] [--screenshots DIR]
+//   piton-bench [--runs N] [--json PATH] [--commit REV] [--screenshots DIR] [--items N] [--paging entries|items]
+//
+// `--paging items` cuts windows and pages by raw items, as the daemon did before #624, for before numbers.
 //
 // `--screenshots` saves the window as each phase starts and ends measuring (the first run's), to check what was measured.
 //
@@ -33,10 +35,12 @@ enum Phase: String, CaseIterable {
     /// ⌥↑ to a short second session and ⌥↓ back to the conversation, five times. Measured from each switch back until
     /// the conversation shows.
     case switching
-    /// The user's wheel scrolls to the top of the conversation, where older history loads: four pages of 50 items, each
-    /// one landing while the conversation is at rest. Measured over the whole phase; also how far each landing moved what
-    /// was shown.
+    /// The user's wheel scrolls to the top of the conversation, where older history loads: four pages, each one landing
+    /// while the conversation is at rest. Measured over the whole phase; also how far each landing moved what was shown.
     case loading
+    /// ⌥↑ twice, to a busy session opened for the first time: 300 items of turns, then one run of 300 tool calls. Measured
+    /// from the second key until the conversation shows, and the `conversation.history` requests it made by 3 s after.
+    case opening
 }
 
 /// How long the conversation settles before a phase is measured, and how long it's measured.
@@ -48,15 +52,17 @@ let measured = 5.0
 struct Run {
     let mainThread: thread_act_t
     let items: Int
+    let paging: Paging
     let screenshots: URL?
 
     func measure() async throws -> Measurement {
         let conversation = LongConversation(count: items, older: Script.older)
         let daemon = try FakeDaemon(sessions: [
             BenchSession(
-                key: LongConversation.session, title: LongConversation.title, items: conversation.items,
-                older: conversation.older),
+                key: LongConversation.session, title: LongConversation.title,
+                items: conversation.older + conversation.items, paging: paging, window: conversation.items.count),
             BenchSession(key: Script.other, title: "Another session", items: LongConversation(count: 3).items),
+            BenchSession(key: Script.busy, title: "A busy session", items: LongConversation.busy(), paging: paging),
         ])
         let store = Store(endpoint: .remote(url: try await daemon.start()), client: "piton-bench", device: .mac)
         store.start()
@@ -79,6 +85,7 @@ struct Run {
             case .measured: break
             case .returned(let returns): measurement.returns[phase.rawValue] = returns
             case .landed(let moved): measurement.landings[phase.rawValue] = moved
+            case .opened(let opening): measurement.openings[phase.rawValue] = opening
             }
             // A display that slept meanwhile drew nothing: the phase measured less than it costs.
             guard window.window.occlusionState.contains(.visible), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
@@ -100,6 +107,14 @@ struct Measurement: Codable {
     var costs: [String: Cost] = [:]
     var returns: [String: Return] = [:]
     var landings: [String: Double] = [:]
+    var openings: [String: Opening] = [:]
+}
+
+/// A session opened for the first time: how long until it showed, and how many history pages it asked for.
+struct Opening: Codable {
+    var seconds: Double
+    /// `conversation.history` requests from the key until 3 s after it showed.
+    var pages: Double
 }
 
 /// What a phase measured besides its cost.
@@ -109,6 +124,7 @@ enum Outcome {
     /// Points the conversation's shown content moved as a page of older items landed, the largest of the phase's pages;
     /// the conversation's visible height when it moved out of view.
     case landed(Double)
+    case opened(Opening)
 }
 
 /// A return to the conversation: how long it took to show it current, and how far short of its end it first showed.
@@ -139,15 +155,18 @@ struct Script {
     /// The short second session the switching phase goes to: listed above the conversation (keys order the list, newest
     /// first), so ⌥↑ goes to it and ⌥↓ back.
     static let other: SessionKey = LongConversation.session + 1
-    /// Older items before the conversation's window, for the loading phase: eight pages of 50.
-    static let older = 400
+    /// The busy session the opening phase opens: listed above the short one.
+    static let busy: SessionKey = LongConversation.session + 2
+    /// Older items before the conversation's window, for the loading phase: enough for its four pages by entries (about
+    /// 125 items each in this conversation) or by items (50).
+    static let older = 1000
     /// The pages the loading phase lands.
     static let pages = 4
 
     /// What starts the phase: changes made before it settles, which aren't measured.
     func enter(_ phase: Phase, _ daemon: FakeDaemon) {
         switch phase {
-        case .idle, .returning, .switching:
+        case .idle, .returning, .switching, .opening:
             break
         case .loading:
             daemon.holdHistory()
@@ -266,6 +285,19 @@ struct Script {
                 Return(
                     seconds: seconds.sorted()[seconds.count / 2], short: short,
                     instructions: instructions.sorted()[instructions.count / 2]))
+        case .opening:
+            window.press(.up)
+            let other = try await window.waitShown(after: scroller, phase: phase.rawValue).scroller
+            try await Task.sleep(for: .milliseconds(500))
+            let pressed = ContinuousClock.now
+            window.press(.up)
+            let shown = try await window.waitShown(after: other, phase: phase.rawValue)
+            // Auto-load fills the screen meanwhile; waitShown already waited 1 s of it.
+            try await Task.sleep(for: .seconds(2))
+            return .opened(
+                Opening(
+                    seconds: pressed.seconds(to: shown.at),
+                    pages: Double(await daemon.historyRequests(Self.busy))))
         }
     }
 
@@ -386,6 +418,8 @@ struct Options {
     var screenshots: String?
     /// The conversation's length: the daemon's largest window by default.
     var items = 200
+    /// How the fake daemon cuts windows and pages: by entries (the daemon's), or by items (before #624).
+    var paging = Paging.entries
     /// One run in this process, its costs printed as JSON: what the parent starts each run as.
     var single = false
 
@@ -398,6 +432,12 @@ struct Options {
             case "--commit": commit = rest.next() ?? commit
             case "--screenshots": screenshots = rest.next()
             case "--items": items = rest.next().flatMap(Int.init).map { max($0, 10) } ?? items
+            case "--paging":
+                guard let value = rest.next().flatMap(Paging.init(rawValue:)) else {
+                    FileHandle.standardError.write(Data("piton-bench: --paging takes entries or items\n".utf8))
+                    exit(2)
+                }
+                paging = value
             case "--run": single = true
             default:
                 FileHandle.standardError.write(Data("piton-bench: unknown argument \(argument)\n".utf8))
@@ -415,7 +455,7 @@ func report(_ options: Options) throws {
         let process = Process()
         process.executableURL = Bundle.main.executableURL
         process.arguments =
-            ["--run", "--items", "\(options.items)"]
+            ["--run", "--items", "\(options.items)", "--paging", options.paging.rawValue]
             + (index == 1 ? options.screenshots.map { ["--screenshots", $0] } ?? [] : [])
         let output = Pipe()
         process.standardOutput = output
@@ -447,13 +487,20 @@ func report(_ options: Options) throws {
             instructions: median(back.map(\.instructions)))
     }
     var landings: [String: Double] = [:]
+    var openings: [String: Opening] = [:]
     for phase in Phase.allCases {
         let moved = runs.compactMap { $0.landings[phase.rawValue] }
         if let largest = moved.max() { landings[phase.rawValue] = largest }
+        let opened = runs.compactMap { $0.openings[phase.rawValue] }
+        guard !opened.isEmpty else { continue }
+        openings[phase.rawValue] = Opening(
+            seconds: median(opened.map(\.seconds)), pages: median(opened.map(\.pages)))
     }
     let machine =
         "\(sysctl("hw.model")), \(sysctl("machdep.cpu.brand_string")), \(ProcessInfo.processInfo.processorCount) cores"
-    print("piton-bench: commit \(options.commit); \(machine); median of \(options.runs) runs")
+    print(
+        "piton-bench: commit \(options.commit); \(machine); paging by \(options.paging.rawValue); median of \(options.runs) runs"
+    )
     print("phase        CPU %   main thread %   M instructions/s")
     for phase in Phase.allCases {
         guard let cost = medians[phase.rawValue] else { continue }
@@ -472,21 +519,29 @@ func report(_ options: Options) throws {
         let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
         print(String(format: "%@ %9.0f", name, moved))
     }
+    print("opening      seconds to show   history pages")
+    for phase in Phase.allCases {
+        guard let opened = openings[phase.rawValue] else { continue }
+        let name = phase.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
+        print(String(format: "%@ %15.2f %15.1f", name, opened.seconds, opened.pages))
+    }
     if let path = options.json {
         struct Report: Encodable {
             let commit: String
             let machine: String
             let runs: Int
             let phases: [String: Cost]
+            let paging: String
             let returns: [String: Return]
             let landings: [String: Double]
+            let openings: [String: Opening]
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(
             Report(
-                commit: options.commit, machine: machine, runs: options.runs, phases: medians, returns: returns,
-                landings: landings)
+                commit: options.commit, machine: machine, runs: options.runs, phases: medians,
+                paging: options.paging.rawValue, returns: returns, landings: landings, openings: openings)
         )
         .write(to: URL(fileURLWithPath: path))
     }
@@ -526,7 +581,9 @@ guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
 }
 let screenshots = options.screenshots.map { URL(fileURLWithPath: $0, isDirectory: true) }
 if let screenshots { try? FileManager.default.createDirectory(at: screenshots, withIntermediateDirectories: true) }
-let run = Run(mainThread: pthread_mach_thread_np(pthread_self()), items: options.items, screenshots: screenshots)
+let run = Run(
+    mainThread: pthread_mach_thread_np(pthread_self()), items: options.items, paging: options.paging,
+    screenshots: screenshots)
 Task { @MainActor in
     do {
         let measurement = try await run.measure()

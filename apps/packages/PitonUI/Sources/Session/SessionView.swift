@@ -104,7 +104,7 @@ struct ConversationView: View {
         _attachments = State(initialValue: DraftImages(store: store, draft: box, attached: draft?.images ?? []))
         self.images = images
         let start: ConversationScroll.Start =
-            if let spot = store.readingSpots[session] { .spot(spot) } else if store.models[session] == nil {
+            if let saved = store.readingSpots[session] { .spot(saved) } else if store.models[session] == nil {
                 .opening
             } else { .following }
         _scroll = State(initialValue: ConversationScroll(start: start))
@@ -212,11 +212,28 @@ struct ConversationView: View {
             if let spot = scroll.placing, frames.laidOut, let frame = frames.frames[spot.entry] {
                 handle(.entry(spot.entry, top: frame.minY, bottom: frame.maxY))
             }
-            if model != nil, !scroll.shows { opening.rested { handle(.settled) } }
+            // Hidden, it shows once the geometry rests; shown with a spot still reaching past the content, the wait for
+            // it ends there too.
+            let waits: Bool =
+                switch scroll.placement {
+                case .reaching?: true
+                case .seeking?, nil: !scroll.shows
+                }
+            if model != nil, waits { opening.rested { handle(.settled) } }
         }
         // Whether there's older history to load: the snapshot says, and each page after it.
         .onChange(of: model?.hasMore, initial: true) { _, more in
             if let more { handle(.hasEarlier(more)) }
+        }
+        // Opening at a saved spot: where its item is, as the model comes and as each page toward it lands.
+        .onChange(of: model?.entries.first?.id, initial: true) { locate() }
+        // The scroll to a spot's entry, sent again until the entry reports from within the view: iOS drops one sent
+        // while the compact split view pushes the conversation (a probe: dropped at appear, landing ~40 ms later).
+        .onChange(of: scroll.placement, initial: true) { _, placement in
+            switch placement {
+            case .seeking?: opening.retrying { handle(.retry) }
+            case .reaching?, nil: opening.stopRetrying()
+            }
         }
         // Items went in above (a page of older history): what was at the visible top stays there. The frames are still
         // the last layout's when this runs (checked in an AppKit probe), so the spot is the one the user saw.
@@ -232,8 +249,13 @@ struct ConversationView: View {
             guard !missing, !scroll.shows else { return }
             // The items are here: to the target again (a spot's entry wasn't there to scroll to before).
             handle(.appear)
-            opening.deadline { handle(.settled) }
-            opening.rested { handle(.settled) }
+            // Where the spot is, even in an empty snapshot (no first entry to change): there, it's missing.
+            locate()
+            startOpeningWaits()
+        }
+        // A spot found after pages loaded toward it: the waits start once its entry is being placed.
+        .onChange(of: scroll.searching == nil) { _, found in
+            if found, model != nil, !scroll.shows { startOpeningWaits() }
         }
         .opacity(scroll.shows ? 1 : 0)
         // Until the snapshot comes, the spinner shows over the hidden conversation, centered in the column like the box: the
@@ -299,6 +321,8 @@ struct ConversationView: View {
             Task {
                 let load = await store.loadEarlier(session)
                 handle(.loadedEarlier(load))
+                // A page toward the spot opened at: the model with it is here (it's published before the reply returns).
+                locate()
             }
         case nil: break
         }
@@ -310,8 +334,25 @@ struct ConversationView: View {
         switch scroll.saving {
         case .unchanged: break
         case .following: store.readingSpots[session] = nil
-        case .reading: store.readingSpots[session] = frames.spot(at: scroll.metrics?.position)
+        case .reading:
+            guard let view = model?.resumePoint?.view, let spot = frames.spot(at: scroll.metrics?.position) else {
+                return
+            }
+            store.readingSpots[session] = SavedSpot(view: view, spot: spot)
         }
+    }
+
+    /// While the conversation looks for the spot it opens at: where the spot's item is in the model now.
+    private func locate() {
+        guard let saved = scroll.searching, let model, model.resumePoint != nil else { return }
+        handle(.located(model.locate(saved)))
+    }
+
+    /// The opening's waits to show it, once it has what it shows (not while it loads pages toward its spot).
+    private func startOpeningWaits() {
+        guard scroll.searching == nil else { return }
+        opening.deadline { handle(.settled) }
+        opening.rested { handle(.settled) }
     }
 
     /// A move the keys asked for, as the conversation's state takes it.
@@ -489,6 +530,25 @@ private final class EntryFrames {
 private final class OpeningTimers {
     private var rest: Task<Void, Never>?
     private var limit: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
+
+    /// A spot's entry is being sought: `tick` runs every 30 ms until `stopRetrying`, at most 2 s. The scroll to the entry
+    /// is sent again each time, since iOS drops one sent while the compact split view pushes the conversation.
+    func retrying(_ tick: @escaping @MainActor () -> Void) {
+        guard retry == nil else { return }
+        retry = Task { @MainActor in
+            for _ in 0..<66 {
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled else { return }
+                tick()
+            }
+        }
+    }
+
+    func stopRetrying() {
+        retry?.cancel()
+        retry = nil
+    }
 
     /// The geometry changed: `settled` runs once it has rested 300 ms.
     func rested(_ settled: @escaping @MainActor () -> Void) {
@@ -512,5 +572,6 @@ private final class OpeningTimers {
     deinit {
         rest?.cancel()
         limit?.cancel()
+        retry?.cancel()
     }
 }
