@@ -725,6 +725,8 @@ impl SessionTask {
         };
         if status_changed {
             self.hooks.status_changed.notify_one();
+            // The view state has the status, and what it allows (a queued message's Send Now only while idle).
+            self.publish_view_state();
         }
         if list_changed {
             let _ = self.hooks.list_changed.send(());

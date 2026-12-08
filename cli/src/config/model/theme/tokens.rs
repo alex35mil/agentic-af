@@ -942,6 +942,31 @@ pub static TOKENS: &[Token] = &[
         "\"{color.text.secondary}\"",
         "A prompt box's controls' text and symbols.",
     ),
+    // Queued messages: the user's messages waiting for the agent, drawn as pending, not as sent.
+    token(
+        "queued.border.color",
+        Color,
+        "\"{color.ink} @ 0.24\"",
+        "A queued message's dashed outline.",
+    ),
+    token(
+        "queued.border.dash",
+        Length,
+        "4",
+        "The length of a queued message's outline's dashes, and of the gaps between them.",
+    ),
+    token(
+        "queued.text.color",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A queued message's text: dimmer than a sent one's.",
+    ),
+    token(
+        "queued.paused.color",
+        Color,
+        "\"{color.warning.fg}\"",
+        "The queue's divider after an abort, while what waits is kept.",
+    ),
     token(
         "layout.panel.width",
         Length,

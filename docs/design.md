@@ -855,7 +855,7 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
   (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
   supports), `thinking_level`, `queue` (`{messages: [{id, lane: steer|follow_up, text, images: [{image, mime_type}],
-  state: waiting|paused|editing|sending}]}`, see "The queue"; images come by `session.image`), `run` (`{verb}`, the active verb while a run works,
+  state: waiting|paused|editing|sending, sendable}]}`, `sendable` when Send Now applies (the agent idle, the message waiting or paused), see "The queue"; images come by `session.image`), `run` (`{verb}`, the active verb while a run works,
   the same on every client), `compaction` (`{reason: manual|threshold|overflow}`, from pi's `compaction_start` until
   its `compaction_end`: the apps show it at the history's end, over the run's verb, since pi refuses a manual
   compaction's prompts), pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
@@ -969,7 +969,7 @@ arrive out of request order.
 | `code.highlight {language?, code}` | `{language?, lines}`: `code` as lines of runs `{text, meaning?}`; `language` is the one the name resolved to, absent when the code came back plain. See "Code highlighting" |
 | `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it. When the box holds a queued message (`queue.edit`), it's saved as edited instead: `{disposition: "edited", draft}`, in its place and lane whatever `mode` says (while idle, what's next goes at once), and the box gets back what it had (`draft`) |
 | `session.abort {session}` | `{}` |
-| `queue.remove {session, message}`, `queue.switch {session, message}`, `queue.send {session, message}` | `{}`, or `{refused: {code}, message}` when it can't (`already_sent`, `sending`, `being_edited`). Switch moves it to the other lane's end; send sends it now (first at the next boundary while the agent works, a run of its own when idle). See "The queue" |
+| `queue.remove {session, message}`, `queue.switch {session, message}`, `queue.send {session, message}` | `{}`, or `{refused: {code}, message}` when it can't (`already_sent`, `sending`, `being_edited`). Switch moves it to the other lane's end; send sends it now, only while the agent is idle (a run of its own, which releases what an abort kept); while it works it's refused (`agent_working`), since the message goes at its boundary anyway. See "The queue" |
 | `queue.edit {session, message, draft}`, `queue.cancel_edit {session, draft}` | `{draft}`: the session's prompt box (its draft, under `draft`) with the message's text and images, or, on cancel, what the box had (and, while idle, what's next goes); `null` when empty. `{refused: {code}, message}` as above, or `other_editing` |
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
 | `credentials.list` | `{state: "fnox_off"}`, or `{state: "ready", secrets: [{secret, sessions}], sessions: [{session, title?, status}]}`: the secrets the live sessions' fnox proxies use. See "Credential proxy" |
@@ -1550,9 +1550,13 @@ an expanded block (`ToolRun.groups`) as they change; the views only draw the gro
 (`cli/src/session/entries.rs`, which counts windows by it; "Window" under "Session view"), and PitonKit's tests check
 it against the core's `entries.json`. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
 Return sends (steers while the session works), Option+Return sends (a follow-up while it works), and Shift+Return
-breaks the line; the on-screen keyboard's Return breaks the line and the send button sends. The queue ("The queue") shows
-after the conversation's items: each waiting message as the user's message it'll be, tagged Steer or Follow-up, with
-its state, and Edit, Send Now, Switch, and Remove in its menu. Images show as thumbnails under a count
+breaks the line; ↑ in an empty box opens the queued message closest to it. The on-screen keyboard's Return breaks the
+line and the send button sends. The queue ("The queue") shows after the conversation's items, drawn as pending: a
+"Queued · N" divider ("Paused · N" in `queued.paused.color` after an abort), then each message with a dashed outline
+(`queued.border.color`, `queued.border.dash`), no fill, its text in `queued.text.color`, and its Steer or Follow-up
+badge with a short state (next turn, after this run, paused). Its menu has Edit, Send Now (only while the agent is
+idle: the state's `sendable`), Switch, and Remove; the one open in the prompt box shows `bubble.and.pencil` in the
+menu's place, a plain indicator. Images show as thumbnails under a count
 (`photo.on.rectangle.angled`, "N images"); pi's notes for the model about resizing or converting an image (`[Image:
 original WxH, displayed at …]`) are hidden. A clicked image opens at its natural size in points (pixels over the
 screen's scale), fitted to 80% of the screen's visible area on the Mac and to the whole screen on the phone. Both show
@@ -1658,7 +1662,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
   the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
   sessions, a project's stopped sessions only while they're unfolded. In `prompt`, Send or Steer ↩ (`steer`) and Send
-  or Follow Up ⌥↩ (`follow_up`); Shift+Return breaks the line and isn't an action.
+  or Follow Up ⌥↩ (`follow_up`), and Edit Last Queued Message ↑ (`edit_queued`), which runs only in an empty box
+  with a queued message to open: otherwise ↑ goes on to the box (the caret), the one action whose key does. Shift+Return
+  breaks the line and isn't an action.
   In `conversation` (so from its prompt box too), scrolling the conversation on screen: 15 lines up and down ⌥⌘↑ and
   ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
   ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.

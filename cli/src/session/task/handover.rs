@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     agent::queue::{Handover as WireHandover, QueueOp, QueueResponse},
-    session::queue::{Boundary, BoxContent, Ended, Handover, QueueError, QueuedImage, SendNow, Sent},
+    session::queue::{Boundary, BoxContent, Ended, Handover, QueueError, QueuedImage, Sent},
 };
 
 impl SessionTask {
@@ -48,13 +48,10 @@ impl SessionTask {
                 }
                 previous.map(QueueOutcome::Content)
             }
-            QueueCommand::SendNow(id) => match self.view.queue_mut().send_now(id, working)? {
-                SendNow::Next => Ok(QueueOutcome::Done),
-                SendNow::Start(handover) => {
-                    self.start_with(handover);
-                    Ok(QueueOutcome::Done)
-                }
-            },
+            QueueCommand::SendNow(id) => self.view.queue_mut().send_now(id, working).map(|handover| {
+                self.start_with(handover);
+                QueueOutcome::Done
+            }),
         };
         self.queue_changed();
         outcome

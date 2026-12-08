@@ -85,7 +85,7 @@ extension Keymap {
     ) -> BindingCheck {
         if !context.isWithin(action.context) { return .outsideContext }
         let first = sequence.first
-        if context.takesTyping(first) { return .plainKey }
+        if context.takesTyping(first, for: action) { return .plainKey }
         // Every path the new binding is active on: its context's and each one inside it.
         let paths = KeymapContext.allCases.filter { $0.isWithin(context) }.map(\.path)
         for device in target.devices where action.devices.contains(device) {

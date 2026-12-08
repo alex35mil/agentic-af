@@ -384,3 +384,17 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(keymap.check(try seq("k"), for: .steer, in: .prompt, device: nil) == .plainKey)
     #expect(keymap.check(try seq("return"), for: .newSession, in: .conversation, device: nil) == .plainKey)
 }
+
+/// ↑ in the prompt box edits the queued message closest to it, by default; it's the one action whose key goes on to the
+/// box (the caret) when it can't run.
+@Test func upEditsTheLastQueuedMessage() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let prompt: [KeymapContext] = [.app, .conversation, .prompt]
+    #expect(keymap.resolve(try seq("up"), on: prompt) == .action(.editQueued))
+    #expect(keymap.resolve(try seq("up"), on: [.app, .conversation]) == .unbound, "only in the box")
+    #expect(keymap.resolved(on: prompt).flatMap(\.issues).isEmpty)
+    #expect(keymap.check(try seq("down"), for: .editQueued, in: .prompt, device: nil) == .ok)
+    // Another action on ↑ in the box would take the caret's key: refused.
+    #expect(keymap.check(try seq("up"), for: .changeModel, in: .prompt, device: nil) == .plainKey)
+    #expect(AppAction.allCases.filter(\.passesThroughWhenUnavailable) == [.editQueued])
+}

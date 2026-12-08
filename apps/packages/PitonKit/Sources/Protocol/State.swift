@@ -23,13 +23,19 @@ public struct QueuedMessage: Codable, Sendable, Hashable, Identifiable {
     public let text: String
     public let images: [QueuedImage]
     public let state: QueuedState
+    /// Whether Send Now applies (the core decides: the agent is idle, and it's waiting or kept after an abort).
+    public let sendable: Bool
 
-    public init(id: QueuedMessageID, lane: Delivery, text: String, images: [QueuedImage] = [], state: QueuedState) {
+    public init(
+        id: QueuedMessageID, lane: Delivery, text: String, images: [QueuedImage] = [], state: QueuedState,
+        sendable: Bool = false
+    ) {
         self.id = id
         self.lane = lane
         self.text = text
         self.images = images
         self.state = state
+        self.sendable = sendable
     }
 
     /// Whether the user can change it: waiting or kept after an abort.
@@ -89,6 +95,7 @@ public enum QueueRefusal: String, Sendable, Equatable {
     case beingEdited = "being_edited"
     case otherEditing = "other_editing"
     case notEditing = "not_editing"
+    case agentWorking = "agent_working"
     /// A code this app doesn't know.
     case other
 }

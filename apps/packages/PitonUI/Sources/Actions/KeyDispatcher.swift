@@ -152,14 +152,21 @@ private struct KeyDispatch: ViewModifier {
             return Array(Set(bound + [KeyChord(.escape), KeyChord(.w, [.command])]))
         }
 
-        /// The first chords of the active bindings, except those a menu item registers (`AppCommands`).
+        /// The first chords of the active bindings, except those a menu item registers (`AppCommands`). A binding whose
+        /// action passes its key on when it can't run (↑ to edit a queued message) is registered only while it can: a
+        /// shortcut takes its key whatever it returns, so otherwise ↑ would never reach the text's caret.
         private var chords: [KeyChord] {
             guard handler.dispatching, handler.pending == nil else { return [] }
             let keymap = handler.keymap
             let path = handler.path
             let menu = Set(AppCommands.menuActions.compactMap { keymap.menuChord(for: $0, on: path) })
             var seen: Set<KeyChord> = []
-            return keymap.active(on: path).map(\.sequence.first).filter { chord in
+            return keymap.active(on: path).filter { binding in
+                guard case .action(let action) = binding.binding, action.passesThroughWhenUnavailable else {
+                    return true
+                }
+                return handler.canRun(action, on: path)
+            }.map(\.sequence.first).filter { chord in
                 !menu.contains(chord) && !chord.key.isFunctionKey && seen.insert(chord).inserted
             }
         }
