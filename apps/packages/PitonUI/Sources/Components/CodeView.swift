@@ -6,6 +6,10 @@ import SwiftUI
 /// sideways scrolling: lines never wrap. `.bounded` (a file, a diff) also scrolls down, with lazy rows, so a long file
 /// builds only what shows; the caller bounds the height. `.whole` (a code block in a message) is as tall as its lines
 /// and scrolls only sideways.
+///
+/// The code between two gaps is one `Text` (`Stretch`), so a selection spans its lines; the gutters and markers are
+/// columns beside it, outside the selection. `.bounded` cuts a stretch every `Self.stretch` lines, so its lazy stack
+/// still builds only what shows: a selection there spans at most that many lines.
 struct PitonCode: View {
     enum Height {
         case bounded, whole
@@ -23,26 +27,30 @@ struct PitonCode: View {
         self.height = height
     }
 
+    /// The most lines a `.bounded` stretch holds.
+    static let stretch = 200
+
     var body: some View {
         switch height {
         case .bounded:
             ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) { lines }.modifier(style)
+                LazyVStack(alignment: .leading, spacing: 0) { segments(Segment.split(rows, every: Self.stretch)) }
+                    .modifier(style)
             }
         case .whole:
             ScrollView(.horizontal) {
-                VStack(alignment: .leading, spacing: 0) { lines }.modifier(style)
+                VStack(alignment: .leading, spacing: 0) { segments(Segment.split(rows, every: nil)) }.modifier(style)
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
     }
 
-    private var lines: some View {
+    private func segments(_ segments: [Segment]) -> some View {
         let colors = SyntaxColors(theme)
         let gutters = Gutters(rows)
-        return ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-            switch row {
-            case .line(let line): lineView(line, colors: colors, gutters: gutters)
+        return ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+            switch segment {
+            case .lines(let lines): stretch(lines, colors: colors, gutters: gutters)
             case .gap(let lines): gap(lines)
             }
         }
@@ -50,16 +58,26 @@ struct PitonCode: View {
 
     private var style: CodeStyle { CodeStyle(font: typography.data(size), padding: theme.space.xs) }
 
-    private func lineView(_ line: CodeLine, colors: SyntaxColors, gutters: Gutters) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
-            if gutters.old > 0 { number(old(line.number), width: gutters.old) }
-            if gutters.new > 0 { number(new(line.number), width: gutters.new) }
-            if gutters.markers { Text(marker(line.change)).foregroundStyle(markerColor(line.change)) }
-            Text(text(line.runs, colors: colors)).fixedSize(horizontal: true, vertical: false)
+    /// Lines as columns of one text each: the gutters' numbers, the diff markers, and the code. Every line is one line
+    /// of each (nothing wraps), so they line up; a diff line's background is a band of that line's height.
+    private func stretch(_ lines: [CodeLine], colors: SyntaxColors, gutters: Gutters) -> some View {
+        HStack(alignment: .top, spacing: theme.space.s) {
+            if gutters.old > 0 { numbers(lines.map { old($0.number) }, width: gutters.old) }
+            if gutters.new > 0 { numbers(lines.map { new($0.number) }, width: gutters.new) }
+            if gutters.markers { Text(markers(lines)).textSelection(.disabled) }
+            Text(text(lines, colors: colors)).fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, theme.space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(background(line.change))
+        .background {
+            if lines.contains(where: { $0.change != .none }) {
+                VStack(spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        background(line.change).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+        }
     }
 
     private func gap(_ lines: Int) -> some View {
@@ -70,25 +88,41 @@ struct PitonCode: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func number(_ value: Int?, width: Int) -> some View {
-        Text(value.map(String.init) ?? "")
+    private func numbers(_ values: [Int?], width: Int) -> some View {
+        Text(values.map { $0.map(String.init) ?? " " }.joined(separator: "\n"))
             .foregroundStyle(theme.dim)
+            .multilineTextAlignment(.trailing)
             .frame(minWidth: CGFloat(width) * digitWidth, alignment: .trailing)
+            .fixedSize()
             .textSelection(.disabled)
+    }
+
+    private func markers(_ lines: [CodeLine]) -> AttributedString {
+        var text = AttributedString()
+        for (index, line) in lines.enumerated() {
+            var mark = AttributedString(marker(line.change) + (index < lines.count - 1 ? "\n" : ""))
+            mark.foregroundColor = markerColor(line.change)
+            text.append(mark)
+        }
+        return text
     }
 
     /// About one digit of the code font: a gutter holds its widest number.
     private var digitWidth: CGFloat { theme.length(size.token) * 0.62 }
 
-    private func text(_ runs: [CodeRun], colors: SyntaxColors) -> AttributedString {
+    /// The lines as one text, joined by newlines; each run in its meaning's color.
+    private func text(_ lines: [CodeLine], colors: SyntaxColors) -> AttributedString {
         var text = AttributedString()
-        for run in runs {
-            var part = AttributedString(run.text)
-            part.foregroundColor = run.meaning.map(colors.color) ?? theme.text
-            text.append(part)
+        for (index, line) in lines.enumerated() {
+            for run in line.runs {
+                var part = AttributedString(run.text)
+                part.foregroundColor = run.meaning.map(colors.color) ?? theme.text
+                text.append(part)
+            }
+            // An empty last line keeps its height: a text drops a trailing newline's.
+            if index == lines.count - 1, line.runs.allSatisfy(\.text.isEmpty) { text.append(AttributedString(" ")) }
+            if index < lines.count - 1 { text.append(AttributedString("\n")) }
         }
-        // An empty line keeps its height.
-        if text.characters.isEmpty { text = AttributedString(" ") }
         return text
     }
 
@@ -140,6 +174,33 @@ private struct CodeStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         content.font(font).textSelection(.enabled).padding(.vertical, padding)
+    }
+}
+
+/// The rows as stretches of lines, split at gaps and, when `every` says, every that many lines.
+private enum Segment {
+    case lines([CodeLine])
+    case gap(Int)
+
+    static func split(_ rows: [CodeRow], every limit: Int?) -> [Segment] {
+        var segments: [Segment] = []
+        var lines: [CodeLine] = []
+        func close() {
+            if !lines.isEmpty { segments.append(.lines(lines)) }
+            lines = []
+        }
+        for row in rows {
+            switch row {
+            case .line(let line):
+                lines.append(line)
+                if let limit, lines.count == limit { close() }
+            case .gap(let count):
+                close()
+                segments.append(.gap(count))
+            }
+        }
+        close()
+        return segments
     }
 }
 
