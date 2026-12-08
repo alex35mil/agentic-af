@@ -14,6 +14,9 @@
 //!   watches again) sends the view and the last sequence number it has, and gets a catch-up: the items changed since
 //!   then in their final form and the current state, in one line. A conversation change (switch, new session,
 //!   compaction) is a `reset`: clients replace everything with a new snapshot.
+//! - A run (`runs.rs`) shows its active verb in the state while it works, and a `run` item when it settles. A user
+//!   message pi took from its queue says how it was queued (`delivery`). pi persists neither, so both exist only for
+//!   what this view saw live: they're kept through rebuilds of the same conversation, and forgotten when it changes.
 
 use std::{
     collections::HashMap,
@@ -31,6 +34,7 @@ pub use super::tool_call::ToolStatus;
 use super::{
     entries,
     file_change::{Before, FileChange},
+    runs::{Outcome, Run, Stop, Verbs},
     tool_call::{self, ToolKind},
     tool_view::ToolView,
 };
@@ -120,6 +124,9 @@ pub enum Item {
         timestamp: Option<i64>,
         /// pi's message content: a string or content blocks.
         content: Value,
+        /// How it was queued, when pi took it from its queue and this view saw it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery: Option<Delivery>,
     },
     Assistant {
         id: ItemId,
@@ -159,6 +166,8 @@ pub enum Item {
         level: NoticeLevel,
         text: String,
     },
+    /// A run settled: "Cooked in 1m 3s", "Aborted", "Failed". A run that finished in under a second has none.
+    Run { id: ItemId, outcome: Outcome, text: String },
     /// A message role the view doesn't model (bash executions, custom messages, future roles), passed through.
     Other {
         id: ItemId,
@@ -176,6 +185,7 @@ impl Item {
             | Item::Tool { id, .. }
             | Item::Summary { id, .. }
             | Item::Notice { id, .. }
+            | Item::Run { id, .. }
             | Item::Other { id, .. } => *id,
         }
     }
@@ -254,6 +264,38 @@ pub struct ViewState {
     pub dialogs: Vec<Value>,
     /// Pending Piton questions, typed (`agent/question.rs`): answered with `session.decide`.
     pub questions: Vec<Value>,
+    /// The run pi is working on, from its `agent_start` until it settles.
+    pub run: Option<ActiveRun>,
+}
+
+/// A run in progress, as the conversation shows it: "Cooking spaghetti…".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActiveRun {
+    pub verb: String,
+}
+
+/// How a user message was queued before pi took it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    Steer,
+    FollowUp,
+}
+
+/// A user message this view saw pi take from its queue: matched again to its item by time and text when the list is
+/// rebuilt.
+struct Delivered {
+    timestamp: Option<i64>,
+    text: String,
+    delivery: Delivery,
+}
+
+/// A run line this view added: put back after a rebuild where its run ended.
+struct RunLine {
+    /// Unix milliseconds when the run settled, comparable with messages' timestamps.
+    ended_at: i64,
+    outcome: Outcome,
+    text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -310,6 +352,17 @@ pub struct View {
     /// A notice about how this pi started (secrets fnox couldn't read), not part of pi's conversation: it follows the
     /// conversation's items, and comes back after it whenever the list is rebuilt.
     startup_notice: Option<StartupNotice>,
+    /// The pairs runs' verbs are picked from (`[verbs]`).
+    verbs: Verbs,
+    run: Run,
+    /// What the last `queue_update` took out of the queue, until the next `message_start`: pi emits it just before the
+    /// user message it delivers (`docs/pi-findings.md`, "Delivering queued messages").
+    dequeued: Vec<(Delivery, String)>,
+    /// What this view saw of the current conversation that pi doesn't persist.
+    delivered: Vec<Delivered>,
+    run_lines: Vec<RunLine>,
+    /// Lines of runs that settled while a rebuild held the records.
+    held_lines: Vec<RunLine>,
 }
 
 struct StartupNotice {
@@ -344,7 +397,27 @@ impl View {
             queue: Queue::default(),
             state: None,
             startup_notice: None,
+            verbs: Verbs::default(),
+            run: Run::Idle,
+            dequeued: Vec::new(),
+            delivered: Vec::new(),
+            run_lines: Vec::new(),
+            held_lines: Vec::new(),
         }
+    }
+
+    /// The pairs the next runs' verbs are picked from.
+    pub fn set_verbs(&mut self, verbs: Verbs) {
+        self.verbs = verbs;
+    }
+
+    /// The conversation was replaced (switch, new session, fork, clone): what this view saw of the old one goes, so it
+    /// never lands in another conversation, or a copy of this one.
+    pub fn forget_conversation(&mut self) {
+        self.dequeued.clear();
+        self.delivered.clear();
+        self.run_lines.clear();
+        self.held_lines.clear();
     }
 
     // ----- Reading -----
@@ -367,7 +440,7 @@ impl View {
             Item::User { timestamp, .. } | Item::Assistant { timestamp, .. } | Item::Other { timestamp, .. } => {
                 timestamp.and_then(|t| u64::try_from(t).ok())
             }
-            Item::Tool { .. } | Item::Summary { .. } | Item::Notice { .. } => None,
+            Item::Tool { .. } | Item::Summary { .. } | Item::Notice { .. } | Item::Run { .. } => None,
         })
     }
 
@@ -383,6 +456,7 @@ impl View {
                 | Item::Tool { .. }
                 | Item::Summary { .. }
                 | Item::Notice { .. }
+                | Item::Run { .. }
                 | Item::Other { .. } => None,
             })
         })
@@ -525,6 +599,7 @@ impl View {
             queue: self.queue.clone(),
             dialogs: input.dialogs,
             questions: input.questions,
+            run: self.run.active_verb().map(|verb| ActiveRun { verb: verb.to_string() }),
         };
         if self.state.as_ref() == Some(&state) {
             return None;
@@ -616,9 +691,14 @@ impl View {
     /// Gives up a rebuild (the `get_entries` failed): the held records are applied to the current list.
     pub fn cancel_reset(&mut self) -> Vec<Change> {
         let held = self.pending_reset.take().unwrap_or_default();
-        held.into_iter()
-            .flat_map(|(kind, record)| self.apply(&kind, &record))
-            .collect()
+        let mut changes: Vec<Change> = held
+            .into_iter()
+            .flat_map(|(kind, record)| self.apply_record(&kind, &record, None))
+            .collect();
+        for line in std::mem::take(&mut self.held_lines) {
+            changes.push(self.push_run_line(line));
+        }
+        changes
     }
 
     /// Rebuilds the list from a `get_entries` response. `live` are the records of pi's temporary state now (the
@@ -640,8 +720,29 @@ impl View {
         {
             *persisted.entry(MessageKey::of(message)).or_default() += 1;
         }
+        // This view's run lines go back where their runs ended: before the first message that came after. A line with no
+        // message left from before it (compacted away) is dropped.
+        let mut lines = std::mem::take(&mut self.run_lines);
+        lines.append(&mut self.held_lines);
+        let mut lines = lines.into_iter().peekable();
+        let mut earlier = false;
         for entry in &branch {
+            let at = entry
+                .get("message")
+                .and_then(|m| m.get("timestamp"))
+                .and_then(Value::as_i64);
+            if let Some(at) = at {
+                while let Some(line) = lines.next_if(|line| line.ended_at < at) {
+                    if earlier {
+                        self.push_run_line(line);
+                    }
+                }
+                earlier = true;
+            }
             self.apply_entry(entry);
+        }
+        for line in lines.filter(|_| earlier) {
+            self.push_run_line(line);
         }
         for (kind, record) in held {
             match kind.as_str() {
@@ -650,12 +751,12 @@ impl View {
                     match key.as_ref().and_then(|k| persisted.get_mut(k)).filter(|n| **n > 0) {
                         Some(n) => *n -= 1,
                         None => {
-                            self.apply(&kind, &record);
+                            self.apply_record(&kind, &record, None);
                         }
                     }
                 }
                 "tool_execution_end" => {
-                    self.apply(&kind, &record);
+                    self.apply_record(&kind, &record, None);
                 }
                 _ => {}
             }
@@ -668,17 +769,26 @@ impl View {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            self.apply(&kind, record);
+            self.apply_record(&kind, record, None);
         }
         Change::Reset
     }
 
     /// Applies one pi event record; returns the changes to send.
     pub fn apply(&mut self, kind: &str, record: &Map<String, Value>) -> Vec<Change> {
+        // The run and the queue are followed as records arrive, even while a rebuild holds them: what pi doesn't persist
+        // the rebuild puts back.
+        let settled = self.follow_run(kind, record);
         if let Some(held) = &mut self.pending_reset {
             held.push((kind.to_string(), record.clone()));
+            self.held_lines.extend(settled);
             return Vec::new();
         }
+        self.apply_record(kind, record, settled)
+    }
+
+    /// One record into the list. `settled` is the line of a run that this record settled.
+    fn apply_record(&mut self, kind: &str, record: &Map<String, Value>, settled: Option<RunLine>) -> Vec<Change> {
         match kind {
             "message_start" => self.on_message_start(record),
             "message_update" => self.on_message_update(record),
@@ -704,13 +814,7 @@ impl View {
                 };
                 self.on_tool_event(record, progress)
             }
-            "queue_update" => {
-                self.queue = Queue {
-                    steering: strings(record.get("steering")),
-                    follow_up: strings(record.get("followUp")),
-                };
-                Vec::new()
-            }
+            "queue_update" | "agent_start" => Vec::new(),
             "session_info_changed" => {
                 self.session_name = str_field(record, "name");
                 Vec::new()
@@ -749,14 +853,14 @@ impl View {
                 // A successful compaction triggers a rebuild from entries (see the session task).
                 (Some(false) | None, None) => Vec::new(),
             },
-            "agent_settled" => match record.get("aborted").and_then(Value::as_bool) {
-                Some(true) => {
-                    let mut changes = self.end_streaming();
-                    changes.push(self.notice(NoticeLevel::Info, "Aborted".into()));
-                    changes
+            // The run line says whether it was aborted.
+            "agent_settled" => {
+                let mut changes = self.end_streaming();
+                if let Some(line) = settled {
+                    changes.push(self.push_run_line(line));
                 }
-                Some(false) | None => self.end_streaming(),
-            },
+                changes
+            }
             "extension_error" => {
                 let text = format!(
                     "Extension error ({}): {}",
@@ -770,6 +874,88 @@ impl View {
     }
 
     // ----- Internals -----
+
+    /// Follows the run and the queue: a run starts, an agent message stops, the queue changes, pi delivers a queued
+    /// message. When the run settles with a line, returns it to add (also kept for rebuilds).
+    fn follow_run(&mut self, kind: &str, record: &Map<String, Value>) -> Option<RunLine> {
+        match kind {
+            "agent_start" => self.run.start(&self.verbs, std::time::Instant::now()),
+            "message_end" => {
+                let message = record.get("message").and_then(Value::as_object)?;
+                if message.get("role").and_then(Value::as_str) == Some("assistant") {
+                    self.run
+                        .message_stopped(Stop::of(message.get("stopReason").and_then(Value::as_str)));
+                }
+            }
+            "queue_update" => {
+                let queue = Queue {
+                    steering: strings(record.get("steering")),
+                    follow_up: strings(record.get("followUp")),
+                };
+                // Only this update's removals: pi emits the one that takes a message just before it starts, and an
+                // earlier one's (a cleared queue) must not tag a later message.
+                self.dequeued = dequeued(Delivery::Steer, &self.queue.steering, &queue.steering);
+                self.dequeued
+                    .extend(dequeued(Delivery::FollowUp, &self.queue.follow_up, &queue.follow_up));
+                self.queue = queue;
+            }
+            // pi takes a message from its queue just before it starts: the next user message is it, or there's none (a
+            // `clear_queue`).
+            "message_start" => {
+                let taken = std::mem::take(&mut self.dequeued);
+                let message = record.get("message").and_then(Value::as_object)?;
+                if message.get("role").and_then(Value::as_str) != Some("user") {
+                    return None;
+                }
+                let text = text_of(message.get("content").unwrap_or(&Value::Null));
+                // pi appends image hints after the queued text when it resizes the message's images.
+                let (delivery, _) = taken.into_iter().find(|(_, queued)| {
+                    text == *queued
+                        || text
+                            .strip_prefix(queued.as_str())
+                            .is_some_and(|rest| rest.starts_with("\n\n"))
+                })?;
+                self.delivered.push(Delivered {
+                    timestamp: message.get("timestamp").and_then(Value::as_i64),
+                    text,
+                    delivery,
+                });
+            }
+            "agent_settled" => {
+                self.dequeued.clear();
+                let aborted = record.get("aborted").and_then(Value::as_bool) == Some(true);
+                let settled = self.run.settle(aborted, std::time::Instant::now())?;
+                return Some(RunLine {
+                    ended_at: i64::try_from(super::now_ms()).unwrap_or(i64::MAX),
+                    outcome: settled.outcome,
+                    text: settled.line()?,
+                });
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Adds a run line's item, keeping the line for rebuilds.
+    fn push_run_line(&mut self, line: RunLine) -> Change {
+        let id = self.next();
+        let item = Item::Run {
+            id,
+            outcome: line.outcome,
+            text: line.text.clone(),
+        };
+        self.run_lines.push(line);
+        self.push(item)
+    }
+
+    /// How the user message with `timestamp` and `content` was queued, when this view saw pi deliver it.
+    fn delivery_of(&self, timestamp: Option<i64>, content: &Value) -> Option<Delivery> {
+        let text = text_of(content);
+        self.delivered
+            .iter()
+            .find(|d| d.timestamp == timestamp && d.text == text)
+            .map(|d| d.delivery)
+    }
 
     fn next(&mut self) -> ItemId {
         let id = self.next_id;
@@ -1005,10 +1191,13 @@ impl View {
             "system" => Vec::new(),
             "user" => {
                 let id = self.next();
+                let content = message.get("content").cloned().unwrap_or(Value::Null);
+                let delivery = self.delivery_of(timestamp, &content);
                 vec![self.push(Item::User {
                     id,
                     timestamp,
-                    content: message.get("content").cloned().unwrap_or(Value::Null),
+                    content,
+                    delivery,
                 })]
             }
             "assistant" => {
@@ -1329,6 +1518,22 @@ fn entry_timestamp(entry: &Map<String, Value>) -> Option<i64> {
     entry.get("timestamp").and_then(Value::as_i64)
 }
 
+/// The messages of one queue in `before` that `after` no longer has, each with how it was queued.
+fn dequeued(delivery: Delivery, before: &[String], after: &[String]) -> Vec<(Delivery, String)> {
+    let mut left: Vec<&String> = after.iter().collect();
+    before
+        .iter()
+        .filter(|text| match left.iter().position(|t| t == text) {
+            Some(i) => {
+                left.remove(i);
+                false
+            }
+            None => true,
+        })
+        .map(|text| (delivery, text.clone()))
+        .collect()
+}
+
 fn strings(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
@@ -1500,6 +1705,295 @@ mod tests {
             }]
         ));
         assert_eq!(kinds(&view), ["user", "notice"]);
+    }
+
+    fn state_now(view: &mut View) -> Option<ViewState> {
+        view.publish_state(StateInput {
+            status: SessionStatus::Working,
+            workspace: "/w".into(),
+            mode: LaunchMode::Host,
+            session_id: None,
+            session_file: None,
+            dialogs: Vec::new(),
+            questions: Vec::new(),
+        });
+        view.state.clone()
+    }
+
+    fn user_end(text: &str, timestamp: i64) -> Value {
+        json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":timestamp}})
+    }
+
+    fn user_start(text: &str, timestamp: i64) -> Value {
+        json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":timestamp}})
+    }
+
+    fn assistant_end(stop: &str) -> Value {
+        json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"timestamp":5,"stopReason":stop}})
+    }
+
+    fn queue(steering: &[&str], follow_up: &[&str]) -> Value {
+        json!({"type":"queue_update","steering":steering,"followUp":follow_up})
+    }
+
+    fn kinds(view: &View) -> Vec<(String, Value)> {
+        view.snapshot(50)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["type"].as_str().unwrap().to_string(), i["delivery"].clone()))
+            .collect()
+    }
+
+    /// A run names its active verb in the state while it works, and an abort ends it with a line instead of a notice.
+    #[test]
+    fn a_run_shows_its_verb_then_its_line() {
+        let mut view = View::new(1);
+        view.set_verbs(Verbs::new(false, &[["Cooking spaghetti".into(), "Cooked".into()]]));
+        apply_all(&mut view, vec![json!({"type":"agent_start"})]);
+        assert_eq!(
+            state_now(&mut view).unwrap().run,
+            Some(ActiveRun {
+                verb: "Cooking spaghetti".into()
+            })
+        );
+        let changes = apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
+        assert!(matches!(
+            &changes[..],
+            [Change::Append { item: Item::Run { outcome: Outcome::Aborted, text, .. } }] if text == "Aborted"
+        ));
+        assert_eq!(state_now(&mut view).unwrap().run, None);
+        // A run done in under a second leaves no line; a failed one does.
+        let quick = apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                assistant_end("stop"),
+                json!({"type":"agent_settled","aborted":false}),
+            ],
+        );
+        assert!(
+            !quick
+                .iter()
+                .any(|c| matches!(c, Change::Append { item: Item::Run { .. } }))
+        );
+        let failed = apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                assistant_end("error"),
+                json!({"type":"agent_settled","aborted":false}),
+            ],
+        );
+        assert!(matches!(
+            &failed[..],
+            [
+                _,
+                Change::Append {
+                    item: Item::Run {
+                        outcome: Outcome::Failed,
+                        ..
+                    }
+                }
+            ]
+        ));
+    }
+
+    /// A retry (pi's order, docs/pi-findings.md): the error is retried within one run, which ends as the retry did.
+    #[test]
+    fn a_retry_stays_one_run() {
+        let mut view = View::new(1);
+        let changes = apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                assistant_end("error"),
+                json!({"type":"agent_end","willRetry":true}),
+                json!({"type":"agent_start"}),
+                assistant_end("stop"),
+                json!({"type":"agent_end","willRetry":false}),
+                json!({"type":"agent_settled","aborted":false}),
+            ],
+        );
+        assert!(
+            !changes
+                .iter()
+                .any(|c| matches!(c, Change::Append { item: Item::Run { .. } })),
+            "no Failed line"
+        );
+    }
+
+    /// Delivery as pi 1.5.2 orders it (the probe's `delivery` scenario): a queue update just before the user message it
+    /// takes. A direct prompt and a cleared queue tag nothing.
+    #[test]
+    fn queued_messages_say_how_they_were_queued() {
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                user_start("slow", 1),
+                user_end("slow", 1),
+                queue(&["steer me"], &[]),
+                queue(&["steer me"], &["follow me"]),
+                queue(&["steer me"], &["follow me", "cleared"]),
+                assistant_end("stop"),
+                queue(&[], &["follow me", "cleared"]),
+                user_start("steer me", 2),
+                user_end("steer me", 2),
+                queue(&[], &["cleared"]),
+                user_start("follow me", 2),
+                user_end("follow me", 2),
+                // clear_queue: the queue empties and no user message follows.
+                queue(&[], &[]),
+                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":3}}),
+                assistant_end("stop"),
+                json!({"type":"agent_settled","aborted":false}),
+                user_start("cleared", 4),
+                user_end("cleared", 4),
+            ],
+        );
+        let users: Vec<Value> = kinds(&view)
+            .into_iter()
+            .filter(|(k, _)| k == "user")
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(
+            users,
+            vec![Value::Null, json!("steer"), json!("follow_up"), Value::Null]
+        );
+    }
+
+    /// A cleared queue's message, sent again while the same message streams (the probe's `clear_queue` order: nothing
+    /// starts between them), takes the new send's kind; sent again as a prompt after the run, it has none.
+    #[test]
+    fn a_cleared_message_sent_again_is_tagged_as_it_was_sent_again() {
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                user_start("go", 1),
+                user_end("go", 1),
+                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":2}}),
+                queue(&[], &["fix the tests"]),
+                // clear_queue
+                queue(&[], &[]),
+                queue(&["fix the tests"], &[]),
+                assistant_end("stop"),
+                queue(&[], &[]),
+                user_start("fix the tests", 3),
+                user_end("fix the tests", 3),
+                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":4}}),
+                queue(&[], &["again"]),
+                // clear_queue, then the run ends with nothing after it.
+                queue(&[], &[]),
+                assistant_end("stop"),
+                json!({"type":"agent_settled","aborted":false}),
+                json!({"type":"agent_start"}),
+                user_start("again", 5),
+                user_end("again", 5),
+            ],
+        );
+        let users: Vec<Value> = kinds(&view)
+            .into_iter()
+            .filter(|(k, _)| k == "user")
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(users, vec![Value::Null, json!("steer"), Value::Null]);
+    }
+
+    /// Tags and run lines survive a rebuild of the same conversation (compaction), and none carry over to another one.
+    #[test]
+    fn what_pi_doesnt_persist_survives_rebuilds_but_not_a_switch() {
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                user_start("go", 1),
+                user_end("go", 1),
+                queue(&["also"], &[]),
+                queue(&[], &[]),
+                user_start("also", 2),
+                user_end("also", 2),
+                json!({"type":"agent_settled","aborted":true}),
+            ],
+        );
+        let later = i64::try_from(crate::session::now_ms()).unwrap() + 60_000;
+        let message = |id: &str, parent: Option<&str>, text: &str, at: i64| json!({"type":"message","id":id,"parentId":parent,"message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":at}});
+        let same = entries(vec![
+            message("e1", None, "go", 1),
+            message("e2", Some("e1"), "also", 2),
+            message("e3", Some("e2"), "next", later),
+        ]);
+        view.begin_reset();
+        view.finish_reset(&same, &[]);
+        let rebuilt = kinds(&view);
+        assert_eq!(
+            rebuilt,
+            vec![
+                ("user".into(), Value::Null),
+                ("user".into(), json!("steer")),
+                ("run".into(), Value::Null),
+                ("user".into(), Value::Null),
+            ],
+            "the line goes back before the first message after its run"
+        );
+        // Rebuilt again: still there, once.
+        view.begin_reset();
+        view.finish_reset(&same, &[]);
+        assert_eq!(kinds(&view), rebuilt);
+        // A switch to a fork (the same messages): nothing carries over.
+        view.forget_conversation();
+        view.begin_reset();
+        view.finish_reset(&same, &[]);
+        assert!(kinds(&view).iter().all(|(k, d)| k == "user" && d.is_null()));
+    }
+
+    /// A conversation loaded from pi's entries has no run lines or tags: pi persists neither.
+    #[test]
+    fn loaded_history_has_no_run_lines_or_tags() {
+        let mut view = View::new(1);
+        view.begin_reset();
+        view.finish_reset(
+            &entries(vec![
+                json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"hi","timestamp":1}}),
+                json!({"type":"message","id":"e2","parentId":"e1","message":{"role":"assistant","content":[{"type":"text","text":"yo"}],"timestamp":2,"stopReason":"stop"}}),
+            ]),
+            &[],
+        );
+        assert_eq!(
+            kinds(&view),
+            vec![("user".into(), Value::Null), ("assistant".into(), Value::Null)]
+        );
+    }
+
+    /// A run that settles while a rebuild holds the records still gets its line, after the rebuilt list.
+    #[test]
+    fn a_run_settling_during_a_rebuild_keeps_its_line() {
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![json!({"type":"agent_start"}), user_start("go", 1), user_end("go", 1)],
+        );
+        view.begin_reset();
+        apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
+        view.finish_reset(
+            &entries(vec![json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1}})]),
+            &[],
+        );
+        assert_eq!(kinds(&view).last().unwrap().0, "run");
+        // Given up instead, the held line is added to the list as it was.
+        let mut view = View::new(1);
+        apply_all(&mut view, vec![json!({"type":"agent_start"})]);
+        view.begin_reset();
+        apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
+        let changes = view.cancel_reset();
+        assert!(matches!(
+            changes.last(),
+            Some(Change::Append { item: Item::Run { .. } })
+        ));
     }
 
     /// Compaction as pi 1.3.0 reports it (docs/pi-findings.md): a failure is a notice with pi's own message; a success
@@ -2058,7 +2552,20 @@ mod tests {
             .as_object()
             .unwrap(),
         );
-        for record in tool_turn() {
+        // A run with a pair of its own, and a steer pi delivered after the tool call: the state names the active verb,
+        // the user message says how it was queued, and the run's line (aborted) ends it.
+        view.set_verbs(Verbs::new(false, &[["Cooking spaghetti".into(), "Cooked".into()]]));
+        let steered = [
+            json!({"type":"queue_update","steering":["also this"],"followUp":[]}),
+            json!({"type":"queue_update","steering":[],"followUp":[]}),
+            json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"also this"}],"timestamp":5}}),
+            json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"also this"}],"timestamp":5}}),
+        ];
+        let turn = tool_turn().into_iter().filter(|r| r["type"] != "agent_settled");
+        let run = std::iter::once(json!({"type":"agent_start"}))
+            .chain(turn)
+            .chain(steered);
+        for record in run {
             let (k, m) = rec(record);
             for change in view.apply(&k, &m) {
                 lines.push(view.commit(change).line.to_string());

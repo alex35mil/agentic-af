@@ -12,6 +12,7 @@
 //                few seconds (docs/pi-findings.md)
 //   "lift <path>" call the `faux_lift` tool: asks the daemon to widen pi's sandbox for writing <path>, writes it, and
 //                releases (piton's `lift`), then checks the write is refused again
+//   "flaky"      fail once with a retryable error ("overloaded"), then answer: pi retries the run
 //   "ask"        ask a select dialog through the `faux_ask` tool, then answer with the choice
 //   "picture"    call the `faux_picture` tool, which returns a 2 MB image (larger than a phone's WebSocket message)
 //   "status"     call the `faux_status` tool, which sets a status line and a widget, then clears them on "status clear"
@@ -81,6 +82,7 @@ export default async function (pi: ExtensionAPI) {
         tokensPerSecond: Number(process.env.PITON_FAUX_TPS ?? 200),
     });
 
+    const flaked = new Set<string>();
     const reply = (context: { messages: Array<{ role: string; content: unknown }> }) => {
         const last = context.messages[context.messages.length - 1];
         if (last?.role === "toolResult") {
@@ -120,6 +122,10 @@ export default async function (pi: ExtensionAPI) {
         const lifted = /^lift (.+)$/.exec(text);
         if (lifted) {
             return fauxAssistantMessage([fauxToolCall("faux_lift", { path: lifted[1] })], { stopReason: "toolUse" });
+        }
+        if (text.startsWith("flaky") && !flaked.has(text)) {
+            flaked.add(text);
+            return fauxAssistantMessage([], { stopReason: "error", errorMessage: "overloaded" });
         }
         if (text.startsWith("tool")) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 2; echo done" })], {

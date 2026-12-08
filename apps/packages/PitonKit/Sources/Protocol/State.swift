@@ -29,14 +29,21 @@ public struct ViewState: Codable, Sendable, Hashable {
     public let dialogs: [Dialog]
     /// Pending Piton questions, typed: answered with `session.decide`.
     public let questions: [Question]
+    /// The run pi is working on, from its start until it settles.
+    public let run: ActiveRun?
 
     enum CodingKeys: String, CodingKey {
-        case status, workspace, mode, title, model, queue, dialogs, questions
+        case status, workspace, mode, title, model, queue, dialogs, questions, run
         case sessionID = "session_id"
         case sessionFile = "session_file"
         case sessionName = "session_name"
         case thinkingLevel = "thinking_level"
     }
+}
+
+/// A run in progress: the verb the core picked for it ("Cooking spaghetti"), the same on every device.
+public struct ActiveRun: Codable, Sendable, Hashable {
+    public let verb: String
 }
 
 /// A pending dialog, from pi's `extension_ui_request`.

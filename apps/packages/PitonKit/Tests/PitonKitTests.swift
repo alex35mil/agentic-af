@@ -38,7 +38,15 @@ private let decoder = JSONDecoder()
         return
     }
     #expect(snapshot.session == 7)
-    #expect(snapshot.items.count == 5)
+    // The tool turn, a steer pi delivered, a retry's notice, and the run's line.
+    #expect(snapshot.items.count == 6)
+    guard case .user(let steered) = snapshot.items[3], case .run(let line) = snapshot.items[5] else {
+        Issue.record("no steer and run line")
+        return
+    }
+    #expect(steered.delivery == .steer)
+    #expect(line.outcome == .aborted)
+    #expect(line.text == "Aborted")
     let state = try #require(snapshot.state)
     #expect(state.status == .needsInput)
     #expect(state.mode == .sandbox)
@@ -65,14 +73,16 @@ private let decoder = JSONDecoder()
     var model = SessionModel(session: 7)
     try model.apply(try decodeSnapshot("snapshot-empty.json"))
     var sawReset = false
+    var verbs: [String?] = []
     for data in try lines("changes.jsonl") {
         guard case .change(let change) = try decoder.decode(Incoming.self, from: data) else {
             Issue.record("not a change")
             return
         }
+        if case .state(let state) = change.change { verbs.append(state.run?.verb) }
         if case .reset = change.change {
             sawReset = true
-            #expect(model.items.count == 5, "before the reset, changes alone rebuilt every item")
+            #expect(model.items.count == 6, "before the reset, changes alone rebuilt every item")
             let snapshot = try decodeSnapshot("snapshot.json")
             #expect(model.items == snapshot.items, "changes applied in order equal the snapshot")
             #expect(model.state == snapshot.state)
@@ -80,6 +90,7 @@ private let decoder = JSONDecoder()
         try model.apply(change)
     }
     #expect(sawReset)
+    #expect(verbs.first == "Cooking spaghetti", "the state names the run's verb while it works")
     #expect(model.resumePoint == nil, "after a reset it waits for a snapshot")
     #expect(model.items.isEmpty)
 }

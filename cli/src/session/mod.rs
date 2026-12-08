@@ -20,6 +20,7 @@ mod prompts;
 mod questions;
 mod record;
 mod replay;
+pub mod runs;
 pub mod scope;
 mod task;
 mod tool_call;
@@ -210,6 +211,8 @@ pub enum SessionCmd {
     ContextLimits(Option<context::LimitsBox>),
     /// `[zones.window]` changed: the context window's use is zoned by these from now on.
     WindowZones(crate::config::Zones),
+    /// `[verbs]` changed: the next runs' verbs are picked from these.
+    Verbs(runs::Verbs),
     Unwatch {
         watcher: ClientId,
     },

@@ -155,6 +155,8 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         session_grants: HashMap::new(),
     });
     let window_zones = config.zones.window;
+    let mut view = View::new(spec.key);
+    view.set_verbs(config.verbs.clone());
     let task = SessionTask {
         config,
         window_zones,
@@ -182,7 +184,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         stopping: None,
         stop_waiters: Vec::new(),
         pgid: child.id().map(|pid| Pid::from_raw(pid as i32)),
-        view: View::new(spec.key),
+        view,
         watchers: BTreeMap::new(),
         sent: HashMap::new(),
         sent_order: VecDeque::new(),
@@ -599,6 +601,7 @@ impl SessionTask {
                 self.context.stats = self.context.stats.take().map(|stats| stats.rezoned(zones));
                 self.publish_context();
             }
+            SessionCmd::Verbs(verbs) => self.view.set_verbs(verbs),
             SessionCmd::ConversationHistory { before, limit, reply } => {
                 let _ = reply.send(Ok(self.view.conversation_history(before, limit)));
             }

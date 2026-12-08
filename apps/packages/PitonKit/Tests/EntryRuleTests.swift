@@ -17,7 +17,7 @@ import Testing
     let spans: [[ItemID]] = entries.map { entry in
         switch entry {
         case .tools(let run): (run.messages + run.calls.map(\.id)).sorted()
-        case .user, .assistant, .summary, .notice, .other: [entry.id]
+        case .user, .assistant, .summary, .notice, .run, .other: [entry.id]
         }
     }
     #expect(spans == fixture.entries)

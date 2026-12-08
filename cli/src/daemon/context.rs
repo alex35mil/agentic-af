@@ -265,6 +265,13 @@ impl Daemon {
         });
     }
 
+    /// `[verbs]` changed: every live session picks its next runs' verbs from these.
+    pub(super) fn verbs_changed(self: &Arc<Self>, verbs: &crate::session::runs::Verbs) {
+        for session in lock(&self.sessions).values() {
+            let _ = session.tx.send(SessionCmd::Verbs(verbs.clone()));
+        }
+    }
+
     /// `[zones]` changed: every live session zones its context window by the new thresholds, and every watched one
     /// gets its limits zoned again.
     pub(super) fn zones_changed(self: &Arc<Self>, zones: crate::config::ZonesConfig) {

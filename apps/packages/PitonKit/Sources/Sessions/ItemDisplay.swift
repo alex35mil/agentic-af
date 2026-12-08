@@ -9,6 +9,7 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
     case tool(ToolDisplay)
     case summary(SummaryItem)
     case notice(NoticeItem)
+    case run(RunItem)
     case other(OtherItem)
 
     public init(_ item: Item) {
@@ -23,12 +24,13 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
             let before: AssistantDisplay? =
                 switch previous {
                 case .assistant(let display)?: display
-                case .user?, .tool?, .summary?, .notice?, .other?, nil: nil
+                case .user?, .tool?, .summary?, .notice?, .run?, .other?, nil: nil
                 }
             self = .assistant(AssistantDisplay(message, previous: before))
         case .tool(let tool): self = .tool(ToolDisplay(tool))
         case .summary(let summary): self = .summary(summary)
         case .notice(let notice): self = .notice(notice)
+        case .run(let run): self = .run(run)
         case .other(let other): self = .other(other)
         }
     }
@@ -41,6 +43,7 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
         case .tool(let display): .tool(display.item)
         case .summary(let item): .summary(item)
         case .notice(let item): .notice(item)
+        case .run(let item): .run(item)
         case .other(let item): .other(item)
         }
     }
@@ -52,6 +55,7 @@ public enum ItemDisplay: Sendable, Hashable, Identifiable {
         case .tool(let display): display.item.id
         case .summary(let item): item.id
         case .notice(let item): item.id
+        case .run(let item): item.id
         case .other(let item): item.id
         }
     }

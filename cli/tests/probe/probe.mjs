@@ -228,6 +228,54 @@ const scenarios = {
         await pi.close();
     },
 
+    // How a queued message is delivered (#581): the order of queue_update and the user message's events for a steer, a
+    // follow-up, and one with an image; what clear_queue emits; and a retried run's agent_start/agent_end/agent_settled.
+    async "delivery"() {
+        const s = scratch();
+        const pi = startPi(s, [], { PITON_FAUX_TPS: "20" });
+        await pi.call({ type: "get_state" });
+        const settled = (n) => pi.wait((r) => r.type === "agent_settled" && pi.records.filter((x) => x.type === "agent_settled").length === n, 60000);
+        const order = (from) =>
+            pi.records
+                .slice(from)
+                .filter((r) => ["queue_update", "message_start", "message_end", "agent_start", "agent_end", "agent_settled", "auto_retry_start", "auto_retry_end"].includes(r.type))
+                .map((r) => {
+                    const o = short(r);
+                    if (r.type === "queue_update") Object.assign(o, { steering: r.steering, followUp: r.followUp });
+                    if (r.message?.role === "user") o.text = JSON.stringify(r.message.content).slice(0, 160);
+                    if (r.message?.role === "assistant") o.stop = r.message.stopReason;
+                    if (r.type === "agent_settled") o.aborted = r.aborted;
+                    if (r.type === "agent_end") o.willRetry = r.willRetry;
+                    return JSON.stringify(o);
+                })
+                .join("\n");
+        // 1x1 PNG.
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+        let from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 30" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta");
+        await pi.call({ type: "prompt", message: "steer me", streamingBehavior: "steer" });
+        await pi.call({ type: "prompt", message: "follow me", streamingBehavior: "followUp" });
+        await pi.call({ type: "prompt", message: "with image", streamingBehavior: "followUp", images: [{ type: "image", data: png, mimeType: "image/png" }] });
+        await settled(1);
+        log("--- steer, follow-up, image:\n" + order(from));
+
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 30" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "cleared", streamingBehavior: "followUp" });
+        const cleared = await pi.call({ type: "clear_queue" });
+        await settled(2);
+        log("--- clear_queue:", JSON.stringify(cleared.data) + "\n" + order(from));
+
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "flaky" });
+        await settled(3);
+        log("--- retry:\n" + order(from));
+        await pi.close();
+    },
+
     // Compaction: its events, and get_entries after it.
     async "compaction"() {
         const s = scratch();

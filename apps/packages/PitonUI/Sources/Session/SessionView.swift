@@ -188,6 +188,9 @@ struct ConversationView: View {
                 ForEach(store.outbox(for: session)) { message in
                     OutgoingView(message: message, store: store)
                 }
+                if let run = model?.state?.run {
+                    ActiveRunView(run: run)
+                }
             }
             // The same inset as the box's band on the sides and below, so the cards and the box line up. None above: the
             // first card starts where the conversation's area does, level with the context panel's first box, which

@@ -146,7 +146,7 @@ public struct SessionModel: Sendable, Hashable {
         displays.compactMap { display in
             switch display {
             case .tool(let tool) where tool.item.message == message: tool.item
-            case .user, .assistant, .tool, .summary, .notice, .other: nil
+            case .user, .assistant, .tool, .summary, .notice, .run, .other: nil
             }
         }
     }

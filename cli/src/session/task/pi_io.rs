@@ -256,6 +256,7 @@ impl SessionTask {
                 // The conversation changed: forget the old one's temporary state, ask for the new identity, and
                 // rebuild the view.
                 self.replay.forget_conversation();
+                self.view.forget_conversation();
                 self.internal(Internal::State);
                 self.internal(Internal::Entries);
                 // Another conversation: its window use and the context's facts are read again.
