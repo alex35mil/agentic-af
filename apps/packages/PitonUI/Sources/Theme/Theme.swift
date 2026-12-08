@@ -79,14 +79,6 @@ struct Theme: Equatable {
         }
     }
 
-    func notice(_ level: NoticeLevel) -> Color {
-        switch level {
-        case .info: info.fg
-        case .warning: warning.fg
-        case .error: danger.fg
-        }
-    }
-
     // MARK: Type
 
     var typography: Typography {

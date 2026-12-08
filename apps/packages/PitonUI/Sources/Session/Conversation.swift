@@ -5,12 +5,10 @@ import SwiftUI
 /// It draws what the model already worked out (`ConversationEntry`): nothing here parses text or groups items on a
 /// redraw.
 struct EntryView: View {
-    @Environment(\.theme) private var theme
     let entry: ConversationEntry
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
-    @Environment(\.typography) private var typography
 
     var body: some View {
         switch entry {
@@ -28,12 +26,7 @@ struct EntryView: View {
         case .summary(let summary):
             SummaryView(summary: summary)
         case .notice(let notice):
-            HStack(spacing: 8) {
-                Rectangle().fill(theme.notice(notice.level)).frame(width: theme.markerWidth, height: theme.space.m)
-                Text(notice.text)
-                    .font(typography.data(.caption))
-                    .foregroundStyle(theme.notice(notice.level))
-            }
+            PitonBanner(notice.text, role: Role(notice.level), style: .row)
         case .run(let run):
             RunLineView(run: run)
         case .other(let other):
@@ -234,7 +227,6 @@ struct AssistantView: View {
     let text: () -> String
     let error: String?
     let highlighter: CodeHighlighter
-    @Environment(\.typography) private var typography
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -258,7 +250,7 @@ struct AssistantView: View {
                 PitonMarkdown(document: markdown, highlighter: highlighter)
             }
             if let error {
-                Text(error).font(typography.data(.caption)).foregroundStyle(theme.danger.fg)
+                PitonBanner(error, role: .danger, style: .row)
             }
         }
         .padding(.vertical, 4)
