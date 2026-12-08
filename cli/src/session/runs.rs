@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-/// pi.nvim's pairs at `17684b4` (`lua/pi/config.lua`), without "Opening kournikova.jpg".
+/// pi.nvim's pairs at `17684b4` (`lua/pi/config.lua`), without "Opening kournikova.jpg" and "Agently replacing you".
 const DEFAULT_PAIRS: &[(&str, &str)] = &[
     ("rm -rf'ing /", "rm -rf'd /"),
     ("Cooking spaghetti", "Cooked"),
@@ -24,7 +24,6 @@ const DEFAULT_PAIRS: &[(&str, &str)] = &[
     ("Making no mistakes", "Made no mistakes"),
     ("Making your codebase great again", "Made your codebase great again"),
     ("Dangerously skipping permissions", "Dangerously skipped permissions"),
-    ("Agently replacing you", "Agently replaced you"),
 ];
 
 /// The default pair picked only on Fridays.
@@ -254,10 +253,15 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_pi_nvims_without_kournikova() {
+    fn defaults_are_pi_nvims_without_kournikova_or_agently() {
         let verbs = Verbs::default();
-        assert_eq!(verbs.pairs.len(), 16);
-        assert!(!verbs.pairs.iter().any(|p| p.active.contains("kournikova")));
+        assert_eq!(verbs.pairs.len(), 15);
+        assert!(
+            !verbs
+                .pairs
+                .iter()
+                .any(|p| p.active.contains("kournikova") || p.active.contains("Agently"))
+        );
         let friday: Vec<_> = verbs.pairs.iter().filter(|p| p.days == Days::Fridays).collect();
         assert_eq!(friday.len(), 1);
         assert_eq!(friday[0].active, "Deploying on Friday");
@@ -266,7 +270,7 @@ mod tests {
     #[test]
     fn own_pairs_add_to_or_replace_the_defaults() {
         let added = Verbs::new(true, &[pair("Brewing", "Brewed")]);
-        assert_eq!(added.pairs.len(), 17);
+        assert_eq!(added.pairs.len(), 16);
         assert_eq!(added.pairs.last().unwrap().active, "Brewing");
         let replaced = Verbs::new(false, &[pair("Brewing", "Brewed")]);
         assert_eq!(replaced.pairs, vec![VerbPair::new("Brewing", "Brewed", Days::Any)]);
@@ -298,7 +302,7 @@ mod tests {
             seen = n;
             0
         });
-        assert_eq!(seen, 15);
+        assert_eq!(seen, 14);
     }
 
     #[test]

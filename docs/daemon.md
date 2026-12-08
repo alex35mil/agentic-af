@@ -214,10 +214,10 @@ session_analysis = true   # development installs only (development.md)
 While the run works, the conversation shows the active verb with a spinner ("Cooking spaghetti…"); when it ends, a line
 with the done verb and how long it took ("Cooked in 1m 3s"; "8h 27m", never "507m 8s"), or "Aborted" or "Failed". A run
 that finished in under a second gets no line. The defaults are pi.nvim's (at `17684b4`) without "Opening
-kournikova.jpg": rm -rf'ing /, Cooking spaghetti, Burning tokens, Shaving yaks, Racking up debt, Mining bitcoins,
+kournikova.jpg" and "Agently replacing you": rm -rf'ing /, Cooking spaghetti, Burning tokens, Shaving yaks, Racking up debt, Mining bitcoins,
 Stacking overflow, Deploying on Friday (picked only on Fridays, this Mac's time), Jiggling wiggling, Rewriting in Rust,
-Git blaming, Tail-recursing, Making no mistakes, Making your codebase great again, Dangerously skipping permissions,
-Agently replacing you. With no pairs at all (`use_defaults = false` and none of your own), a run is "Working" and
+Git blaming, Tail-recursing, Making no mistakes, Making your codebase great again, Dangerously skipping permissions.
+With no pairs at all (`use_defaults = false` and none of your own), a run is "Working" and
 "Completed". A change applies to the next run. The lines exist only for runs the daemon saw: pi doesn't record runs, so a
 conversation opened after pi or the daemon restarted has none for its earlier runs.
 
