@@ -143,8 +143,9 @@ and runs in a sandboxed worker, but needs a logged-in, unlocked session that can
 through ten phases, each settled for 2 s, then measured:
 
 - `idle`: nothing changes.
-- `thinking`: the last agent message thinks, so only its indicator animates.
-- `working`: an agent message responds and a tool runs, with nothing arriving, so only their spinners animate.
+- `thinking`: the last agent message thinks, so only the run line's spinner animates, saying "· thinking".
+- `working`: a tool runs, with nothing arriving, so only the run line's spinner, the tool block's edge light, and its
+  timer (once a second) move.
 - `streaming`: text deltas at 30 a second, then a tool's output preview 10 times a second, with the conversation following
   its end.
 - `scrolling`: wheel events scroll the conversation 6,000 points up and back at 60 Hz, as the user's scroll.

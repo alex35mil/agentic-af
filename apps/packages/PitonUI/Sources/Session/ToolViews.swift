@@ -5,47 +5,35 @@ import SwiftUI
 struct DeclaredToolView: View {
     let call: ToolDisplay
     let view: ToolView
-    let presentation: ToolCallView.Presentation
 
     var body: some View {
         switch view {
         case .review(let findings, let signoff):
-            ReviewView(call: call, findings: findings, signoff: signoff, presentation: presentation)
+            ReviewView(call: call, findings: findings, signoff: signoff)
         }
     }
 }
 
-/// A review's report: its signoff and findings. Collapsed into a block's current call, the signoff and counts on one
-/// line; listed, a card with each finding, expandable to all it says.
+/// A review's report: a card with its signoff and counts, then each finding, expandable to all it says.
 private struct ReviewView: View {
     let call: ToolDisplay
     let findings: [ReviewFinding]
     let signoff: ReviewSignoff
-    let presentation: ToolCallView.Presentation
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var typography
 
     var body: some View {
-        switch presentation {
-        case .current:
-            VStack(alignment: .leading, spacing: 4) {
-                ToolStatusLabel(status: call.item.status)
-                summary
+        VStack(alignment: .leading, spacing: theme.space.s) {
+            ToolStatusLabel(status: call.item.status)
+            summary
+            if findings.isEmpty {
+                Text("No findings.").font(typography.content(.callout)).foregroundStyle(theme.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .listed:
-            VStack(alignment: .leading, spacing: theme.space.s) {
-                ToolStatusLabel(status: call.item.status)
-                summary
-                if findings.isEmpty {
-                    Text("No findings.").font(typography.content(.callout)).foregroundStyle(theme.secondary)
-                }
-                ForEach(findings, id: \.id) { finding in
-                    FindingRow(finding: finding)
-                }
+            ForEach(findings, id: \.id) { finding in
+                FindingRow(finding: finding)
             }
-            .pitonCard(border: signoffRole.colors(theme).fg.opacity(0.4), marker: signoffRole.colors(theme).fg)
         }
+        .pitonCard(border: signoffRole.colors(theme).fg.opacity(0.4), marker: signoffRole.colors(theme).fg)
     }
 
     private var summary: some View {

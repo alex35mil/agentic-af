@@ -153,6 +153,8 @@ mod tests {
             status: ToolStatus::Done,
             preview: None,
             truncated: false,
+            timing: crate::session::view::ToolTiming::default(),
+            summary: None,
         }
     }
 

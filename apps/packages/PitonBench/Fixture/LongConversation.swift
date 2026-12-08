@@ -141,11 +141,12 @@ public struct LongConversation: Sendable {
         ])
     }
 
-    /// The session view's state: a working session has a run, so the conversation shows its verb.
-    public static func state(status: SessionStatus, title: String = title) -> JSON {
+    /// The session view's state: a working session has a run, so the conversation shows its verb, and what it's doing
+    /// (`doing`, the core's `RunActivity`: `{type: thinking}`, `{type: tool, name}`) when given.
+    public static func state(status: SessionStatus, title: String = title, doing: JSON = .null) -> JSON {
         let run: JSON =
             switch status {
-            case .working: .object(["verb": .string("Cooking spaghetti")])
+            case .working: .object(["verb": .string("Cooking spaghetti"), "doing": doing])
             case .idle, .needsInput, .stopping: .null
             }
         return
@@ -227,11 +228,21 @@ public struct LongConversation: Sendable {
                 case .running(let preview): ("running", preview)
                 case .finished: (failed ? "error" : "done", output)
                 }
-            return .object([
+            var fields: [String: JSON] = [
                 "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
                 "message": .integer(Int64(message)), "name": .string(self.name), "kind": kind(finished: status),
                 "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
-            ])
+            ]
+            // When it ran, as the core says: a running call ticks from its start; a finished one took a few seconds.
+            switch status {
+            case .pending: break
+            case .running:
+                fields["started_at"] = .integer(Int64(Date().timeIntervalSince1970 * 1000))
+            case .finished:
+                fields["started_at"] = .integer(time - 4_000)
+                fields["duration_ms"] = .integer(3_200)
+            }
+            return .object(fields)
         }
 
         /// Its kind, as the core works it out (`cli/src/session/tool_call.rs`): a finished read counts its lines.

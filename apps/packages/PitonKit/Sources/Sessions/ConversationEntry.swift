@@ -44,8 +44,8 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
     public private(set) var failed: Int
     /// The call it shows collapsed: the newest one pending or running, else the last.
     public private(set) var current: ToolDisplay
-    /// Its calls as an expanded block lists them: consecutive one-line calls together, every other call on its own.
-    public private(set) var groups: [ToolGroup]
+    /// Where it stands: a call running, or every call ended (finished, or stopped by an abort).
+    public private(set) var progress: ToolRunProgress
 
     init(id: ItemID, calls: [ToolDisplay], messages: [AssistantDisplay]) {
         self.id = id
@@ -54,7 +54,7 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
         activity = messages.last?.activity ?? .finished
         failed = 0
         current = calls[calls.count - 1]
-        groups = []
+        progress = .running(started: nil)
         summarize()
     }
 
@@ -89,45 +89,37 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
                 case .done, .error, .rejected, .aborted: false
                 }
             } ?? calls[calls.count - 1]
-        groups = ToolGroup.groups(calls)
+        progress = ToolRunProgress(calls: calls, current: current)
     }
 }
 
-/// Calls an expanded block lists together: a stretch of one-line calls (`read`) without gaps, or one call as its own
-/// block.
-public enum ToolGroup: Sendable, Hashable, Identifiable {
-    case lines([ToolDisplay])
-    case block(ToolDisplay)
+/// A tool block's state, from its calls' statuses and the core's times.
+public enum ToolRunProgress: Sendable, Hashable {
+    /// Its current call is pending or running; `started` is when that call started (Unix ms), when known.
+    case running(started: Int64?)
+    /// Every call ended, the last as it should. `span` is the first call's start to the last call's end, in
+    /// milliseconds, when the core knows both.
+    case finished(span: Int64?)
+    /// Every call ended, the last aborted: the run was stopped.
+    case stopped(span: Int64?)
 
-    /// Its first call's id: a group keeps it while calls join its end.
-    public var id: ItemID {
-        switch self {
-        case .lines(let calls): calls[0].id
-        case .block(let call): call.id
+    init(calls: [ToolDisplay], current: ToolDisplay) {
+        switch current.item.status {
+        case .pending, .running:
+            self = .running(started: current.item.startedAt)
+            return
+        case .done, .error, .rejected, .aborted: break
         }
-    }
-
-    static func groups(_ calls: [ToolDisplay]) -> [ToolGroup] {
-        var groups: [ToolGroup] = []
-        for call in calls {
-            switch (oneLine(call.item), groups.last) {
-            case (true, .lines(let lines)?):
-                groups[groups.count - 1] = .lines(lines + [call])
-            case (true, .block?), (true, nil):
-                groups.append(.lines([call]))
-            case (false, _):
-                groups.append(.block(call))
-            }
+        let last = calls[calls.count - 1].item
+        var span: Int64?
+        if let start = calls.lazy.compactMap(\.item.startedAt).first, let lastStart = last.startedAt,
+            let lastDuration = last.durationMS
+        {
+            span = max(lastStart + lastDuration - start, 0)
         }
-        return groups
-    }
-
-    /// Whether a call takes one line: a `read`, unless it declared a view, which takes a block.
-    static func oneLine(_ call: ToolItem) -> Bool {
-        if call.view != nil { return false }
-        switch call.kind {
-        case .read: return true
-        case .bash, .edit, .write, .codemode, .other: return false
+        switch last.status {
+        case .aborted: self = .stopped(span: span)
+        case .pending, .running, .done, .error, .rejected: self = .finished(span: span)
         }
     }
 }

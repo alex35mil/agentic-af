@@ -23,9 +23,9 @@ import PitonKit
 enum Phase: String, CaseIterable {
     /// Every item finished, nothing changes.
     case idle
-    /// The last agent message thinking: only the thinking indicator animates.
+    /// The last agent message thinking: only the run line's spinner animates, saying "· thinking".
     case thinking
-    /// An agent message responding and a tool call running, with nothing arriving: only their spinners animate.
+    /// A tool call running, with nothing arriving: the run line's spinner, the block's edge light, and its timer tick.
     case working
     /// Text deltas at 30 a second into a new agent message, then a tool call starting, with its output's preview
     /// growing 10 times a second. The conversation follows its end.
@@ -227,7 +227,7 @@ struct Script {
                 append(
                     LongConversation.assistant(id: thinker, thinking: thinking, text: nil, calls: [], streaming: true))
             ])
-            daemon.set(status: .working)
+            daemon.set(status: .working, doing: .object(["type": .string("thinking")]))
         case .working:
             daemon.apply([
                 replace(
@@ -235,6 +235,7 @@ struct Script {
                         id: thinker, thinking: thinking, text: "Running the tests.", calls: [first], streaming: true)),
                 append(first.item(id: firstTool, message: thinker, status: .running(preview: lines(first.output, 5)))),
             ])
+            daemon.set(status: .working, doing: .object(["type": .string("tool"), "name": .string("bash")]))
         case .streaming:
             daemon.apply([
                 replace(first.item(id: firstTool, message: thinker, status: .finished)),

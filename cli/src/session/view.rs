@@ -157,6 +157,12 @@ pub enum Item {
         /// The tail of the output's text, bounded; `truncated` when there's more (fetch with `session.tool_output`).
         preview: Option<String>,
         truncated: bool,
+        /// When it started and how long it ran, when known ([`ToolTiming`]).
+        #[serde(flatten)]
+        timing: ToolTiming,
+        /// Its result in a few words, once it ended: "42 lines", "exit 2", "+3 −1" (`tool_call::summary`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     Summary {
         id: ItemId,
@@ -194,14 +200,48 @@ impl Item {
     }
 }
 
+/// When a tool call ran, in Unix milliseconds: seen live from its execution events, or from its persisted result (its
+/// `timestamp`, taken at the end, less its `durationMs`). Unknown without either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ToolTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+impl ToolTiming {
+    /// A call that ended after `duration_ms`, its result made at `ended_at`.
+    fn ended(ended_at: Option<i64>, duration_ms: Option<u64>) -> ToolTiming {
+        ToolTiming {
+            started_at: ended_at
+                .zip(duration_ms)
+                .map(|(end, ms)| end - i64::try_from(ms).unwrap_or(i64::MAX).min(end)),
+            duration_ms,
+        }
+    }
+}
+
+/// pi's `durationMs`, whole milliseconds.
+fn duration_ms(record: &Map<String, Value>) -> Option<u64> {
+    record
+        .get("durationMs")
+        .and_then(Value::as_f64)
+        .filter(|ms| *ms >= 0.0)
+        .map(|ms| ms.round() as u64)
+}
+
 /// What a tool event says of a call.
 enum ToolProgress {
-    Started,
+    /// It started at this Unix millisecond.
+    Started(i64),
     /// A partial result, when the update has one.
     Running(Option<Value>),
     Finished {
         result: Value,
         is_error: bool,
+        /// When it ran: what the event or the persisted result says.
+        timing: ToolTiming,
     },
 }
 
@@ -279,10 +319,22 @@ pub struct ViewState {
     pub compaction: Option<ActiveCompaction>,
 }
 
-/// A run in progress, as the conversation shows it: "Cooking spaghetti…".
+/// A run in progress, as the conversation shows it: "Cooking spaghetti… · thinking".
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ActiveRun {
     pub verb: String,
+    /// What it's doing now, when the view can tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doing: Option<RunActivity>,
+}
+
+/// What a run is doing now: the newest tool call running, else what the message being written writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunActivity {
+    Thinking,
+    Writing,
+    Tool { name: String },
 }
 
 /// A user message this view saw delivered from the queue: matched again to its item by time and text when the list is
@@ -362,6 +414,13 @@ pub struct View {
     held_lines: Vec<RunLine>,
     /// The compaction running, and the after counts of those this view saw end.
     compactions: Compactions,
+    /// Unix milliseconds now: when a tool call starts or ends as this view sees it. Fixed in tests.
+    clock: fn() -> i64,
+}
+
+/// The wall clock in Unix milliseconds.
+fn wall_clock() -> i64 {
+    i64::try_from(super::now_ms()).unwrap_or(i64::MAX)
 }
 
 struct StartupNotice {
@@ -402,6 +461,7 @@ impl View {
             run_lines: Vec::new(),
             held_lines: Vec::new(),
             compactions: Compactions::default(),
+            clock: wall_clock,
         }
     }
 
@@ -627,7 +687,10 @@ impl View {
             queue: self.queue.state(input.working),
             dialogs: input.dialogs,
             questions: input.questions,
-            run: self.run.active_verb().map(|verb| ActiveRun { verb: verb.to_string() }),
+            run: self.run.active_verb().map(|verb| ActiveRun {
+                verb: verb.to_string(),
+                doing: self.run_activity(),
+            }),
             compaction: self.compactions.running().cloned(),
         };
         if self.state.as_ref() == Some(&state) {
@@ -635,6 +698,37 @@ impl View {
         }
         self.state = Some(state.clone());
         Some(Change::State { state })
+    }
+
+    /// What the run is doing now: the newest call pending or running, else the streaming message's newest block
+    /// (thinking, or text); nothing between them. Looks back from the end only as far as the last user message.
+    pub fn run_activity(&self) -> Option<RunActivity> {
+        for item in self.items.iter().rev() {
+            match item {
+                Item::Tool { name, status, .. } => match status {
+                    ToolStatus::Pending | ToolStatus::Running => {
+                        return Some(RunActivity::Tool { name: name.clone() });
+                    }
+                    ToolStatus::Done | ToolStatus::Error | ToolStatus::Rejected | ToolStatus::Aborted => {}
+                },
+                Item::Assistant {
+                    id, content, streaming, ..
+                } => {
+                    if !*streaming || self.streaming != Some(*id) {
+                        return None;
+                    }
+                    let newest = content.iter().rev().find(|block| block.is_object())?;
+                    return match newest.get("type").and_then(Value::as_str) {
+                        Some("thinking") => Some(RunActivity::Thinking),
+                        Some("text") => Some(RunActivity::Writing),
+                        Some(_) | None => None,
+                    };
+                }
+                Item::User { .. } => return None,
+                Item::Summary { .. } | Item::Notice { .. } | Item::Run { .. } | Item::Other { .. } => {}
+            }
+        }
+        None
     }
 
     /// The provider of the session's current model, once pi said it.
@@ -832,7 +926,7 @@ impl View {
             {
                 Vec::new()
             }
-            "tool_execution_start" => self.on_tool_event(record, ToolProgress::Started),
+            "tool_execution_start" => self.on_tool_event(record, ToolProgress::Started((self.clock)())),
             "tool_execution_update" => {
                 let partial = record.get("partialResult").cloned();
                 self.on_tool_event(record, ToolProgress::Running(partial))
@@ -841,6 +935,7 @@ impl View {
                 let progress = ToolProgress::Finished {
                     result: record.get("result").cloned().unwrap_or(Value::Null),
                     is_error: record.get("isError").and_then(Value::as_bool) == Some(true),
+                    timing: ToolTiming::ended(Some((self.clock)()), duration_ms(record)),
                 };
                 self.on_tool_event(record, progress)
             }
@@ -1273,6 +1368,8 @@ impl View {
                 let progress = ToolProgress::Finished {
                     result,
                     is_error: message.get("isError").and_then(Value::as_bool) == Some(true),
+                    // The result's `timestamp` is taken when it's made, at the call's end (`docs/pi-findings.md`).
+                    timing: ToolTiming::ended(message.get("timestamp").and_then(Value::as_i64), duration_ms(message)),
                 };
                 let mut changes = Vec::new();
                 if !self.tools.contains_key(&call_id) {
@@ -1357,6 +1454,8 @@ impl View {
             status: ToolStatus::Pending,
             preview: None,
             truncated: false,
+            timing: ToolTiming::default(),
+            summary: None,
         })]
     }
 
@@ -1381,23 +1480,36 @@ impl View {
         let Some(&id) = self.tools.get(call_id) else {
             return Vec::new();
         };
-        // The status, the result (partial or final), and the preview's text: a final result's without its status prefix.
-        let (status, result, preview) = match progress {
-            ToolProgress::Started => (ToolStatus::Running, None, None),
+        // The status, the result (partial or final), the preview's text (a final result's without its status prefix),
+        // and what the event says of when it ran.
+        let (status, result, preview, timing) = match progress {
+            ToolProgress::Started(at) => (
+                ToolStatus::Running,
+                None,
+                None,
+                Some(ToolTiming {
+                    started_at: Some(at),
+                    duration_ms: None,
+                }),
+            ),
             ToolProgress::Running(partial) => {
                 let preview = partial.as_ref().map(|r| {
                     let content = r.get("content").unwrap_or(r);
                     tool_call::preview(&tool_call::text_of(content), tool_call::has_image(content))
                 });
-                (ToolStatus::Running, partial, preview)
+                (ToolStatus::Running, partial, preview, None)
             }
-            ToolProgress::Finished { mut result, is_error } => {
+            ToolProgress::Finished {
+                mut result,
+                is_error,
+                timing,
+            } => {
                 let content = result.get("content").unwrap_or(&result);
                 let text = tool_call::text_of(content);
                 let (outcome, shown) = tool_call::finished(&text, is_error);
                 let preview = tool_call::preview(shown, tool_call::has_image(content));
                 self.detach_images(&mut result);
-                (outcome.into(), Some(result), Some(preview))
+                (outcome.into(), Some(result), Some(preview), Some(timing))
             }
         };
         if let Some(result) = &result
@@ -1420,6 +1532,9 @@ impl View {
             status: s,
             preview: p,
             truncated: t,
+            timing: when,
+            summary,
+            name,
             ..
         }) = self.get_mut(id)
         {
@@ -1427,11 +1542,23 @@ impl View {
             if !(Self::finished(*s) && !Self::finished(status)) {
                 *s = status;
             }
+            // What's known of when it ran is kept: the live start, then the end's duration (from the event, or the
+            // persisted result in a rebuild), whichever says it first.
+            if let Some(timing) = timing {
+                when.started_at = when.started_at.or(timing.started_at);
+                when.duration_ms = when.duration_ms.or(timing.duration_ms);
+            }
             if let Some(result) = &result {
                 kind.with_result(args, result, *s);
                 // A view the result declares; a later result without one keeps it.
                 if let Some(declared) = ToolView::of(result.get("details")) {
                     *view = Some(declared);
+                }
+                // As a view: a later result that says less (the persisted copy after the event's) keeps it.
+                if Self::finished(*s)
+                    && let Some(said) = tool_call::summary(name, kind, args, result)
+                {
+                    *summary = Some(said);
                 }
             }
             if let Some((text, truncated)) = preview {
@@ -1603,6 +1730,60 @@ mod tests {
         assert_eq!(view.last_message_at(), Some(3));
     }
 
+    /// A call's time: live, its start as the view saw it and its duration from the end event; rebuilt from entries, the
+    /// persisted result's end less its duration; unknown without a duration. And its result in a few words.
+    #[test]
+    fn tool_items_carry_their_timing_and_summary() {
+        let mut view = View::new(1);
+        view.clock = || 1_000;
+        let mut turn = tool_turn();
+        turn[12] = json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"a\nCommand exited with code 2"}]},"isError":true,"durationMs":1834.6});
+        apply_all(&mut view, turn);
+        let tool = &view.snapshot(50)["items"][2];
+        assert_eq!(tool["started_at"], 1_000, "seen live");
+        assert_eq!(tool["duration_ms"], 1_835);
+        assert_eq!(tool["summary"], "exit 2");
+
+        let msg =
+            |id: &str, parent: Option<&str>, m: Value| json!({"type":"message","id":id,"parentId":parent,"message":m});
+        let data = entries(vec![
+            msg(
+                "e1",
+                None,
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"r","name":"read","arguments":{"path":"a.rs"}},
+                    {"type":"toolCall","id":"e","name":"edit","arguments":{"path":"a.rs","edits":[{"oldText":"a\nb\n","newText":"a\nc\nd\n"}]}},
+                    {"type":"toolCall","id":"o","name":"web","arguments":{"url":"u"}}],"timestamp":1}),
+            ),
+            msg(
+                "e2",
+                Some("e1"),
+                json!({"role":"toolResult","toolCallId":"r","toolName":"read","content":[{"type":"text","text":"1\n2\n3"}],"isError":false,"durationMs":40,"timestamp":5_000}),
+            ),
+            msg(
+                "e3",
+                Some("e2"),
+                json!({"role":"toolResult","toolCallId":"e","toolName":"edit","content":[{"type":"text","text":"ok"}],"isError":false,"durationMs":7,"timestamp":5_100}),
+            ),
+            msg(
+                "e4",
+                Some("e3"),
+                json!({"role":"toolResult","toolCallId":"o","toolName":"web","content":[{"type":"text","text":"page"}],"isError":false,"timestamp":5_200}),
+            ),
+        ]);
+        let mut view = View::new(1);
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        let snap = view.snapshot(50);
+        let items = snap["items"].as_array().unwrap();
+        let tools: Vec<&Value> = items.iter().filter(|i| i["type"] == "tool").collect();
+        assert_eq!((&tools[0]["started_at"], &tools[0]["duration_ms"]), (&json!(4_960), &json!(40)));
+        assert_eq!(tools[0]["summary"], "3 lines");
+        assert_eq!(tools[1]["summary"], "+2 −1");
+        assert!(tools[2].get("started_at").is_none(), "no duration, no time");
+        assert!(tools[2].get("summary").is_none());
+    }
+
     #[test]
     fn an_empty_conversation_has_no_last_message() {
         let mut view = View::new(1);
@@ -1752,9 +1933,33 @@ mod tests {
         assert_eq!(
             state_now(&mut view).unwrap().run,
             Some(ActiveRun {
-                verb: "Cooking spaghetti".into()
+                verb: "Cooking spaghetti".into(),
+                doing: None,
             })
         );
+        // What it's doing: thinking, then writing, then the tool it called.
+        let doing = |view: &mut View| state_now(view).and_then(|s| s.run).and_then(|r| r.doing);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":3}}),
+                json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}),
+            ],
+        );
+        assert_eq!(view.run_activity(), Some(RunActivity::Thinking));
+        apply_all(
+            &mut view,
+            vec![json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}})],
+        );
+        assert_eq!(doing(&mut view), Some(RunActivity::Writing));
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":""},{"type":"text","text":"x"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"timestamp":3}}),
+                json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls"}}),
+            ],
+        );
+        assert_eq!(doing(&mut view), Some(RunActivity::Tool { name: "bash".into() }));
         let changes = apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
         assert!(matches!(
             &changes[..],
@@ -2216,6 +2421,7 @@ mod tests {
             ToolProgress::Finished {
                 result: json!({"content": "again"}),
                 is_error: false,
+                timing: ToolTiming::default(),
             },
         );
         assert_eq!(changes.len(), 1);
@@ -2540,8 +2746,9 @@ mod tests {
             launch::LaunchMode,
             session::{LiveInfo, SessionStatus},
         };
-        // A fixed view id, so the fixtures don't change with the clock.
+        // A fixed view id and clock, so the fixtures don't change with the time.
         let mut view = View::with_id(7, ViewId::new(1_700_000_000_000_000));
+        view.clock = || 1_700_000_000_000;
         let mut lines: Vec<String> = Vec::new();
         let state = |status, dialogs, questions| StateInput {
             status,
@@ -3248,6 +3455,16 @@ mod tests {
                     "canceled": crate::daemon::CredentialRefresh::Canceled,
                     "none": crate::daemon::CredentialRefresh::None,
                 })
+                .to_string(),
+            ),
+            (
+                // Durations as `runs::human` words them, for PitonKit's own (a running call's time ticks on the client).
+                "durations.json",
+                Value::Array(
+                    [0, 4, 59, 60, 63, 3_600, 30_420, 86_400, 183_600]
+                        .map(|secs| json!([secs, crate::session::runs::human(std::time::Duration::from_secs(secs))]))
+                        .to_vec(),
+                )
                 .to_string(),
             ),
             (

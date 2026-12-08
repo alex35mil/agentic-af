@@ -18,7 +18,7 @@ struct EntryView: View {
                 delivery: user.item.delivery, session: session, images: images, highlighter: CodeHighlighter(store))
         case .assistant(let message):
             AssistantView(
-                timestamp: message.item.timestamp, activity: message.activity,
+                timestamp: message.item.timestamp,
                 markdown: message.markdown, text: { message.item.text }, error: message.item.error,
                 highlighter: CodeHighlighter(store))
         case .tools(let run):
@@ -115,8 +115,9 @@ struct RunLineView: View {
     }
 }
 
-/// The run pi is working on, after the conversation's last entry: the spinner and the active verb the core picked
-/// ("Cooking spaghetti…"). Nothing in it changes while the run works, so it costs no redraws.
+/// The run pi is working on, after the conversation's last entry: the spinner, the active verb the core picked
+/// ("Cooking spaghetti…"), and what it's doing now, muted ("· thinking", "· bash", "· writing"): the conversation's one
+/// live indicator. It redraws only when what the run does changes.
 struct ActiveRunView: View {
     @Environment(\.theme) private var theme
     let run: ActiveRun
@@ -128,8 +129,24 @@ struct ActiveRunView: View {
                 .font(theme.typography.data(.caption))
                 .foregroundStyle(theme.secondary)
                 .lineLimit(1)
+            if let doing {
+                Text("· \(doing)")
+                    .font(theme.typography.data(.caption))
+                    .foregroundStyle(theme.dim)
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What it's doing, in a word: the tool's name while a call runs.
+    private var doing: String? {
+        switch run.doing {
+        case .thinking?: "thinking"
+        case .writing?: "writing"
+        case .tool(let name)?: name
+        case nil: nil
+        }
     }
 }
 
@@ -215,12 +232,11 @@ struct SummaryView: View {
     }
 }
 
-/// An assistant message's header and text. Thinking is never shown: while the model thinks, the header carries an
-/// indicator, and it leaves no trace once the message moves on.
+/// An assistant message's header and text. Thinking is never shown, and nothing in it animates: what the run is doing
+/// shows at the conversation's end (`ActiveRunView`).
 struct AssistantView: View {
     @Environment(\.theme) private var theme
     let timestamp: Int64?
-    let activity: AssistantItem.Activity
     /// The message's text, nil when it has none.
     let markdown: MarkdownDocument?
     /// Its Markdown source, as the copy button copies it: read only when copied.
@@ -233,14 +249,6 @@ struct AssistantView: View {
             MessageHeader(label: "Agent", timestamp: timestamp) {
                 RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.accent.fg)
             } trailing: {
-                switch activity {
-                case .thinking:
-                    ThinkingIndicator()
-                case .responding:
-                    PitonSpinner(.header, label: "Responding")
-                case .finished:
-                    EmptyView()
-                }
                 if markdown != nil {
                     PitonCopyButton("Copy message", text: text)
                         .glyphEdge(.vertical)
@@ -255,22 +263,5 @@ struct AssistantView: View {
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// The header's indicator while the model thinks: a repeating symbol effect, in a fixed frame and its own geometry group,
-/// so its frames can't change the header's size. It costs about 11% of the main thread while it runs (`piton-bench`'s
-/// `thinking` phase, as before the frame and group); the effect alone in an empty window costs about half that.
-struct ThinkingIndicator: View {
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        Image(systemName: "ellipsis.bubble")
-            .font(.system(size: 11))
-            .foregroundStyle(theme.dim)
-            .symbolEffect(.variableColor.iterative, options: .repeating)
-            .frame(width: 16, height: 14)
-            .geometryGroup()
-            .accessibilityLabel("Thinking")
     }
 }

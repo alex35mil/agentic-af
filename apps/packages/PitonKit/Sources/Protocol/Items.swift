@@ -271,10 +271,17 @@ public struct ToolItem: Codable, Sendable, Hashable {
     /// The tail of the output's text; `truncated` when there's more (`session.tool_output`).
     public let preview: String?
     public let truncated: Bool
+    /// When it started (Unix milliseconds) and how long it ran, when the core knows.
+    public let startedAt: Int64?
+    public let durationMS: Int64?
+    /// Its result in a few words, once it ended ("42 lines", "exit 2", "+3 −1"): the core's.
+    public let summary: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, message, name, kind, view, status, preview, truncated
+        case id, message, name, kind, view, status, preview, truncated, summary
         case callID = "call_id"
+        case startedAt = "started_at"
+        case durationMS = "duration_ms"
     }
 }
 

@@ -142,9 +142,49 @@ public struct ViewState: Codable, Sendable, Hashable {
     }
 }
 
-/// A run in progress: the verb the core picked for it ("Cooking spaghetti"), the same on every device.
+/// A run in progress: the verb the core picked for it ("Cooking spaghetti"), the same on every device, and what it's
+/// doing now, when the core can tell.
 public struct ActiveRun: Codable, Sendable, Hashable {
     public let verb: String
+    public let doing: RunActivity?
+}
+
+/// What a run is doing now.
+public enum RunActivity: Sendable, Hashable {
+    case thinking
+    case writing
+    /// A tool call, by the tool's name.
+    case tool(String)
+}
+
+extension RunActivity: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case type, name
+    }
+
+    private enum Kind: String, Codable {
+        case thinking, writing, tool
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .type) {
+        case .thinking: self = .thinking
+        case .writing: self = .writing
+        case .tool: self = .tool(try container.decode(String.self, forKey: .name))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .thinking: try container.encode(Kind.thinking, forKey: .type)
+        case .writing: try container.encode(Kind.writing, forKey: .type)
+        case .tool(let name):
+            try container.encode(Kind.tool, forKey: .type)
+            try container.encode(name, forKey: .name)
+        }
+    }
 }
 
 /// A compaction in progress, and why pi started it.

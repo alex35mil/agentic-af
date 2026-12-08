@@ -61,6 +61,23 @@ impl FileChange {
             _ => None,
         }
     }
+
+    /// Lines added and removed, from the change alone (the file isn't read): an edit's replacements diffed line by line,
+    /// a write's content all added.
+    pub fn counts(&self) -> (usize, usize) {
+        match self {
+            FileChange::Write { content, .. } => (content.lines().count(), 0),
+            FileChange::Edit { edits, .. } => edits.iter().fold((0, 0), |(added, removed), edit| {
+                let diff = similar::TextDiff::from_lines(&edit.old_text, &edit.new_text);
+                let (a, r) = diff.iter_all_changes().fold((0, 0), |(a, r), change| match change.tag() {
+                    similar::ChangeTag::Insert => (a + 1, r),
+                    similar::ChangeTag::Delete => (a, r + 1),
+                    similar::ChangeTag::Equal => (a, r),
+                });
+                (added + a, removed + r)
+            }),
+        }
+    }
 }
 
 /// Where the file's earlier version comes from.

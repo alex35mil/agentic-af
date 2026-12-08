@@ -50,7 +50,8 @@
       },
       "status": "done",
       "preview": "a\nb",
-      "truncated": false
+      "truncated": false,
+      "started_at": 1700000000000
     },
     {
       "type": "user",

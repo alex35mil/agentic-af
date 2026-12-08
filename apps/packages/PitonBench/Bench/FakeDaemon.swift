@@ -102,13 +102,13 @@ final class FakeDaemon: @unchecked Sendable {
         }
     }
 
-    /// The conversation's status: its list entry and its view's state.
-    func set(status: SessionStatus) {
+    /// The conversation's status: its list entry and its view's state, with what its run is doing.
+    func set(status: SessionStatus, doing: JSON = .null) {
         queue.async {
             self.sessions[LongConversation.session]?.status = status
             self.sendSessions()
             self.commit(
-                .object(["op": .string("state"), "state": LongConversation.state(status: status)]),
+                .object(["op": .string("state"), "state": LongConversation.state(status: status, doing: doing)]),
                 to: LongConversation.session)
         }
     }

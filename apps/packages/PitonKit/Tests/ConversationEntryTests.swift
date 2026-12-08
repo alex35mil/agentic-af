@@ -32,14 +32,18 @@ private func thinking(_ id: ItemID) throws -> Item {
 
 private func tool(
     _ id: ItemID, _ status: ToolStatus = .done, message: ItemID? = nil,
-    kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null
+    kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null,
+    started: Int64? = nil, duration: Int64? = nil
 ) throws -> Item {
-    try JSON.object([
+    var fields: [String: JSON] = [
         "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string("c\(id)"),
         "message": message.map { .integer(Int64($0)) } ?? .null, "name": kind["type"] ?? .string("bash"),
         "kind": kind, "view": view, "status": .string(status.rawValue), "preview": .null,
         "truncated": .bool(false),
-    ]).decode(Item.self)
+    ]
+    if let started { fields["started_at"] = .integer(started) }
+    if let duration { fields["duration_ms"] = .integer(duration) }
+    return try JSON.object(fields).decode(Item.self)
 }
 
 private func read(_ id: ItemID, lines: Int64 = 3) throws -> Item {
@@ -222,22 +226,6 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(try conversation([try agent(1, text: "a")]).entries.latestResponses == [1])
 }
 
-/// An expanded block lists consecutive one-line calls (`read`) together, and every other call on its own; a group keeps
-/// its first call's id as calls join it.
-@Test func groupsJoinConsecutiveOneLineCalls() throws {
-    var model = try conversation([try read(1), try read(2), try tool(3), try read(4)])
-    guard case .tools(let run) = model.entries.first else { throw Unexpected() }
-    #expect(run.groups.map(\.id) == [1, 3, 4])
-    guard case .lines(let lines) = run.groups[0] else { throw Unexpected() }
-    #expect(lines.map(\.id) == [1, 2])
-    try model.apply(.append(try read(5)))
-    guard case .tools(let grown) = model.entries.first, case .lines(let last) = grown.groups.last else {
-        throw Unexpected()
-    }
-    #expect(grown.groups.map(\.id) == [1, 3, 4])
-    #expect(last.map(\.id) == [4, 5])
-}
-
 /// Only errors count as failed: a rejected or aborted call is its own status.
 @Test func onlyErrorsCountAsFailed() throws {
     let model = try conversation([try tool(1, .error), try tool(2, .rejected), try tool(3, .aborted)])
@@ -303,8 +291,23 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(findings.first?.useCase == "U" && findings.first?.userDecision == nil)
     let model = try conversation([try read(1), item, try read(3)])
     guard case .tools(let run) = model.entries.first else { throw Unexpected() }
-    #expect(run.groups.map(\.id) == [1, 2, 3])
-    guard case .block = run.groups[1] else { throw Unexpected() }
+    #expect(run.calls.map(\.id) == [1, 2, 3])
+}
+
+/// A block runs while its current call runs, from that call's start; once every call ended it's finished (or stopped,
+/// when the last was aborted), over the first call's start to the last call's end. Without the core's times, no span.
+@Test func aToolRunsProgressFollowsItsCalls() throws {
+    let running = try conversation([
+        tool(1, started: 1_000, duration: 500), tool(2, .running, started: 2_000),
+    ])
+    #expect(try run(running, 0).progress == .running(started: 2_000))
+    let finished = try conversation([
+        tool(1, started: 1_000, duration: 500), tool(2, .error, started: 2_000, duration: 1_500),
+    ])
+    #expect(try run(finished, 0).progress == .finished(span: 2_500))
+    let stopped = try conversation([tool(1, started: 1_000, duration: 500), tool(2, .aborted, started: 9_000)])
+    #expect(try run(stopped, 0).progress == .stopped(span: nil))
+    #expect(try run(try conversation([tool(1)]), 0).progress == .finished(span: nil))
 }
 
 private struct Unexpected: Error {}

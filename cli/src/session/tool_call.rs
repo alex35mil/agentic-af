@@ -188,6 +188,32 @@ impl ToolKind {
     }
 }
 
+/// A finished call's result in a few words, as an expanded tool block's row shows it after the call: `read`'s lines
+/// ("42 lines"), a failed `bash`'s exit code ("exit 2", from pi's "Command exited with code N", `docs/pi-findings.md`),
+/// an `edit`'s or a `write`'s lines added and removed ("+3 −1", from its arguments: a `write` counts its content as
+/// added). None for anything else.
+pub fn summary(name: &str, kind: &ToolKind, args: &Value, result: &Value) -> Option<String> {
+    match kind {
+        ToolKind::Read { lines: Some(lines), .. } => Some(match lines {
+            1 => "1 line".to_string(),
+            n => format!("{n} lines"),
+        }),
+        ToolKind::Read { lines: None, .. } => None,
+        ToolKind::Bash { .. } => {
+            let text = text_of(result.get("content").unwrap_or(result));
+            let last = text.trim_end().lines().last()?;
+            let code = last.trim().strip_prefix("Command exited with code ")?;
+            code.parse::<i64>().ok().map(|code| format!("exit {code}"))
+        }
+        ToolKind::Edit { .. } | ToolKind::Write { .. } => {
+            let change = super::file_change::FileChange::of_call(name, args)?;
+            let (added, removed) = change.counts();
+            Some(format!("+{added} −{removed}"))
+        }
+        ToolKind::Codemode { .. } | ToolKind::Other { .. } => None,
+    }
+}
+
 /// An unknown tool's most telling argument, else its arguments as compact JSON, cut short.
 fn input(args: &Value) -> Option<String> {
     let telling = TELLING_ARGUMENTS
