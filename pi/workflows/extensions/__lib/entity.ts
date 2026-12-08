@@ -179,8 +179,8 @@ const UmbrellaBranchSchema = Type.Object(
     { additionalProperties: false },
 )
 // Which tracker issue each tagged planned Task is: its plan marker and the issue's stable identity. Task issue
-// processing records it, so piton's core can tell a worker's base from the work item it's for (`cli/src/project/
-// work.rs` reads it, with `tracker`, `base`, `umbrella.name`, `accepted.relation`, and a Task's `branch.start`).
+// processing records it as the parent's planned children (`children_planned`), so piton's core can tell a worker's
+// base from the work item it's for (`State::work_base`, with the parent's branches and a Task's `branch.start`).
 export const TaskIssueSchema = Type.Object(
     {
         marker: OneLineSchema,

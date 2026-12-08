@@ -14,10 +14,14 @@ use super::{StateError, db::State, sqlite};
 use crate::{
     relations::{
         Change, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntitySummary,
-        EntityView, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentView, Part, Phase, PullFacts,
-        PullView, RelationError, RelationRefusal, Repository, Source, TrackerItem, WorkflowState, keep,
+        EntityView, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentKind, ParentRecord, ParentView, Part,
+        Phase, PhaseRead, PullFacts, PullView, RecordedPull, RelationError, RelationRefusal, Repository, Source,
+        TrackerItem, WorkBase, WorkRecord, WorkflowState, entity::BranchRelation, keep,
     },
-    session::{SessionKey, context::PullState},
+    session::{
+        SessionKey,
+        context::{Checks, PullState},
+    },
 };
 
 type Result<T> = std::result::Result<T, RelationError>;
@@ -150,11 +154,132 @@ impl Tx<'_> {
         .ok_or_else(|| RelationRefusal::UnknownEntity.into())
     }
 
-    fn kind(&self, row: &EntityRow) -> Result<Option<EntityKind>> {
+    fn shape(&self, row: &EntityRow) -> Result<Option<EntityShape>> {
         row.shape
             .as_deref()
-            .map(|shape| self.decode::<EntityShape>("entity shape", shape).map(|s| s.kind()))
+            .map(|shape| self.decode::<EntityShape>("entity shape", shape))
             .transpose()
+    }
+
+    fn kind(&self, row: &EntityRow) -> Result<Option<EntityKind>> {
+        Ok(self.shape(row)?.map(|shape| shape.kind()))
+    }
+
+    /// An entity's children, planned and started, in plan order (unplanned ones last, by when they were recorded).
+    fn children(&self, parent: i64) -> Result<Vec<EntityRow>> {
+        let mut statement = self
+            .tx
+            .prepare(&format!(
+                "SELECT {ENTITY_COLUMNS} FROM entities WHERE parent = ?1 ORDER BY position IS NULL, position, id"
+            ))
+            .map_err(|e| self.sql(e))?;
+        statement
+            .query_map(params![parent], EntityRow::read)
+            .and_then(Iterator::collect)
+            .map_err(|e| self.sql(e))
+    }
+
+    /// An entity's item's reference (`#12`, `ENG-12`), as last seen; none for a local Task or a Linear Project.
+    fn reference(&self, row: &EntityRow) -> Result<Option<String>> {
+        match row.item.as_deref() {
+            Some(item) => Ok(self.item_view(item)?.item.reference),
+            None => Ok(None),
+        }
+    }
+
+    /// Keeps `new` in an item's `column` (`status`, `phase`) when [`keep`] says so, logging a change.
+    fn keep_item<T>(&self, item: &ItemId, column: &str, new: Kept<T>, change: impl FnOnce(T) -> Change) -> Result<()>
+    where
+        T: PartialEq + Clone + Serialize + for<'de> Deserialize<'de>,
+    {
+        let id = item.to_string();
+        let kept: Option<Option<String>> = self
+            .tx
+            .query_row(&format!("SELECT {column} FROM items WHERE id = ?1"), params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| self.sql(e))?;
+        let Some(kept) = kept else {
+            return Err(RelationRefusal::UnknownItem { item: item.clone() }.into());
+        };
+        let kept: Option<Kept<T>> = kept.map(|k| self.decode(column, &k)).transpose()?;
+        let write = |value: &Kept<T>| -> Result<()> {
+            self.tx
+                .execute(
+                    &format!("UPDATE items SET {column} = ?2 WHERE id = ?1"),
+                    params![id, self.json(value)?],
+                )
+                .map_err(|e| self.sql(e))?;
+            Ok(())
+        };
+        match keep(kept.as_ref(), new) {
+            Keeping::Changed(new) => {
+                write(&new)?;
+                self.log(
+                    &Subject::Item { id: item.clone() },
+                    &change(new.value),
+                    new.source,
+                    new.at,
+                )
+            }
+            Keeping::Confirmed(new) => write(&new),
+            Keeping::Unchanged => Ok(()),
+        }
+    }
+
+    /// Keeps `new` in a pull request's `column` (`state`, `checks`) when [`keep`] says so, logging a change. Answers
+    /// the entity whose PR it is.
+    fn keep_pull<T>(
+        &self,
+        repository: &Repository,
+        number: u64,
+        column: &str,
+        new: Kept<T>,
+        change: impl FnOnce(T) -> Change,
+    ) -> Result<i64>
+    where
+        T: PartialEq + Clone + Serialize + for<'de> Deserialize<'de>,
+    {
+        let row: Option<(i64, Option<String>)> = self
+            .tx
+            .query_row(
+                &format!("SELECT entity, {column} FROM pulls WHERE repository = ?1 AND number = ?2"),
+                params![repository.as_str(), number as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| self.sql(e))?;
+        let Some((entity, kept)) = row else {
+            return Err(RelationRefusal::UnknownPull {
+                repository: repository.clone(),
+                number,
+            }
+            .into());
+        };
+        let kept: Option<Kept<T>> = kept.map(|k| self.decode(column, &k)).transpose()?;
+        let write = |value: &Kept<T>| -> Result<()> {
+            self.tx
+                .execute(
+                    &format!("UPDATE pulls SET {column} = ?3 WHERE repository = ?1 AND number = ?2"),
+                    params![repository.as_str(), number as i64, self.json(value)?],
+                )
+                .map_err(|e| self.sql(e))?;
+            Ok(())
+        };
+        let subject = Subject::Pull {
+            repository: repository.clone(),
+            number,
+        };
+        match keep(kept.as_ref(), new) {
+            Keeping::Changed(new) => {
+                write(&new)?;
+                self.log(&subject, &change(new.value), new.source, new.at)?;
+            }
+            Keeping::Confirmed(new) => write(&new)?,
+            Keeping::Unchanged => {}
+        }
+        Ok(entity)
     }
 
     /// The entity `facts` names: the one at its directory or for its item. Refused when they're two.
@@ -426,19 +551,8 @@ impl Tx<'_> {
             }
             None => None,
         };
-        let children: Vec<EntityRow> = {
-            let mut statement = self
-                .tx
-                .prepare(&format!(
-                    "SELECT {ENTITY_COLUMNS} FROM entities WHERE parent = ?1 ORDER BY position IS NULL, position, id"
-                ))
-                .map_err(|e| self.sql(e))?;
-            statement
-                .query_map(params![row.id], EntityRow::read)
-                .and_then(Iterator::collect)
-                .map_err(|e| self.sql(e))?
-        };
-        let children = children
+        let children = self
+            .children(row.id)?
             .into_iter()
             .filter_map(|child| child.item.clone().map(|item| (item, child.directory)))
             .map(|(item, directory)| {
@@ -787,60 +901,18 @@ impl State {
 
     /// Keeps an item's Status, logged when it changed.
     pub fn set_item_status(&self, item: &ItemId, status: Kept<ItemStatus>) -> Result<ItemView> {
-        self.set_item_field(item, "status", status, |status| Change::Status { status })
+        let tx = self.transaction()?;
+        tx.keep_item(item, "status", status, |status| Change::Status { status })?;
+        let view = tx.item_view(&item.to_string())?;
+        tx.commit()?;
+        Ok(view)
     }
 
     /// Keeps an item's Phase (none: it shows none), logged when it changed.
     pub fn set_item_phase(&self, item: &ItemId, phase: Kept<Option<Phase>>) -> Result<ItemView> {
-        self.set_item_field(item, "phase", phase, |phase| Change::Phase { phase })
-    }
-
-    fn set_item_field<T>(
-        &self,
-        item: &ItemId,
-        column: &str,
-        new: Kept<T>,
-        change: impl FnOnce(T) -> Change,
-    ) -> Result<ItemView>
-    where
-        T: PartialEq + Clone + Serialize + for<'de> Deserialize<'de>,
-    {
         let tx = self.transaction()?;
-        let id = item.to_string();
-        let kept: Option<Option<String>> = tx
-            .tx
-            .query_row(&format!("SELECT {column} FROM items WHERE id = ?1"), params![id], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(|e| tx.sql(e))?;
-        let Some(kept) = kept else {
-            return Err(RelationRefusal::UnknownItem { item: item.clone() }.into());
-        };
-        let kept: Option<Kept<T>> = kept.map(|k| tx.decode(column, &k)).transpose()?;
-        let write = |value: &Kept<T>| -> Result<()> {
-            tx.tx
-                .execute(
-                    &format!("UPDATE items SET {column} = ?2 WHERE id = ?1"),
-                    params![id, tx.json(value)?],
-                )
-                .map_err(|e| tx.sql(e))?;
-            Ok(())
-        };
-        match keep(kept.as_ref(), new) {
-            Keeping::Changed(new) => {
-                write(&new)?;
-                tx.log(
-                    &Subject::Item { id: item.clone() },
-                    &change(new.value),
-                    new.source,
-                    new.at,
-                )?;
-            }
-            Keeping::Confirmed(new) => write(&new)?,
-            Keeping::Unchanged => {}
-        }
-        let view = tx.item_view(&id)?;
+        tx.keep_item(item, "phase", phase, |phase| Change::Phase { phase })?;
+        let view = tx.item_view(&item.to_string())?;
         tx.commit()?;
         Ok(view)
     }
@@ -848,44 +920,7 @@ impl State {
     /// Keeps a pull request's state, logged when it changed.
     pub fn set_pull_state(&self, repository: &Repository, number: u64, state: Kept<PullState>) -> Result<PullView> {
         let tx = self.transaction()?;
-        let row: Option<(i64, Option<String>)> = tx
-            .tx
-            .query_row(
-                "SELECT entity, state FROM pulls WHERE repository = ?1 AND number = ?2",
-                params![repository.as_str(), number as i64],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| tx.sql(e))?;
-        let Some((entity, kept)) = row else {
-            return Err(RelationRefusal::UnknownPull {
-                repository: repository.clone(),
-                number,
-            }
-            .into());
-        };
-        let kept: Option<Kept<PullState>> = kept.map(|k| tx.decode("pull state", &k)).transpose()?;
-        let write = |value: &Kept<PullState>| -> Result<()> {
-            tx.tx
-                .execute(
-                    "UPDATE pulls SET state = ?3 WHERE repository = ?1 AND number = ?2",
-                    params![repository.as_str(), number as i64, tx.json(value)?],
-                )
-                .map_err(|e| tx.sql(e))?;
-            Ok(())
-        };
-        match keep(kept.as_ref(), state) {
-            Keeping::Changed(new) => {
-                write(&new)?;
-                let subject = Subject::Pull {
-                    repository: repository.clone(),
-                    number,
-                };
-                tx.log(&subject, &Change::PullState { state: new.value }, new.source, new.at)?;
-            }
-            Keeping::Confirmed(new) => write(&new)?,
-            Keeping::Unchanged => {}
-        }
+        let entity = tx.keep_pull(repository, number, "state", state, |state| Change::PullState { state })?;
         let view = tx
             .pull_views(entity)?
             .into_iter()
@@ -893,6 +928,188 @@ impl State {
             .ok_or_else(|| encoding(self.path(), "a kept pull request is missing".into()))?;
         tx.commit()?;
         Ok(view)
+    }
+
+    /// What a live read of the tracker found about `item` at `at`: its facts as last seen (the read's URL), its Status
+    /// when the tracker has one, and its Phase when it was read. Kept as `Source::Read`, logged when it changed.
+    pub fn read_item(&self, item: &TrackerItem, status: Option<ItemStatus>, phase: PhaseRead, at: u64) -> Result<()> {
+        let tx = self.transaction()?;
+        tx.put_item(item)?;
+        let kept = |value| Kept {
+            value,
+            source: Source::Read,
+            at,
+        };
+        if let Some(status) = status {
+            tx.keep_item(&item.id, "status", kept(status), |status| Change::Status { status })?;
+        }
+        match phase {
+            PhaseRead::Read(phase) => {
+                let new = Kept {
+                    value: phase,
+                    source: Source::Read,
+                    at,
+                };
+                tx.keep_item(&item.id, "phase", new, |phase| Change::Phase { phase })?;
+            }
+            PhaseRead::Unread => {}
+        }
+        tx.commit()
+    }
+
+    /// What a live read of the forge found about `repository`'s pull requests at `at`: each one's state and checks, kept
+    /// as `Source::Read` for the ones the relations record. Others are skipped.
+    pub fn read_pulls(
+        &self,
+        repository: &Repository,
+        reads: impl IntoIterator<Item = (u64, PullState, Option<Checks>)>,
+        at: u64,
+    ) -> Result<()> {
+        let tx = self.transaction()?;
+        for (number, state, checks) in reads {
+            let kept = |value| Kept {
+                value,
+                source: Source::Read,
+                at,
+            };
+            match tx.keep_pull(repository, number, "state", kept(state), |state| Change::PullState {
+                state,
+            }) {
+                Ok(_) => {}
+                Err(RelationError::Refused(RelationRefusal::UnknownPull { .. })) => continue,
+                Err(e) => return Err(e),
+            }
+            let checks = Kept {
+                value: checks,
+                source: Source::Read,
+                at,
+            };
+            tx.keep_pull(repository, number, "checks", checks, |checks| Change::Checks { checks })?;
+        }
+        tx.commit()
+    }
+
+    /// An item with its kept Status and Phase; none when the relations never saw it.
+    pub fn item(&self, item: &ItemId) -> Result<Option<ItemView>> {
+        let tx = self.transaction()?;
+        match tx.item_view(&item.to_string()) {
+            Ok(view) => Ok(Some(view)),
+            Err(RelationError::Refused(RelationRefusal::UnknownItem { .. })) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The base branch of the work `item` names in `source`: a started Task's start, an Epic's or a parent Task's own
+    /// branch (its umbrella branch, else its base), or a planned Task's parent's child base. None when no entity is that
+    /// item, or a planned Task's parent has no usable base yet (an umbrella not made).
+    pub fn work_base(&self, source: &Path, item: &ItemId) -> Result<Option<WorkBase>> {
+        let tx = self.transaction()?;
+        let Some(row) = tx.entity_by_item(source, item)? else {
+            return Ok(None);
+        };
+        match tx.shape(&row)? {
+            Some(EntityShape::Task { branch }) => Ok(Some(WorkBase::Task { branch: branch.start })),
+            Some(EntityShape::Epic { branches } | EntityShape::ParentTask { branches }) => Ok(Some(WorkBase::Parent {
+                branch: branches.umbrella.unwrap_or(branches.base),
+            })),
+            None => {
+                let Some(parent) = row.parent else { return Ok(None) };
+                match tx.shape(&tx.entity_by_id(parent)?)? {
+                    Some(EntityShape::Epic { branches } | EntityShape::ParentTask { branches }) => {
+                        let base = match branches.relation {
+                            BranchRelation::Umbrella => branches.umbrella,
+                            BranchRelation::None => Some(branches.base),
+                        };
+                        Ok(base.map(|branch| WorkBase::PlannedTask { branch }))
+                    }
+                    Some(EntityShape::Task { .. }) | None => Ok(None),
+                }
+            }
+        }
+    }
+
+    /// What the relations say about the entity `item` names in `source`, for its session's context panel: its plan's
+    /// page, its pull requests, and, for a parent, its children's (and their children's) in plan order, each naming its
+    /// child, each once. None when no entity is that item.
+    pub fn work(&self, source: &Path, item: &ItemId) -> Result<Option<WorkRecord>> {
+        let tx = self.transaction()?;
+        let Some(row) = tx.entity_by_item(source, item)? else {
+            return Ok(None);
+        };
+        let mut pull_requests: Vec<RecordedPull> = Vec::new();
+        let mut add = |pulls: Vec<PullView>, child: Option<String>| {
+            for pull in pulls {
+                let listed = pull_requests
+                    .iter()
+                    .any(|p| p.repository == pull.repository && p.number == pull.number);
+                if !listed {
+                    pull_requests.push(RecordedPull {
+                        repository: pull.repository,
+                        number: pull.number,
+                        url: pull.url,
+                        child: child.clone(),
+                        state: pull.state,
+                        checks: pull.checks,
+                    });
+                }
+            }
+        };
+        add(tx.pull_views(row.id)?, None);
+        for child in tx.children(row.id)? {
+            let reference = tx.reference(&child)?;
+            add(tx.pull_views(child.id)?, reference);
+            for grandchild in tx.children(child.id)? {
+                let reference = tx.reference(&grandchild)?;
+                add(tx.pull_views(grandchild.id)?, reference);
+            }
+        }
+        Ok(Some(WorkRecord {
+            plan: row.plan,
+            pull_requests,
+        }))
+    }
+
+    /// Every started Epic and parent Task in `source` with a tracker item, by directory, each with its children's items
+    /// (planned and started) in plan order.
+    pub fn parents(&self, source: &Path) -> Result<Vec<ParentRecord>> {
+        let tx = self.transaction()?;
+        let rows: Vec<EntityRow> = {
+            let mut statement = tx
+                .tx
+                .prepare(&format!(
+                    "SELECT {ENTITY_COLUMNS} FROM entities WHERE source = ?1 AND shape IS NOT NULL AND item IS NOT NULL \
+                     ORDER BY directory"
+                ))
+                .map_err(|e| tx.sql(e))?;
+            statement
+                .query_map(params![source.to_string_lossy()], EntityRow::read)
+                .and_then(Iterator::collect)
+                .map_err(|e| tx.sql(e))?
+        };
+        let mut parents = Vec::new();
+        for row in rows {
+            let kind = match tx.kind(&row)? {
+                Some(EntityKind::Epic) => ParentKind::Epic,
+                Some(EntityKind::ParentTask) => ParentKind::Task,
+                Some(EntityKind::Task) | None => continue,
+            };
+            let Some(id) = row.item.as_deref() else { continue };
+            let view = tx.item_view(id)?;
+            let children = tx
+                .children(row.id)?
+                .iter()
+                .filter_map(|child| child.item.as_deref())
+                .map(|child| tx.item_id(child))
+                .collect::<Result<Vec<_>>>()?;
+            parents.push(ParentRecord {
+                item: view.item.id,
+                reference: view.item.reference,
+                title: view.item.title,
+                kind,
+                children,
+            });
+        }
+        Ok(parents)
     }
 
     /// The entity `by` names in `source`, with its relations.
@@ -1626,5 +1843,279 @@ mod tests {
         state.delete_session(9).unwrap();
         assert!(state.session_items(9).unwrap().is_empty());
         assert_eq!(state.session_items(8).unwrap().len(), 3);
+    }
+
+    /// An Epic with an umbrella, its started Task, a planned Task, and a parent Task with a subtask: each item's base
+    /// follows the workflow's rules (`childBase`).
+    fn rollout(state: &State) {
+        let source = Path::new(SOURCE);
+        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state
+            .plan_children(source, &id(10), &[item(11), item(12), item(13)])
+            .unwrap();
+        state.start_entity(source, &task(12, Some(10)), 1, 2).unwrap();
+        let parent_task = EntityFacts {
+            directory: "epics/10-e/tasks/13-p".into(),
+            owner: EntityOwner::Tracked { item: item(13) },
+            shape: EntityShape::ParentTask {
+                branches: ParentBranches {
+                    base: "10-e".into(),
+                    umbrella: None,
+                    relation: BranchRelation::None,
+                },
+            },
+            parent: Some(id(10)),
+            workflow: workflow("parentTask"),
+            revision: None,
+            from: None,
+        };
+        state.start_entity(source, &parent_task, 1, 3).unwrap();
+        state.plan_children(source, &id(13), &[item(14)]).unwrap();
+        state.start_entity(source, &task(30, None), 1, 4).unwrap();
+    }
+
+    #[test]
+    fn a_work_items_base_comes_from_the_relations() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        rollout(&state);
+        let source = Path::new(SOURCE);
+        let base = |n| state.work_base(source, &id(n)).unwrap();
+        assert_eq!(
+            base(10),
+            Some(WorkBase::Parent { branch: "10-e".into() }),
+            "the Epic's umbrella"
+        );
+        assert_eq!(
+            base(11),
+            Some(WorkBase::PlannedTask { branch: "10-e".into() }),
+            "planned under umbrella"
+        );
+        assert_eq!(
+            base(12),
+            Some(WorkBase::Task { branch: "10-e".into() }),
+            "a started Task's start"
+        );
+        assert_eq!(
+            base(13),
+            Some(WorkBase::Parent { branch: "10-e".into() }),
+            "a parent Task's base"
+        );
+        assert_eq!(
+            base(14),
+            Some(WorkBase::PlannedTask { branch: "10-e".into() }),
+            "relation none: the base"
+        );
+        assert_eq!(base(30), Some(WorkBase::Task { branch: "main".into() }));
+        assert_eq!(base(99), None, "unknown");
+        assert_eq!(
+            state.work_base(Path::new("/p/other"), &id(12)).unwrap(),
+            None,
+            "another source"
+        );
+
+        // An umbrella relation before its branch is recorded: a planned Task has no base yet.
+        let mut no_umbrella = current(&state, epic(10));
+        no_umbrella.shape = EntityShape::Epic {
+            branches: ParentBranches {
+                base: "main".into(),
+                umbrella: None,
+                relation: BranchRelation::Umbrella,
+            },
+        };
+        state.change_entity(source, &no_umbrella).unwrap();
+        assert_eq!(base(11), None);
+        assert_eq!(base(10), Some(WorkBase::Parent { branch: "main".into() }));
+    }
+
+    /// A Task's PRs in recorded order (parts first as recorded); a parent's own, then its children's and grandchildren's
+    /// in plan order, each naming its child, each once; the plan's page.
+    #[test]
+    fn a_work_items_plan_and_pull_requests_come_from_the_relations() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        rollout(&state);
+        let source = Path::new(SOURCE);
+        let subtask = EntityFacts {
+            directory: "epics/10-e/tasks/13-p/tasks/14-t".into(),
+            ..task(14, Some(13))
+        };
+        state.start_entity(source, &subtask, 1, 5).unwrap();
+        let task_dir = Path::new("epics/10-e/tasks/12-t");
+        state
+            .record_pull(source, task_dir, &pull(40, Some("First")), 10)
+            .unwrap();
+        state.record_pull(source, task_dir, &pull(45, None), 11).unwrap();
+        state
+            .record_pull(
+                source,
+                Path::new("epics/10-e/tasks/13-p/tasks/14-t"),
+                &pull(50, None),
+                12,
+            )
+            .unwrap();
+        state
+            .publish_plan(source, task_dir, "https://github.com/o/r/issues/12#issuecomment-7")
+            .unwrap();
+
+        let work = state.work(source, &id(12)).unwrap().unwrap();
+        assert_eq!(
+            work.plan.as_deref(),
+            Some("https://github.com/o/r/issues/12#issuecomment-7")
+        );
+        assert_eq!(
+            work.pull_requests
+                .iter()
+                .map(|p| (p.number, p.child.clone()))
+                .collect::<Vec<_>>(),
+            [(40, None), (45, None)]
+        );
+        let epic = state.work(source, &id(10)).unwrap().unwrap();
+        assert_eq!(epic.plan, None);
+        assert_eq!(
+            epic.pull_requests
+                .iter()
+                .map(|p| (p.number, p.child.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (40, Some("#12".into())),
+                (45, Some("#12".into())),
+                (50, Some("#14".into()))
+            ]
+        );
+        assert_eq!(state.work(source, &id(99)).unwrap(), None);
+    }
+
+    /// Every started Epic and parent Task with its children's items in plan order, planned and started; a standalone
+    /// Task is no parent.
+    #[test]
+    fn parents_list_their_childrens_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        rollout(&state);
+        let parents = state.parents(Path::new(SOURCE)).unwrap();
+        assert_eq!(
+            parents
+                .iter()
+                .map(|p| (
+                    p.item.to_string(),
+                    p.kind,
+                    p.children.iter().map(ToString::to_string).collect()
+                ))
+                .collect::<Vec<(String, ParentKind, Vec<String>)>>(),
+            [
+                (
+                    "github:o/r#10".into(),
+                    ParentKind::Epic,
+                    vec!["github:o/r#11".into(), "github:o/r#12".into(), "github:o/r#13".into()]
+                ),
+                ("github:o/r#13".into(), ParentKind::Task, vec!["github:o/r#14".into()]),
+            ]
+        );
+        assert_eq!(
+            (parents[0].reference.as_deref(), parents[0].title.as_str()),
+            (Some("#10"), "Item 10")
+        );
+        assert!(state.parents(Path::new("/p/other")).unwrap().is_empty());
+    }
+
+    /// A live read keeps what it found as `Source::Read`: a changed Status and Phase replace the kept ones and are
+    /// logged; an unread Phase keeps what's kept; a PR's state and checks are kept for recorded PRs only.
+    #[test]
+    fn a_live_read_is_kept_and_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        rollout(&state);
+        let source = Path::new(SOURCE);
+        state
+            .set_item_phase(
+                &id(12),
+                Kept {
+                    value: Some(Phase::Execution),
+                    source: Source::Intent { session: 1 },
+                    at: 5,
+                },
+            )
+            .unwrap();
+        let read = TrackerItem {
+            url: Some("https://github.com/o/r/issues/12".into()),
+            ..item(12)
+        };
+        let in_review = ItemStatus::Lifecycle {
+            lifecycle: Lifecycle::InReview,
+        };
+        state
+            .read_item(&read, Some(in_review.clone()), PhaseRead::Read(None), 10)
+            .unwrap();
+        let kept = state.item(&id(12)).unwrap().unwrap();
+        assert_eq!(kept.item.url.as_deref(), Some("https://github.com/o/r/issues/12"));
+        assert_eq!(
+            kept.status.as_ref().map(|k| (&k.value, k.source)),
+            Some((&in_review, Source::Read))
+        );
+        assert_eq!(kept.phase.as_ref().map(|k| k.value), Some(None), "the board cleared it");
+        let subject = Subject::Item { id: id(12) };
+        assert_eq!(
+            state.changes(&subject),
+            [
+                (
+                    Change::Phase {
+                        phase: Some(Phase::Execution)
+                    },
+                    Source::Intent { session: 1 }
+                ),
+                (
+                    Change::Status {
+                        status: in_review.clone()
+                    },
+                    Source::Read
+                ),
+                (Change::Phase { phase: None }, Source::Read),
+            ]
+        );
+        // Phase not read (Linear): what's kept stays; the same Status confirms without logging.
+        state.read_item(&read, Some(in_review), PhaseRead::Unread, 20).unwrap();
+        assert_eq!(state.changes(&subject).len(), 3);
+        assert_eq!(state.item(&id(12)).unwrap().unwrap().status.map(|k| k.at), Some(20));
+
+        state
+            .record_pull(source, Path::new("epics/10-e/tasks/12-t"), &pull(40, None), 1)
+            .unwrap();
+        let repository = Repository::try_from("o/r".to_string()).unwrap();
+        state
+            .read_pulls(
+                &repository,
+                [
+                    (40, PullState::Merged, Some(Checks::Passing)),
+                    (77, PullState::Open, None),
+                ],
+                30,
+            )
+            .unwrap();
+        let pull = &state.work(source, &id(12)).unwrap().unwrap().pull_requests[0];
+        assert_eq!(
+            (
+                pull.state.as_ref().map(|k| k.value),
+                pull.checks.as_ref().map(|k| k.value)
+            ),
+            (Some(PullState::Merged), Some(Some(Checks::Passing)))
+        );
+        assert_eq!(
+            state.changes(&Subject::Pull { repository, number: 40 }),
+            [
+                (
+                    Change::PullState {
+                        state: PullState::Merged
+                    },
+                    Source::Read
+                ),
+                (
+                    Change::Checks {
+                        checks: Some(Checks::Passing)
+                    },
+                    Source::Read
+                ),
+            ]
+        );
     }
 }

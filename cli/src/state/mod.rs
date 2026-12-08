@@ -6,7 +6,8 @@
 //! - [`sessions`]: Piton sessions, their drafts, and recent projects.
 //! - [`relations`]: work relations: items, entities, pull requests, state changes, and sessions' items.
 //! - [`workers`]: the workers the daemon made.
-//! - [`transfer`]: `piton state export|import`, and the read-only check `piton setup` uses.
+//! - [`transfer`]: `piton state export|import`, the read-only check `piton setup` uses, and the read-only reads the
+//!   CLI makes without the daemon (trust, workers).
 //!
 //! Tables are added by the work that needs them: `host` (this host's identity), `trust` (the user's decision about
 //! each repository's grants, `crate::trust`), `sessions`, `drafts`, and `projects` (`crate::session`), and the
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 pub use self::{
     db::{Decision, FILE, State, TrustRecord},
     sessions::check_draft,
-    transfer::{check, export, import, read_trust},
+    transfer::{check, export, import, read_trust, read_workers},
 };
 
 #[derive(Debug, thiserror::Error)]

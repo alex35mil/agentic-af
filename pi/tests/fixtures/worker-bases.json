@@ -1,5 +1,5 @@
 {
-    "description": "Workflow entity metadata as the pi package writes it, and the base branch piton's core (cli/src/project/work.rs) finds for each work item. pi/tests/workflow-worker-bases.test.ts validates every record against entity.ts's schema; work.rs runs the cases.",
+    "description": "Workflow entities as the pi package records them, and the base branch each work item gets: the workflow's childBase, which piton's core mirrors over the relations (State::work_base). pi/tests/workflow-worker-bases.test.ts records every entity through the daemon and checks the planned Tasks' bases.",
     "entities": {
         "epics/10-rollout": {
             "slug": "rollout",
@@ -62,9 +62,7 @@
             "base": "10-rollout",
             "accepted": {
                 "relation": "none",
-                "tasks": [
-                    { "title": "Guide", "kind": "chore", "labels": {}, "blockedBy": [], "status": "planned" }
-                ]
+                "tasks": [{ "title": "Guide", "kind": "chore", "labels": {}, "blockedBy": [], "status": "planned" }]
             },
             "taskIssues": [{ "marker": "#14", "item": { "provider": "github", "issueNumber": 14 } }]
         },
@@ -111,9 +109,7 @@
             "umbrella": { "name": "launch" },
             "accepted": {
                 "relation": "umbrella",
-                "tasks": [
-                    { "title": "Site", "kind": "feature", "labels": {}, "blockedBy": [], "status": "planned" }
-                ]
+                "tasks": [{ "title": "Site", "kind": "feature", "labels": {}, "blockedBy": [], "status": "planned" }]
             },
             "taskIssues": [{ "marker": "ENG-4", "item": { "provider": "linear", "issueId": "eng-4-uuid" } }]
         }

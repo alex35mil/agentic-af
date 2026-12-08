@@ -1,15 +1,21 @@
 //! Work relations, for every caller: a session's workflow tools (`agent/relations.rs`), the daemon's own worker and
-//! session operations, and later the live read and the import. Each operation runs in one transaction on the state
-//! database (`state/relations.rs`) and answers with what's stored.
+//! session operations, the context panel's reads and its live read's write-back, and the session list's groups. Each
+//! operation runs in one transaction on the state database (`state/relations.rs`) and answers with what's stored. A
+//! read that fails is logged and reads as nothing: what it feeds (a worker's base, the panel, the list) carries on.
 
 use std::path::Path;
 
 use crate::{
     relations::{
-        EntityFacts, EntityRef, EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Kept, Phase, PullFacts,
-        PullView, RelationError, Repository, Source, TrackerItem, WorkerRow, WorkflowState,
+        EntityFacts, EntityRef, EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Kept, ParentRecord, Phase,
+        PhaseRead, PullFacts, PullView, RelationError, Repository, Source, TrackerItem, WorkBase, WorkRecord,
+        WorkerRow, WorkflowState,
     },
-    session::{SessionKey, context::PullState, lock, now_ms},
+    session::{
+        SessionKey,
+        context::{Checks, PullState},
+        lock, now_ms,
+    },
 };
 
 type Result<T> = std::result::Result<T, RelationError>;
@@ -89,6 +95,72 @@ impl super::Daemon {
         lock(&self.state).entity_relations(source, by)
     }
 
+    /// What `item` starts from in `source`, for a new worker; none when the relations don't know.
+    pub(super) fn work_base(&self, source: &Path, item: &ItemId) -> Option<WorkBase> {
+        logged(source, "work base", lock(&self.state).work_base(source, item))
+    }
+
+    /// What the relations say about `item` in `source`, for its session's panel.
+    pub(super) fn work(&self, source: &Path, item: &ItemId) -> Option<WorkRecord> {
+        logged(source, "work", lock(&self.state).work(source, item))
+    }
+
+    /// An item with its kept Status and Phase.
+    pub(super) fn kept_item(&self, item: &ItemId) -> Option<ItemView> {
+        match lock(&self.state).item(item) {
+            Ok(view) => view,
+            Err(e) => {
+                crate::log!("relations: can't read {item}: {e}");
+                None
+            }
+        }
+    }
+
+    /// `source`'s Epics and parent Tasks with their children, for the session list's groups.
+    pub(super) fn parents(&self, source: &Path) -> Vec<ParentRecord> {
+        logged(source, "parents", lock(&self.state).parents(source).map(Some)).unwrap_or_default()
+    }
+
+    /// `source`'s recorded workers.
+    pub(super) fn worker_rows(&self, source: &Path) -> Vec<WorkerRow> {
+        match lock(&self.state).workers(source) {
+            Ok(rows) => rows,
+            Err(e) => {
+                crate::log!("relations: can't read {}'s workers: {e}", source.display());
+                Vec::new()
+            }
+        }
+    }
+
+    /// What a live read of the tracker found about `item`. A failed write is logged; the panel shows what's kept.
+    pub(super) fn item_read(&self, item: &TrackerItem, status: Option<ItemStatus>, phase: PhaseRead, at: u64) {
+        if let Err(e) = lock(&self.state).read_item(item, status, phase, at) {
+            crate::log!("relations: can't keep the read of {}: {e}", item.id);
+        }
+    }
+
+    /// What a live read of the forge found about `repository`'s pull requests.
+    pub(super) fn pulls_read(
+        &self,
+        repository: &Repository,
+        reads: impl IntoIterator<Item = (u64, PullState, Option<Checks>)>,
+        at: u64,
+    ) {
+        if let Err(e) = lock(&self.state).read_pulls(repository, reads, at) {
+            crate::log!(
+                "relations: can't keep the read of {}'s pull requests: {e}",
+                repository.as_str()
+            );
+        }
+    }
+
+    /// A session's workflow tools recorded a relation in `source`: every watched session there reads its context
+    /// again, and the session list (its groups) is sent again.
+    pub fn relations_changed(self: &std::sync::Arc<Self>, source: &Path) {
+        self.context_relations_changed(source);
+        let _ = self.list_changed.send(());
+    }
+
     /// A session was created for `item`: its first item.
     pub(super) fn session_took_up(&self, session: SessionKey, item: &TrackerItem) {
         if let Err(e) = lock(&self.state).take_up_item(session, item, now_ms()) {
@@ -114,6 +186,16 @@ impl super::Daemon {
     pub(super) fn worker_deleted(&self, path: &Path) {
         if let Err(e) = lock(&self.state).delete_worker(path) {
             crate::log!("worker {}: can't forget it: {e}", path.display());
+        }
+    }
+}
+
+fn logged<T>(source: &Path, what: &str, result: Result<Option<T>>) -> Option<T> {
+    match result {
+        Ok(value) => value,
+        Err(e) => {
+            crate::log!("relations: can't read {what} in {}: {e}", source.display());
+            None
         }
     }
 }

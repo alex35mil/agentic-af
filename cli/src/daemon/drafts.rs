@@ -122,7 +122,7 @@ impl Daemon {
                     (NewCheckout::NewWorker, _) => NewCheckout::NewWorker,
                     (NewCheckout::Worker { name }, _) => {
                         let path = crate::project::workers_dir(&project).map(|dir| dir.join(&name));
-                        match path.map(|p| crate::project::worker_info(&p)) {
+                        match path.map(|p| self.worker_info(&p)) {
                             Some(Ok(_)) => NewCheckout::Worker { name },
                             Some(Err(refusal)) => {
                                 return Err(RouteError::Project {
