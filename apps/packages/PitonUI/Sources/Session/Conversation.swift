@@ -142,6 +142,35 @@ struct ActiveRunView: View {
     }
 }
 
+/// The compaction pi is running, after the conversation's last entry: the spinner, "Compacting…", and why. While it
+/// runs, pi refuses a manual compaction's prompts; this says what it's waiting for. Nothing in it changes while it runs.
+struct ActiveCompactionView: View {
+    @Environment(\.theme) private var theme
+    let compaction: ActiveCompaction
+
+    var body: some View {
+        HStack(spacing: theme.space.s) {
+            PitonSpinner(.inline, label: "Compacting")
+            Text("Compacting…")
+                .font(theme.typography.data(.caption))
+                .foregroundStyle(theme.secondary)
+            Text(reason)
+                .font(theme.typography.data(.caption))
+                .foregroundStyle(theme.dim)
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var reason: String {
+        switch compaction.reason {
+        case .manual: "manual"
+        case .threshold: "context near its limit"
+        case .overflow: "context overflow"
+        }
+    }
+}
+
 struct SummaryView: View {
     @Environment(\.theme) private var theme
     let summary: SummaryItem
@@ -156,6 +185,11 @@ struct SummaryView: View {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9))
                     SectionLabel(title)
+                    if let tokens {
+                        Text(tokens)
+                            .font(theme.typography.data(.label))
+                            .lineLimit(1)
+                    }
                 }
                 .foregroundStyle(theme.dim)
             }
@@ -174,6 +208,18 @@ struct SummaryView: View {
         switch summary.kind {
         case .compaction: "Compacted"
         case .branch: "Branch summary"
+        }
+    }
+
+    /// A compaction's tokens: "150k → 32k tokens", or "from 150k tokens" without pi's estimate after.
+    private var tokens: String? {
+        switch summary.kind {
+        case .compaction(let tokens?):
+            switch tokens.after {
+            case let after?: "\(TokenCount.text(tokens.before)) → \(TokenCount.text(after)) tokens"
+            case nil: "from \(TokenCount.text(tokens.before)) tokens"
+            }
+        case .compaction(nil), .branch: nil
         }
     }
 }

@@ -198,7 +198,7 @@ struct ContextUseBox: View {
             if extended {
                 PitonBoxDivider()
                 HStack(spacing: 0) {
-                    stat(Self.compact(usage.totalTokens), "tokens")
+                    stat(TokenCount.text(usage.totalTokens), "tokens")
                     stat(Self.dollars(usage.cost), "cost")
                     stat("\(usage.toolCalls)", "tool calls")
                 }
@@ -207,9 +207,9 @@ struct ContextUseBox: View {
     }
 
     private var windowValue: String {
-        let window = Self.compact(usage.window)
+        let window = TokenCount.text(usage.window)
         switch (usage.tokens, usage.percent) {
-        case (let tokens?, let percent?): return "\(Self.compact(tokens)) / \(window) · \(Int(percent.rounded()))%"
+        case (let tokens?, let percent?): return "\(TokenCount.text(tokens)) / \(window) · \(Int(percent.rounded()))%"
         case (nil, _), (_, nil): return "— / \(window)"
         }
     }
@@ -230,15 +230,6 @@ struct ContextUseBox: View {
     /// (the region's own format put `104,53 US$` on two lines).
     static func dollars(_ amount: Double) -> String {
         amount.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
-    }
-
-    /// 1900000 → "1.9M", 412000 → "412k".
-    static func compact(_ n: UInt64) -> String {
-        switch n {
-        case 1_000_000...: String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
-        case 1_000...: "\(n / 1_000)k"
-        default: "\(n)"
-        }
     }
 }
 

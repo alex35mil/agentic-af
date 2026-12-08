@@ -130,7 +130,9 @@ For one prompt, in order: the `prompt` response (`disposition: "started"`), `age
   willRetry}` with either `result {summary, firstKeptEntryId, tokensBefore, estimatedTokensAfter, usage, details}`
   or `errorMessage`. The error message is complete ("Compaction failed: Nothing to compact (session too small)").
 - After a successful compaction `get_entries` still lists every entry, with a `compaction` entry (`summary`,
-  `firstKeptEntryId`) appended on the active branch; the view rebuilds from it.
+  `firstKeptEntryId`, `tokensBefore`) appended on the active branch; the view rebuilds from it. The entry has no count
+  after: `estimatedTokensAfter` is only on `compaction_end` (pi 1.5.2's `CompactionEntry` type and its `compact` code,
+  read 2026-12-08; not run in the probe).
 - Short sessions don't compact (keepRecentTokens, default 20k); the probe sets `compaction.keepRecentTokens: 1` in
   the scratch agent dir's `settings.json`.
 

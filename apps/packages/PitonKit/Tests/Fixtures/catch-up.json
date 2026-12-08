@@ -138,6 +138,9 @@
     ],
     "run": {
       "verb": "Cooking spaghetti"
+    },
+    "compaction": {
+      "reason": "threshold"
     }
   }
 }

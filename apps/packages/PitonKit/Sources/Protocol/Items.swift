@@ -172,9 +172,22 @@ extension ToolKind: Codable {
     }
 }
 
-public enum SummaryKind: String, Codable, Sendable {
-    case compaction
+/// What a summary summarizes. A compaction carries its tokens, when pi's entry counted them.
+public enum SummaryKind: Sendable, Hashable {
+    case compaction(CompactionTokens?)
     case branch
+}
+
+/// A compaction's tokens: the context's before it, and pi's estimate after it, which only a compaction the core saw end
+/// has.
+public struct CompactionTokens: Codable, Sendable, Hashable {
+    public let before: UInt64
+    public let after: UInt64?
+
+    public init(before: UInt64, after: UInt64?) {
+        self.before = before
+        self.after = after
+    }
 }
 
 public enum NoticeLevel: String, Codable, Sendable {
@@ -269,6 +282,43 @@ public struct SummaryItem: Codable, Sendable, Hashable {
     public let id: ItemID
     public let kind: SummaryKind
     public let text: String
+
+    public init(id: ItemID, kind: SummaryKind, text: String) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, tokens, text
+    }
+
+    private enum Kind: String, Codable {
+        case compaction, branch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(ItemID.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        switch try c.decode(Kind.self, forKey: .kind) {
+        case .compaction: kind = .compaction(try c.decodeIfPresent(CompactionTokens.self, forKey: .tokens))
+        case .branch: kind = .branch
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(text, forKey: .text)
+        switch kind {
+        case .compaction(let tokens):
+            try c.encode(Kind.compaction, forKey: .kind)
+            try c.encodeIfPresent(tokens, forKey: .tokens)
+        case .branch:
+            try c.encode(Kind.branch, forKey: .kind)
+        }
+    }
 }
 
 public struct NoticeItem: Codable, Sendable, Hashable {

@@ -188,7 +188,10 @@ struct ConversationView: View {
                 ForEach(store.outbox(for: session)) { message in
                     OutgoingView(message: message, store: store)
                 }
-                if let run = model?.state?.run {
+                // What pi is doing now: a compaction (also one inside a run) says so over the run's verb.
+                if let compaction = model?.state?.compaction {
+                    ActiveCompactionView(compaction: compaction)
+                } else if let run = model?.state?.run {
                     ActiveRunView(run: run)
                 }
             }

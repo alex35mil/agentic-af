@@ -31,9 +31,11 @@ public struct ViewState: Codable, Sendable, Hashable {
     public let questions: [Question]
     /// The run pi is working on, from its start until it settles.
     public let run: ActiveRun?
+    /// The compaction pi is running, from its start until it ends.
+    public let compaction: ActiveCompaction?
 
     enum CodingKeys: String, CodingKey {
-        case status, workspace, mode, title, model, queue, dialogs, questions, run
+        case status, workspace, mode, title, model, queue, dialogs, questions, run, compaction
         case sessionID = "session_id"
         case sessionFile = "session_file"
         case sessionName = "session_name"
@@ -44,6 +46,21 @@ public struct ViewState: Codable, Sendable, Hashable {
 /// A run in progress: the verb the core picked for it ("Cooking spaghetti"), the same on every device.
 public struct ActiveRun: Codable, Sendable, Hashable {
     public let verb: String
+}
+
+/// A compaction in progress, and why pi started it.
+public struct ActiveCompaction: Codable, Sendable, Hashable {
+    public let reason: CompactionReason
+}
+
+/// Why pi compacts.
+public enum CompactionReason: String, Codable, Sendable, Hashable {
+    /// The user asked (`compact`).
+    case manual
+    /// The context passed pi's threshold.
+    case threshold
+    /// The model refused the context as too long.
+    case overflow
 }
 
 /// A pending dialog, from pi's `extension_ui_request`.
