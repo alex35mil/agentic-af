@@ -71,7 +71,7 @@ Every delivery has a base branch: the branch of its nearest `umbrella` ancestor,
 
 The accepted plan is its branch relation and its Task list: each Task's title, Kind, labels, blockers, and status, in order. Markers, summaries, and designs aren't part of it.
 
-- `accept_plan_tasks` saves it in the parent's metadata after the user accepts. It refuses unless the newest plan review cycle finished and reviewed this exact relation and list.
+- `accept_plan_tasks` saves it in the parent's record after the user accepts. It refuses unless the newest plan review cycle finished and reviewed this exact relation and list.
 - Task issue processing and plan publication refuse while the plan's relation or list differs from the accepted one, and say what differs.
 - So adding, removing, canceling, retitling, or reordering a Task, changing its blockers, or changing the relation needs the parent's plan review with `newReview`, the user's acceptance, then `accept_plan_tasks`. A relation change applies only to children started afterward.
 - Any other plan edit, such as rewording a summary, a design, or the Overview, needs neither.

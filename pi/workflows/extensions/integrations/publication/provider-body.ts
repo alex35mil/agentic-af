@@ -12,10 +12,10 @@ import { renderProviderBody } from "./projection.js"
  * entity's same-repository issue, or `Part of <issue>` for a part of a Task that ships in parts. `render_provider_body`
  * and `submit_task` both render through here.
  */
-export function renderEntityProviderBody(
+export async function renderEntityProviderBody(
     cwd: string,
     input: { entityDir?: string; destination: "tracker" | "pullRequest"; source: string },
-): string {
+): Promise<string> {
     const roles = loadIntegrationRoles(cwd)
     if (input.entityDir === undefined) {
         if (input.destination === "tracker") throw new Error("a tracker body is an entity's plan: pass its entityDir")
@@ -24,7 +24,7 @@ export function renderEntityProviderBody(
     }
     assertArtifactPersistencePrepared(cwd)
     const root = project.resolveRootDir(cwd)
-    const status = readEntityStatus(resolveEntityDirectory(root, cwd, input.entityDir))
+    const status = await readEntityStatus(resolveEntityDirectory(root, cwd, input.entityDir))
 
     if (input.destination === "tracker") {
         const configured = requireTracker(roles, "tracker body rendering")

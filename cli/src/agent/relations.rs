@@ -11,8 +11,9 @@ use super::{facts::FactRelation, protected::lexical};
 use crate::{
     daemon::Daemon,
     relations::{
-        EntityFacts, EntityOwner, EntityRef, EntityShape, EntityView, ItemId, ItemStatus, ItemView, Lifecycle, Phase,
-        PullFacts, PullView, RelationError, RelationRefusal, Repository, Source, TrackerItem,
+        EntityFacts, EntityOwner, EntityRef, EntityShape, EntitySummary, EntityView, ItemId, ItemStatus, ItemView,
+        Lifecycle, Phase, PullFacts, PullView, RelationError, RelationRefusal, Repository, Source, TrackerItem,
+        WorkflowState,
     },
     session::{SessionKey, context::PullState},
 };
@@ -26,6 +27,13 @@ pub struct EntityRequest {
     pub shape: EntityShape,
     #[serde(default)]
     pub parent: Option<ItemId>,
+    pub workflow: WorkflowState,
+    /// The workflow state's revision the tool read; none for an entity not started yet.
+    #[serde(default)]
+    pub revision: Option<u64>,
+    /// The entity's current directory (absolute), for a change that moves it and replaces its item at once.
+    #[serde(default)]
+    pub from: Option<PathBuf>,
 }
 
 /// A part's PR: its title.
@@ -48,6 +56,11 @@ pub enum ByRequest {
 pub enum RelationRequest {
     EntityStarted(EntityRequest),
     EntityChanged(EntityRequest),
+    EntityWorkflow {
+        directory: PathBuf,
+        revision: u64,
+        workflow: WorkflowState,
+    },
     PlanPublished {
         directory: PathBuf,
         url: String,
@@ -65,6 +78,11 @@ pub enum RelationRequest {
         target: String,
         part: Option<PartRequest>,
     },
+    PullForgotten {
+        directory: PathBuf,
+        repository: Repository,
+        number: u64,
+    },
     ItemStatus {
         item: ItemId,
         status: Lifecycle,
@@ -81,6 +99,7 @@ pub enum RelationRequest {
     Relations {
         by: ByRequest,
     },
+    Entities,
 }
 
 /// What a relation request answers.
@@ -89,6 +108,8 @@ pub enum RelationRequest {
 pub enum RelationAnswer {
     /// An entity and its relations, as stored after the request.
     Relations { entity: Box<EntityView> },
+    /// The source's started entities.
+    Entities { entities: Vec<EntitySummary> },
     /// An item with its kept state.
     Item { item: ItemView },
     /// A pull request with its kept state.
@@ -146,6 +167,9 @@ impl Checkouts {
             owner: request.owner,
             shape: request.shape,
             parent: request.parent,
+            workflow: request.workflow,
+            revision: request.revision,
+            from: request.from.map(|from| self.entity_directory(&from)).transpose()?,
         })
     }
 }
@@ -178,6 +202,26 @@ pub fn serve(daemon: &Daemon, session: SessionKey, request: RelationRequest) -> 
         RelationRequest::EntityChanged(request) => match checkouts.entity(request) {
             Ok(facts) => entity(daemon.entity_changed(&source, &facts)),
             Err(refusal) => refused(refusal),
+        },
+        RelationRequest::EntityWorkflow {
+            directory,
+            revision,
+            workflow,
+        } => match checkouts.entity_directory(&directory) {
+            Ok(directory) => entity(daemon.entity_workflow(&source, &directory, revision, &workflow)),
+            Err(refusal) => refused(refusal),
+        },
+        RelationRequest::PullForgotten {
+            directory,
+            repository,
+            number,
+        } => match checkouts.entity_directory(&directory) {
+            Ok(directory) => entity(daemon.pull_forgotten(&source, &directory, &repository, number)),
+            Err(refusal) => refused(refusal),
+        },
+        RelationRequest::Entities => match daemon.started_entities(&source) {
+            Ok(entities) => RelationAnswer::Entities { entities },
+            Err(e) => e.into(),
         },
         RelationRequest::PlanPublished { directory, url } => match checkouts.entity_directory(&directory) {
             Ok(directory) => entity(daemon.plan_published(&source, &directory, &url)),

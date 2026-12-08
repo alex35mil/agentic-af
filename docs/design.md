@@ -1771,7 +1771,8 @@ its target as a JSON sum type, at most one per session); `projects` (canonical s
 list); and the work relations (migration 6, `relations/`): `items` (an item's stable ID, its reference, title, and
 URL as last seen, and its last-known Status and Phase, each with its source and time), `entities` (an Epic, Task, or
 parent Task per source checkout: planned, with no directory, or started, with its directory and branch contract as a
-JSON sum type; its item, or a local Task's title; its parent; its plan's page), `pulls` (an entity's pull requests, a
+JSON sum type; its item, or a local Task's title; its parent; its plan's page; and, from migration 7, its workflow
+state as opaque JSON and that state's revision), `pulls` (an entity's pull requests, a
 part's order and title, last-known state and checks), `state_changes` (every kept change, with its source and time),
 `session_items` (the items each session took up, in order; the last is its current one), and `workers` (each worker
 the daemon created: path, source, item, base branch). Rows
@@ -2182,7 +2183,7 @@ adds `reason`: `unknown_token`, `wrong_process`, or `not_yet`; `not_allowed` add
 | `worker_create`, `worker_delete` | pi | as `[workers.permissions]` says | once |
 | `worker_list` | pi | no | — |
 | `changed` | pi | no | — |
-| `entity_started`, `entity_changed`, `plan_published`, `children_planned`, `pull_recorded`, `item_status`, `item_phase`, `pull_state`, `relations` | pi | no | — |
+| `entity_started`, `entity_changed`, `entity_workflow`, `plan_published`, `children_planned`, `pull_recorded`, `pull_forgotten`, `item_status`, `item_phase`, `pull_state`, `relations`, `entities` | pi | no | — |
 
 The socket server (`agent/socket.rs`) only reads the peer, parses, accepts the token, authorizes the request for its
 caller (`channel::authorize`, exhaustive), and dispatches to the request's handler (`facts.rs`, `write.rs`, `run.rs`,
@@ -2190,14 +2191,26 @@ caller (`channel::authorize`, exhaustive), and dispatches to the request's handl
 `run` from pi's process under "Runs from pi's process".
 
 **Relations** (`agent/relations.rs`, the model in `relations/`, kept in the state database). The workflow tools
-record the work relations as they make them, and read them back, so the daemon knows each one the moment it's made:
+record the work relations as they make them, and read them back, so the daemon knows each one the moment it's made.
+The database is the only store of an entity's record: the tools keep no `metadata.json` or `resource-ids.json`, and
+outside a Piton session they refuse.
 
-- `entity_started {directory, owner, shape, parent?}` records an Epic, Task, or parent Task started in the session's
-  project (a planned child of `parent` becomes started), and the session takes its item up; `entity_changed` updates
-  a recorded one (its branch, kind, parent, or directory). An entity is one row for its life: updates keep it, so its
-  pull requests and children stay linked. `owner` is `{kind: "tracked", item}` or `{kind: "local", title}` (a Task
-  only); `shape` is `{kind: "task", branch: {name, start, target}}`, or `{kind: "epic" | "parent_task", branches:
-  {base, umbrella?, relation}}`.
+- `entity_started {directory, owner, shape, parent?, workflow, revision?}` records an Epic, Task, or parent Task
+  started in the session's project (a planned child of `parent` becomes started), and the session takes its item up;
+  `entity_changed` (the same fields, plus `from`) updates a recorded one (its branch, kind, parent, directory, or
+  workflow state). `from` names the entity's current directory for a change that moves it and replaces its item at
+  once (a Linear Task converted to an Epic on a new Project); the sessions that took the old item up follow it.
+  `entity_workflow {directory, revision, workflow}` replaces only the workflow state. An entity is one row for its
+  life: updates keep it, so its pull requests and children stay linked. `owner` is `{kind: "tracked", item}` or
+  `{kind: "local", title}` (a Task only); `shape` is `{kind: "task", branch: {name, start, target}}`, or `{kind:
+  "epic" | "parent_task", branches: {base, umbrella?, relation}}`.
+- `workflow` is the rest of the entity's record as the workflow tools define it (Kind, design, PR intent or parts,
+  publication state, provider IDs), opaque to the daemon and validated by the pi package's schema. Every write of an
+  entity already started names the `revision` it read, and the daemon bumps it; a write over another revision is
+  refused as `stale_state {revision}`, so two steps never overwrite each other. A new entity, or a planned one being
+  started, names none.
+- `pull_forgotten {directory, repository, number}` drops a PR the forge proved isn't the entity's; `entities {}` lists
+  the source's started entities (directory, shape, item, reference).
 - `plan_published {directory, url}`; `children_planned {parent, children}` (a parent's planned Tasks, in plan order;
   every child planned before must stay listed, a canceled one included); `pull_recorded {directory, repository,
   number, url, head, target, part?}` (a part's PR takes the next part order).
@@ -2212,7 +2225,8 @@ link included); items are stable IDs. Entity requests answer `{type: "relations"
 "item", item}` or `{type: "pull", pull}`, and a request that breaks the relations' rules `{type: "refused_relation",
 refusal: {why, …}, message}` with nothing changed (`outside_shared`, `entity_conflict`, `unknown_entity`,
 `unknown_item`, `unknown_pull`, `unknown_parent`, `parent_is_not_a_parent`, `local_not_task`, `item_elsewhere`,
-`child_missing`, `not_a_part_task`, `pull_elsewhere`).
+`child_missing`, `not_a_part_task`, `pull_elsewhere`, `stale_state`). `entities` answers `{type: "entities",
+entities}`. Until #631, the context panel and worker bases still read the entities' files (`project/work.rs`).
 
 **Facts** (`agent/facts.rs`). `facts` answers the session's view in one line, `{"type": "facts", …}`, decided once at
 launch and kept on the session's handle:

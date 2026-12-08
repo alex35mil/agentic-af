@@ -63,6 +63,7 @@ allowed-tools:
     - "invalidate_resource_ids"
     - "select_pull_request_resource"
     - "find_pull_request"
+    - "set_task_kind"
     - "mark_task_in_parts"
     - "record_task_part"
     - "drop_task_part"

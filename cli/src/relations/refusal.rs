@@ -43,6 +43,13 @@ pub enum RelationRefusal {
     /// The pull request is another entity's.
     #[error("{repository}#{number} is another entity's pull request", repository = repository.as_str())]
     PullElsewhere { repository: Repository, number: u64 },
+    /// The entity's workflow state changed since the tool read it (`revision` is the current one; none: the entity
+    /// isn't started, so the write must name no revision).
+    #[error("{}", match revision {
+        Some(revision) => format!("the entity changed since it was read: it's at revision {revision}; read it again"),
+        None => "the entity isn't started yet, so the write names no revision".to_string(),
+    })]
+    StaleState { revision: Option<u64> },
 }
 
 #[derive(Debug, thiserror::Error)]

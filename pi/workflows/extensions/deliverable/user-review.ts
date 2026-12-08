@@ -14,9 +14,12 @@ export type EndUserReviewResult = { state: "ended"; branch: string; status: stri
 // Moving HEAD during one of these would leave the operation pointing at the wrong commit.
 const OPERATIONS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
 
-function deliverableBranch(cwd: string, entityDir: string) {
+async function deliverableBranch(cwd: string, entityDir: string) {
     const root = project.resolveRootDir(cwd)
-    const delivery = requireDelivery(readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)), "User review")
+    const delivery = requireDelivery(
+        await readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)),
+        "User review",
+    )
     for (const name of OPERATIONS)
         if (fs.existsSync(Git.run(root, ["rev-parse", "--path-format=absolute", "--git-path", name])))
             throw new Error(`A Git operation is in progress (${name}); finish it first. Nothing changed`)
@@ -32,8 +35,8 @@ const shortStatus = (root: string) => Git.run(root, ["status", "--short"])
  * Puts the branch diff in the worktree: HEAD detaches at the merge base with the target, so committed work shows as
  * staged. Only HEAD moves; the index and files stay as they are.
  */
-export function beginUserReview(cwd: string, entityDir: string): BeginUserReviewResult {
-    const { root, branch, base } = deliverableBranch(cwd, entityDir)
+export async function beginUserReview(cwd: string, entityDir: string): Promise<BeginUserReviewResult> {
+    const { root, branch, base } = await deliverableBranch(cwd, entityDir)
     const attached = attachedBranch(root)
     const head = Git.run(root, ["rev-parse", "HEAD"])
     if (!attached && head === base) return { state: "ready", base, status: shortStatus(root) }
@@ -44,8 +47,8 @@ export function beginUserReview(cwd: string, entityDir: string): BeginUserReview
 }
 
 /** Returns HEAD to the branch. Only HEAD moves, so edits made during the review stay as uncommitted changes. */
-export function endUserReview(cwd: string, entityDir: string): EndUserReviewResult {
-    const { root, branch, base } = deliverableBranch(cwd, entityDir)
+export async function endUserReview(cwd: string, entityDir: string): Promise<EndUserReviewResult> {
+    const { root, branch, base } = await deliverableBranch(cwd, entityDir)
     const attached = attachedBranch(root)
     if (attached === branch) return { state: "notInReview" }
     if (attached || Git.run(root, ["rev-parse", "HEAD"]) !== base)

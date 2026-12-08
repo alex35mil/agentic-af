@@ -8,7 +8,14 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { describe, it } from "node:test"
 
-import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import {
+    type EntityStatus,
+    moveEntity,
+    readEntity,
+    readEntityStatus,
+    startEntity,
+} from "../workflows/extensions/__lib/entity.ts"
+import { fakeDaemon, writeEntityStatus } from "./fake-daemon.ts"
 import { acceptPlanTasks } from "../workflows/extensions/__lib/plan-task-acceptance.ts"
 import { loadProjectConfig, prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { shipTask } from "../workflows/extensions/deliverable/ship.ts"
@@ -44,7 +51,10 @@ const github = { trackedPublishing: { projectTrusted: false } }
  * A git repository with a started Task #23 on its branch, a GitHub or Linear tracker, and the GitHub forge; `local`
  * makes the Task a local one, with no tracker item.
  */
-function fixture(tracker: "github" | "linear" | "local" = "github", options: { phase?: boolean; gate?: boolean } = {}) {
+async function fixture(
+    tracker: "github" | "linear" | "local" = "github",
+    options: { phase?: boolean; gate?: boolean } = {},
+) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-steps-")))
     const git = (...args: string[]) =>
         cp.execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim()
@@ -109,18 +119,15 @@ function fixture(tracker: "github" | "linear" | "local" = "github", options: { p
         },
         local: { provider: "local", createdAt: "2026-12-01T09:00:00Z" },
     }[tracker]
-    fs.writeFileSync(
-        path.join(directory, "metadata.json"),
-        JSON.stringify({
-            slug: "example",
-            title: "Example",
-            entity: "task",
-            kind: "refactor",
-            parent: { kind: "none" },
-            branch: { state: "ready", name: "23-example", start: "main", target: "main", source: "generated" },
-            tracker: record,
-        }),
-    )
+    await startEntity(directory, {
+        slug: "example",
+        title: "Example",
+        entity: "task",
+        kind: "refactor",
+        parent: { kind: "none" },
+        branch: { state: "ready", name: "23-example", start: "main", target: "main", source: "generated" },
+        tracker: record,
+    } as EntityStatus)
     const finalReview = () => {
         const round = path.join(directory, "reviews", "final-001")
         fs.mkdirSync(round, { recursive: true })
@@ -142,46 +149,52 @@ const field = (call: { arguments: Record<string, unknown> }) =>
 
 describe("workflow step tools", () => {
     describe("set_activity", () => {
-        it("writes In Progress and the Phase together, with no read first", () => {
-            const f = fixture()
+        it("writes In Progress and the Phase together, with no read first", async () => {
+            const f = await fixture()
             try {
-                const result = setActivity(f.root, { entityDir: f.entityDir, activity: "execution" }, tools)
+                const result = await setActivity(f.root, { entityDir: f.entityDir, activity: "execution" }, tools)
                 assert.ok(result.state === "ready")
                 assert.deepEqual(result.next.map(field), [
                     { name: "Status", value: "In Progress" },
                     { name: "Phase", value: "Execution" },
                 ])
                 assert.equal(result.next[0].arguments.issue_number, 23)
+                // The daemon keeps the state the writes set, as this session's intent.
+                const item = fakeDaemon.source(f.root).items.get("github:alex/example#23")
+                assert.deepEqual(item?.status?.value, { kind: "lifecycle", lifecycle: "in_progress" })
+                assert.equal(item?.phase?.value, "execution")
+                assert.deepEqual(item?.status?.source, { kind: "intent", session: 1 })
             } finally {
                 f.cleanup()
             }
         })
 
-        it("writes only Status when Phase isn't configured", () => {
-            const f = fixture("github", { phase: false })
+        it("writes only Status when Phase isn't configured", async () => {
+            const f = await fixture("github", { phase: false })
             try {
-                const result = setActivity(f.root, { entityDir: f.entityDir, activity: "planning" }, tools)
+                const result = await setActivity(f.root, { entityDir: f.entityDir, activity: "planning" }, tools)
                 assert.ok(result.state === "ready")
                 assert.deepEqual(result.next.map(field), [{ name: "Status", value: "In Progress" }])
+                assert.equal(fakeDaemon.source(f.root).items.get("github:alex/example#23")?.phase, undefined)
             } finally {
                 f.cleanup()
             }
         })
 
-        it("has nothing to write for a local Task", () => {
-            const f = fixture("local")
+        it("has nothing to write for a local Task", async () => {
+            const f = await fixture("local")
             try {
-                const result = setActivity(f.root, { entityDir: f.entityDir, activity: "execution" }, tools)
+                const result = await setActivity(f.root, { entityDir: f.entityDir, activity: "execution" }, tools)
                 assert.deepEqual(result, { state: "ready", next: [] })
             } finally {
                 f.cleanup()
             }
         })
 
-        it("asks Linear for the label facts, then saves Status and the Phase label in one write", () => {
-            const f = fixture("linear")
+        it("asks Linear for the label facts, then saves Status and the Phase label in one write", async () => {
+            const f = await fixture("linear")
             try {
-                const asked = setActivity(f.root, { entityDir: f.entityDir, activity: "selfReview" }, tools)
+                const asked = await setActivity(f.root, { entityDir: f.entityDir, activity: "selfReview" }, tools)
                 assert.ok(asked.state === "readRequired" && asked.also?.[0].startsWith("labels"))
                 const catalog = [
                     { id: "phase", name: "Phase", isGroup: true, groupType: "singleSelect" as const },
@@ -189,7 +202,7 @@ describe("workflow step tools", () => {
                     { id: "execution", name: "Execution", isGroup: false, parentId: "phase" },
                     { id: "self", name: "Self-Review", isGroup: false, parentId: "phase" },
                 ]
-                const result = setActivity(
+                const result = await setActivity(
                     f.root,
                     {
                         entityDir: f.entityDir,
@@ -213,7 +226,7 @@ describe("workflow step tools", () => {
 
     describe("publish_plan", () => {
         it("reads plan.md and returns the first publication with its record", async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 const missing = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
                 assert.match(missing.state === "stop" ? missing.reason : "", /plan\.md doesn't exist/)
@@ -235,7 +248,7 @@ describe("workflow step tools", () => {
         })
 
         it("called again before its create ran, reads the comments and returns the same create", async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 fs.writeFileSync(
                     path.join(f.directory, "plan.md"),
@@ -277,7 +290,7 @@ describe("workflow step tools", () => {
         })
 
         it("reads the issue's labels on a first publication and reports the plan gate, never on an update", async () => {
-            const f = fixture("github", { gate: true })
+            const f = await fixture("github", { gate: true })
             try {
                 const plan = path.join(f.directory, "plan.md")
                 fs.writeFileSync(plan, "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n")
@@ -332,7 +345,7 @@ describe("workflow step tools", () => {
         })
 
         it("on Linear, asks for the label facts and decides the gate from the catalog", async () => {
-            const f = fixture("linear", { gate: true })
+            const f = await fixture("linear", { gate: true })
             try {
                 fs.writeFileSync(
                     path.join(f.directory, "plan.md"),
@@ -355,17 +368,25 @@ describe("workflow step tools", () => {
         })
 
         it("asks no labels and reports no gate for a parent's plan, even in a gated project", async () => {
-            const f = fixture("github", { gate: true })
+            const f = await fixture("github", { gate: true })
             try {
                 // The Task becomes an Epic: its plan waits for acceptance, never a gate.
-                const metadata = path.join(f.directory, "metadata.json")
-                const status = JSON.parse(fs.readFileSync(metadata, "utf8"))
+                const status = await readEntityStatus(f.directory)
+                if (status.entity !== "task") throw new Error("a Task")
                 const { kind: _kind, branch: _branch, parent: _parent, ...epic } = status
-                fs.writeFileSync(metadata, JSON.stringify({ ...epic, entity: "epic", base: "main" }))
+                // An Epic lives under epics/: the Task's record moves there, as conversion moves it.
+                const epicDir = path.join(f.root, ".piton/.local/epics/23-example")
+                fs.mkdirSync(epicDir, { recursive: true })
+                await moveEntity(await readEntity(f.directory), epicDir, {
+                    ...epic,
+                    entity: "epic",
+                    base: "main",
+                } as EntityStatus)
                 const source = "# Epic\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n"
-                fs.writeFileSync(path.join(f.directory, "epic.md"), source)
-                acceptTaskList(f.directory, source)
-                const result = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
+                fs.writeFileSync(path.join(epicDir, "epic.md"), source)
+                await acceptTaskList(epicDir, source)
+                const entityDir = path.relative(f.root, epicDir)
+                const result = await publishPlan(f.root, { entityDir }, tools, github.trackedPublishing)
                 assert.ok(result.state === "ready" && result.facts === undefined, JSON.stringify(result))
             } finally {
                 f.cleanup()
@@ -373,7 +394,7 @@ describe("workflow step tools", () => {
         })
 
         it("asks no labels and reports no gate for a parent Task's plan, even in a gated project", async () => {
-            const f = fixture("github", { gate: true })
+            const f = await fixture("github", { gate: true })
             try {
                 // Accepting a list of subtasks turns the Task into a parent Task, whose plan waits for acceptance.
                 const source =
@@ -385,7 +406,7 @@ describe("workflow step tools", () => {
                 fs.writeFileSync(path.join(round, "outcome.json"), JSON.stringify({ exitCode: 0, signoff: "approved" }))
                 fs.writeFileSync(path.join(round, "candidate.md"), source)
                 await acceptPlanTasks(f.directory, { root: f.root, projectConfig: loadProjectConfig(f.root) })
-                assert.equal(readEntityStatus(f.directory).entity, "parentTask")
+                assert.equal((await readEntityStatus(f.directory)).entity, "parentTask")
                 const result = await publishPlan(f.root, { entityDir: f.entityDir }, tools, github.trackedPublishing)
                 assert.ok(result.state === "ready" && result.facts === undefined, JSON.stringify(result))
             } finally {
@@ -394,8 +415,8 @@ describe("workflow step tools", () => {
         })
 
         it("reports an unmarked Task's gate as continue, and asks for no labels without a plan gate", async () => {
-            const gated = fixture("github", { gate: true })
-            const plain = fixture("github")
+            const gated = await fixture("github", { gate: true })
+            const plain = await fixture("github")
             try {
                 for (const f of [gated, plain])
                     fs.writeFileSync(
@@ -433,7 +454,7 @@ describe("workflow step tools", () => {
         })
 
         it("ignores published reads given with a first publication", async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 fs.writeFileSync(
                     path.join(f.directory, "plan.md"),
@@ -455,7 +476,7 @@ describe("workflow step tools", () => {
         })
 
         it("stops when the comments show the publication twice", async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 fs.writeFileSync(
                     path.join(f.directory, "plan.md"),
@@ -488,7 +509,7 @@ describe("workflow step tools", () => {
         })
 
         it("updates a published plan from its reads, passed back under their key, with the summary note", async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 const plan = path.join(f.directory, "plan.md")
                 fs.writeFileSync(plan, "# Plan\n\n## Overview\n\nDo it.\n\n## Steps\n\nOne.\n")
@@ -585,7 +606,7 @@ describe("workflow step tools", () => {
 
     describe("submit_task", () => {
         it("asks for the issue read, refuses without a final review, then returns push, create, and In Review", async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 fs.writeFileSync(
                     path.join(f.directory, "result.md"),
@@ -628,7 +649,7 @@ describe("workflow step tools", () => {
 
         /** A Task whose submit saved the PR intent, and the PR list the repeat call asks for. */
         async function intentSaved() {
-            const f = fixture()
+            const f = await fixture()
             fs.writeFileSync(path.join(f.directory, "result.md"), "## Overview\n\nDelivered.\n\n## Changes\n\nOne.\n")
             f.finalReview()
             const issue = {
@@ -773,11 +794,11 @@ describe("workflow step tools", () => {
     describe("ship_task", () => {
         /** A submitted Task with PR #7 recorded; with `part`, a Task in parts whose first part holds the intent. */
         async function submitted(options: { part?: boolean } = {}) {
-            const f = fixture()
+            const f = await fixture()
             const sha = f.git("rev-parse", "23-example")
-            const status = readEntityStatus(f.directory)
+            const status = await readEntityStatus(f.directory)
             const forge = { provider: "github", repository, head: "23-example", target: "main" }
-            writeEntityStatus(
+            await writeEntityStatus(
                 f.directory,
                 (options.part
                     ? {
@@ -826,12 +847,12 @@ describe("workflow step tools", () => {
         it("asks for the PR read, then the commit title, then returns the merge and the read after it", async () => {
             const { f, sha, pr } = await submitted()
             try {
-                const asked = shipTask(f.root, { entityDir: f.entityDir }, tools)
+                const asked = await shipTask(f.root, { entityDir: f.entityDir }, tools)
                 assert.ok(asked.state === "readRequired")
                 assert.deepEqual(asked.reads[0].arguments, { method: "get", ...repository, pullNumber: 7 })
-                const title = shipTask(f.root, { entityDir: f.entityDir, reads: { pullRequest: pr({}) } }, tools)
+                const title = await shipTask(f.root, { entityDir: f.entityDir, reads: { pullRequest: pr({}) } }, tools)
                 assert.ok(title.state === "readRequired" && title.also?.[0].startsWith("commitTitle"))
-                const merge = shipTask(
+                const merge = await shipTask(
                     f.root,
                     { entityDir: f.entityDir, reads: { pullRequest: pr({}) }, commitTitle: "refactor: example (#7)" },
                     tools,
@@ -850,7 +871,7 @@ describe("workflow step tools", () => {
             const { f, pr } = await submitted()
             try {
                 const merged = pr({ merged: true, state: "closed", merged_at: "2026-12-04T10:00:00Z" })
-                const result = shipTask(f.root, { entityDir: f.entityDir, reads: { pullRequest: merged } }, tools)
+                const result = await shipTask(f.root, { entityDir: f.entityDir, reads: { pullRequest: merged } }, tools)
                 assert.ok(result.state === "ready", JSON.stringify(result))
                 assert.deepEqual(
                     result.next.map((call) => field(call) ?? call.tool),
@@ -863,6 +884,12 @@ describe("workflow step tools", () => {
                     ],
                 )
                 assert.deepEqual(result.next[3].arguments, { entityDir: f.entityDir, evidence: merged })
+                // The daemon keeps the PR merged and the issue Done with no Phase, as the tool set them.
+                const source = fakeDaemon.source(f.root)
+                assert.equal(source.pulls.find((pull) => pull.number === 7)?.state?.value, "merged")
+                const item = source.items.get("github:alex/example#23")
+                assert.deepEqual(item?.status?.value, { kind: "lifecycle", lifecycle: "done" })
+                assert.equal(item?.phase?.value, null)
             } finally {
                 f.cleanup()
             }
@@ -872,7 +899,7 @@ describe("workflow step tools", () => {
             const { f, pr } = await submitted({ part: true })
             try {
                 const merged = pr({ merged: true, state: "closed", merged_at: "2026-12-04T10:00:00Z" })
-                const result = shipTask(f.root, { entityDir: f.entityDir, reads: { pullRequest: merged } }, tools)
+                const result = await shipTask(f.root, { entityDir: f.entityDir, reads: { pullRequest: merged } }, tools)
                 assert.ok(result.state === "ready", JSON.stringify(result))
                 assert.deepEqual(
                     result.next.map((call) => field(call) ?? call.tool),
@@ -891,7 +918,7 @@ describe("workflow step tools", () => {
         it("stops when the PR doesn't match what was recorded", async () => {
             const { f, pr } = await submitted()
             try {
-                const result = shipTask(
+                const result = await shipTask(
                     f.root,
                     {
                         entityDir: f.entityDir,

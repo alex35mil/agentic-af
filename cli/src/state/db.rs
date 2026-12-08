@@ -51,6 +51,10 @@ pub(super) const MIGRATIONS: &[&str] = &[
      taken_at INTEGER NOT NULL, PRIMARY KEY (session, position)); \
      CREATE TABLE workers (path TEXT PRIMARY KEY, source TEXT NOT NULL, item TEXT, base TEXT NOT NULL, \
      created_at INTEGER NOT NULL);",
+    // 7: a started entity's workflow state (JSON the pi package's schema defines; the daemon doesn't interpret it), and
+    // its revision, which every write of the state compares and bumps.
+    "ALTER TABLE entities ADD COLUMN workflow TEXT; \
+     ALTER TABLE entities ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Tables whose rows are this host's identity rather than state an import would lose.
@@ -411,6 +415,37 @@ mod tests {
             assert_eq!(rows, 0, "{table}");
         }
         assert_eq!(state.tables_with_state().unwrap(), ["drafts", "sessions"]);
+    }
+
+    #[test]
+    fn migrates_version_6_to_entity_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = db(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..6] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO host (id, host_id) VALUES (1, 'h'); \
+             INSERT INTO items (id, title) VALUES ('github:o/r#1', 'Fix'); \
+             INSERT INTO entities (source, directory, item, shape) VALUES ('/p/app', 'tasks/1-fix', 'github:o/r#1', \
+             '{\"kind\":\"task\",\"branch\":{\"name\":\"1-fix\",\"start\":\"main\",\"target\":\"main\"}}');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        drop(conn);
+
+        let state = State::open(&path).unwrap();
+        assert_eq!(state.version().unwrap(), MIGRATIONS.len() as i64);
+        assert!(backup_path(&path, 6).exists());
+        let (directory, workflow, revision): (String, Option<String>, i64) = state
+            .conn
+            .query_row("SELECT directory, workflow, revision FROM entities", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((directory.as_str(), workflow, revision), ("tasks/1-fix", None, 0));
     }
 
     #[test]

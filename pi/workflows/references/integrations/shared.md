@@ -26,7 +26,7 @@ They read local configuration and entity state and never call providers. Each re
 - The returned local `projectRoot` is never report content.
 - Evidence is the actual decoded provider object or the complete native MCP result; the MCP layer extracts it and rejects errors or ambiguous results.
 
-**Resource IDs** (`resource-ids.json`) cache provider IDs under an exact scope, never lifecycle, Priority, labels, bodies, or merge state. When IDs are missing or proved stale, investigate through the configured tools and record the actual read with `record_resource_ids`; `invalidate_resource_ids` removes only IDs the provider proved stale. Never read just to fill the cache.
+**Resource IDs** cache provider IDs under an exact scope, never lifecycle, Priority, labels, bodies, or merge state. When IDs are missing or proved stale, investigate through the configured tools and record the actual read with `record_resource_ids`; `invalidate_resource_ids` removes only IDs the provider proved stale. Never read just to fill the cache.
 
 ## Starting from the tracker object
 

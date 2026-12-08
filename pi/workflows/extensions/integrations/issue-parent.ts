@@ -66,7 +66,7 @@ export interface IssueFacts {
 }
 
 /** Looks up a parent issue, a GitHub one by number or a Linear one by identifier, in this clone. */
-export type LocalParentLookup = (parent: ParentIssueReference) => LocalParent
+export type LocalParentLookup = (parent: ParentIssueReference) => LocalParent | Promise<LocalParent>
 
 export type IssueParentResult =
     | { state: "resolved"; facts: IssueFacts; parent: TaskTrackerParent }
@@ -82,12 +82,12 @@ export type IssueParentResult =
     | { state: "tooDeep"; facts: IssueFacts; parentLabel: string }
 
 /** The Task issue's parent from its reads. `localParent` says what this clone already has for the parent issue. */
-export function issueParent(
+export async function issueParent(
     tracker: TrackerConfig,
     reads: IssueReads,
     tools: McpToolCatalog,
     localParent: LocalParentLookup,
-): IssueParentResult {
+): Promise<IssueParentResult> {
     switch (tracker.provider) {
         case "github":
             return githubParent(tracker, reads, tools, localParent)
@@ -133,12 +133,12 @@ function operationOf(tool: string): string {
     return at < 0 ? tool : tool.slice(at + 2)
 }
 
-function githubParent(
+async function githubParent(
     tracker: GitHubTracker,
     reads: IssueReads,
     tools: McpToolCatalog,
     localParent: LocalParentLookup,
-): IssueParentResult {
+): Promise<IssueParentResult> {
     const repository = tracker.repository
     const number = reads.issue.arguments.issue_number
     if (typeof number !== "number") throw new Error("issue evidence must name its issue_number")
@@ -183,7 +183,7 @@ function githubParent(
     const epic = { kind: "epic" as const, epic: { provider: "github" as const, issueNumber: parentNumber } }
     const task: TaskTrackerParent = { kind: "task", task: { provider: "github", issueNumber: parentNumber } }
     const resolved = (found: TaskTrackerParent): IssueParentResult => ({ state: "resolved", facts, parent: found })
-    const local = localParent({ provider: "github", issueNumber: parentNumber })
+    const local = await localParent({ provider: "github", issueNumber: parentNumber })
     switch (local.kind) {
         case "epic":
             return resolved(epic)
@@ -218,12 +218,12 @@ function githubParent(
     return resolved(subtasks ? task : { kind: "none" })
 }
 
-function linearParent(
+async function linearParent(
     tracker: LinearTracker,
     reads: IssueReads,
     tools: McpToolCatalog,
     localParent: LocalParentLookup,
-): IssueParentResult {
+): Promise<IssueParentResult> {
     const evidence = reads.issue
     requireProviderCall(evidence, { server: tracker.mcpServer, operation: "get_issue", expected: {} }, tools, "issue")
     const issue = mcpResponsePayload(evidence.response)
@@ -275,7 +275,7 @@ function linearParent(
         )
         return mcpResponsePayload(reads.parent.response)
     }
-    const local = localParent({ provider: "linear", identifier: parentId })
+    const local = await localParent({ provider: "linear", identifier: parentId })
     switch (local.kind) {
         case "parentTask":
             return resolved({ kind: "task", task: local.task })

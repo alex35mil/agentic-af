@@ -14,9 +14,12 @@ import * as path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 import { BIN_ENV, clearSettingsCache } from "../extensions/__lib/settings.ts"
+import { installFakeDaemon } from "./fake-daemon.ts"
 
 delete process.env.PITON_AGENT_SOCKET
 delete process.env.PITON_AGENT_TOKEN
+// Workflow tools keep their entities in piton's daemon: tests talk to an in-memory one (`fake-daemon.ts`).
+installFakeDaemon()
 
 // Always this checkout's build: a session's PITON_BIN is the installed piton, which may be older than the code tested.
 const built = path.resolve(import.meta.dirname, "../../cli/target/debug/piton")

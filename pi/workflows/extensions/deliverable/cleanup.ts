@@ -60,7 +60,7 @@ export async function runDeliveryCleanup(
     assertArtifactPersistencePrepared(root)
     const entityDirectory = resolveEntityDirectory(root, root, input.entityDir)
     // The delivered branch: a Task's, or a parent's umbrella branch once it shipped into the base.
-    const delivery = requireDelivery(readEntityStatus(entityDirectory), "Branch cleanup")
+    const delivery = requireDelivery(await readEntityStatus(entityDirectory), "Branch cleanup")
     switch (delivery.kind) {
         case "part":
             throw new Error(
@@ -80,8 +80,8 @@ export async function runDeliveryCleanup(
 
     const forge = delivery.forge
     if (!forge) throw new Error("cleanup requires stored PR intent")
-    const { scope } = resolveResourceIdsContext(root, entityDirectory, "github-pull-request")
-    const saved = readCachedResourceIds(entityDirectory, scope)
+    const { scope } = await resolveResourceIdsContext(root, entityDirectory, "github-pull-request")
+    const saved = await readCachedResourceIds(entityDirectory, scope)
     if (!saved || !isResourceIdsKind(saved, "github-pull-request"))
         throw new Error("cleanup requires locally recorded PR resource IDs")
     if (

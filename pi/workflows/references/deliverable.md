@@ -8,9 +8,9 @@ Every Task follows this lifecycle; a planned Task adds [parent synchronization](
 
 1. Resume only an explicitly identified Task; never start replacement work during resume.
 2. Call `resume_integration` with its `entityDir` before reading its files. On invalid configuration or unsafe Git membership, stop; for a missing preparation step, call `prepare_artifacts` and retry.
-3. Read `brief.md`, `metadata.json`, `notes.md`, `pending.md`, `plan.md`, any `result.md` or `report.md`, the newest review round, and `<repo>/.piton/policies.md` when present. Apply the policies throughout.
+3. Read the `entity` record `resume_integration` returns, then `brief.md`, `notes.md`, `pending.md`, `plan.md`, any `result.md` or `report.md`, the newest review round, and `<repo>/.piton/policies.md` when present. Apply the policies throughout.
 4. With a tracker item, read its Project membership and Priority fresh: add what board setup missed, and ask for Priority when it's unset. Run the `blockers` step `resume_integration` returns.
-5. Switch to the stored branch `name`; its `start` and `target` never change. A Task whose metadata has `parts` works on its current part's branch, or none between parts: read [parts](./deliverable/parts.md).
+5. Switch to the stored branch `name`; its `start` and `target` never change. A Task whose record has `parts` works on its current part's branch, or none between parts: read [parts](./deliverable/parts.md).
 6. Take the activity from where the work stands (no plan yet, implementing, or stopped after final review) and call `set_activity` with it.
 
 ## Working files

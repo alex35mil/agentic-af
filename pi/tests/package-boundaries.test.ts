@@ -44,6 +44,17 @@ describe("package boundaries", () => {
         assert.deepEqual(leaks, [])
     })
 
+    it("keeps no entity record in files: piton's daemon is its only store", () => {
+        // The workflow tools read and write entity records only through piton's daemon (`Relations`, #629).
+        const files = sources(path.join(WORKFLOWS, "extensions"))
+        assert.ok(files.length > 0)
+        const readers = files.filter((file) => /metadata\.json|resource-ids\.json/.test(fs.readFileSync(file, "utf8")))
+        assert.deepEqual(
+            readers.map((file) => path.relative(PACKAGE, file)),
+            [],
+        )
+    })
+
     it("declares only the general part in the package manifest; the daemon adds the workflows", () => {
         const manifest = JSON.parse(fs.readFileSync(path.join(PACKAGE, "package.json"), "utf8")).pi
         assert.deepEqual(manifest.extensions, ["./extensions"])

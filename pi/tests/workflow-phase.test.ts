@@ -29,6 +29,7 @@ import { itemFieldEntry, itemFieldValue } from "../workflows/extensions/integrat
 import { requireProviderCall } from "../workflows/extensions/integrations/provider-evidence.ts"
 import { resourceIdsFromRead } from "../workflows/extensions/integrations/resource-ids/operations.ts"
 import type { EntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { writeEntityStatus } from "./fake-daemon.ts"
 import { workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { githubPhaseReads, kindLabels, linearPhases, phaseValues } from "./workflow-phase-fixtures.ts"
 
@@ -617,7 +618,7 @@ describe("shared workflow Phase", () => {
         assert.match(output, /portable operations loaded/)
     })
 
-    it("lets every review category run in any Phase for every entity on both trackers", () => {
+    it("lets every review category run in any Phase for every entity on both trackers", async () => {
         const root = fs.mkdtempSync(path.join(os.tmpdir(), "phase-review-"))
         const branch = {
             state: "ready",
@@ -639,7 +640,7 @@ describe("shared workflow Phase", () => {
                         ? {
                               provider,
                               repository: { owner: "example", repo: "example" },
-                              external: { issueNumber: entity === "epic" ? 1 : 2 },
+                              external: { issueNumber: entity === "epic" ? 1 : entity === "task" ? 2 : 3 },
                               planComment: { state: "unpublished" },
                           }
                         : entity === "epic"
@@ -655,17 +656,27 @@ describe("shared workflow Phase", () => {
                           : {
                                 provider,
                                 resource: "issue",
-                                external: { issueId: "issue-uuid", identifier: "ENG-2" },
+                                external:
+                                    entity === "task"
+                                        ? { issueId: "issue-uuid", identifier: "ENG-2" }
+                                        : { issueId: "standalone-uuid", identifier: "ENG-3" },
                                 planDocument: { state: "unpublished" },
                             }
-                const childName = provider === "github" ? "2-example" : "ENG-2-example"
+                const childName = (entity: Fixture) =>
+                    entity === "task"
+                        ? provider === "github"
+                            ? "2-example"
+                            : "ENG-2-example"
+                        : provider === "github"
+                          ? "3-example"
+                          : "ENG-3-example"
                 for (const entity of ["epic", "task", "standalone"] as const) {
                     const directory =
                         entity === "epic"
                             ? epicDir
                             : entity === "task"
-                              ? path.join(epicDir, "tasks", childName)
-                              : path.join(root, provider, ".piton/.local/tasks", childName)
+                              ? path.join(epicDir, "tasks", childName(entity))
+                              : path.join(root, provider, ".piton/.local/tasks", childName(entity))
                     fs.mkdirSync(directory, { recursive: true })
                     const metadata = {
                         ...common,
@@ -699,11 +710,11 @@ describe("shared workflow Phase", () => {
                         fs.writeFileSync(path.join(directory, "result.md"), "# Result\n\nDone.\n")
                     }
                     // Phase is visibility only: it never decides whether a review may run.
-                    fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata))
+                    await writeEntityStatus(directory, metadata as EntityStatus)
                     for (const category of entity === "epic"
                         ? (["plan"] as const)
                         : (["plan", "interim", "final"] as const))
-                        assert.doesNotThrow(() => assertReviewPreconditions(directory, category))
+                        await assertReviewPreconditions(directory, category)
                     assert.equal(fs.existsSync(path.join(directory, "status.md")), false)
                 }
             }

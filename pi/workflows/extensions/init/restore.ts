@@ -15,10 +15,11 @@ import {
     LOCAL_SCRATCH_DIR,
     readEntityStatus,
     resolveEntityDirectory,
-    writeEntityStatus,
+    startEntity,
 } from "../__lib/entity.js"
 import { listsParentTasks, parentPlan } from "../__lib/parent.js"
 import { parsePlanBranching, planAcceptance } from "../__lib/plan-tasks.js"
+import { entityRelations } from "../__lib/entity-record.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../integrations/config.js"
@@ -26,6 +27,7 @@ import { stripPublicationSignature } from "../integrations/publication/signature
 import { restorePublishedPlan } from "../integrations/publication/published-plan.js"
 import {
     type EpicTrackerItem,
+    publishedPlanUrl,
     requireTrackerItem,
     trackerReference,
     type TrackerObject,
@@ -160,7 +162,7 @@ function epicTrackerItem(object: TrackerObject): EpicTrackerItem {
 }
 
 // Recreates a missing local Epic from its tracker object and published plan.
-export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpToolCatalog) {
+export async function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpToolCatalog) {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     assertWorkerArtifactsLinked(root)
@@ -175,7 +177,7 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
     // Restore never touches an existing directory, with or without metadata.
     if (fs.existsSync(directory)) throw new Error(`target directory already exists: ${path.join(EPIC_ROOT, name)}`)
     // Any local Epic for the same tracker item, under any slug, blocks restore.
-    const existing = findLocalEpic(root, epicTrackerItem(facts.object))
+    const existing = await findLocalEpic(root, epicTrackerItem(facts.object))
     if (existing) throw new Error(`a local Epic already exists for this tracker item: ${existing}`)
 
     const tracker = plan.tracker
@@ -185,7 +187,7 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
         slug,
         title: facts.title.trim(),
         tracker,
-        base: resolveDefaultBranch(root),
+        base: await resolveDefaultBranch(root),
         ...(plan.branching.umbrella ? { umbrella: { name: plan.branching.umbrella } } : {}),
         // The published plan's relation and Task list were accepted before it was published.
         accepted: plan.accepted,
@@ -201,8 +203,11 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
         )
         fs.writeFileSync(path.join(directory, LOCAL_NOTES_FILE), "# Notes\n")
         writeTextAtomically(path.join(directory, "epic.md"), plan.source)
-        writeEntityStatus(directory, status)
-        readEntityStatus(directory)
+        // The daemon records the Epic and its published plan, as on the machine that started it.
+        await startEntity(directory, status)
+        const url = publishedPlanUrl(tracker)
+        if (url) await entityRelations(directory).planPublished(directory, url)
+        await readEntityStatus(directory)
     } catch (error) {
         fs.rmSync(directory, { recursive: true, force: true })
         throw error
@@ -211,13 +216,13 @@ export function restoreEpic(cwd: string, input: RestoreEpicInput, tools: McpTool
 }
 
 // Returns the published plan as epic.md source for an existing local Epic; writes nothing.
-export function restoreEpicPlanSource(cwd: string, input: RestoreEpicPlanSourceInput, tools: McpToolCatalog) {
+export async function restoreEpicPlanSource(cwd: string, input: RestoreEpicPlanSourceInput, tools: McpToolCatalog) {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     assertWorkerArtifactsLinked(root)
     const configured = requireTracker(loadIntegrationRoles(root), "Epic plan restore")
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     if (status.entity !== "epic") throw new Error("plan source restore requires an Epic")
     const plan = publishedPlan(
         configured,

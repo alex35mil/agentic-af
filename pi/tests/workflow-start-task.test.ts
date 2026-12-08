@@ -9,7 +9,8 @@ import * as path from "node:path"
 import { describe, it } from "node:test"
 
 import type { McpToolCatalog } from "../extensions/__lib/mcp.ts"
-import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { readEntity, readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { fakeDaemon } from "./fake-daemon.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
 import { startTask, type StartTask, type StartTaskInput } from "../workflows/extensions/init/start.ts"
@@ -183,7 +184,7 @@ describe("start_task", () => {
         assert.equal(result.state, "started")
         if (result.state !== "started") return
         assert.equal(result.directory, ".piton/.local/tasks/4-issue-4")
-        const status = readEntityStatus(path.join(cwd, result.directory))
+        const status = await readEntityStatus(path.join(cwd, result.directory))
         assert.ok(status.entity === "task" && status.kind === "chore")
         assert.deepEqual(
             result.next.map((call) => [call.tool, call.arguments.method ?? ""]),
@@ -203,8 +204,14 @@ describe("start_task", () => {
         // start_task created the branch: the reply names the switch to it, not a create.
         assert.ok(result.then.includes("git switch 4-issue-4"))
         // The same directory, branch, and Resource IDs as init_task.
-        const ids = JSON.parse(fs.readFileSync(path.join(cwd, result.directory, "resource-ids.json"), "utf8"))
+        const ids = (await readEntity(path.join(cwd, result.directory))).resourceIds
         assert.ok(JSON.stringify(ids).includes('"itemId":9004'))
+        // Starting it took its item up in this session, and kept its In Progress and Planning as intent.
+        assert.deepEqual(fakeDaemon.source(cwd).sessionItems.at(-1), "github:example/project#4")
+        const item = fakeDaemon.source(cwd).items.get("github:example/project#4")
+        assert.deepEqual(item?.status?.value, { kind: "lifecycle", lifecycle: "in_progress" })
+        assert.equal(item?.phase?.value, "planning")
+        assert.equal("keptState" in result, false)
         // The project has a plan gate and the issue doesn't carry it: the plan doesn't wait.
         assert.deepEqual(result.facts.gate, { gate: "continue", reason: "unmarked", label: "Gate: Plan" })
     })
@@ -359,6 +366,10 @@ describe("start_task", () => {
         assert.ok(plain.state === "started")
         if (plain.state !== "started") return
         assert.ok(!plain.next.some((call) => (call.arguments.updated_field as { name?: string })?.name === "Phase"))
+        // Without Phase, only In Progress is kept: no Phase that the tracker doesn't have.
+        const kept = fakeDaemon.source(cwd).items.get("github:example/project#4")
+        assert.deepEqual(kept?.status?.value, { kind: "lifecycle", lifecycle: "in_progress" })
+        assert.equal(kept?.phase, undefined)
     })
 
     it("asks for the next comment page until the discussion is complete", async () => {
@@ -394,7 +405,7 @@ describe("start_task", () => {
             "# Epic\n\n## Overview\n\nPlan.\n\n## Tasks\n\n### [#4] Issue 4\n\n**Kind:** `feature`\n**Summary:** Issue 4.\n"
         fs.writeFileSync(path.join(cwd, epic.directory, "epic.md"), plan)
         const { acceptTaskList } = await import("./workflow-phase-fixtures.ts")
-        acceptTaskList(path.join(cwd, epic.directory), plan)
+        await acceptTaskList(path.join(cwd, epic.directory), plan)
         const reads = {
             ...githubReads({ number: 4, parent: 1, labels: [] }),
             projectItem: projectItem(4, { status: "Todo", priority: "High" }),
@@ -406,7 +417,7 @@ describe("start_task", () => {
         if (result.state !== "started") return
         assert.equal(result.facts.route, "planTask")
         assert.equal(result.directory, path.join(epic.directory, "tasks/4-issue-4"))
-        const status = readEntityStatus(path.join(cwd, result.directory))
+        const status = await readEntityStatus(path.join(cwd, result.directory))
         assert.ok(status.entity === "task" && status.kind === "feature" && status.design)
     })
 
@@ -429,10 +440,10 @@ describe("start_task", () => {
             )
             const epicDir = path.join(cwd, epic.directory)
             const { acceptTaskList, umbrellaEpic } = await import("./workflow-phase-fixtures.ts")
-            const lines = umbrellaEpic(cwd, epicDir, "1-rollout")
+            const lines = await umbrellaEpic(cwd, epicDir, "1-rollout")
             const plan = `# Epic\n\n## Overview\n\nPlan.\n\n## Tasks\n\n${lines}\n### [#4] Issue 4\n\n**Kind:** \`feature\`\n**Summary:** Issue 4.\n`
             fs.writeFileSync(path.join(epicDir, "epic.md"), plan)
-            acceptTaskList(epicDir, plan)
+            await acceptTaskList(epicDir, plan)
             // The umbrella branch moved on origin since this clone last saw it.
             git(cwd, ["switch", "-q", "1-rollout"])
             fs.writeFileSync(path.join(cwd, "shared.txt"), "from another clone\n")
@@ -466,7 +477,7 @@ describe("start_task", () => {
                 path.join(epicDir, "epic.md"),
                 `${plan}\n### [#5] Issue 5\n\n**Kind:** \`feature\`\n**Summary:** Issue 5.\n`,
             )
-            acceptTaskList(epicDir, `${plan}\n### [#5] Issue 5\n\n**Kind:** \`feature\`\n**Summary:** Issue 5.\n`)
+            await acceptTaskList(epicDir, `${plan}\n### [#5] Issue 5\n\n**Kind:** \`feature\`\n**Summary:** Issue 5.\n`)
             const second = await start(cwd, {
                 reads: {
                     ...githubReads({ number: 5, parent: 1, labels: [] }),
@@ -521,7 +532,7 @@ describe("start_task", () => {
             "# Epic\n\n## Overview\n\nPlan.\n\n## Tasks\n\n### [#4] Issue 4\n\n**Kind:** `feature`\n**Summary:** Issue 4.\n"
         fs.writeFileSync(path.join(cwd, epic.directory, "epic.md"), plan)
         const { acceptTaskList } = await import("./workflow-phase-fixtures.ts")
-        acceptTaskList(path.join(cwd, epic.directory), plan)
+        await acceptTaskList(path.join(cwd, epic.directory), plan)
         const reads = {
             ...githubReads({ number: 4, parent: 1, labels: [] }),
             projectItem: projectItem(4, { status: "Todo", priority: "High" }),

@@ -71,12 +71,12 @@ export type ProcessPlanTasks =
 const AGAIN =
     "Run next in order, in one script, then call process_plan_tasks again with fresh reads (omit reads to be asked for them)."
 
-export function processPlanTasks(
+export async function processPlanTasks(
     cwd: string,
     input: Static<typeof ProcessPlanTasksSchema>,
     tools: McpToolCatalog,
-): ProcessPlanTasks {
-    const ctx = parentContext(cwd, input.entityDir, tools)
+): Promise<ProcessPlanTasks> {
+    const ctx = await parentContext(cwd, input.entityDir, tools)
     const reads: Reads = input.reads === undefined ? {} : parse(ReadsValidator, input.reads)
     assertEarlierReads(reads)
     const tracker = ctx.tracker
@@ -88,7 +88,7 @@ export function processPlanTasks(
     const links = linkCandidates(ctx, gathered.children, reads, tools)
     if (links.state !== "ready") return links
 
-    const plan = reconcilePlanTaskIssues(
+    const plan = await reconcilePlanTaskIssues(
         cwd,
         {
             entityDir: input.entityDir,
@@ -249,7 +249,7 @@ const call = (server: string, operation: string, args: Record<string, unknown>, 
 
 function githubChildren(
     tracker: GitHubTracker,
-    item: ReturnType<typeof parentContext>["item"],
+    item: ParentContext["item"],
     reads: Reads,
     tools: McpToolCatalog,
 ): Gathered {
@@ -336,7 +336,7 @@ function number(sub: Record<string, unknown>): number {
 
 function linearChildren(
     tracker: LinearTracker,
-    item: ReturnType<typeof parentContext>["item"],
+    item: ParentContext["item"],
     reads: Reads,
     tools: McpToolCatalog,
 ): Gathered {

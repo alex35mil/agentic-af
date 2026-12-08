@@ -1,5 +1,13 @@
 # Upgrading
 
+## Entity records in piton's daemon
+
+An entity's record (Kind, parent, tracker identity, branch, PR intent or parts, provider IDs, its PRs) lives in piton's daemon instead of `metadata.json` and `resource-ids.json`. The workflow tools need a Piton session: outside one (`piton start`, or one of the apps) they refuse and say so. See `workflows/references/artifacts.md#entity-layouts`.
+
+- **Existing work:** the daemon imports each local entity's files once (#630); until then, an entity started before this change isn't known to the workflow tools. Restore it (`restore_epic`, `restore_task`) to continue it now.
+- **Tools:** `resume_integration` returns the record as `entity`. New `set_task_kind` records a Kind change, which was a hand edit. Two writes over the same revision no longer queue: the second refuses as stale, so rerun the step.
+- **Permissions:** if your settings prompt for workflow tools by name, allow `set_task_kind` for the task skill.
+
 ## Lifecycle and Priority writes
 
 `prepare_tracker_mutation` is replaced by `prepare_lifecycle_mutation` (target lifecycle) and `prepare_priority_mutation` (target Priority, or `not set`). Each returns `mutation`, the registered provider call to run unchanged, instead of the tracker context. See `workflows/references/integrations/shared.md#context-tools`.

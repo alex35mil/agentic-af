@@ -328,6 +328,18 @@ export function trackerPlanPublication(record: TrackerRecord): PlanComment | Pla
     return record.provider === "github" ? record.planComment : record.planDocument
 }
 
+/** The published plan's page, once it's published. */
+export function publishedPlanUrl(record: TrackerRecord): string | undefined {
+    const publication = trackerPlanPublication(record)
+    switch (publication.state) {
+        case "published":
+            return publication.url
+        case "unpublished":
+        case "pending":
+            return undefined
+    }
+}
+
 export function trackerRecordFromObject(
     object: TrackerObject,
     repository: { owner: string; repo: string } | undefined,

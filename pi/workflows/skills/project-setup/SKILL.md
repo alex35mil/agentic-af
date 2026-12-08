@@ -63,7 +63,7 @@ When integrations are requested, read [integration roles](../../references/integ
 
 **Before asking questions:**
 
-1. **Existing setup:** summarize it and ask which parts to change. Keep every unmentioned value. When `boundEntityTrackers` lists GitHub work, never replace its configured Project; explain that the user must direct a separate migration.
+1. **Existing setup:** summarize it and ask which parts to change. Keep every unmentioned value. When `boundEntityTrackers` lists GitHub work, never replace its configured Project; explain that the user must direct a separate migration. When it's `unknown`, say why and never replace a configured tracker.
 2. **Files:** never overwrite or silently replace existing setup files.
 3. **One decision at a time:** ask only the current decision, and don't preview later optional ones. Bring up Project Policies only at their own final question, and don't inspect the repository for policy ideas unless the user accepts that help.
 

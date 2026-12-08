@@ -37,7 +37,7 @@ export async function syncPlanTaskBlockers(
     tools: McpToolCatalog,
     options: BlockerOptions,
 ): Promise<PlanTaskBlockersSync> {
-    const ctx = parentContext(cwd, input.entityDir, tools)
+    const ctx = await parentContext(cwd, input.entityDir, tools)
     const tasks = readPlanTasks(ctx)
     const markers = new Map<string, string>()
     for (const task of tasks) {

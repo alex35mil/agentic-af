@@ -4,7 +4,7 @@ Read this when the Task is planned: an Epic's Task or a parent Task's subtask. I
 
 ## Resume
 
-1. **Read the parent:** its `brief.md`, `metadata.json`, `notes.md` when present, and its plan (`epic.md` or `plan.md`). The Task's stored start and target never change.
+1. **Read the parent:** its `brief.md`, `notes.md` when present, and its plan (`epic.md` or `plan.md`). The Task's stored start and target never change.
 2. **Design:** read the Task's issue fresh and follow [a started Task follows its issue](../plan-tasks.md#task-designs).
 
 ## Parent synchronization

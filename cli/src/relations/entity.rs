@@ -84,8 +84,20 @@ pub enum EntityOwner {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum EntityState {
     Planned,
-    Started { directory: PathBuf, shape: EntityShape },
+    Started {
+        directory: PathBuf,
+        shape: EntityShape,
+        workflow: WorkflowState,
+        revision: u64,
+    },
 }
+
+/// A started entity's workflow state: what the workflow tools keep about it beyond its relations (its Kind, accepted
+/// Task list, PR intent, plan publication state, …). The pi package's schema defines and checks it; the daemon stores
+/// it whole and never reads inside it, so its shape is written once. Always a JSON object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorkflowState(pub serde_json::Map<String, serde_json::Value>);
 
 /// A started entity's facts, as a workflow tool reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +107,25 @@ pub struct EntityFacts {
     pub shape: EntityShape,
     /// Its parent's item: an Epic or a parent Task in the same source.
     pub parent: Option<ItemId>,
+    pub workflow: WorkflowState,
+    /// The workflow state's revision the tool read: required for an entity already started, and none for a new one
+    /// (a planned child included), so a write applies only over what was read.
+    pub revision: Option<u64>,
+    /// A change's entity by its current directory, when the change moves it and replaces its item (a Linear Task
+    /// converted to an Epic on a new Project): neither its new directory nor its new item names it yet.
+    pub from: Option<PathBuf>,
+}
+
+/// A started entity, as the source's list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EntitySummary {
+    pub directory: PathBuf,
+    pub shape: EntityShape,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemId>,
+    /// Its item's reference (`#12`, `ENG-12`), as last seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 /// How a request names an entity.
@@ -181,6 +212,11 @@ pub enum OwnerView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParentView {
     pub item: ItemId,
+    /// An Epic or a parent Task.
+    pub kind: EntityKind,
+    /// Its item's reference (`#12`, `ENG-12`), as last seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
 }

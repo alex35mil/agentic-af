@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::{
     relations::{
-        EntityFacts, EntityRef, EntityView, ItemId, ItemStatus, ItemView, Kept, Phase, PullFacts, PullView,
-        RelationError, Repository, Source, TrackerItem, WorkerRow,
+        EntityFacts, EntityRef, EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Kept, Phase, PullFacts,
+        PullView, RelationError, Repository, Source, TrackerItem, WorkerRow, WorkflowState,
     },
     session::{SessionKey, context::PullState, lock, now_ms},
 };
@@ -23,6 +23,33 @@ impl super::Daemon {
     /// A recorded entity's facts changed.
     pub fn entity_changed(&self, source: &Path, facts: &EntityFacts) -> Result<EntityView> {
         lock(&self.state).change_entity(source, facts)
+    }
+
+    /// A started entity's workflow state, over the revision the tool read.
+    pub fn entity_workflow(
+        &self,
+        source: &Path,
+        directory: &Path,
+        revision: u64,
+        workflow: &WorkflowState,
+    ) -> Result<EntityView> {
+        lock(&self.state).set_workflow(source, directory, revision, workflow)
+    }
+
+    /// A pull request the forge proved isn't the entity's.
+    pub fn pull_forgotten(
+        &self,
+        source: &Path,
+        directory: &Path,
+        repository: &Repository,
+        number: u64,
+    ) -> Result<EntityView> {
+        lock(&self.state).forget_pull(source, directory, repository, number)
+    }
+
+    /// The source's started entities.
+    pub fn started_entities(&self, source: &Path) -> Result<Vec<EntitySummary>> {
+        lock(&self.state).started_entities(source)
     }
 
     pub fn plan_published(&self, source: &Path, directory: &Path, url: &str) -> Result<EntityView> {

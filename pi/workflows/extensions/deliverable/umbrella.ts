@@ -16,10 +16,10 @@ export const UmbrellaInputSchema = Type.Object(
 export const UmbrellaInputValidator = compile(UmbrellaInputSchema)
 
 /** The parent's root and umbrella branch; refuses a parent that has none. */
-function umbrellaOf(parentDir: string, cwd: string): { root: string; branch: string } {
+async function umbrellaOf(parentDir: string, cwd: string): Promise<{ root: string; branch: string }> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
-    const parent = readParent(root, resolveEntityDirectory(root, cwd, parentDir))
+    const parent = await readParent(root, resolveEntityDirectory(root, cwd, parentDir))
     const umbrella = parent.status.umbrella
     if (!umbrella)
         throw new Error(
@@ -52,13 +52,13 @@ function syncNext(sync: UmbrellaSync): string {
     throw new Error("unreachable: every sync state has a next step")
 }
 
-export function runUmbrellaSync(parentDir: string, cwd: string): UmbrellaSyncResult {
-    const { root, branch } = umbrellaOf(parentDir, cwd)
+export async function runUmbrellaSync(parentDir: string, cwd: string): Promise<UmbrellaSyncResult> {
+    const { root, branch } = await umbrellaOf(parentDir, cwd)
     const sync = syncUmbrellaBranch(root, branch)
     return { ...sync, next: syncNext(sync) }
 }
 
-export function runUmbrellaPush(parentDir: string, cwd: string): UmbrellaPush {
-    const { root, branch } = umbrellaOf(parentDir, cwd)
+export async function runUmbrellaPush(parentDir: string, cwd: string): Promise<UmbrellaPush> {
+    const { root, branch } = await umbrellaOf(parentDir, cwd)
     return pushUmbrellaBranch(root, branch)
 }

@@ -1,25 +1,30 @@
 import * as cp from "node:child_process"
 import * as path from "node:path"
 
-import { readEntityStatus, writeEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import { planAcceptance } from "../workflows/extensions/__lib/plan-tasks.ts"
+import { writeEntityStatus } from "./fake-daemon.ts"
 
 /** Records an Epic's relation and Task list in `source` as accepted, as accept_plan_tasks leaves it. */
-export function acceptTaskList(epicDirectory: string, source: string): void {
-    const status = readEntityStatus(epicDirectory)
+export async function acceptTaskList(epicDirectory: string, source: string): Promise<void> {
+    const status = await readEntityStatus(epicDirectory)
     if (status.entity !== "epic") throw new Error(`not an Epic: ${epicDirectory}`)
-    writeEntityStatus(epicDirectory, { ...status, accepted: planAcceptance(source, "epic") })
+    await writeEntityStatus(epicDirectory, { ...status, accepted: planAcceptance(source, "epic") })
 }
 
 /**
- * Gives an Epic the umbrella branch accepting an umbrella plan would: `git branch <name> <base>`, recorded in its
- * metadata, with its plan's `**Branch relation:**` and `**Umbrella branch:**` lines for `source` to carry.
+ * Gives an Epic the umbrella branch accepting an umbrella plan would: `git branch <name> <base>`, recorded with it,
+ * with its plan's `**Branch relation:**` and `**Umbrella branch:**` lines for `source` to carry.
  */
-export function umbrellaEpic(root: string, epicDirectory: string, name = `${path.basename(epicDirectory)}`): string {
-    const status = readEntityStatus(epicDirectory)
+export async function umbrellaEpic(
+    root: string,
+    epicDirectory: string,
+    name = `${path.basename(epicDirectory)}`,
+): Promise<string> {
+    const status = await readEntityStatus(epicDirectory)
     if (status.entity !== "epic") throw new Error(`not an Epic: ${epicDirectory}`)
     cp.execFileSync("git", ["branch", name, status.base], { cwd: root })
-    writeEntityStatus(epicDirectory, { ...status, umbrella: { name } })
+    await writeEntityStatus(epicDirectory, { ...status, umbrella: { name } })
     return `**Branch relation:** \`umbrella\`\n**Umbrella branch:** \`${name}\`\n`
 }
 

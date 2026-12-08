@@ -485,12 +485,16 @@ pub enum Request {
     /// (`daemon/context.rs`).
     Changed { server: String },
     /// A workflow entity started in this session (`relations.rs`): the session takes its item up.
+    /// It carries the entity's workflow state, and the revision read when the entity is already started.
     EntityStarted {
         directory: std::path::PathBuf,
         owner: crate::relations::EntityOwner,
         shape: crate::relations::EntityShape,
         #[serde(default)]
         parent: Option<crate::relations::ItemId>,
+        workflow: crate::relations::WorkflowState,
+        #[serde(default)]
+        revision: Option<u64>,
     },
     /// A recorded entity's facts changed: its branch, kind, parent, or directory.
     EntityChanged {
@@ -499,6 +503,18 @@ pub enum Request {
         shape: crate::relations::EntityShape,
         #[serde(default)]
         parent: Option<crate::relations::ItemId>,
+        workflow: crate::relations::WorkflowState,
+        #[serde(default)]
+        revision: Option<u64>,
+        /// The entity's current directory, for a change that moves it and replaces its item at once.
+        #[serde(default)]
+        from: Option<std::path::PathBuf>,
+    },
+    /// A started entity's workflow state changed, over the revision the tool read.
+    EntityWorkflow {
+        directory: std::path::PathBuf,
+        revision: u64,
+        workflow: crate::relations::WorkflowState,
     },
     /// An entity's plan was published at `url`.
     PlanPublished { directory: std::path::PathBuf, url: String },
@@ -518,6 +534,12 @@ pub enum Request {
         #[serde(default)]
         part: Option<super::relations::PartRequest>,
     },
+    /// A pull request the forge proved isn't the entity's: forget it.
+    PullForgotten {
+        directory: std::path::PathBuf,
+        repository: crate::relations::Repository,
+        number: u64,
+    },
     /// A workflow tool set an item's lifecycle.
     ItemStatus {
         item: crate::relations::ItemId,
@@ -536,6 +558,8 @@ pub enum Request {
     },
     /// An entity and its relations, by its directory or its item.
     Relations { by: super::relations::ByRequest },
+    /// The session's source's started entities. A struct variant, so a stray field is refused.
+    Entities {},
 }
 
 impl Request {
@@ -555,13 +579,16 @@ impl Request {
             Request::Changed { .. } => "changed",
             Request::EntityStarted { .. } => "entity_started",
             Request::EntityChanged { .. } => "entity_changed",
+            Request::EntityWorkflow { .. } => "entity_workflow",
             Request::PlanPublished { .. } => "plan_published",
             Request::ChildrenPlanned { .. } => "children_planned",
             Request::PullRecorded { .. } => "pull_recorded",
+            Request::PullForgotten { .. } => "pull_forgotten",
             Request::ItemStatus { .. } => "item_status",
             Request::ItemPhase { .. } => "item_phase",
             Request::PullState { .. } => "pull_state",
             Request::Relations { .. } => "relations",
+            Request::Entities {} => "entities",
         }
     }
 
@@ -589,13 +616,16 @@ impl Request {
             // The workflow tools report what they did; the tracker and forge stay the truth.
             Request::EntityStarted { .. }
             | Request::EntityChanged { .. }
+            | Request::EntityWorkflow { .. }
             | Request::PlanPublished { .. }
             | Request::ChildrenPlanned { .. }
             | Request::PullRecorded { .. }
+            | Request::PullForgotten { .. }
             | Request::ItemStatus { .. }
             | Request::ItemPhase { .. }
             | Request::PullState { .. }
-            | Request::Relations { .. } => Asks::Never,
+            | Request::Relations { .. }
+            | Request::Entities {} => Asks::Never,
         }
     }
 }
@@ -706,6 +736,8 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
                 owner,
                 shape,
                 parent,
+                workflow,
+                revision,
             },
             Caller::Pi { session },
         ) => Ok(Authorized::Relation {
@@ -715,6 +747,9 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
                 owner,
                 shape,
                 parent,
+                workflow,
+                revision,
+                from: None,
             }),
         }),
         (
@@ -723,6 +758,9 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
                 owner,
                 shape,
                 parent,
+                workflow,
+                revision,
+                from,
             },
             Caller::Pi { session },
         ) => Ok(Authorized::Relation {
@@ -732,7 +770,44 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
                 owner,
                 shape,
                 parent,
+                workflow,
+                revision,
+                from,
             }),
+        }),
+        (
+            Request::EntityWorkflow {
+                directory,
+                revision,
+                workflow,
+            },
+            Caller::Pi { session },
+        ) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::EntityWorkflow {
+                directory,
+                revision,
+                workflow,
+            },
+        }),
+        (
+            Request::PullForgotten {
+                directory,
+                repository,
+                number,
+            },
+            Caller::Pi { session },
+        ) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::PullForgotten {
+                directory,
+                repository,
+                number,
+            },
+        }),
+        (Request::Entities {}, Caller::Pi { session }) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::Entities,
         }),
         (Request::PlanPublished { directory, url }, Caller::Pi { session }) => Ok(Authorized::Relation {
             session,
@@ -805,13 +880,16 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
             | Request::WorkerDelete { .. }
             | Request::EntityStarted { .. }
             | Request::EntityChanged { .. }
+            | Request::EntityWorkflow { .. }
             | Request::PlanPublished { .. }
             | Request::ChildrenPlanned { .. }
             | Request::PullRecorded { .. }
+            | Request::PullForgotten { .. }
             | Request::ItemStatus { .. }
             | Request::ItemPhase { .. }
             | Request::PullState { .. }
-            | Request::Relations { .. }),
+            | Request::Relations { .. }
+            | Request::Entities {}),
             Caller::PiChild { .. } | Caller::Call { .. } | Caller::Launcher { .. },
         ) => Err(not_allowed(&request)),
         (request @ Request::Launched { .. }, Caller::Pi { .. } | Caller::PiChild { .. } | Caller::Call { .. }) => {
@@ -1019,15 +1097,18 @@ mod tests {
             r#"{"token":"t","request":{"type":"worker_list"}}"#,
             r#"{"token":"t","request":{"type":"worker_delete","path":"/p/r.workers/x"}}"#,
             r#"{"token":"t","request":{"type":"changed","server":"github"}}"#,
-            r#"{"token":"t","request":{"type":"entity_started","directory":"/p/.piton/.local/tasks/1-x","owner":{"kind":"tracked","item":{"id":"github:o/r#1","title":"X"}},"shape":{"kind":"task","branch":{"name":"1-x","start":"main","target":"main"}}}}"#,
-            r#"{"token":"t","request":{"type":"entity_changed","directory":"/p/.piton/.local/tasks/1-x","owner":{"kind":"local","title":"X"},"shape":{"kind":"parent_task","branches":{"base":"main","relation":"none"}},"parent":"github:o/r#9"}}"#,
+            r#"{"token":"t","request":{"type":"entity_started","directory":"/p/.piton/.local/tasks/1-x","owner":{"kind":"tracked","item":{"id":"github:o/r#1","title":"X"}},"shape":{"kind":"task","branch":{"name":"1-x","start":"main","target":"main"}},"workflow":{"kind":"feature"}}}"#,
+            r#"{"token":"t","request":{"type":"entity_changed","directory":"/p/.piton/.local/tasks/1-x","owner":{"kind":"local","title":"X"},"shape":{"kind":"parent_task","branches":{"base":"main","relation":"none"}},"parent":"github:o/r#9","workflow":{},"revision":3}}"#,
+            r#"{"token":"t","request":{"type":"entity_workflow","directory":"/p/.piton/.local/tasks/1-x","revision":3,"workflow":{"kind":"chore"}}}"#,
             r#"{"token":"t","request":{"type":"plan_published","directory":"/p/.piton/.local/tasks/1-x","url":"https://u"}}"#,
             r#"{"token":"t","request":{"type":"children_planned","parent":"linear:project:p","children":[{"id":"linear:issue:i","reference":"ENG-1","title":"T"}]}}"#,
             r#"{"token":"t","request":{"type":"pull_recorded","directory":"/p/.piton/.local/tasks/1-x","repository":"o/r","number":2,"url":"https://u","head":"1-x","target":"main","part":{"title":"First"}}}"#,
+            r#"{"token":"t","request":{"type":"pull_forgotten","directory":"/p/.piton/.local/tasks/1-x","repository":"o/r","number":2}}"#,
             r#"{"token":"t","request":{"type":"item_status","item":"github:o/r#1","status":"in_review"}}"#,
             r#"{"token":"t","request":{"type":"item_phase","item":"github:o/r#1","phase":null}}"#,
             r#"{"token":"t","request":{"type":"pull_state","repository":"o/r","number":2,"state":"merged"}}"#,
             r#"{"token":"t","request":{"type":"relations","by":{"kind":"item","item":"github:o/r#1"}}}"#,
+            r#"{"token":"t","request":{"type":"entities"}}"#,
         ];
         let allowed = |line: &str, caller| {
             let request = serde_json::from_str::<Envelope>(line).unwrap().request;
@@ -1069,6 +1150,9 @@ mod tests {
                 // Only pi's process reports its MCP writes: its MCP calls run there.
                 [true, false, false, false],
                 // Relations: only pi's process, where the workflow tools run, records and reads them.
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
                 [true, false, false, false],
                 [true, false, false, false],
                 [true, false, false, false],
@@ -1175,7 +1259,12 @@ mod tests {
             r#"{"token":"t","request":{"type":"pull_state","repository":"o/r","number":2,"state":"approved"}}"#,
             r#"{"token":"t","request":{"type":"pull_state","repository":"r","number":2,"state":"open"}}"#,
             r#"{"token":"t","request":{"type":"relations","by":{"kind":"item","item":"github:o/r#1"},"x":1}}"#,
-            r#"{"token":"t","request":{"type":"entity_started","directory":"/d","owner":{"kind":"local","title":"X"},"shape":{"kind":"epic","branch":{"name":"a","start":"b","target":"c"}}}}"#,
+            r#"{"token":"t","request":{"type":"entity_started","directory":"/d","owner":{"kind":"local","title":"X"},"shape":{"kind":"epic","branch":{"name":"a","start":"b","target":"c"}},"workflow":{}}}"#,
+            // The workflow state is an object, and every started entity carries one.
+            r#"{"token":"t","request":{"type":"entity_started","directory":"/d","owner":{"kind":"local","title":"X"},"shape":{"kind":"task","branch":{"name":"a","start":"b","target":"b"}},"workflow":[1]}}"#,
+            r#"{"token":"t","request":{"type":"entity_started","directory":"/d","owner":{"kind":"local","title":"X"},"shape":{"kind":"task","branch":{"name":"a","start":"b","target":"b"}}}}"#,
+            r#"{"token":"t","request":{"type":"entity_workflow","directory":"/d","workflow":{}}}"#,
+            r#"{"token":"t","request":{"type":"entities","x":1}}"#,
             r#"{"token":"t","request":{"type":"children_planned","parent":"github:o/r#1","children":[{"id":"x","title":"T"}]}}"#,
         ] {
             assert!(serde_json::from_str::<Envelope>(bad).is_err(), "{bad}");
