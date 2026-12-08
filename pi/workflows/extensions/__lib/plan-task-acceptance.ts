@@ -1,7 +1,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { type EntityStatus, readEntityStatus, writeEntityStatus } from "./entity.js"
+import { type Entity, type EntityStatus, readEntity, saveEntity } from "./entity.js"
 import * as Git from "../../../extensions/__lib/git.js"
 import * as Branch from "./branch.js"
 import { type ParentKind, type ParentPlan, parentPlan, type ParentStatus } from "./parent.js"
@@ -89,7 +89,8 @@ export async function acceptPlanTasks(
     directory: string,
     options: AcceptPlanTasksOptions,
 ): Promise<AcceptPlanTasksResult> {
-    const status = readEntityStatus(directory)
+    const entity = await readEntity(directory)
+    const status = entity.status
     const plan = listingPlan(status)
     const cycle = readReviewCycle(directory, "plan")
     switch (cycle.state) {
@@ -123,11 +124,11 @@ export async function acceptPlanTasks(
         case "epic":
         case "parentTask": {
             const umbrella = ensureUmbrella(directory, source, plan, status, current.relation, options)
-            writeEntityStatus(directory, { ...status, ...umbrella.record, accepted: current })
+            await saveEntity(entity, { ...status, ...umbrella.record, accepted: current })
             return { state: "accepted", relation: current.relation, tasks: current.tasks, umbrella: umbrella.outcome }
         }
         case "task":
-            return becomeParent(directory, source, plan, status, current, options)
+            return becomeParent({ ...entity, status }, source, plan, current, options)
     }
 }
 
@@ -174,13 +175,13 @@ function ensureUmbrella(
 type DeliverableTask = Extract<EntityStatus, { entity: "task" }>
 
 async function becomeParent(
-    directory: string,
+    entity: Entity & { status: DeliverableTask },
     planPath: string,
     plan: ParentPlan,
-    status: DeliverableTask,
     accepted: AcceptedPlan,
     options: AcceptPlanTasksOptions,
 ): Promise<AcceptPlanTasksResult> {
+    const { directory, status } = entity
     if (accepted.tasks.length === 0)
         throw new Error("plan.md's `## Subtasks` lists no subtask; a parent Task needs at least one")
     const parent = status.parent
@@ -217,7 +218,7 @@ async function becomeParent(
     }
     // Metadata first: once it's a parent Task nothing reads the Task branch, so one left behind is only a leftover.
     const { branch: _branch, forge: _forge, parts: _parts, tracker: _tracker, ...rest } = status
-    writeEntityStatus(directory, { ...rest, entity: "parentTask", tracker, parent, base: start, accepted })
+    const became = await saveEntity(entity, { ...rest, entity: "parentTask", tracker, parent, base: start, accepted })
     const kept: string[] = []
     if (commit) {
         try {
@@ -235,10 +236,10 @@ async function becomeParent(
     }
     // The umbrella branch takes the parent's directory name, which the Task branch had too: it's created only after
     // the Task branch is gone.
-    const parentStatus = readEntityStatus(directory)
+    const parentStatus = became.status
     if (parentStatus.entity !== "parentTask") throw new Error(`${directory} didn't become a parent Task`)
     const umbrella = ensureUmbrella(directory, planPath, plan, parentStatus, accepted.relation, options)
-    if (umbrella.record.umbrella) writeEntityStatus(directory, { ...parentStatus, ...umbrella.record })
+    if (umbrella.record.umbrella) await saveEntity(became, { ...parentStatus, ...umbrella.record })
     return {
         state: "becameParent",
         relation: accepted.relation,

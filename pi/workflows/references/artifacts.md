@@ -40,21 +40,20 @@ Precedence is in [core approvals](./core.md#approvals).
 
 ```text
 .piton/.local/epics/<reference>-<slug>/
-  brief.md  metadata.json  epic.md  resource-ids.json  notes.md  scratch/  reviews/
+  brief.md  epic.md  notes.md  scratch/  reviews/
   tasks/<reference>-<slug>/          # its Tasks
 
 .piton/.local/tasks/<reference>-<slug>/
   brief.md             # The approved Request.
-  metadata.json        # Kind, parent, tracker identity, branch contract, PR intent or parts; authoritative.
   plan.md              # Absent on the direct path.
   result.md, report.md # The completion artifact.
-  resource-ids.json    # Scoped provider IDs; disposable.
   notes.md  pending.md  designs/  scratch/
   reviews/<phase>-NNN/ # Review rounds, below.
   parts/<NN>-<slug>/   # A Task in parts: each finished part's result and review rounds.
   tasks/               # A parent Task's subtasks.
 ```
 
+- An entity's record (Kind, parent, tracker identity, branch contract, PR intent or parts, provider IDs) is no file: piton's daemon keeps it, so the workflow tools need a Piton session. Resume reads it from `resume_integration`.
 - The tracker decides a Task's parent; the directory mirrors it, and resume re-checks it. Only a planned Task updates its parent's files.
 - A Task that ships in parts records `parts` instead of PR intent ([parts](./deliverable/parts.md)).
 - An Epic converted from a Task keeps the Task's brief, notes, and scratch; the Task's plan, pending list, and designs sit in `scratch/` as `task-*` files.

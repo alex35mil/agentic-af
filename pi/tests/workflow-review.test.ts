@@ -47,6 +47,8 @@ import {
     PLAN_COMMIT_STEP_CHECKS,
 } from "../workflows/extensions/review/checks.ts"
 import { writeConfig } from "./host-runtime.ts"
+import { writeEntityStatus } from "./fake-daemon.ts"
+import { type EntityStatus, readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 
 function runResult(finalOutput: string, exitCode = 0): ReviewAgentRunResult {
     return { exitCode, finalOutput, stderr: "", events: [] }
@@ -163,7 +165,6 @@ describe("workflow reviewer isolation", () => {
             const source = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-review-source-"))
             const entityDir = ".piton/.local/tasks/7-example"
             const directory = path.join(repository, entityDir)
-            const metadataPath = path.join(directory, "metadata.json")
             try {
                 cp.execFileSync("git", ["init", "-q", repository])
                 if (layout === "linked") {
@@ -223,10 +224,10 @@ describe("workflow reviewer isolation", () => {
                     path.join(reviewRoundDir(directory, category, round), "candidate.md")
 
                 // No review category requires a Phase.
-                const before = JSON.stringify(metadata)
-                fs.writeFileSync(metadataPath, before)
+                await writeEntityStatus(directory, metadata as EntityStatus)
+                const before = await readEntityStatus(directory)
                 await reachesReviewer({ phase: "plan" })
-                assert.equal(fs.readFileSync(metadataPath, "utf-8"), before)
+                assert.deepEqual(await readEntityStatus(directory), before)
                 assert.deepEqual(pass("plan", 1), { kind: "review" })
                 assert.equal(fs.readFileSync(candidate("plan", 1), "utf-8"), plan)
 
@@ -341,40 +342,38 @@ describe("workflow reviewer isolation", () => {
             } as never)
             const ctx = { cwd: repository } as never
             const stopBeforeRunner = new Error("Reached the reviewer subprocess boundary")
-            const entity = (
+            const entity = async (
                 relative: string,
                 fields: Record<string, unknown>,
                 files: Record<string, string>,
-            ): string => {
+            ): Promise<string> => {
                 const directory = path.join(repository, relative)
                 fs.mkdirSync(directory, { recursive: true })
-                fs.writeFileSync(
-                    path.join(directory, "metadata.json"),
-                    JSON.stringify({
-                        title: "Example",
-                        // The directory is named `7-<slug>`.
-                        slug: path.basename(directory).replace(/^7-/, ""),
-                        // A Task records its branch; an Epic, its base.
-                        ...(fields.entity === "epic"
-                            ? { base: "main" }
-                            : {
-                                  branch: {
-                                      state: "ready",
-                                      name: path.basename(directory),
-                                      start: "main",
-                                      target: "main",
-                                      source: "generated",
-                                  },
-                              }),
-                        tracker: {
-                            provider: "github",
-                            repository: { owner: "example", repo: "project" },
-                            external: { issueNumber: 7 },
-                            planComment: { state: "unpublished" },
-                        },
-                        ...fields,
-                    }),
-                )
+                // The directory is named `<issue>-<slug>`; each entity has its own issue.
+                const [, issueNumber, slug] = /^(\d+)-(.+)$/.exec(path.basename(directory))!
+                await writeEntityStatus(directory, {
+                    title: "Example",
+                    slug,
+                    // A Task records its branch; an Epic, its base.
+                    ...(fields.entity === "epic"
+                        ? { base: "main" }
+                        : {
+                              branch: {
+                                  state: "ready",
+                                  name: path.basename(directory),
+                                  start: "main",
+                                  target: "main",
+                                  source: "generated",
+                              },
+                          }),
+                    tracker: {
+                        provider: "github",
+                        repository: { owner: "example", repo: "project" },
+                        external: { issueNumber: Number(issueNumber) },
+                        planComment: { state: "unpublished" },
+                    },
+                    ...fields,
+                } as EntityStatus)
                 for (const [name, content] of Object.entries(files))
                     fs.writeFileSync(path.join(directory, name), content)
                 return directory
@@ -408,12 +407,17 @@ describe("workflow reviewer isolation", () => {
                     : []
                 return after.filter((entry) => !before.includes(entry))
             }
+            let issues = 10
             const standalone = (kind: string, files: Record<string, string>, slug: string) =>
-                entity(`.piton/.local/tasks/7-${slug}`, { entity: "task", kind, parent: { kind: "none" } }, files)
+                entity(
+                    `.piton/.local/tasks/${issues++}-${slug}`,
+                    { entity: "task", kind, parent: { kind: "none" } },
+                    files,
+                )
             const result = { "result.md": "# Result\n\nDone.\n" }
 
             // Each rejected precondition leaves no new round behind.
-            for (const [tool, directory, phase, message] of [
+            for (const [tool, created, phase, message] of [
                 ["review_task", standalone("feature", {}, "no-plan"), "plan", /plan review requires plan\.md/],
                 [
                     "review_task",
@@ -453,48 +457,41 @@ describe("workflow reviewer isolation", () => {
                     "plan",
                     /doesn't parse/,
                 ],
-                [
-                    "review_task",
-                    entity(
-                        ".piton/.local/tasks/orphan/work/7-example",
-                        { entity: "task", kind: "feature", parent: { kind: "none" } },
-                        { "plan.md": "# Plan\n" },
-                    ),
-                    "plan",
-                    // Reading a Task's metadata already requires its containing Epic.
-                    /a Task lives under/,
-                ],
-            ] as const)
+            ] as const) {
+                const directory = await created
                 assert.deepEqual(await run(tool, directory, phase, message), [], `${tool} ${phase}: ${message}`)
+            }
+            // A directory piton's daemon has no entity for isn't reviewed either.
+            const orphan = path.join(repository, ".piton/.local/tasks/orphan/work/7-example")
+            fs.mkdirSync(orphan, { recursive: true })
+            fs.writeFileSync(path.join(orphan, "plan.md"), "# Plan\n")
+            assert.deepEqual(await run("review_task", orphan, "plan", /unknown_entity/), [])
 
             // Once fixed, the first real review takes round 001.
-            const fixed = standalone("feature", {}, "fixed")
+            const fixed = await standalone("feature", {}, "fixed")
             assert.deepEqual(await run("review_task", fixed, "final", /requires a non-empty result\.md/), [])
             fs.writeFileSync(path.join(fixed, "result.md"), result["result.md"])
             assert.deepEqual(await run("review_task", fixed, "final", stopBeforeRunner), ["final-001"])
 
             // A parent Task without an umbrella branch has nothing to deliver: review_task reviews its plan, and refuses
             // a final review and an interim one.
-            const parent = path.join(repository, ".piton/.local/tasks/7-parent")
+            const parent = path.join(repository, ".piton/.local/tasks/8-parent")
             fs.mkdirSync(parent, { recursive: true })
-            fs.writeFileSync(
-                path.join(parent, "metadata.json"),
-                JSON.stringify({
-                    title: "Example",
-                    slug: "parent",
-                    entity: "parentTask",
-                    kind: "feature",
-                    parent: { kind: "none" },
-                    tracker: {
-                        provider: "github",
-                        repository: { owner: "example", repo: "project" },
-                        external: { issueNumber: 7 },
-                        planComment: { state: "unpublished" },
-                    },
-                    base: "main",
-                    accepted: { relation: "none", tasks: [] },
-                }),
-            )
+            await writeEntityStatus(parent, {
+                title: "Example",
+                slug: "parent",
+                entity: "parentTask",
+                kind: "feature",
+                parent: { kind: "none" },
+                tracker: {
+                    provider: "github",
+                    repository: { owner: "example", repo: "project" },
+                    external: { issueNumber: 8 },
+                    planComment: { state: "unpublished" },
+                },
+                base: "main",
+                accepted: { relation: "none", tasks: [] },
+            } as EntityStatus)
             fs.writeFileSync(path.join(parent, "brief.md"), "# Brief\n\nSplit.\n")
             fs.writeFileSync(path.join(parent, "plan.md"), "# Plan\n\n## Overview\n\nSplit.\n\n## Subtasks\n")
             assert.deepEqual(await run("review_task", parent, "final", /no umbrella branch|without an umbrella/), [])
@@ -905,23 +902,20 @@ describe("workflow reviewer isolation", () => {
             fs.mkdirSync(path.join(taskDir, "reviews"), { recursive: true })
             fs.writeFileSync(path.join(taskDir, "brief.md"), "# Brief\n")
             fs.writeFileSync(path.join(taskDir, "plan.md"), "# Root cause\n\nUnique bugfix evidence.\n")
-            fs.writeFileSync(
-                path.join(taskDir, "metadata.json"),
-                JSON.stringify({
-                    title: "Example",
-                    branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
-                    slug: "example",
-                    tracker: {
-                        provider: "github",
-                        repository: { owner: "example", repo: "project" },
-                        external: { issueNumber: 7 },
-                        planComment: { state: "unpublished" },
-                    },
-                    entity: "task",
-                    kind: "bugfix",
-                    parent: { kind: "none" },
-                }),
-            )
+            await writeEntityStatus(taskDir, {
+                title: "Example",
+                branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
+                slug: "example",
+                tracker: {
+                    provider: "github",
+                    repository: { owner: "example", repo: "project" },
+                    external: { issueNumber: 7 },
+                    planComment: { state: "unpublished" },
+                },
+                entity: "task",
+                kind: "bugfix",
+                parent: { kind: "none" },
+            } as EntityStatus)
             const deliverablePrompt = await buildDeliverableReviewPrompt({ cwd: repository } as never, taskDir, {
                 phase: "interim",
             })
@@ -940,7 +934,7 @@ describe("workflow reviewer isolation", () => {
             assert.doesNotMatch(deliverablePrompt, /## Findings/)
 
             // Final review requires the kind's completion artifact.
-            assert.throws(
+            await assert.rejects(
                 () => assertReviewPreconditions(taskDir, "final"),
                 /bugfix final review requires a non-empty result\.md/,
             )
@@ -951,17 +945,17 @@ describe("workflow reviewer isolation", () => {
             )
             const pendingPath = path.join(taskDir, "pending.md")
             assert.equal(fs.existsSync(pendingPath), false)
-            assert.doesNotThrow(() => assertReviewPreconditions(taskDir, "final"))
+            await assertReviewPreconditions(taskDir, "final")
             // Interim review needs no completion artifact.
             fs.rmSync(draftPath)
-            assert.doesNotThrow(() => assertReviewPreconditions(taskDir, "interim"))
+            await assertReviewPreconditions(taskDir, "interim")
             fs.writeFileSync(draftPath, "# Result\n\n## Overview\n\n- Fixed the defect.\n")
 
             fs.writeFileSync(pendingPath, "# Pending\n\n- [x] Resolved item\n")
-            assert.doesNotThrow(() => assertReviewPreconditions(taskDir, "final"))
+            await assertReviewPreconditions(taskDir, "final")
             for (const entry of ["- [ ] Unresolved item", "1. [ ] Ordered unresolved item"]) {
                 fs.writeFileSync(pendingPath, `# Pending\n\n${entry}\n`)
-                assert.throws(
+                await assert.rejects(
                     () => assertReviewPreconditions(taskDir, "final"),
                     /requires zero unchecked pending entries; unresolved entries: line 3/,
                 )
@@ -996,22 +990,22 @@ describe("workflow reviewer isolation", () => {
             )
             fs.rmSync(draftPath)
 
-            const metadataPath = path.join(taskDir, "metadata.json")
             const reportDraftPath = path.join(taskDir, "report.md")
+            const setKind = async (kind: string) =>
+                await writeEntityStatus(taskDir, { ...(await readEntityStatus(taskDir)), kind } as EntityStatus)
             for (const kind of ["audit", "research"] as const) {
-                const currentMetadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8")) as Record<string, unknown>
-                fs.writeFileSync(metadataPath, JSON.stringify({ ...currentMetadata, kind }))
+                await setKind(kind)
                 fs.rmSync(reportDraftPath, { force: true })
                 // A result.md never satisfies a kind that delivers a report.
                 fs.writeFileSync(path.join(taskDir, "result.md"), "# Result\n\nWrong artifact.\n")
-                assert.throws(
+                await assert.rejects(
                     () => assertReviewPreconditions(taskDir, "final"),
                     new RegExp(`${kind} final review requires a non-empty report\\.md`),
                 )
                 fs.rmSync(path.join(taskDir, "result.md"))
                 for (const content of ["", " \n\t"]) {
                     fs.writeFileSync(reportDraftPath, content)
-                    assert.throws(
+                    await assert.rejects(
                         () => assertReviewPreconditions(taskDir, "final"),
                         new RegExp(`${kind} final review requires a non-empty report\\.md`),
                     )
@@ -1026,10 +1020,7 @@ describe("workflow reviewer isolation", () => {
             })
             assert.match(researchPrompt, /Research focus: question and boundaries/)
             assert.match(researchPrompt, /Supported conclusion/)
-            fs.writeFileSync(
-                metadataPath,
-                JSON.stringify({ ...JSON.parse(fs.readFileSync(metadataPath, "utf-8")), kind: "audit" }),
-            )
+            await setKind("audit")
             const auditPrompt = await buildDeliverableReviewPrompt({ cwd: repository } as never, taskDir, {
                 phase: "final",
                 completionSnapshot: researchSnapshot,
@@ -1058,23 +1049,20 @@ describe("workflow reviewer isolation", () => {
             fs.writeFileSync(path.join(taskDir, "brief.md"), "# Brief\n")
             fs.writeFileSync(path.join(taskDir, "plan.md"), "# Plan\n\n## Overview\n\nAdd a concept.\n")
             fs.writeFileSync(path.join(taskDir, "result.md"), "# Result\n\n## Overview\n\n- Added it.\n")
-            fs.writeFileSync(
-                path.join(taskDir, "metadata.json"),
-                JSON.stringify({
-                    title: "Example",
-                    branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
-                    slug: "example",
-                    tracker: {
-                        provider: "github",
-                        repository: { owner: "example", repo: "project" },
-                        external: { issueNumber: 7 },
-                        planComment: { state: "unpublished" },
-                    },
-                    entity: "task",
-                    kind: "feature",
-                    parent: { kind: "none" },
-                }),
-            )
+            await writeEntityStatus(taskDir, {
+                title: "Example",
+                branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
+                slug: "example",
+                tracker: {
+                    provider: "github",
+                    repository: { owner: "example", repo: "project" },
+                    external: { issueNumber: 7 },
+                    planComment: { state: "unpublished" },
+                },
+                entity: "task",
+                kind: "feature",
+                parent: { kind: "none" },
+            } as EntityStatus)
             const ctx = { cwd: repository } as never
             const plan = () =>
                 buildDeliverableReviewPrompt(ctx, taskDir, {
@@ -1157,23 +1145,20 @@ describe("workflow reviewer isolation", () => {
             const directory = path.join(root, entityDir)
             fs.mkdirSync(directory, { recursive: true })
             fs.writeFileSync(path.join(directory, "plan.md"), "# Plan\n\n## Overview\n\nAccepted.\n")
-            fs.writeFileSync(
-                path.join(directory, "metadata.json"),
-                JSON.stringify({
-                    title: "Example",
-                    slug: "example",
-                    entity: "task",
-                    kind: "feature",
-                    parent: { kind: "none" },
-                    branch: { state: "ready", name: branch, start: "main", target: "main", source: "generated" },
-                    tracker: {
-                        provider: "github",
-                        repository: { owner: "example", repo: "project" },
-                        external: { issueNumber: 7 },
-                        planComment: { state: "unpublished" },
-                    },
-                }),
-            )
+            await writeEntityStatus(directory, {
+                title: "Example",
+                slug: "example",
+                entity: "task",
+                kind: "feature",
+                parent: { kind: "none" },
+                branch: { state: "ready", name: branch, start: "main", target: "main", source: "generated" },
+                tracker: {
+                    provider: "github",
+                    repository: { owner: "example", repo: "project" },
+                    external: { issueNumber: 7 },
+                    planComment: { state: "unpublished" },
+                },
+            } as EntityStatus)
             const tools: Parameters<ExtensionAPI["registerTool"]>[0][] = []
             registerReviewTools({
                 events: createEventBus(),
@@ -1249,7 +1234,7 @@ describe("workflow reviewer isolation", () => {
                 },
             }
             fs.mkdirSync(path.join(root, epicDir), { recursive: true })
-            fs.writeFileSync(path.join(root, epicDir, "metadata.json"), JSON.stringify(epicMetadata))
+            await writeEntityStatus(path.join(root, epicDir), epicMetadata as EntityStatus)
             fs.writeFileSync(path.join(root, epicDir, "brief.md"), "# Brief\n\nUmbrella.\n")
             await assert.rejects(
                 respond.execute(
@@ -1281,10 +1266,10 @@ describe("workflow reviewer isolation", () => {
                 /this Epic has no umbrella branch/,
             )
             // With an umbrella branch, the round records it against the base, and the parent prompt reviews it.
-            fs.writeFileSync(
-                path.join(root, epicDir, "metadata.json"),
-                JSON.stringify({ ...epicMetadata, umbrella: { name: branch } }),
-            )
+            await writeEntityStatus(path.join(root, epicDir), {
+                ...epicMetadata,
+                umbrella: { name: branch },
+            } as EntityStatus)
             await assert.rejects(
                 runEpic({ phase: "conflict-plan", resolution: "Keep both lines." }),
                 (error: unknown) => error === stop,
@@ -1377,16 +1362,15 @@ describe("workflow reviewer isolation", () => {
 
             // A Task in parts: conflict rounds and the reviewer's branch line follow the current part's branch, not
             // the Task's first branch, which the first part's merge deleted.
-            const metadataPath = path.join(directory, "metadata.json")
-            const whole = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
+            const whole = await readEntityStatus(directory)
             const shipped = {
                 branch,
                 title: "First part",
                 pullRequest: { number: 3, url: "https://github.com/example/project/pull/3" },
                 outcome: "merged",
             }
-            const writeParts = (current: unknown) =>
-                fs.writeFileSync(metadataPath, JSON.stringify({ ...whole, parts: { shipped: [shipped], current } }))
+            const writeParts = async (current: unknown) =>
+                await writeEntityStatus(directory, { ...whole, parts: { shipped: [shipped], current } } as EntityStatus)
             fs.rmSync(path.join(directory, "reviews"), { recursive: true })
             git("switch", "-q", "main")
             git("pull", "-q", "--ff-only", "origin", "main")
@@ -1397,7 +1381,7 @@ describe("workflow reviewer isolation", () => {
             const partTarget = changeTarget("a\nmoved again\nc\n")
             git("switch", "-q", "7-second")
             git("branch", "-q", "-D", branch)
-            writeParts({ state: "working", branch: "7-second" })
+            await writeParts({ state: "working", branch: "7-second" })
             await reachesReviewer({ phase: "conflict-plan", resolution: "Keep the part's line." })
             assert.deepEqual(recorded("conflict-plan", 1, "conflict.json"), {
                 branch: "7-second",
@@ -1412,7 +1396,7 @@ describe("workflow reviewer isolation", () => {
             })
             assert.match(partPlan, /current part's branch is 7-second; its target is main/)
             // Between parts there's no branch: conflict rounds refuse, and a plan review says so.
-            writeParts({ state: "between" })
+            await writeParts({ state: "between" })
             await assert.rejects(
                 run({ phase: "conflict-plan", resolution: "Keep both lines." }),
                 /this Task is between parts/,

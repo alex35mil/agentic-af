@@ -10,7 +10,9 @@ import { describe, it } from "node:test"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
-import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { relations } from "../extensions/__lib/agent.ts"
+import { type EntityStatus, readEntity, readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { fakeDaemon, writeEntityStatus, writeRawStatus } from "./fake-daemon.ts"
 import { acceptTaskList, umbrellaEpic } from "./workflow-phase-fixtures.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { buildIntegrationContext } from "../workflows/extensions/integrations/index.ts"
@@ -88,10 +90,10 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone") {
         const parent = await initializeEntity({ ...common, entity: "epic", object: project }, { cwd: root })
         parentDirectory = parent.directory
         const epicDirectory = path.join(root, parent.directory)
-        const lines = umbrellaEpic(root, epicDirectory)
+        const lines = await umbrellaEpic(root, epicDirectory)
         const plan = `# Parent\n\n## Overview\n\nParent.\n\n## Tasks\n\n${lines}\n### [${issue.identifier}] Work\n\n**Kind:** \`feature\`\n**Summary:** Work.\n`
         fs.writeFileSync(path.join(epicDirectory, "epic.md"), plan)
-        acceptTaskList(epicDirectory, plan)
+        await acceptTaskList(epicDirectory, plan)
     }
     const initialization =
         kind === "epic"
@@ -117,10 +119,15 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone") {
     const directory = initialized.directory
     // Every Epic here publishes `source`, whose accepted Task list is empty.
     for (const epic of [kind === "epic" ? directory : parentDirectory])
-        if (epic) acceptTaskList(path.join(root, epic), source)
-    const file = path.join(root, directory, "metadata.json")
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).tracker.planDocument, { state: "unpublished" })
-    const saved = () => JSON.parse(fs.readFileSync(file, "utf8"))
+        if (epic) await acceptTaskList(path.join(root, epic), source)
+    const absolute = path.join(root, directory)
+    // The entity as piton's daemon keeps it, untyped, as tests poke at its tracker record's fields.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const saved = async (): Promise<any> => structuredClone(await readEntityStatus(absolute))
+    assert.deepEqual((await saved()).tracker.planDocument, { state: "unpublished" })
+    /** The record's revision: unchanged exactly when nothing wrote it. */
+    const revision = async () => (await readEntity(absolute)).revision
+    const write = (status: EntityStatus) => writeEntityStatus(absolute, status)
     const prepare = (content = source, catalog = tools) =>
         trackerPublication(root, { entityDir: directory, action: "prepare", source: content }, catalog, noGitHub)
     const record = (evidence: ProviderEvidence) =>
@@ -188,7 +195,9 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone") {
     return {
         root,
         directory,
-        file,
+        absolute,
+        revision,
+        write,
         parentDirectory,
         saved,
         prepare,
@@ -256,7 +265,7 @@ describe("managed Linear plan documents", () => {
                     kind === "epic" ? "project-uuid" : "issue-uuid",
                 )
                 assert.equal("description" in args, false)
-                assert.deepEqual(f.saved().tracker.planDocument, {
+                assert.deepEqual((await f.saved()).tracker.planDocument, {
                     state: "pending",
                     fingerprint: planFingerprint(source),
                 })
@@ -268,7 +277,7 @@ describe("managed Linear plan documents", () => {
                         content: "truncated native create preview",
                     },
                 })
-                assert.equal(f.saved().tracker.planDocument.state, "published")
+                assert.equal((await f.saved()).tracker.planDocument.state, "published")
                 const verify = await f.prepare()
                 assert.equal(verify.state, "reads-required")
                 // Every update compares with the published plan; the same source is unchanged,
@@ -284,9 +293,9 @@ describe("managed Linear plan documents", () => {
                 assert.ok(updated.state === "mutation-needed")
                 assert.deepEqual(Object.keys(updated.mutation.arguments).sort(), ["content", "id"])
                 assert.equal(updated.mutation.arguments.id, documentId)
-                assert.deepEqual(f.saved().tracker.planDocument, { state: "published", id: documentId, url })
+                assert.deepEqual((await f.saved()).tracker.planDocument, { state: "published", id: documentId, url })
                 assert.equal(fs.readFileSync(path.join(f.root, f.directory, "brief.md"), "utf8"), brief)
-                const context = buildIntegrationContext(
+                const context = await buildIntegrationContext(
                     { cwd: f.root } as ExtensionContext,
                     { operation: "artifactProjection", entityDir: f.directory },
                     tools,
@@ -294,7 +303,8 @@ describe("managed Linear plan documents", () => {
                 assert.equal(context.state, "enabled")
                 assert.ok("planDocument" in context.publication)
                 assert.deepEqual(context.publication.planDocument, { state: "published", url })
-                readEntityStatus(path.join(f.root, f.directory))
+                assert.equal(fakeDaemon.source(f.root).entity(f.absolute)?.plan, url)
+                await readEntityStatus(path.join(f.root, f.directory))
             } finally {
                 f.dispose()
             }
@@ -306,19 +316,30 @@ describe("managed Linear plan documents", () => {
             const prepared = await f.prepare()
             assert.ok(prepared.state === "mutation-needed")
             await f.record({ ...prepared.mutation, response: { id: documentId, url } })
-            const metadata = f.saved()
-            metadata.parts = {
-                shipped: [
-                    {
-                        branch: metadata.branch.name,
-                        title: "First part",
-                        pullRequest: { number: 7, url: "https://github.com/example/project/pull/7" },
-                        outcome: "merged",
-                    },
-                ],
-                current: { state: "between" },
-            }
-            fs.writeFileSync(f.file, `${JSON.stringify(metadata, null, 2)}\n`)
+            // A finished part, as recording it leaves the Task: its PR is the Task's part 1.
+            const metadata = await f.saved()
+            await f.write({
+                ...metadata,
+                parts: { shipped: [], current: { state: "working", branch: metadata.branch.name } },
+            })
+            const pull = { number: 7, url: "https://github.com/example/project/pull/7" }
+            await relations(f.root).pullRecorded({
+                directory: f.absolute,
+                repository: "example/project",
+                ...pull,
+                head: metadata.branch.name,
+                target: metadata.branch.target,
+                part: { title: "First part" },
+            })
+            await f.write({
+                ...(await f.saved()),
+                parts: {
+                    shipped: [
+                        { branch: metadata.branch.name, title: "First part", pullRequest: pull, outcome: "merged" },
+                    ],
+                    current: { state: "between" },
+                },
+            })
             const parts = await f.update(f.read(String(prepared.mutation.arguments.content)))
             assert.ok(parts.state === "parts-update")
             const content = String(parts.mutation.arguments.content)
@@ -327,23 +348,27 @@ describe("managed Linear plan documents", () => {
                 /\n## Parts\n\n- \[#7\]\(https:\/\/github\.com\/example\/project\/pull\/7\) merged: First part\n\n>>> Full plan/,
             )
             assert.equal((await f.update(f.read(linearStored(content)))).state, "unchanged")
-            assert.equal("planAnnouncement" in f.saved().tracker, false)
+            assert.equal("planAnnouncement" in (await f.saved()).tracker, false)
         } finally {
             f.dispose()
         }
     })
 
-    it("validates tools and layout before consuming creation, and serializes concurrent preparation", async () => {
+    it("validates tools and layout before consuming creation, and refuses a concurrent preparation", async () => {
         const f = await fixture()
         try {
             await assert.rejects(f.prepare(source, new Map()), /unavailable/)
             await assert.rejects(f.prepare("invalid"), /Overview/)
-            assert.deepEqual(f.saved().tracker.planDocument, {
+            assert.deepEqual((await f.saved()).tracker.planDocument, {
                 state: "unpublished",
             })
-            const results = await Promise.all([f.prepare(), f.prepare()])
-            assert.equal(results.filter((r) => r.state === "mutation-needed").length, 1)
-            assert.equal(results.filter((r) => r.state === "recovery-required").length, 1)
+            // Two prepares at once: one saves the pending creation, the other's write is refused, never a second create.
+            const results = await Promise.allSettled([f.prepare(), f.prepare()])
+            const created = results.filter((r) => r.status === "fulfilled" && r.value.state === "mutation-needed")
+            const refused = results.filter((r) => r.status === "rejected" && /stale_state/.test(String(r.reason)))
+            assert.equal(created.length, 1)
+            assert.equal(refused.length, 1)
+            assert.equal((await f.prepare()).state, "recovery-required")
         } finally {
             f.dispose()
         }
@@ -378,7 +403,7 @@ describe("managed Linear plan documents", () => {
                 full.response = envelope(full.response, kind)
                 const recovered = await f.recover([...evidence, full])
                 assert.equal(recovered.state, "identified")
-                assert.deepEqual(f.saved().tracker.planDocument, { state: "published", id: documentId, url })
+                assert.deepEqual((await f.saved()).tracker.planDocument, { state: "published", id: documentId, url })
                 // A published plan is recovered by its saved identity.
                 assert.equal((await f.recover([...evidence, full])).state, "identified")
                 const replaced = await f.recover([
@@ -400,7 +425,7 @@ describe("managed Linear plan documents", () => {
             assert.ok(prepared.state === "mutation-needed")
             const body = prepared.mutation.arguments.content
             assert.ok(typeof body === "string")
-            const before = fs.readFileSync(f.file, "utf8")
+            const before = await f.revision()
             const both = [f.listed(), f.listed("second")]
             assert.equal(
                 (await f.recover([f.parent(), f.listing(both), f.read(body), f.read(body, "second")])).state,
@@ -442,7 +467,7 @@ describe("managed Linear plan documents", () => {
                 [f.parent(), wrongServer],
             ])
                 await assert.rejects(f.recover(evidence))
-            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+            assert.equal(await f.revision(), before)
             assert.equal((await f.prepare()).state, "recovery-required")
         } finally {
             f.dispose()
@@ -460,7 +485,7 @@ describe("managed Linear plan documents", () => {
                 ...prepared.mutation,
                 response: { id: documentId, url },
             })
-            const before = fs.readFileSync(f.file, "utf8")
+            const before = await f.revision()
             const moved = f.read(body)
             moved.response = { ...f.document(body), issue: { id: "OTHER-1" } }
             const archived = f.read(body)
@@ -479,7 +504,7 @@ describe("managed Linear plan documents", () => {
             const otherParent = f.parent()
             otherParent.response = { id: "ENG-1", uuid: "other-uuid" }
             await assert.rejects(f.update(f.read(body), otherParent), /parent/)
-            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+            assert.equal(await f.revision(), before)
         } finally {
             f.dispose()
         }
@@ -490,7 +515,7 @@ describe("managed Linear plan documents", () => {
         try {
             const prepared = await f.prepare()
             assert.ok(prepared.state === "mutation-needed")
-            const before = fs.readFileSync(f.file, "utf8")
+            const before = await f.revision()
             for (const args of [
                 { ...prepared.mutation.arguments, issue: "wrong" },
                 { ...prepared.mutation.arguments, project: "project-uuid" },
@@ -518,7 +543,7 @@ describe("managed Linear plan documents", () => {
                 }),
                 /URL/,
             )
-            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+            assert.equal(await f.revision(), before)
         } finally {
             f.dispose()
         }
@@ -530,7 +555,7 @@ describe("managed Linear plan documents", () => {
             try {
                 const prepared = await f.prepare()
                 assert.ok(prepared.state === "mutation-needed")
-                const pending = f.saved().tracker.planDocument
+                const pending = (await f.saved()).tracker.planDocument
                 assert.equal(pending.state, "pending")
 
                 // Same-parent documents with other titles aren't read or matched.
@@ -538,14 +563,14 @@ describe("managed Linear plan documents", () => {
                 const reissued = await f.recover(evidence)
                 assert.ok(reissued.state === "mutation-needed")
                 assert.deepEqual(reissued.mutation, prepared.mutation)
-                assert.deepEqual(f.saved().tracker.planDocument, pending)
+                assert.deepEqual((await f.saved()).tracker.planDocument, pending)
 
                 // A plan revised after a create that never landed publishes the revision.
                 const revised = source.replace("All supporting", "Revised supporting")
                 const recreated = await f.recover(evidence, revised)
                 assert.ok(recreated.state === "mutation-needed")
                 assert.match(String(recreated.mutation.arguments.content), /Revised supporting/)
-                assert.deepEqual(f.saved().tracker.planDocument, {
+                assert.deepEqual((await f.saved()).tracker.planDocument, {
                     state: "pending",
                     fingerprint: planFingerprint(revised),
                 })
@@ -554,7 +579,7 @@ describe("managed Linear plan documents", () => {
                     (await f.record({ ...recreated.mutation, response: { id: documentId, url } })).state,
                     "published",
                 )
-                assert.deepEqual(f.saved().tracker.planDocument, { state: "published", id: documentId, url })
+                assert.deepEqual((await f.saved()).tracker.planDocument, { state: "published", id: documentId, url })
             } finally {
                 f.dispose()
             }
@@ -564,7 +589,7 @@ describe("managed Linear plan documents", () => {
         const f = await fixture("task")
         try {
             assert.ok(f.parentDirectory)
-            const child = fs.readFileSync(f.file, "utf8")
+            const child = await f.revision()
             const prepared = await trackerPublication(
                 f.root,
                 { entityDir: f.parentDirectory, action: "prepare", source },
@@ -574,7 +599,7 @@ describe("managed Linear plan documents", () => {
             assert.ok(prepared.state === "mutation-needed")
             assert.equal(prepared.mutation.arguments.project, "project-uuid")
             assert.equal("issue" in prepared.mutation.arguments, false)
-            assert.equal(fs.readFileSync(f.file, "utf8"), child)
+            assert.equal(await f.revision(), child)
         } finally {
             f.dispose()
         }
@@ -620,21 +645,18 @@ describe("managed Linear plan documents", () => {
                 assert.equal((await f.recover([comments([{ body: earlier }])])).state, "mutation-needed")
                 const landed = body.replace(/\]\(([^)]+)\)/, "](<$1>)")
                 assert.equal((await f.recover([comments([{ body: earlier }, { body: landed }])])).state, "announced")
-                const metadataWithAnnouncement = f.saved()
-                fs.writeFileSync(
-                    f.file,
-                    JSON.stringify({
-                        ...metadataWithAnnouncement,
-                        tracker: {
-                            ...metadataWithAnnouncement.tracker,
-                            planAnnouncement: {
-                                state: "announcing",
-                                token: /publication=([0-9a-f-]+)/.exec(body)![1],
-                                body,
-                            },
+                const metadataWithAnnouncement = await f.saved()
+                await f.write({
+                    ...metadataWithAnnouncement,
+                    tracker: {
+                        ...metadataWithAnnouncement.tracker,
+                        planAnnouncement: {
+                            state: "announcing",
+                            token: /publication=([0-9a-f-]+)/.exec(body)![1],
+                            body,
                         },
-                    }),
-                )
+                    },
+                })
                 assert.equal((await f.recover([comments([{ body: landed }, { body: landed }])])).state, "blocked")
                 await assert.rejects(
                     f.record({
@@ -648,7 +670,7 @@ describe("managed Linear plan documents", () => {
                     (await f.record({ ...announce.mutation, response: { id: "comment-1" } })).state,
                     "announced",
                 )
-                assert.equal("planAnnouncement" in f.saved().tracker, false)
+                assert.equal("planAnnouncement" in (await f.saved()).tracker, false)
             } finally {
                 f.dispose()
             }
@@ -658,23 +680,19 @@ describe("managed Linear plan documents", () => {
         const f = await fixture("task")
         try {
             const pending = { state: "announcing", token, body: "**Plan updated**" }
-            const write = (planDocument: Record<string, unknown>) => {
-                const metadata = f.saved()
-                fs.writeFileSync(
-                    f.file,
-                    JSON.stringify({
-                        ...metadata,
-                        tracker: { ...metadata.tracker, planDocument, planAnnouncement: pending },
-                    }),
-                )
-            }
-            write({ state: "unpublished" })
-            assert.throws(() => readEntityStatus(path.join(f.root, f.directory)), /requires a published plan/)
+            const original = await f.saved()
+            const write = (planDocument: Record<string, unknown>) =>
+                writeRawStatus(f.absolute, {
+                    ...original,
+                    tracker: { ...original.tracker, planDocument, planAnnouncement: pending },
+                })
+            await write({ state: "unpublished" })
+            await assert.rejects(() => readEntityStatus(path.join(f.root, f.directory)), /requires a published plan/)
             const fingerprint = planFingerprint(source)
-            write({ state: "pending", fingerprint })
-            assert.throws(() => readEntityStatus(path.join(f.root, f.directory)), /requires a published plan/)
-            write({ state: "published", id: documentId, url })
-            const saved = readEntityStatus(path.join(f.root, f.directory)).tracker
+            await write({ state: "pending", fingerprint })
+            await assert.rejects(() => readEntityStatus(path.join(f.root, f.directory)), /requires a published plan/)
+            await write({ state: "published", id: documentId, url })
+            const saved = (await readEntityStatus(path.join(f.root, f.directory))).tracker
             assert.ok(saved.provider === "linear")
             assert.deepEqual(saved.planAnnouncement, pending)
         } finally {

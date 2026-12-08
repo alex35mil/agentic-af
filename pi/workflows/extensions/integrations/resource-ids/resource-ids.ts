@@ -1,14 +1,14 @@
-import * as fs from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent"
 import { type Static, type TSchema, Type } from "typebox"
 
 import { compile } from "../../../../extensions/__lib/schema.js"
-import { writeTextAtomically } from "../../__lib/files.js"
+import { type Entity, readEntity, saveEntity } from "../../__lib/entity.js"
+import { entityRelations } from "../../__lib/entity-record.js"
 
-export const RESOURCE_IDS_CACHE_FILE = "resource-ids.json"
+// Provider IDs an entity recorded from evidence, under exact scopes: a GitHub Project item and Linear IDs in the
+// entity's workflow state, and a pull request as one of the entity's PRs. `__lib/entity-ids.ts` stores and reads them.
 
 const OneLine = Type.String({ minLength: 1, pattern: "^[^\\r\\n]+$" })
 const PositiveInteger = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
@@ -92,13 +92,6 @@ export function isResourceIdsKind<K extends ResourceIdsScope["kind"]>(
     return ids.scope.kind === kind
 }
 
-export const ResourceIdsCacheSchema = Type.Object(
-    { entity: OneLine, resourceIds: Type.Array(ResourceIdsSchema) },
-    { additionalProperties: false },
-)
-export const ResourceIdsCacheValidator = compile(ResourceIdsCacheSchema)
-export type ResourceIdsCache = Static<typeof ResourceIdsCacheSchema>
-
 export function parseResourceIdsScope(raw: unknown): ResourceIdsScope {
     if (!ProviderResourceIdsScopeValidator.check(raw)) throw new Error("invalid resource IDs scope")
     return normalizeScope(raw)
@@ -174,94 +167,127 @@ function normalizeScope(scope: ResourceIdsScope): ResourceIdsScope {
     return result
 }
 
-export function readResourceIdsCache(entityDirectory: string): ResourceIdsCache | undefined {
-    const file = path.resolve(entityDirectory, RESOURCE_IDS_CACHE_FILE)
-    if (!fs.existsSync(file)) return undefined
-    try {
-        const raw: unknown = JSON.parse(fs.readFileSync(file, "utf-8"))
-        if (!ResourceIdsCacheValidator.check(raw)) throw new Error("cache schema does not match")
-        const kinds = new Set<ResourceIdsScope["kind"]>()
-        const resourceIds = raw.resourceIds.map((ids) => {
-            const parsed = parseResourceIds(ids)
-            if (parsed.scope.entity !== raw.entity) throw new Error("entry does not belong to the cache entity")
-            if (kinds.has(parsed.scope.kind)) throw new Error(`duplicate ${parsed.scope.kind} entry`)
-            kinds.add(parsed.scope.kind)
-            return parsed
-        })
-        return { entity: raw.entity, resourceIds }
-    } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        throw new Error(
-            `invalid resource IDs cache in ${file}: ${reason}; inspect or remove this disposable cache; agent investigation must establish IDs before recording them`,
-        )
-    }
+/**
+ * Every provider ID the entity at `entityDirectory` recorded: its stored ones (a Project item, Linear IDs), and the PR
+ * a delivery scope names, from the entity's PRs. A PR scope matches the PR with its head and target.
+ */
+async function entityIds(entityDirectory: string): Promise<{ entity: Entity; stored: ResourceIds[] }> {
+    const entity = await readEntity(entityDirectory)
+    return { entity, stored: entity.resourceIds.map(parseResourceIds) }
 }
 
-function ownedCache(entityDirectory: string, entity: string): ResourceIdsCache {
-    const cache = readResourceIdsCache(entityDirectory)
-    return cache?.entity === entity ? cache : { entity, resourceIds: [] }
+function pullIds(
+    entity: Entity,
+    scope: Extract<ResourceIdsScope, { kind: "github-pull-request" }>,
+): ResourceIds | undefined {
+    const repository = `${scope.repository.owner}/${scope.repository.repo}`.toLowerCase()
+    const pull = [...entity.pulls]
+        .reverse()
+        .find((p) => p.repository === repository && p.head === scope.head && p.target === scope.target)
+    return pull ? parseResourceIds({ scope, value: { number: pull.number, url: pull.url } }) : undefined
 }
 
-export function readCachedResourceIds(entityDirectory: string, rawScope: unknown): ResourceIds | undefined {
+function owned(scope: ResourceIdsScope, entityDirectory: string): void {
+    if (scope.entity !== path.basename(entityDirectory))
+        throw new Error(`resource IDs for ${scope.entity} can't be recorded on ${path.basename(entityDirectory)}`)
+}
+
+export async function readCachedResourceIds(
+    entityDirectory: string,
+    rawScope: unknown,
+): Promise<ResourceIds | undefined> {
     const scope = parseResourceIdsScope(rawScope)
-    const ids = ownedCache(entityDirectory, scope.entity).resourceIds.find((entry) =>
-        isDeepStrictEqual(entry.scope, scope),
-    )
+    const { entity, stored } = await entityIds(entityDirectory)
+    if (scope.kind === "github-pull-request") return pullIds(entity, scope)
+    const ids = stored.find((entry) => isDeepStrictEqual(entry.scope, scope))
     return ids ? structuredClone(ids) : undefined
 }
 
-function writeCache(file: string, cache: ResourceIdsCache): void {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    writeTextAtomically(file, `${JSON.stringify(cache, null, 2)}\n`)
-}
-
+/**
+ * Records IDs established from evidence: a PR as the entity's PR (`pull_recorded`, with its part's title when the
+ * entity ships in parts), anything else in its stored IDs, replacing the same kind.
+ */
 export async function recordResourceIds(entityDirectory: string, raw: readonly unknown[]): Promise<ResourceIds[]> {
     const resourceIds = raw.map(parseResourceIds)
     if (resourceIds.length === 0) return []
-    const entity = resourceIds[0].scope.entity
     const kinds = new Set<ResourceIdsScope["kind"]>()
     for (const ids of resourceIds) {
-        if (ids.scope.entity !== entity) throw new Error("cannot record resource IDs for different entities together")
+        owned(ids.scope, entityDirectory)
         if (kinds.has(ids.scope.kind)) throw new Error(`duplicate ${ids.scope.kind} update`)
         kinds.add(ids.scope.kind)
     }
-    const file = path.resolve(entityDirectory, RESOURCE_IDS_CACHE_FILE)
-    return withFileMutationQueue(file, async () => {
-        const cache = ownedCache(entityDirectory, entity)
-        const next = {
-            entity,
-            resourceIds: [...cache.resourceIds.filter((ids) => !kinds.has(ids.scope.kind)), ...resourceIds],
-        }
-        if (!isDeepStrictEqual(cache, next)) writeCache(file, next)
-        return structuredClone(resourceIds)
-    })
+    let { entity } = await entityIds(entityDirectory)
+    for (const ids of resourceIds) {
+        if (!isResourceIdsKind(ids, "github-pull-request")) continue
+        const part = partTitle(entity, ids.scope.head)
+        await entityRelations(entityDirectory).pullRecorded({
+            directory: entityDirectory,
+            repository: `${ids.scope.repository.owner}/${ids.scope.repository.repo}`,
+            number: ids.value.number,
+            url: ids.value.url,
+            head: ids.scope.head,
+            target: ids.scope.target,
+            ...(part ? { part: { title: part } } : {}),
+        })
+        entity = await readEntity(entityDirectory)
+    }
+    const stored = resourceIds.filter((ids) => !isResourceIdsKind(ids, "github-pull-request"))
+    if (stored.length) {
+        const next = [...entity.resourceIds.filter((ids) => !kinds.has(ids.scope.kind)), ...stored]
+        if (!isDeepStrictEqual(entity.resourceIds, next)) await saveEntity(entity, entity.status, next)
+    }
+    return structuredClone(resourceIds)
 }
 
+/** A part's PR title, when the entity ships in parts and `head` is its current part's branch. */
+function partTitle(entity: Entity, head: string): string | undefined {
+    const status = entity.status
+    if (status.entity !== "task" || !status.parts) return undefined
+    const current = status.parts.current
+    switch (current.state) {
+        case "working":
+            if (current.branch !== head || !current.forge) return undefined
+            return current.forge.title
+        case "between":
+            return undefined
+    }
+}
+
+/** The IDs `scope` names, when they're recorded; a stored entry of the same kind under another scope is dropped. */
 export async function resolveCachedResourceIds(
     entityDirectory: string,
     rawScope: unknown,
 ): Promise<ResourceIds | undefined> {
     const scope = parseResourceIdsScope(rawScope)
-    const file = path.resolve(entityDirectory, RESOURCE_IDS_CACHE_FILE)
-    return withFileMutationQueue(file, async () => {
-        const cache = ownedCache(entityDirectory, scope.entity)
-        const ids = cache.resourceIds.find((candidate) => candidate.scope.kind === scope.kind)
-        if (!ids) return undefined
-        if (isDeepStrictEqual(ids.scope, scope)) return structuredClone(ids)
-        writeCache(file, { ...cache, resourceIds: cache.resourceIds.filter((candidate) => candidate !== ids) })
-        return undefined
-    })
+    const { entity, stored } = await entityIds(entityDirectory)
+    if (scope.kind === "github-pull-request") return pullIds(entity, scope)
+    const ids = stored.find((candidate) => candidate.scope.kind === scope.kind)
+    if (!ids) return undefined
+    if (isDeepStrictEqual(ids.scope, scope)) return structuredClone(ids)
+    await saveEntity(
+        entity,
+        entity.status,
+        entity.resourceIds.filter((candidate) => candidate.scope.kind !== scope.kind),
+    )
+    return undefined
 }
 
 // Call only after the provider establishes that these exact resource IDs are stale.
 export async function invalidateResourceIds(entityDirectory: string, rawScope: unknown): Promise<void> {
     const scope = parseResourceIdsScope(rawScope)
-    const file = path.resolve(entityDirectory, RESOURCE_IDS_CACHE_FILE)
-    await withFileMutationQueue(file, async () => {
-        const cache = ownedCache(entityDirectory, scope.entity)
-        const resourceIds = cache.resourceIds.filter((ids) => !isDeepStrictEqual(ids.scope, scope))
-        if (resourceIds.length !== cache.resourceIds.length) writeCache(file, { ...cache, resourceIds })
-    })
+    const { entity, stored } = await entityIds(entityDirectory)
+    if (scope.kind === "github-pull-request") {
+        const ids = pullIds(entity, scope)
+        if (ids && isResourceIdsKind(ids, "github-pull-request"))
+            await entityRelations(entityDirectory).pullForgotten(
+                entityDirectory,
+                `${scope.repository.owner}/${scope.repository.repo}`,
+                ids.value.number,
+            )
+        return
+    }
+    const remaining = stored.filter((ids) => !isDeepStrictEqual(ids.scope, scope))
+    if (remaining.length !== stored.length) await saveEntity(entity, entity.status, remaining)
 }
 
 // Memoize only validated addressing facts recorded from actual evidence.

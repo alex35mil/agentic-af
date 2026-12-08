@@ -44,4 +44,6 @@ export interface Ready<F = undefined> {
     next: Step[]
     then?: string
     facts?: F
+    /** The state these calls set couldn't be reported to piton's daemon; the next live read corrects it. */
+    keptState?: { state: "notReported"; reason: string }
 }

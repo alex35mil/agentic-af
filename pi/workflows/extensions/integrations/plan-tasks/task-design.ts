@@ -6,13 +6,7 @@ import { type Static, Type } from "typebox"
 import { compile } from "../../../../extensions/__lib/schema.js"
 import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
 import * as project from "../../../../extensions/__lib/project.js"
-import {
-    type EntityStatus,
-    readEntityStatus,
-    resolveEntityDirectory,
-    taskParent,
-    writeEntityStatus,
-} from "../../__lib/entity.js"
+import { type EntityStatus, readEntity, resolveEntityDirectory, saveEntity, taskParent } from "../../__lib/entity.js"
 import { assertArtifactPersistencePrepared } from "../../__lib/project-config.js"
 import { loadIntegrationRoles, requireTracker, type TrackerConfig } from "../config.js"
 import { readTrackerIssue, trackerIssueBody } from "../issue-read.js"
@@ -65,12 +59,13 @@ export function taskIssueDesign(
     return trackerIssueBody(readTrackerIssue(record, tracker, evidence, tools, "Task issue"))
 }
 
-function context(cwd: string, entityDir: string) {
+async function context(cwd: string, entityDir: string) {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "a Task design check")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const read = readEntityStatus(directory)
+    const entity = await readEntity(directory)
+    const read = entity.status
     const status = (() => {
         switch (read.entity) {
             case "epic":
@@ -89,22 +84,26 @@ function context(cwd: string, entityDir: string) {
             throw new Error("a standalone Task has no design: its issue body is the Request")
     }
     assertEntityTracker(status, tracker)
-    return { directory, status, tracker }
+    return { directory, entity, status, tracker }
 }
 
 /** Whether the Task issue's design differs from the one the Task last synced from. */
-export function inspectTaskDesign(cwd: string, input: TaskDesignInput, tools: McpToolCatalog): TaskDesignCheck {
-    const { status, tracker } = context(cwd, input.entityDir)
+export async function inspectTaskDesign(
+    cwd: string,
+    input: TaskDesignInput,
+    tools: McpToolCatalog,
+): Promise<TaskDesignCheck> {
+    const { status, tracker } = await context(cwd, input.entityDir)
     const design = taskIssueDesign(status, tracker, input.evidence, tools)
     if (status.design === undefined) return { state: "unrecorded" }
     return taskDesignFingerprint(design) === status.design ? { state: "unchanged" } : { state: "changed", design }
 }
 
 /** Records the Task issue's current design as the one the Task follows. */
-export function recordTaskDesign(cwd: string, input: TaskDesignInput, tools: McpToolCatalog) {
-    const { directory, status, tracker } = context(cwd, input.entityDir)
+export async function recordTaskDesign(cwd: string, input: TaskDesignInput, tools: McpToolCatalog) {
+    const { directory, entity, status, tracker } = await context(cwd, input.entityDir)
     const design = taskDesignFingerprint(taskIssueDesign(status, tracker, input.evidence, tools))
     if (design === status.design) return { state: "unchanged" as const, entity: path.basename(directory) }
-    writeEntityStatus(directory, { ...status, design })
+    await saveEntity(entity, { ...status, design })
     return { state: "recorded" as const, entity: path.basename(directory) }
 }

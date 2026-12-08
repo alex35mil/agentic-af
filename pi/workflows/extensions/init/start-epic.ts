@@ -22,10 +22,12 @@ import {
 import {
     LinearPhaseInputSchema,
     linearPhaseFacts,
+    activityState,
     linearPhaseGroup,
     planActivityWrites,
 } from "../integrations/phase.js"
 import { requireProviderCall } from "../integrations/provider-evidence.js"
+import { type KeptStateReport, reportItemState } from "../integrations/kept-state.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
 import { planPriorityMutation, type ProviderMutation } from "../integrations/tracker-fields.js"
 import { preflightIssueConversion } from "./convert.js"
@@ -129,14 +131,14 @@ export type StartEpic =
     | Stop
     /** Clean the title and Request (and settle `ask` when present), then call again with `intake`. */
     | { state: "intakeRequired"; facts: EpicFacts; ask?: string }
-    | {
+    | ({
           state: "started"
           directory: string
           facts: EpicFacts
           next: ProviderMutation[]
           then: string
           skipped?: string[]
-      }
+      } & KeptStateReport)
 
 const THEN =
     "Run next in order, in one script, recording the add_project_item with record_resource_ids when it's there. On read_blockers blocked, name each open blocker and ask whether to continue anyway. Then report the start in one line and plan the Epic."
@@ -267,7 +269,7 @@ async function startGitHub(
         if (converting) {
             // The conversion checks, before the user confirms: Epic parent, local Task, already an Epic, queued.
             const { hierarchy, parent, parentPlan } = input.reads
-            const checked = preflightIssueConversion(
+            const checked = await preflightIssueConversion(
                 cwd,
                 {
                     issue: read,
@@ -372,7 +374,7 @@ async function startGitHub(
             next.push(call(server, "issue_write", { method: "update", ...address, ...update }, tools))
     }
     next.push(blockerCheckCall(record))
-    return started(root, initialized.directory, facts, next, skipped)
+    return started(tracker, root, initialized, facts, next, skipped)
 }
 
 function meLogin(server: string, evidence: Static<typeof EvidenceSchema> | undefined, tools: McpToolCatalog) {
@@ -505,21 +507,30 @@ async function startLinear(
     }
     // A new Project's create already set In Progress, Planning, Priority, the lead, and labels.
     next.push(blockerCheckCall(record))
-    return started(root, initialized.directory, facts, next, [])
+    return started(tracker, root, initialized, facts, next, [])
 }
 
 // Shared ------------------------------------------------------------------------------------------------------------
 
-function started(
+async function started(
+    tracker: GitHubTracker | LinearTracker,
     root: string,
-    directory: string,
+    initialized: Awaited<ReturnType<typeof initializeEntity>>,
     facts: EpicFacts,
     next: ProviderMutation[],
     skipped: string[],
-): StartEpic {
+): Promise<StartEpic> {
+    // Every start leaves the Epic In Progress, with Planning when the tracker shows Phase (its writes, or a new
+    // Project's create): kept now.
+    const kept = await reportItemState(
+        path.join(root, initialized.directory),
+        initialized.status,
+        activityState(tracker, "inProgress", "planning"),
+    )
     return {
+        ...kept,
         state: "started",
-        directory: path.relative(root, path.join(root, directory)),
+        directory: path.relative(root, path.join(root, initialized.directory)),
         facts,
         next,
         then: facts.origin === "converted" ? `${THEN}${CONVERTED}` : THEN,

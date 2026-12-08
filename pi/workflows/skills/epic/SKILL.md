@@ -83,7 +83,7 @@ An Epic needs the tracker: accepting its plan creates the Task issues. When the 
 
 Resume only an explicitly identified Epic under `.piton/.local/epics/`, and call `resume_integration` before reading its files; on unsafe Git membership stop, and for a missing preparation step call `prepare_artifacts` and retry. When this clone has no local directory for the Epic, [restore it](../../references/epic.md#restore-an-epic) first.
 
-1. **Read** `brief.md`, `metadata.json`, `notes.md`, `epic.md`, the newest review round, and `.piton/policies.md` when present; `scratch/` only when relevant.
+1. **Read** the `entity` record `resume_integration` returned, `brief.md`, `notes.md`, `epic.md`, the newest review round, and `.piton/policies.md` when present; `scratch/` only when relevant.
 2. **Board:** read lifecycle and Priority fresh, run the `blockers` step `resume_integration` returned, and call `set_activity` with the activity where the Epic stands. An Epic with an umbrella branch runs `sync_umbrella_branch` ([umbrella branches](../../references/umbrella.md)).
 3. **Published plan:** [compare](../../references/epic.md#compare-with-the-published-plan) the local `epic.md` with it.
 4. **Task issues:** once the Task list is accepted, call `process_plan_tasks` until it completes, before any publication ([Task issue processing](../../references/plan-tasks.md#task-issue-processing)).

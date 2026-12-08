@@ -30,6 +30,7 @@ import {
     recordClosedPart,
     startNextPart,
 } from "./parts.js"
+import { setTaskKind, TaskKindInputSchema, TaskKindInputValidator } from "./kind.js"
 import { runUmbrellaPush, runUmbrellaSync, UmbrellaInputSchema, UmbrellaInputValidator } from "./umbrella.js"
 import { beginUserReview, endUserReview } from "./user-review.js"
 import { submitTask, SubmitTaskSchema, SubmitTaskValidator } from "./submit.js"
@@ -75,12 +76,23 @@ export default function (pi: ExtensionAPI): void {
                 "Merge the delivery's PR, then finish: Done, the unblocked report, cleanup, and session analysis.",
             parameters: ShipTaskSchema,
             async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-                return text(shipTask(ctx.cwd, parse(ShipTaskValidator, params), catalog))
+                return text(await shipTask(ctx.cwd, parse(ShipTaskValidator, params), catalog))
             },
         },
         { listed: true },
     )
 
+    tools.registerTool({
+        name: "set_task_kind",
+        label: "set_task_kind",
+        description:
+            "Change a Task's Kind after the user requested or approved it. Changes only the Kind the workflow tools keep; the item's kind label is a separate prepare_label_mutation.",
+        parameters: TaskKindInputSchema,
+        async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+            const input = parse(TaskKindInputValidator, params)
+            return text(await setTaskKind(ctx.cwd, input.entityDir, input.kind))
+        },
+    })
     tools.registerTool({
         name: "mark_task_in_parts",
         label: "mark_task_in_parts",
@@ -144,7 +156,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: DeliveryCleanupInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(DeliveryCleanupInputValidator, params)
-            const merge = githubMergeProof(ctx.cwd, input, catalog)
+            const merge = await githubMergeProof(ctx.cwd, input, catalog)
             const result = await runDeliveryCleanup({ entityDir: input.entityDir, merge }, { cwd: ctx.cwd })
             return {
                 content: [{ type: "text" as const, text: JSON.stringify(result) }],
@@ -159,7 +171,11 @@ export default function (pi: ExtensionAPI): void {
             "After an approved push of a Task merge-conflict resolution, render the PR comment that records it: the push-approved summary and the merge commit's git show --remerge-diff, folded in <details>. Validates that the pushed branch holds a merge of the stored target that resolved conflicts: the newest one, so a follow-up commit after it is fine. Returns the native comment call to run unchanged; never calls providers.",
         parameters: MergeResolutionCommentInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = prepareMergeResolutionComment(ctx.cwd, parseMergeResolutionCommentInput(params), catalog)
+            const result = await prepareMergeResolutionComment(
+                ctx.cwd,
+                parseMergeResolutionCommentInput(params),
+                catalog,
+            )
             return {
                 content: [{ type: "text" as const, text: JSON.stringify(result) }],
                 details: result,
@@ -174,7 +190,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: UmbrellaInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
-            const result = runUmbrellaSync(input.parentDir, ctx.cwd)
+            const result = await runUmbrellaSync(input.parentDir, ctx.cwd)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -186,7 +202,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: UmbrellaInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UmbrellaInputValidator, params)
-            const result = runUmbrellaPush(input.parentDir, ctx.cwd)
+            const result = await runUmbrellaPush(input.parentDir, ctx.cwd)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -198,7 +214,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: UserReviewInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UserReviewInputValidator, params)
-            const result = beginUserReview(ctx.cwd, input.entityDir)
+            const result = await beginUserReview(ctx.cwd, input.entityDir)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -210,21 +226,21 @@ export default function (pi: ExtensionAPI): void {
         parameters: UserReviewInputSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(UserReviewInputValidator, params)
-            const result = endUserReview(ctx.cwd, input.entityDir)
+            const result = await endUserReview(ctx.cwd, input.entityDir)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
 }
 
 // Extracts merged-state proof from PR-get evidence with the same validation as prepare_integration_merge.
-export function githubMergeProof(
+export async function githubMergeProof(
     cwd: string,
     input: { entityDir: string; evidence: { tool: string; arguments: Record<string, unknown>; response: unknown } },
     catalog: McpToolCatalog,
 ) {
-    const context = resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
+    const context = await resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
     if (context.scope.kind !== "github-pull-request") throw new Error("cleanup requires PR addressing")
-    const saved = readCachedResourceIds(context.directory, context.scope)
+    const saved = await readCachedResourceIds(context.directory, context.scope)
     if (!saved || !isResourceIdsKind(saved, "github-pull-request"))
         throw new Error("cleanup requires locally recorded PR resource IDs; investigate and record the exact PR first")
     const root = project.resolveRootDir(cwd)

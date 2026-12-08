@@ -14,7 +14,8 @@ import {
     resolveSettings,
     settingsErrors,
 } from "../../../extensions/__lib/settings.js"
-import { EPIC_ROOT, TASK_ROOT } from "../__lib/domain.js"
+import { relations } from "../../../extensions/__lib/agent.js"
+import { PROJECT_LOCAL_ROOT } from "../__lib/domain.js"
 import * as Git from "../../../extensions/__lib/git.js"
 import {
     globalConfigPaths,
@@ -75,7 +76,7 @@ export default function (pi: ExtensionAPI): void {
         description: "Interactively configure project workflows for this repository",
         handler: async (args, ctx) => {
             pi.sendUserMessage(
-                projectSetupKickoffPrompt(args.trim(), inspectProjectSetup(ctx.cwd, ctx.isProjectTrusted())),
+                projectSetupKickoffPrompt(args.trim(), await inspectProjectSetup(ctx.cwd, ctx.isProjectTrusted())),
             )
         },
     })
@@ -88,7 +89,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: EmptySchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             parse(EmptyValidator, params)
-            const snapshot = inspectProjectSetup(ctx.cwd, ctx.isProjectTrusted())
+            const snapshot = await inspectProjectSetup(ctx.cwd, ctx.isProjectTrusted())
             return {
                 content: [{ type: "text" as const, text: JSON.stringify(snapshot) }],
                 details: snapshot,
@@ -333,7 +334,7 @@ const PROJECT_SETUP_FILES = [
     INCOMING_PR_WORKFLOW_PATH,
 ] as const
 
-export function inspectProjectSetup(cwd: string, projectTrusted: boolean) {
+export async function inspectProjectSetup(cwd: string, projectTrusted: boolean) {
     const root = setupRoot(cwd)
     const excludePath = path.resolve(root, Git.run(root, ["rev-parse", "--git-path", "info/exclude"]))
     const configuration = inspectConfiguration(cwd)
@@ -350,7 +351,7 @@ export function inspectProjectSetup(cwd: string, projectTrusted: boolean) {
         localExclude: snapshotAbsoluteFile(root, excludePath),
         localSettingsExclusion: LOCAL_SETTINGS_EXCLUDE,
         mcp: inspectProjectMcp(cwd, projectTrusted),
-        boundEntityTrackers: inspectBoundEntityTrackers(root),
+        boundEntityTrackers: await inspectBoundEntityTrackers(root),
         projectLocalIgnore: inspectProjectLocalIgnore(root),
         projectPathsInGit: splitLines(Git.run(root, ["ls-files", "--cached", "--", PITON_DIR])),
         stagedProjectPaths: splitLines(Git.run(root, ["diff", "--cached", "--name-only", "--", PITON_DIR])),
@@ -367,7 +368,10 @@ function inspectConfiguration(cwd: string) {
     }
 }
 
-export function projectSetupKickoffPrompt(request: string, context: ReturnType<typeof inspectProjectSetup>): string {
+export function projectSetupKickoffPrompt(
+    request: string,
+    context: Awaited<ReturnType<typeof inspectProjectSetup>>,
+): string {
     return [
         "Project workflow setup:",
         ...(request ? ["", request] : []),
@@ -443,41 +447,33 @@ function splitLines(value: string): string[] {
     return value ? value.split(/\r?\n/).filter(Boolean) : []
 }
 
-// Lists entities whose tracker record is bound to a provider object, so setup never
-// replaces a tracker that existing work is linked to.
-function inspectBoundEntityTrackers(root: string) {
-    const results: Array<{ path: string; entity: string; provider: string; reference: string }> = []
-    const visit = (directory: string): void => {
-        if (!fs.existsSync(directory)) return
-        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-            const absolute = path.join(directory, entry.name)
-            if (entry.isDirectory()) {
-                // Review rounds and scratch hold copies and probes, never entity metadata.
-                if (entry.name !== "reviews" && entry.name !== "scratch") visit(absolute)
-                continue
-            }
-            if (entry.name !== "metadata.json") continue
-            const entity = path.basename(directory)
-            try {
-                const metadata = JSON.parse(fs.readFileSync(absolute, "utf-8")) as Record<string, unknown>
-                const tracker = metadata.tracker as Record<string, unknown> | undefined
-                const external = tracker?.external as Record<string, unknown> | undefined
-                if (!tracker || typeof tracker.provider !== "string" || !external) continue
-                const reference =
-                    typeof external.issueNumber === "number"
-                        ? `#${external.issueNumber}`
-                        : typeof external.identifier === "string"
-                          ? external.identifier
-                          : typeof external.projectId === "string"
-                            ? `project ${external.projectId}`
-                            : "unknown"
-                results.push({ path: path.relative(root, absolute), entity, provider: tracker.provider, reference })
-            } catch {
-                results.push({ path: path.relative(root, absolute), entity, provider: "unknown", reference: "invalid" })
-            }
-        }
+/** An entity bound to a tracker item: setup never replaces a tracker that existing work is linked to. */
+type BoundEntityTracker = { path: string; entity: string; provider: string; reference: string }
+
+/**
+ * The entities bound to a tracker item, from piton's daemon, which keeps every entity's record. Setup runs before
+ * workflows are configured, and outside a Piton session too: there it can't tell, and says so instead of claiming none.
+ */
+async function inspectBoundEntityTrackers(
+    root: string,
+): Promise<{ state: "listed"; entities: BoundEntityTracker[] } | { state: "unknown"; reason: string }> {
+    let listed
+    try {
+        listed = await relations(root, "Listing the work bound to a tracker").entities()
+    } catch (error) {
+        return { state: "unknown", reason: error instanceof Error ? error.message : String(error) }
     }
-    visit(path.join(root, EPIC_ROOT))
-    visit(path.join(root, TASK_ROOT))
-    return results.sort((left, right) => left.path.localeCompare(right.path))
+    const entities = listed.flatMap((entity): BoundEntityTracker[] => {
+        if (!entity.item) return []
+        const provider = entity.item.slice(0, entity.item.indexOf(":"))
+        return [
+            {
+                path: path.posix.join(PROJECT_LOCAL_ROOT, entity.directory),
+                entity: path.posix.basename(entity.directory),
+                provider,
+                reference: entity.reference ?? entity.item,
+            },
+        ]
+    })
+    return { state: "listed", entities: entities.sort((left, right) => left.path.localeCompare(right.path)) }
 }

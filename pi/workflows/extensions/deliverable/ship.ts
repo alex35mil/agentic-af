@@ -8,6 +8,7 @@ import { prDelivery, readEntityStatus, requireDelivery, resolveEntityDirectory }
 import { assertArtifactPersistencePrepared, assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import type { ReadRequired, Ready, Step, Stop } from "../__lib/steps.js"
 import { activityWrites } from "../integrations/activity.js"
+import { reportPullState } from "../integrations/kept-state.js"
 import { entityWorkItem } from "../integrations/blockers/index.js"
 import { loadIntegrationRoles } from "../integrations/config.js"
 import { isResourceIdsKind, readCachedResourceIds } from "../integrations/resource-ids/resource-ids.js"
@@ -40,20 +41,24 @@ const ReadsValidator = compile(Type.Object({ pullRequest: EvidenceSchema }, { ad
 
 export type ShipTask = ReadRequired<"pullRequest"> | Stop | Ready
 
-export function shipTask(cwd: string, input: Static<typeof ShipTaskSchema>, tools: McpToolCatalog): ShipTask {
+export async function shipTask(
+    cwd: string,
+    input: Static<typeof ShipTaskSchema>,
+    tools: McpToolCatalog,
+): Promise<ShipTask> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     // Part records and cleanup write the source checkout's artifacts, never a worker's own copy.
     assertWorkerArtifactsLinked(root)
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     const delivery = requireDelivery(status, "Shipping")
     const roles = loadIntegrationRoles(root)
     if (roles.forge.state !== "on") return { state: "stop", reason: "the forge is off: there's no PR to merge" }
-    const context = resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
+    const context = await resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
     if (context.scope.kind !== "github-pull-request")
         return { state: "stop", reason: "shipping needs a PR: submit first" }
-    const saved = readCachedResourceIds(context.directory, context.scope)
+    const saved = await readCachedResourceIds(context.directory, context.scope)
     if (!saved || !isResourceIdsKind(saved, "github-pull-request"))
         return {
             state: "stop",
@@ -100,12 +105,14 @@ export function shipTask(cwd: string, input: Static<typeof ShipTaskSchema>, tool
             break
     }
 
+    // The read shows the merge: the daemon keeps the PR merged at once.
+    await reportPullState(directory, context.scope.repository, number, "merged")
     // Merged: Done and Phase cleared, the unblocked report, cleanup, session analysis. A part records itself instead.
     const steps: Step[] = []
     switch (prDelivery(status)) {
         case "part": {
             steps.push({ tool: "record_task_part", arguments: { entityDir: input.entityDir, evidence } })
-            const board = activityWrites(cwd, input.entityDir, "inProgress", "execution", input.labels, tools)
+            const board = await activityWrites(cwd, input.entityDir, "inProgress", "execution", input.labels, tools)
             switch (board.state) {
                 case "ready":
                     steps.push(...board.next)
@@ -123,7 +130,7 @@ export function shipTask(cwd: string, input: Static<typeof ShipTaskSchema>, tool
         case "whole":
             break
     }
-    const board = activityWrites(cwd, input.entityDir, "done", null, input.labels, tools)
+    const board = await activityWrites(cwd, input.entityDir, "done", null, input.labels, tools)
     switch (board.state) {
         case "ready":
             steps.push(...board.next)

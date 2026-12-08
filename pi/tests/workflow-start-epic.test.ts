@@ -9,7 +9,8 @@ import * as path from "node:path"
 import { describe, it } from "node:test"
 
 import type { McpToolCatalog } from "../extensions/__lib/mcp.ts"
-import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { readEntity, readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { entityRelations } from "../workflows/extensions/__lib/entity-record.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { startEpic, type StartEpic, type StartEpicInput } from "../workflows/extensions/init/start-epic.ts"
 import { fixtureCatalog, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
@@ -157,7 +158,7 @@ describe("start_epic", () => {
         const result = await start(cwd, { reads, intake })
         assert.ok(result.state === "started", JSON.stringify(result))
         assert.equal(result.directory, ".piton/.local/epics/12-rollout")
-        assert.equal(readEntityStatus(path.join(cwd, result.directory)).entity, "epic")
+        assert.equal((await readEntityStatus(path.join(cwd, result.directory))).entity, "epic")
         assert.deepEqual(
             result.next.map((call) => [
                 call.tool,
@@ -172,7 +173,14 @@ describe("start_epic", () => {
         )
         assert.deepEqual(result.next[2].arguments.assignees, ["alex"])
         assert.deepEqual(result.next[2].arguments.labels, [kindLabelNames.epic])
-        const ids = fs.readFileSync(path.join(cwd, result.directory, "resource-ids.json"), "utf8")
+        // Its In Progress and Planning are kept as intent at once.
+        const view = await entityRelations(path.join(cwd, result.directory)).byDirectory(
+            path.join(cwd, result.directory),
+        )
+        assert.ok(view.owner.kind === "tracked")
+        assert.deepEqual(view.owner.item.status?.value, { kind: "lifecycle", lifecycle: "in_progress" })
+        assert.equal(view.owner.item.phase?.value, "planning")
+        const ids = JSON.stringify((await readEntity(path.join(cwd, result.directory))).resourceIds)
         assert.match(ids, /"itemId":\s*7012/, "the Project item ID is recorded")
     })
 

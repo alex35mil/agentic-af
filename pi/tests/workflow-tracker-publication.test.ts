@@ -10,7 +10,9 @@ import { describe, it } from "node:test"
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { initializeEntity } from "../workflows/extensions/init/entity.ts"
-import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { relations } from "../extensions/__lib/agent.ts"
+import { type EntityStatus, readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { fakeDaemon, writeEntityStatus } from "./fake-daemon.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { buildIntegrationContext } from "../workflows/extensions/integrations/index.ts"
 import { planFingerprint } from "../workflows/extensions/integrations/publication/plan-announcement.ts"
@@ -120,10 +122,10 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone", adop
             : undefined
     if (parent) {
         const epicDirectory = path.join(root, parent.directory)
-        const lines = umbrellaEpic(root, epicDirectory)
+        const lines = await umbrellaEpic(root, epicDirectory)
         const plan = `# Parent\n\n## Overview\n\nParent.\n\n## Tasks\n\n${lines}\n### [#42] Work\n\n**Kind:** \`feature\`\n**Summary:** Work.\n`
         fs.writeFileSync(path.join(epicDirectory, "epic.md"), plan)
-        acceptTaskList(epicDirectory, plan)
+        await acceptTaskList(epicDirectory, plan)
     }
     const input =
         kind === "epic"
@@ -140,12 +142,17 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone", adop
     const directory = initialized.directory
     // Every Epic here publishes `source`, whose accepted Task list is empty.
     for (const epic of [kind === "epic" ? directory : parent?.directory])
-        if (epic) acceptTaskList(path.join(root, epic), source)
-    const file = path.join(root, directory, "metadata.json")
-    const original = JSON.parse(fs.readFileSync(file, "utf8"))
+        if (epic) await acceptTaskList(path.join(root, epic), source)
+    const absolute = path.join(root, directory)
+    // The entity as piton's daemon keeps it, composed as every tool reads it.
+    const read = () => readEntityStatus(absolute)
+    // Untyped, as tests poke at its tracker record's fields.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const saved = async (): Promise<any> => structuredClone(await read())
+    const original = await saved()
     assert.deepEqual(original.tracker.planComment, { state: "unpublished" })
-    const read = () => readEntityStatus(path.join(root, directory))
-    const saved = () => JSON.parse(fs.readFileSync(file, "utf8"))
+    /** Replaces the entity's status, as a tool's write would. */
+    const write = async (status: EntityStatus) => writeEntityStatus(absolute, status)
     const prepare = (content = source, catalog = tools) =>
         publish({ action: "prepare", entityDir: directory, source: content }, catalog)
     const record = (evidence: ProviderEvidence) => publish({ action: "record", entityDir: directory, evidence })
@@ -164,7 +171,8 @@ async function fixture(kind: "epic" | "task" | "standalone" = "standalone", adop
     return {
         root,
         directory,
-        file,
+        absolute,
+        write,
         original,
         parentDirectory: parent?.directory,
         read,
@@ -217,9 +225,9 @@ describe("managed GitHub plan comments", () => {
                     const full = f.remote(prepared.mutation.arguments.body)
                     const response = shape === "minimal" ? { id: "123", url: full.html_url } : full
                     await f.record({ ...prepared.mutation, response: envelope(response, mode) })
-                    assert.deepEqual(f.saved().tracker.planComment, {
+                    assert.deepEqual((await f.saved()).tracker.planComment, {
                         state: "published",
-                        token: f.saved().tracker.planComment.token,
+                        token: (await f.saved()).tracker.planComment.token,
                         id: 123,
                         url: full.html_url,
                     })
@@ -246,7 +254,7 @@ describe("managed GitHub plan comments", () => {
         try {
             const prepared = await f.prepare()
             assert.ok(prepared.state === "mutation-needed")
-            const before = f.saved()
+            const before = await f.saved()
             const url = "https://github.com/example/project/issues/42#issuecomment-123"
             const minimal = { id: "123", url }
             for (const response of [
@@ -273,7 +281,7 @@ describe("managed GitHub plan comments", () => {
                 { isError: true, content: [], structuredContent: minimal },
             ]) {
                 await assert.rejects(f.record({ ...prepared.mutation, response }))
-                assert.deepEqual(f.saved(), before)
+                assert.deepEqual(await f.saved(), before)
             }
             for (const invalid of [
                 { ...prepared.mutation, tool: "mcp__other__add_issue_comment" },
@@ -285,7 +293,7 @@ describe("managed GitHub plan comments", () => {
                 ),
             ]) {
                 await assert.rejects(f.record({ ...invalid, response: minimal }))
-                assert.deepEqual(f.saved(), before)
+                assert.deepEqual(await f.saved(), before)
             }
             assert.equal((await f.prepare()).state, "recovery-required")
         } finally {
@@ -298,7 +306,7 @@ describe("managed GitHub plan comments", () => {
         try {
             const prepared = await f.prepare()
             assert.ok(prepared.state === "mutation-needed")
-            const pending = f.saved().tracker.planComment
+            const pending = (await f.saved()).tracker.planComment
             assert.equal(pending.state, "pending")
             // A repeated prepare is the designed safeguard: it says so and returns the exact reads.
             const repeated = await f.prepare()
@@ -322,11 +330,11 @@ describe("managed GitHub plan comments", () => {
             const reissued = await f.recover([f.page([f.remote("Discussion", 1)], 1, 1), f.page([], 2, 1)])
             assert.ok(reissued.state === "mutation-needed")
             assert.deepEqual(reissued.mutation, prepared.mutation)
-            assert.deepEqual(f.saved().tracker.planComment, pending)
+            assert.deepEqual((await f.saved()).tracker.planComment, pending)
 
             const body = reissued.mutation.arguments.body as string
             assert.equal((await f.record({ ...reissued.mutation, response: f.remote(body) })).state, "published")
-            assert.deepEqual(f.saved().tracker.planComment, {
+            assert.deepEqual((await f.saved()).tracker.planComment, {
                 state: "published",
                 token: pending.token,
                 id: 123,
@@ -440,7 +448,7 @@ describe("managed GitHub plan comments", () => {
                 assert.equal(recorded.pin.state, "failed")
                 assert.match(recorded.pin.state === "failed" ? recorded.pin.reason : "", reason)
                 assert.doesNotMatch(JSON.stringify(recorded), /secret/)
-                assert.equal(f.saved().tracker.planComment.state, "published")
+                assert.equal((await f.saved()).tracker.planComment.state, "published")
             } finally {
                 f.dispose()
             }
@@ -458,7 +466,7 @@ describe("managed GitHub plan comments", () => {
                     assert.equal(prepared.mutation.tool, "mcp__github__add_issue_comment")
                     assert.ok("issue_number" in prepared.mutation.arguments)
                     assert.equal(prepared.mutation.arguments.issue_number, 42)
-                    const pending = f.saved().tracker.planComment
+                    const pending = (await f.saved()).tracker.planComment
                     assert.equal(pending.state, "pending")
                     assert.ok(prepared.mutation.arguments.body.endsWith(planPublicationMarker(pending.token)))
                     assert.doesNotMatch(prepared.mutation.arguments.body, /(?:TASK|EPIC)-|\.piton\//)
@@ -472,7 +480,7 @@ describe("managed GitHub plan comments", () => {
                         arguments: prepared.mutation.arguments,
                         response: f.remote(prepared.mutation.arguments.body),
                     })
-                    const identity = f.saved().tracker.planComment
+                    const identity = (await f.saved()).tracker.planComment
                     assert.equal(identity.state, "published")
                     const revised = source.replace("Update the plan.", "Updated scope.")
                     // Every published plan reads its current version first, to announce the change.
@@ -493,9 +501,9 @@ describe("managed GitHub plan comments", () => {
                     assert.match(updated.mutation.arguments.body, /^# Plan\n[\s\S]*\n## Highlights\n/)
                     assert.match(updated.mutation.arguments.body, /Updated scope/)
                     assert.ok(updated.mutation.arguments.body.endsWith(planPublicationMarker(identity.token)))
-                    assert.deepEqual(f.saved().tracker.planComment, identity)
+                    assert.deepEqual((await f.saved()).tracker.planComment, identity)
                     assert.equal(fs.readFileSync(path.join(f.root, f.directory, "brief.md"), "utf8"), brief)
-                    const context = buildIntegrationContext(
+                    const context = await buildIntegrationContext(
                         { cwd: f.root } as ExtensionContext,
                         { operation: "artifactProjection", entityDir: f.directory },
                         tools,
@@ -504,11 +512,9 @@ describe("managed GitHub plan comments", () => {
                     assert.ok("planComment" in context.publication)
                     // The reply links the published plan, never the token code matches on.
                     assert.deepEqual(context.publication.planComment, { state: "published", url: identity.url })
-                    assert.equal(
-                        cp.execFileSync("git", ["check-ignore", f.file], { cwd: f.root, encoding: "utf8" }).trim(),
-                        f.file,
-                    )
-                    f.read()
+                    // The daemon keeps the published plan's page.
+                    assert.equal(fakeDaemon.source(f.root).entity(f.absolute)?.plan, identity.url)
+                    await f.read()
                 } finally {
                     f.dispose()
                 }
@@ -519,10 +525,10 @@ describe("managed GitHub plan comments", () => {
         try {
             assert.ok(f.parentDirectory)
             const epicDir = f.parentDirectory
-            const parentFile = path.join(f.root, epicDir, "metadata.json")
-            const parentSaved = () => JSON.parse(fs.readFileSync(parentFile, "utf8"))
-            assert.equal(parentSaved().tracker.external.issueNumber, 41)
-            const childBefore = f.saved()
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const parentSaved = async (): Promise<any> => readEntityStatus(path.join(f.root, epicDir))
+            assert.equal((await parentSaved()).tracker.external.issueNumber, 41)
+            const childBefore = await f.saved()
             const run = (input: Record<string, unknown>) =>
                 f.publish({ entityDir: epicDir, ...input } as TrackerPublicationInput)
             const prepared = await run({ action: "prepare", source })
@@ -570,7 +576,7 @@ describe("managed GitHub plan comments", () => {
             assert.match(body, /<details>\n<summary>Plan diff<\/summary>\n\n```diff\n@@ /)
             assert.match(body, /\n-Update the plan\.\n\+Update the plan per workspace\.\n/)
             assert.doesNotMatch(body, /^[-+]# /m)
-            assert.equal(parentSaved().tracker.planAnnouncement.state, "plan-update")
+            assert.equal((await parentSaved()).tracker.planAnnouncement.state, "plan-update")
 
             // A Task outside this Epic can't be the origin.
             await assert.rejects(
@@ -590,7 +596,7 @@ describe("managed GitHub plan comments", () => {
             assert.ok(announce.state === "mutation-needed")
             assert.equal(announce.mutation.tool, "mcp__github__add_issue_comment")
             assert.deepEqual(announce.mutation.arguments, { ...repository, issue_number: 41, body })
-            assert.equal(parentSaved().tracker.planAnnouncement.state, "announcing")
+            assert.equal((await parentSaved()).tracker.planAnnouncement.state, "announcing")
 
             // Nothing else publishes until the announcement is confirmed.
             const blocked = await run({ action: "prepare", source: revised })
@@ -603,8 +609,8 @@ describe("managed GitHub plan comments", () => {
                 (await run({ action: "recover", source: revised, pages: [comments([planComment, posted])] })).state,
                 "announced",
             )
-            assert.equal("planAnnouncement" in parentSaved().tracker, false)
-            assert.deepEqual(f.saved(), childBefore)
+            assert.equal("planAnnouncement" in (await parentSaved()).tracker, false)
+            assert.deepEqual(await f.saved(), childBefore)
         } finally {
             f.dispose()
         }
@@ -630,7 +636,7 @@ describe("managed GitHub plan comments", () => {
                 update({ origin: { kind: "task", entityDir: f.directory }, summary: "Revised." }),
                 /Task plan update has no Task origin/,
             )
-            assert.equal("planAnnouncement" in f.saved().tracker, false)
+            assert.equal("planAnnouncement" in (await f.saved()).tracker, false)
         } finally {
             f.dispose()
         }
@@ -644,19 +650,30 @@ describe("managed GitHub plan comments", () => {
             await f.record({ ...prepared.mutation, response: f.remote(prepared.mutation.arguments.body) })
             let published = prepared.mutation.arguments.body
             assert.doesNotMatch(published, /## Parts/)
-            const metadata = f.saved()
-            metadata.parts = {
-                shipped: [
-                    {
-                        branch: metadata.branch.name,
-                        title: "First part",
-                        pullRequest: { number: 7, url: "https://github.com/example/project/pull/7" },
-                        outcome: "merged",
-                    },
-                ],
-                current: { state: "between" },
-            }
-            fs.writeFileSync(f.file, `${JSON.stringify(metadata, null, 2)}\n`)
+            // A finished part, as recording it leaves the Task: its PR is the Task's part 1.
+            const metadata = await f.saved()
+            await f.write({
+                ...metadata,
+                parts: { shipped: [], current: { state: "working", branch: metadata.branch.name } },
+            })
+            const pull = { number: 7, url: "https://github.com/example/project/pull/7" }
+            await relations(f.root).pullRecorded({
+                directory: f.absolute,
+                repository: "example/project",
+                ...pull,
+                head: metadata.branch.name,
+                target: metadata.branch.target,
+                part: { title: "First part" },
+            })
+            await f.write({
+                ...(await f.saved()),
+                parts: {
+                    shipped: [
+                        { branch: metadata.branch.name, title: "First part", pullRequest: pull, outcome: "merged" },
+                    ],
+                    current: { state: "between" },
+                },
+            })
             const update = (body: string, content = source, announcement?: { summary: string }) =>
                 f.publish({
                     action: "prepareUpdate",
@@ -675,7 +692,7 @@ describe("managed GitHub plan comments", () => {
                 published,
                 /## Parts\n\n- \[#7\]\(https:\/\/github\.com\/example\/project\/pull\/7\) merged: First part\n\n<details>/,
             )
-            assert.equal("planAnnouncement" in f.saved().tracker, false)
+            assert.equal("planAnnouncement" in (await f.saved()).tracker, false)
             assert.equal((await update(published)).state, "unchanged")
 
             // A plan change keeps the parts and announces a diff without them.
@@ -696,8 +713,8 @@ describe("managed GitHub plan comments", () => {
         try {
             const withTask = `${source}\n## Tasks\n\n### Parser\n\n**Kind:** \`feature\`\n**Summary:** Parse.\n\nParse it.\n`
             await assert.rejects(f.prepare(withTask), /differs from the accepted one[\s\S]*Task 1: added "Parser"/)
-            assert.deepEqual(f.saved().tracker.planComment, { state: "unpublished" })
-            acceptTaskList(path.join(f.root, f.directory), withTask)
+            assert.deepEqual((await f.saved()).tracker.planComment, { state: "unpublished" })
+            await acceptTaskList(path.join(f.root, f.directory), withTask)
             assert.equal((await f.prepare(withTask)).state, "mutation-needed")
         } finally {
             f.dispose()
@@ -709,11 +726,11 @@ describe("managed GitHub plan comments", () => {
         try {
             for (const state of ["presented", "accepted"]) {
                 const planAnnouncement = { state, summary: "Early.", after: planFingerprint(source) }
-                fs.writeFileSync(
-                    f.file,
-                    JSON.stringify({ ...f.saved(), tracker: { ...f.saved().tracker, planAnnouncement } }),
+                const saved = await f.saved()
+                await assert.rejects(
+                    () => f.write({ ...saved, tracker: { ...saved.tracker, planAnnouncement } }),
+                    /invalid entity/,
                 )
-                assert.throws(() => f.read(), /planAnnouncement/)
             }
         } finally {
             f.dispose()
@@ -762,7 +779,7 @@ describe("managed GitHub plan comments", () => {
                     response: { id: "900", url: "https://github.com/example/project/issues/42#issuecomment-900" },
                 })
                 assert.equal(done.state, "announced")
-                assert.equal("planAnnouncement" in f.saved().tracker, false)
+                assert.equal("planAnnouncement" in (await f.saved()).tracker, false)
             } finally {
                 f.dispose()
             }
@@ -773,10 +790,15 @@ describe("managed GitHub plan comments", () => {
         try {
             await assert.rejects(f.prepare(source, new Map()), /unavailable/)
             await assert.rejects(f.prepare("No overview"), /Overview/)
-            assert.deepEqual(f.saved().tracker.planComment, { state: "unpublished" })
-            const results = await Promise.all([f.prepare(), f.prepare()])
-            assert.equal(results.filter((r) => r.state === "mutation-needed").length, 1)
-            assert.equal(results.filter((r) => r.state === "recovery-required").length, 1)
+            assert.deepEqual((await f.saved()).tracker.planComment, { state: "unpublished" })
+            // Two prepares at once: one saves the pending creation, the other's write is refused, never a second create.
+            const results = await Promise.allSettled([f.prepare(), f.prepare()])
+            const created = results.filter((r) => r.status === "fulfilled" && r.value.state === "mutation-needed")
+            const refused = results.filter((r) => r.status === "rejected" && /stale_state/.test(String(r.reason)))
+            assert.equal(created.length, 1)
+            assert.equal(refused.length, 1)
+            // Asked again, the pending creation asks for recovery.
+            assert.equal((await f.prepare()).state, "recovery-required")
         } finally {
             f.dispose()
         }
@@ -801,17 +823,17 @@ describe("managed GitHub plan comments", () => {
                     f.page(envelope([], mode), 3, 1),
                 ]
                 assert.equal((await f.recover(pages)).state, "identified")
-                const identity = f.saved().tracker.planComment
+                const identity = (await f.saved()).tracker.planComment
                 assert.equal(identity.id, 123)
                 const readback = await f.recover(pages)
                 assert.ok("body" in readback)
                 assert.equal(verifyMarkdownProjection(signed, readback.body as string).verified, true)
-                assert.deepEqual(f.saved().tracker.planComment, identity)
+                assert.deepEqual((await f.saved()).tracker.planComment, identity)
                 const absent = await f.recover([f.page([])])
                 assert.equal(absent.state, "blocked")
                 const conflict = await f.recover([f.page([f.remote(signed, 456)])])
                 assert.equal(conflict.state, "blocked")
-                assert.deepEqual(f.saved().tracker.planComment, identity)
+                assert.deepEqual((await f.saved()).tracker.planComment, identity)
             } finally {
                 f.dispose()
             }
@@ -824,7 +846,7 @@ describe("managed GitHub plan comments", () => {
             assert.ok(prepared.state === "mutation-needed")
             assert.ok(typeof prepared.mutation.arguments.body === "string")
             const body = prepared.mutation.arguments.body
-            const before = f.saved()
+            const before = await f.saved()
             assert.equal((await f.recover([f.page([f.remote(body), f.remote(body, 124)])])).state, "blocked")
             for (const pages of [
                 [f.page([f.remote(body)], 1, 1)],
@@ -856,7 +878,7 @@ describe("managed GitHub plan comments", () => {
                 },
             ])
                 await assert.rejects(f.record(invalid))
-            assert.deepEqual(f.saved(), before)
+            assert.deepEqual(await f.saved(), before)
             assert.equal((await f.prepare()).state, "recovery-required")
         } finally {
             f.dispose()

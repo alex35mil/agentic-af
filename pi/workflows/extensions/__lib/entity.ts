@@ -1,8 +1,18 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 
 import { type Static, type TProperties, Type } from "typebox"
 
+import {
+    type EntityView,
+    type ItemId,
+    type ParentBranches,
+    type PullView,
+    RelationRefused,
+    relations,
+    type TrackerItem,
+} from "../../../extensions/__lib/agent.js"
 import { compile, describeErrors } from "../../../extensions/__lib/schema.js"
 import { PITON_DIR } from "../../../extensions/__lib/settings.js"
 import {
@@ -15,8 +25,22 @@ import {
     slugify,
     trackerReferenceLabel,
 } from "./domain.js"
+import {
+    type EntityWrite,
+    entityRelations,
+    sourceOf,
+    githubItemId,
+    linearIssueId,
+    linearProjectId,
+    localDirectory,
+    parseItemId,
+    shippedPart,
+    type StartedView,
+    startedView,
+    trackerItemFacts,
+    type WorkflowRecord,
+} from "./entity-record.js"
 import { AcceptedPlanSchema } from "./plan-tasks.js"
-import { writeTextAtomically } from "./files.js"
 import {
     nextParts,
     type PartIntent,
@@ -30,6 +54,7 @@ import {
     assertTrackerRecordInvariants,
     describeTaskParent,
     type EpicTrackerItem,
+    type EntityTracker,
     EntityTrackerSchema,
     type ForgeRecord,
     ForgeRecordSchema,
@@ -39,6 +64,7 @@ import {
     type ParentTaskItem,
     parentTaskItem,
     ParentTaskParentSchema,
+    type TaskTrackerParent,
     TaskTrackerParentSchema,
     trackerReference,
     TrackerRecordSchema,
@@ -106,8 +132,7 @@ export function resolveEntityDirectory(root: string, cwd: string, raw: string): 
 }
 
 // Entity directories live under the never-committed local root, so their files are flat:
-// no inner .local/ directory.
-export const ENTITY_METADATA_FILE = "metadata.json"
+// no inner .local/ directory. An entity's structured data lives in piton's daemon, never in a file here.
 export const LOCAL_NOTES_FILE = "notes.md"
 export const LOCAL_PENDING_FILE = "pending.md"
 export const LOCAL_REVIEWS_DIR = "reviews"
@@ -384,20 +409,538 @@ export function taskMarker(status: EntityStatus): string {
     }
 }
 
-export function readEntityStatus(entityDirectory: string): EntityStatus {
-    const metadataPath = path.join(entityDirectory, ENTITY_METADATA_FILE)
-    const metadata = readJson(metadataPath, "entity metadata")
-    if (!EntityStatusValidator.check(metadata)) {
-        const details = describeErrors(EntityStatusValidator.errors(metadata)).join("; ")
-        throw new Error(`invalid entity metadata in ${metadataPath}: ${details}`)
-    }
-    assertEntityStatusInvariants(metadata, entityDirectory)
-    return metadata
+/** An entity read from piton's daemon: its status, and the revision every write of it names. */
+export interface Entity {
+    /** Absolute directory. */
+    directory: string
+    status: EntityStatus
+    revision: number
+    /** Provider IDs recorded from evidence (a Project item, Linear IDs): a cache under exact scopes. */
+    resourceIds: WorkflowRecord["resourceIds"]
+    /** Its pull requests, in the order they were recorded. */
+    pulls: PullView[]
 }
 
-function assertEntityStatusInvariants(status: EntityStatus, entityDirectory: string): void {
+/** The entity at `entityDirectory`, from piton's daemon, with its invariants checked. */
+export async function readEntity(entityDirectory: string): Promise<Entity> {
+    const directory = path.resolve(entityDirectory)
+    const entity = readBack(directory, await entityRelations(directory).byDirectory(directory))
+    if (!EntityStatusValidator.check(entity.status)) {
+        const details = describeErrors(EntityStatusValidator.errors(entity.status)).join("; ")
+        throw new Error(`invalid entity ${localDirectory(directory)}: ${details}`)
+    }
+    await assertEntityStatusInvariants(entity.status, directory)
+    return entity
+}
+
+/** The entity's status; for a step that doesn't write it back. */
+export async function readEntityStatus(entityDirectory: string): Promise<EntityStatus> {
+    return (await readEntity(entityDirectory)).status
+}
+
+/**
+ * Records an entity this session starts (or starts again: a restore, a resume) in piton's daemon, which has the
+ * session take its item up. A new entity names no revision; one already started names the revision it was read at.
+ * A new Task that ships in parts (a restore) records its finished parts' PRs first, since its status lists them.
+ */
+export async function startEntity(
+    directory: string,
+    status: EntityStatus,
+    current?: Pick<Entity, "revision" | "resourceIds">,
+): Promise<Entity> {
+    if (!EntityStatusValidator.check(status)) throw new Error(`cannot record invalid entity: ${directory}`)
+    const client = entityRelations(directory)
+    const write = decomposeStatus(status, current?.resourceIds ?? [])
+    const revision = current?.revision ?? (await orphanRevision(directory, write.owner))
+    if (!current && status.entity === "task" && status.parts?.shipped.length) {
+        // The PRs need the entity, and the entity's state lists the parts: start it as its first part, record the
+        // finished parts' PRs, then save the full state over that first revision.
+        const { parts, ...rest } = status
+        const first = startedView(
+            await client.entityStarted({
+                directory,
+                ...decomposeStatus({ ...rest, parts: { shipped: [], current: parts.current } }, []),
+                ...(revision !== undefined ? { revision } : {}),
+            }),
+            directory,
+        )
+        await recordShippedParts(directory, status)
+        return readBack(directory, await client.entityWorkflow(directory, first.revision, write.workflow))
+    }
+    const view = await client.entityStarted({
+        directory,
+        ...write,
+        ...(revision !== undefined ? { revision } : {}),
+    })
+    // A parent that lists its Task issues (a restore) records them as its planned children, in order.
+    const listed = status.entity === "task" ? [] : (status.taskIssues ?? [])
+    if (!listed.length || !write.owner || write.owner.kind !== "tracked") return readBack(directory, view)
+    const repository = status.tracker.provider === "github" ? status.tracker.repository : undefined
+    const children = listed.map((issue) => taskIssueItem(issue, repository))
+    const known = new Set(view.children.map((child) => child.id))
+    const kept = view.children
+        .filter((child) => !children.some((item) => item.id === child.id))
+        .map((child) => trackerItemFacts(child.id, child.title, child.reference))
+    if (children.every((child) => known.has(child.id)) && !kept.length) return readBack(directory, view)
+    await client.childrenPlanned(write.owner.item.id, [...children, ...kept])
+    return readBack(directory, await client.byDirectory(directory))
+}
+
+/**
+ * The revision of the record an entity started fresh in this clone takes over: the record at its directory, which the
+ * caller just created, or its item's record at a directory that's gone. A user who deletes an entity's directory
+ * deletes the entity, but piton's daemon still has its record. A record whose directory still exists is another live
+ * entity's, so the start names no revision and the daemon refuses it.
+ */
+async function orphanRevision(directory: string, owner: EntityWrite["owner"]): Promise<number | undefined> {
+    const client = entityRelations(directory)
+    const root = sourceOf(directory)
+    const atDirectory = await client.byDirectory(directory).catch((error: unknown) => {
+        if (error instanceof RelationRefused && error.refusal.why === "unknown_entity") return undefined
+        throw error
+    })
+    const views = [atDirectory, owner?.kind === "tracked" ? await client.byItem(owner.item.id) : undefined]
+    for (const view of views) {
+        if (view?.state !== "started") continue
+        const at = path.join(root, PROJECT_LOCAL_ROOT, view.directory)
+        if (path.resolve(at) === path.resolve(directory) || !fs.existsSync(at)) return view.revision
+    }
+    return undefined
+}
+
+/** A planned Task issue as the daemon's item facts; its title is its marker until a read names it. */
+function taskIssueItem(issue: TaskIssue, repository: GitHubRepository | undefined): TrackerItem {
+    switch (issue.item.provider) {
+        case "github":
+            if (!repository) throw new Error("a GitHub Task issue needs the parent's repository")
+            return trackerItemFacts(githubItemId(repository, issue.item.issueNumber), issue.marker, issue.marker)
+        case "linear":
+            return trackerItemFacts(linearIssueId(issue.item.issueId), issue.marker, issue.marker)
+    }
+}
+
+/** A restored Task's finished parts, as its PRs: each with its part title, and its outcome as the PR's state. */
+async function recordShippedParts(directory: string, status: DeliverableStatus): Promise<void> {
+    const client = entityRelations(directory)
+    for (const part of status.parts?.shipped ?? []) {
+        const repository = pullRepository(part.pullRequest.url)
+        await client.pullRecorded({
+            directory,
+            repository,
+            number: part.pullRequest.number,
+            url: part.pullRequest.url,
+            head: part.branch,
+            target: status.branch.target,
+            part: { title: part.title },
+        })
+        await client.pullState(repository, part.pullRequest.number, part.outcome === "merged" ? "merged" : "closed")
+    }
+}
+
+/** `owner/repo` from a GitHub pull request URL. */
+function pullRepository(url: string): string {
+    const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/[1-9][0-9]*$/.exec(url)
+    if (!match) throw new Error(`${url} isn't a GitHub pull request URL`)
+    return `${match[1]}/${match[2]}`
+}
+
+/**
+ * Saves a read entity's new status over the revision it was read at: its relations (branch, kind, parent, title)
+ * through `entity_changed` when they changed, else only its workflow state. A write landed since the read is refused
+ * (`stale_state`), and nothing changes. Returns the entity as stored.
+ */
+export async function saveEntity(
+    entity: Entity,
+    next: EntityStatus,
+    resourceIds: WorkflowRecord["resourceIds"] = entity.resourceIds,
+): Promise<Entity> {
+    if (!EntityStatusValidator.check(next)) throw new Error(`cannot write invalid entity: ${entity.directory}`)
+    const before = decomposeStatus(entity.status, entity.resourceIds)
+    const after = decomposeStatus(next, resourceIds)
+    const client = entityRelations(entity.directory)
+    const relationsChanged =
+        !isDeepStrictEqual(before.owner, after.owner) ||
+        !isDeepStrictEqual(before.shape, after.shape) ||
+        before.parent !== after.parent
+    if (!relationsChanged && isDeepStrictEqual(before.workflow, after.workflow)) return { ...entity, status: next }
+    const view = relationsChanged
+        ? await client.entityChanged({ directory: entity.directory, ...after, revision: entity.revision })
+        : await client.entityWorkflow(entity.directory, entity.revision, after.workflow)
+    return readBack(entity.directory, view)
+}
+
+/**
+ * Moves a read entity to `directory` with its new status (a Task converted to an Epic): one `entity_changed` over the
+ * revision read, so the record keeps its sessions, plan page, and relations.
+ */
+export async function moveEntity(entity: Entity, directory: string, next: EntityStatus): Promise<Entity> {
+    if (!EntityStatusValidator.check(next)) throw new Error(`cannot write invalid entity: ${directory}`)
+    const view = await entityRelations(directory).entityChanged({
+        directory,
+        ...decomposeStatus(next, entity.resourceIds),
+        revision: entity.revision,
+        from: entity.directory,
+    })
+    return readBack(directory, view)
+}
+
+/** Reads `directory` and saves what `change` makes of its status, in one step. */
+export async function updateEntity(
+    directory: string,
+    change: (status: EntityStatus) => EntityStatus | Promise<EntityStatus>,
+): Promise<Entity> {
+    const entity = await readEntity(directory)
+    return saveEntity(entity, await change(entity.status))
+}
+
+function readBack(directory: string, view: EntityView): Entity {
+    const started = startedView(view, directory)
+    return {
+        directory: path.resolve(directory),
+        status: composeStatus(started, directory),
+        revision: started.revision,
+        resourceIds: started.workflow.resourceIds,
+        pulls: view.pulls,
+    }
+}
+
+/** The tracker item an entity's status names, as the daemon's facts. */
+export function entityItem(status: EntityStatus): TrackerItem | undefined {
+    const tracker = status.tracker
+    const reference = trackerReferenceLabel(trackerReference(tracker))
+    switch (tracker.provider) {
+        case "local":
+            return undefined
+        case "github":
+            return trackerItemFacts(
+                githubItemId(tracker.repository, tracker.external.issueNumber),
+                status.title,
+                reference,
+            )
+        case "linear":
+            switch (tracker.resource) {
+                case "project":
+                    return trackerItemFacts(linearProjectId(tracker.external.projectId), status.title, reference)
+                case "issue":
+                    return trackerItemFacts(linearIssueId(tracker.external.issueId), status.title, reference)
+            }
+    }
+}
+
+/** The item ID of a Task's tracker parent. */
+export function parentItemId(parent: TaskTrackerParent, repository: GitHubRepository | undefined): ItemId | undefined {
+    switch (parent.kind) {
+        case "none":
+            return undefined
+        case "epic":
+            switch (parent.epic.provider) {
+                case "github":
+                    if (!repository) throw new Error("a GitHub parent needs the tracker's repository")
+                    return githubItemId(repository, parent.epic.issueNumber)
+                case "linear":
+                    return linearProjectId(parent.epic.projectId)
+            }
+        case "task":
+            switch (parent.task.provider) {
+                case "github":
+                    if (!repository) throw new Error("a GitHub parent needs the tracker's repository")
+                    return githubItemId(repository, parent.task.issueNumber)
+                case "linear":
+                    return linearIssueId(parent.task.issueId)
+            }
+    }
+}
+
+type GitHubRepository = { owner: string; repo: string }
+
+function trackerRepository(tracker: EntityTracker): GitHubRepository | undefined {
+    return tracker.provider === "github" ? tracker.repository : undefined
+}
+
+/** The daemon's relations and workflow state for an entity's status. */
+export function decomposeStatus(status: EntityStatus, resourceIds: WorkflowRecord["resourceIds"]): EntityWrite {
+    const item = entityItem(status)
+    const owner: EntityWrite["owner"] = item ? { kind: "tracked", item } : { kind: "local", title: status.title }
+    const tracker = trackerState(status.tracker)
+    switch (status.entity) {
+        case "epic":
+            return {
+                owner,
+                shape: { kind: "epic", branches: parentBranches(status) },
+                workflow: {
+                    entity: "epic",
+                    slug: status.slug,
+                    tracker,
+                    resourceIds,
+                    ...(status.umbrella?.forge ? { umbrellaForge: status.umbrella.forge } : {}),
+                    ...(status.accepted ? { accepted: status.accepted } : {}),
+                    ...(status.convertedFrom ? { convertedFrom: status.convertedFrom } : {}),
+                },
+            }
+        case "parentTask": {
+            const parent = parentItemId(status.parent, trackerRepository(status.tracker))
+            return {
+                owner,
+                shape: { kind: "parent_task", branches: parentBranches(status) },
+                ...(parent ? { parent } : {}),
+                workflow: {
+                    entity: "parentTask",
+                    slug: status.slug,
+                    tracker,
+                    resourceIds,
+                    kind: status.kind,
+                    ...(status.design ? { design: status.design } : {}),
+                    ...(status.umbrella?.forge ? { umbrellaForge: status.umbrella.forge } : {}),
+                    accepted: status.accepted,
+                },
+            }
+        }
+        case "task": {
+            const parent = parentItemId(status.parent, trackerRepository(status.tracker))
+            return {
+                owner,
+                shape: {
+                    kind: "task",
+                    branch: { name: status.branch.name, start: status.branch.start, target: status.branch.target },
+                },
+                ...(parent ? { parent } : {}),
+                workflow: {
+                    entity: "task",
+                    slug: status.slug,
+                    tracker,
+                    resourceIds,
+                    kind: status.kind,
+                    ...(status.design ? { design: status.design } : {}),
+                    branchSource: status.branch.source,
+                    ...(status.forge ? { forge: status.forge } : {}),
+                    ...(status.parts
+                        ? {
+                              parts: {
+                                  current: status.parts.current,
+                                  finished: status.parts.shipped.map((part) => ({
+                                      branch: part.branch,
+                                      outcome: part.outcome,
+                                  })),
+                              },
+                          }
+                        : {}),
+                },
+            }
+        }
+    }
+}
+
+function parentBranches(status: ParentEntityStatus): ParentBranches {
+    return {
+        base: status.base,
+        ...(status.umbrella ? { umbrella: status.umbrella.name } : {}),
+        relation: status.accepted?.relation ?? "none",
+    }
+}
+
+function trackerState(tracker: EntityTracker): WorkflowRecord["tracker"] {
+    switch (tracker.provider) {
+        case "local":
+            return { provider: "local", createdAt: tracker.createdAt }
+        case "github":
+            return {
+                provider: "github",
+                planComment: tracker.planComment,
+                ...(tracker.planAnnouncement ? { planAnnouncement: tracker.planAnnouncement } : {}),
+            }
+        case "linear":
+            switch (tracker.resource) {
+                case "project":
+                    return {
+                        provider: "linear",
+                        resource: "project",
+                        createdAt: tracker.external.createdAt,
+                        planDocument: tracker.planDocument,
+                        ...(tracker.planAnnouncement ? { planAnnouncement: tracker.planAnnouncement } : {}),
+                    }
+                case "issue":
+                    return {
+                        provider: "linear",
+                        resource: "issue",
+                        identifier: tracker.external.identifier,
+                        planDocument: tracker.planDocument,
+                        ...(tracker.planAnnouncement ? { planAnnouncement: tracker.planAnnouncement } : {}),
+                    }
+            }
+    }
+}
+
+/** The status an entity's relations and workflow state make. */
+function composeStatus({ view, workflow }: StartedView, directory: string): EntityStatus {
+    const title = view.owner.kind === "tracked" ? view.owner.item.title : view.owner.title
+    const tracker = composeTracker(view, workflow, directory)
+    const parent = composeParent(view)
+    switch (workflow.entity) {
+        case "epic": {
+            if (view.shape.kind !== "epic") throw new Error(`${directory}'s shape isn't an Epic's`)
+            const branches = view.shape.branches
+            if (tracker.provider === "local") throw new Error(`${directory}: an Epic needs a tracker item`)
+            return {
+                slug: workflow.slug,
+                title,
+                tracker,
+                entity: "epic",
+                base: branches.base,
+                ...umbrella(branches, workflow.umbrellaForge),
+                ...taskIssues(view),
+                ...(workflow.accepted ? { accepted: workflow.accepted } : {}),
+                ...(workflow.convertedFrom ? { convertedFrom: workflow.convertedFrom } : {}),
+            }
+        }
+        case "parentTask": {
+            if (view.shape.kind !== "parent_task") throw new Error(`${directory}'s shape isn't a parent Task's`)
+            const branches = view.shape.branches
+            if (tracker.provider === "local") throw new Error(`${directory}: a parent Task needs a tracker item`)
+            if (parent.kind === "task") throw new Error(`${directory}: a parent Task can't be a subtask`)
+            return {
+                slug: workflow.slug,
+                title,
+                tracker,
+                entity: "parentTask",
+                kind: workflow.kind,
+                parent,
+                ...(workflow.design ? { design: workflow.design } : {}),
+                base: branches.base,
+                ...umbrella(branches, workflow.umbrellaForge),
+                ...taskIssues(view),
+                accepted: workflow.accepted,
+            }
+        }
+        case "task": {
+            if (view.shape.kind !== "task") throw new Error(`${directory}'s shape isn't a Task's`)
+            const branch = view.shape.branch
+            return {
+                slug: workflow.slug,
+                title,
+                tracker,
+                entity: "task",
+                kind: workflow.kind,
+                parent,
+                ...(workflow.design ? { design: workflow.design } : {}),
+                branch: { state: "ready", ...branch, source: workflow.branchSource },
+                ...(workflow.forge ? { forge: workflow.forge } : {}),
+                ...(workflow.parts ? { parts: composeParts(view, workflow.parts, directory) } : {}),
+            }
+        }
+    }
+}
+
+function umbrella(branches: ParentBranches, forge: ForgeRecord | undefined) {
+    return branches.umbrella ? { umbrella: { name: branches.umbrella, ...(forge ? { forge } : {}) } } : {}
+}
+
+/** A parent's planned children, as the plan markers and stable identities the workflows match on. */
+function taskIssues(view: EntityView): { taskIssues?: TaskIssue[] } {
+    const issues = view.children.flatMap((child): TaskIssue[] => {
+        if (!child.reference) return []
+        const item = parseItemId(child.id)
+        switch (item.provider) {
+            case "github":
+                return [{ marker: child.reference, item: { provider: "github", issueNumber: item.number } }]
+            case "linear":
+                return item.resource === "issue"
+                    ? [{ marker: child.reference, item: { provider: "linear", issueId: item.id } }]
+                    : []
+        }
+    })
+    return issues.length ? { taskIssues: issues } : {}
+}
+
+function composeParts(
+    view: EntityView,
+    parts: NonNullable<Extract<WorkflowRecord, { entity: "task" }>["parts"]>,
+    directory: string,
+): TaskParts {
+    const pulls = view.pulls.filter((pull) => pull.part).sort((a, b) => a.part!.order - b.part!.order)
+    // The current part's PR, once opened, is the last one recorded; finished ones come first.
+    const finished = pulls.slice(0, parts.finished.length)
+    if (finished.length !== parts.finished.length)
+        throw new Error(
+            `${directory} records ${parts.finished.length} finished part(s) but has ${finished.length} part PR(s)`,
+        )
+    return {
+        shipped: finished.map((pull, index) => shippedPart(pull, parts.finished[index])),
+        current: parts.current,
+    }
+}
+
+function composeTracker(view: EntityView, workflow: WorkflowRecord, directory: string): EntityTracker {
+    const state = workflow.tracker
+    if (state.provider === "local") {
+        if (view.owner.kind !== "local") throw new Error(`${directory}: a local Task has no tracker item`)
+        return { provider: "local", createdAt: state.createdAt }
+    }
+    if (view.owner.kind !== "tracked") throw new Error(`${directory} has no tracker item`)
+    const item = parseItemId(view.owner.item.id)
+    const announcement = state.planAnnouncement ? { planAnnouncement: state.planAnnouncement } : {}
+    switch (state.provider) {
+        case "github":
+            if (item.provider !== "github") throw new Error(`${directory}'s item isn't a GitHub issue`)
+            return {
+                provider: "github",
+                repository: { owner: item.owner, repo: item.repo },
+                external: { issueNumber: item.number },
+                planComment: state.planComment,
+                ...announcement,
+            }
+        case "linear":
+            if (item.provider !== "linear" || item.resource !== state.resource)
+                throw new Error(`${directory}'s item isn't a Linear ${state.resource}`)
+            switch (state.resource) {
+                case "project":
+                    return {
+                        provider: "linear",
+                        resource: "project",
+                        external: { projectId: item.id, createdAt: state.createdAt },
+                        planDocument: state.planDocument,
+                        ...announcement,
+                    }
+                case "issue":
+                    return {
+                        provider: "linear",
+                        resource: "issue",
+                        external: { issueId: item.id, identifier: state.identifier },
+                        planDocument: state.planDocument,
+                        ...announcement,
+                    }
+            }
+    }
+}
+
+function composeParent(view: EntityView): TaskTrackerParent {
+    const parent = view.parent
+    if (!parent) return { kind: "none" }
+    const item = parseItemId(parent.item)
+    switch (parent.kind) {
+        case "epic":
+            switch (item.provider) {
+                case "github":
+                    return { kind: "epic", epic: { provider: "github", issueNumber: item.number } }
+                case "linear":
+                    return { kind: "epic", epic: { provider: "linear", projectId: item.id } }
+            }
+        case "parent_task":
+            switch (item.provider) {
+                case "github":
+                    return { kind: "task", task: { provider: "github", issueNumber: item.number } }
+                case "linear":
+                    if (!parent.reference) throw new Error(`the parent Task ${parent.item} has no identifier`)
+                    return {
+                        kind: "task",
+                        task: { provider: "linear", issueId: item.id, identifier: parent.reference },
+                    }
+            }
+    }
+}
+
+async function assertEntityStatusInvariants(status: EntityStatus, entityDirectory: string): Promise<void> {
     const fail = (message: string): never => {
-        throw new Error(`invalid entity metadata in ${path.join(entityDirectory, ENTITY_METADATA_FILE)}: ${message}`)
+        throw new Error(`invalid entity ${localDirectory(entityDirectory)}: ${message}`)
     }
     if (slugify(status.slug) !== status.slug) fail("slug is not normalized")
     if (path.basename(entityDirectory) !== expectedEntityDirectoryName(status))
@@ -454,12 +997,12 @@ function assertBranchInvariants(status: DeliverableStatus, fail: (message: strin
 type TaskStatus = Extract<EntityStatus, { entity: "task" | "parentTask" }>
 
 /** `start` is the branch the Task starts from: a deliverable Task's branch start, or a parent Task's `base`. */
-function assertTaskParentInvariants(
+async function assertTaskParentInvariants(
     task: TaskStatus,
     start: string,
     entityDirectory: string,
     fail: (message: string) => never,
-) {
+): Promise<void> {
     let parent: TaskParent
     try {
         parent = taskParent(entityDirectory)
@@ -475,7 +1018,7 @@ function assertTaskParentInvariants(
             if (task.design !== undefined) fail("a standalone Task has no design; its issue body is the Request")
             return
         case "epic": {
-            const epic = readEntityStatus(parent.directory)
+            const epic = await readEntityStatus(parent.directory)
             if (epic.entity !== "epic") return fail("Task container is not an Epic")
             if (tracker.provider === "local") return fail("an Epic Task can't be local; its Epic created its issue")
             if (tracker.provider !== epic.tracker.provider) fail("Task and parent Epic use different trackers")
@@ -488,7 +1031,7 @@ function assertTaskParentInvariants(
         }
         case "task": {
             if (task.entity === "parentTask") return fail("subtasks are leaves: a parent Task can't be a subtask")
-            const owner = readEntityStatus(parent.directory)
+            const owner = await readEntityStatus(parent.directory)
             if (owner.entity !== "parentTask") return fail("subtask container is not a parent Task")
             if (tracker.provider === "local") return fail("a subtask can't be local; its parent Task created its issue")
             if (tracker.provider !== owner.tracker.provider) fail("subtask and parent Task use different trackers")
@@ -510,151 +1053,90 @@ export function repoRelativeEntityDirectory(directory: string): string {
     return resolved.slice(at + 1)
 }
 
-// The repo-relative directory of every started Task of a parent (an Epic or a parent Task), keyed by its marker.
-export function readPlanTaskDirectories(parentDirectory: string): Map<string, string> {
+/** The repo-relative directory of every started Task of a parent (an Epic or a parent Task), keyed by its marker. */
+export async function readPlanTaskDirectories(parentDirectory: string): Promise<Map<string, string>> {
+    const view = await entityRelations(parentDirectory).byDirectory(parentDirectory)
     const tasks = new Map<string, string>()
-    const tasksDirectory = path.join(parentDirectory, "tasks")
-    const base = repoRelativeEntityDirectory(parentDirectory)
-    const entries = fs.existsSync(tasksDirectory)
-        ? fs
-              .readdirSync(tasksDirectory, { withFileTypes: true })
-              .filter((entry) => entry.isDirectory())
-              .sort((left, right) => left.name.localeCompare(right.name))
-        : []
-    for (const entry of entries) {
-        const taskDirectory = path.join(tasksDirectory, entry.name)
-        const task = readEntityStatus(taskDirectory)
-        const marker = taskMarker(task)
-        if (tasks.has(marker)) throw new Error(`multiple Task directories use ${marker}`)
-        tasks.set(marker, path.join(base, "tasks", entry.name))
+    for (const child of view.children) {
+        if (!child.directory || !child.reference) continue
+        if (tasks.has(child.reference)) throw new Error(`multiple Task directories use ${child.reference}`)
+        tasks.set(child.reference, path.join(PROJECT_LOCAL_ROOT, child.directory))
     }
     return tasks
 }
 
-// Only the part of an Epic's metadata that names its tracker item. Other fields aren't checked here, so an
-// unrelated Epic's outdated or broken metadata never stops a lookup for another Epic.
-const EpicIdentityValidator = compile(
-    Type.Union([
-        Type.Object({
-            entity: Type.Literal("epic"),
-            tracker: Type.Object({
-                provider: Type.Literal("github"),
-                external: Type.Object({ issueNumber: Type.Integer({ minimum: 1 }) }),
-            }),
-        }),
-        Type.Object({
-            entity: Type.Literal("epic"),
-            tracker: Type.Object({
-                provider: Type.Literal("linear"),
-                resource: Type.Literal("project"),
-                external: Type.Object({ projectId: OneLineSchema }),
-            }),
-        }),
-    ]),
-)
-
-function namesEpic(metadata: unknown, metadataPath: string, epic: EpicTrackerItem): boolean {
-    // Metadata that names no tracker item could be this Epic's, so it stops the lookup.
-    if (!EpicIdentityValidator.check(metadata))
-        throw new Error(`invalid entity metadata in ${metadataPath}: it names no Epic tracker item`)
-    const tracker = metadata.tracker
-    switch (epic.provider) {
-        case "github":
-            return tracker.provider === "github" && tracker.external.issueNumber === epic.issueNumber
-        case "linear":
-            return tracker.provider === "linear" && tracker.external.projectId === epic.projectId
-    }
+/** The started entity for `item` in `root`'s source, repo-relative, when there's one. */
+async function entityForItem(
+    root: string,
+    item: ItemId,
+): Promise<{ directory: string; status: EntityStatus } | undefined> {
+    const view = await relations(root, "workflow tools").byItem(item)
+    if (!view || view.state !== "started") return undefined
+    const directory = path.join(root, PROJECT_LOCAL_ROOT, view.directory)
+    if (!fs.existsSync(directory)) return undefined
+    return { directory: path.relative(root, directory), status: await readEntityStatus(directory) }
 }
 
-/**
- * The local Epic directory for a tracker item, when this clone has one. Each Epic's metadata is read only
- * for the tracker item it names, and only the matching Epic is fully validated. A directory without metadata
- * is no Epic. Metadata that can't be read or names no tracker item could be the matching Epic's, so it stops
- * the lookup.
- */
-export function findLocalEpic(root: string, epic: EpicTrackerItem): string | undefined {
-    return findLocalEpicWhere(root, (metadata, metadataPath) => namesEpic(metadata, metadataPath, epic))
+/** The local Epic directory for a tracker item, when this clone has one. */
+export async function findLocalEpic(root: string, epic: EpicTrackerItem): Promise<string | undefined> {
+    const repository = epic.provider === "github" ? await trackerRepositoryOf(root) : undefined
+    const id =
+        epic.provider === "github" ? githubItemId(repository!, epic.issueNumber) : linearProjectId(epic.projectId)
+    const found = await entityForItem(root, id)
+    return found?.status.entity === "epic" ? found.directory : undefined
 }
 
 /** A Task issue as the Epic lookup needs it: a GitHub issue by number, a Linear issue by UUID. */
 export type TaskIssueIdentity = { provider: "github"; issueNumber: number } | { provider: "linear"; issueId: string }
 
-const ConvertedFromValidator = compile(Type.Object({ convertedFrom: Type.Object({ issueId: OneLineSchema }) }))
-
 /**
  * The local Epic a Task issue now is, when this clone has one: on GitHub the Epic on the same issue (a converted
  * Task keeps it), on Linear the Epic whose Project replaced the issue (`convertedFrom`).
  */
-export function findLocalEpicForIssue(root: string, issue: TaskIssueIdentity): string | undefined {
+export async function findLocalEpicForIssue(root: string, issue: TaskIssueIdentity): Promise<string | undefined> {
     switch (issue.provider) {
         case "github":
             return findLocalEpic(root, issue)
         case "linear":
-            return findLocalEpicWhere(
-                root,
-                (metadata) =>
-                    ConvertedFromValidator.check(metadata) && metadata.convertedFrom.issueId === issue.issueId,
-            )
+            for (const summary of await relations(root, "workflow tools").entities()) {
+                if (summary.shape.kind !== "epic") continue
+                const directory = path.join(root, PROJECT_LOCAL_ROOT, summary.directory)
+                if (!fs.existsSync(directory)) continue
+                const status = await readEntityStatus(directory)
+                if (status.entity === "epic" && status.convertedFrom?.issueId === issue.issueId)
+                    return path.relative(root, directory)
+            }
+            return undefined
     }
 }
 
-function findLocalEpicWhere(
+/** The configured GitHub tracker repository, for building a GitHub item's stable ID. */
+async function trackerRepositoryOf(root: string): Promise<GitHubRepository> {
+    const { loadIntegrationRoles } = await import("../integrations/config.js")
+    const roles = loadIntegrationRoles(root)
+    const tracker = roles.tracker.state === "on" ? roles.tracker.config : undefined
+    if (tracker?.provider !== "github") throw new Error("a GitHub item lookup needs the configured GitHub tracker")
+    return tracker.repository
+}
+
+/**
+ * The local Task (deliverable or parent) whose tracker reference is `label` (`#12`, `ENG-12`), repo-relative.
+ */
+export async function findLocalTask(
     root: string,
-    matches: (metadata: unknown, metadataPath: string) => boolean,
-): string | undefined {
-    const epicsRoot = path.join(root, EPIC_ROOT)
-    if (!fs.existsSync(epicsRoot)) return undefined
-    for (const entry of fs
-        .readdirSync(epicsRoot, { withFileTypes: true })
-        .sort((a, b) => a.name.localeCompare(b.name))) {
-        if (!entry.isDirectory()) continue
-        const directory = path.join(epicsRoot, entry.name)
-        const metadataPath = path.join(directory, ENTITY_METADATA_FILE)
-        if (!fs.existsSync(metadataPath)) continue
-        if (!matches(readJson(metadataPath, "entity metadata"), metadataPath)) continue
-        readEntityStatus(directory)
-        return path.relative(root, directory)
-    }
-    return undefined
-}
-
-function childDirectories(directory: string): string[] {
-    if (!fs.existsSync(directory)) return []
-    return fs
-        .readdirSync(directory, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => path.join(directory, entry.name))
-        .sort()
-}
-
-/**
- * Every local Task directory, standalone or an Epic's, and every subtask under one of them that became a parent Task.
- * Only names: nothing is read.
- */
-export function localTaskDirectories(root: string): string[] {
-    const top = [
-        ...childDirectories(path.join(root, TASK_ROOT)),
-        ...childDirectories(path.join(root, EPIC_ROOT)).flatMap((epic) => childDirectories(path.join(epic, "tasks"))),
-    ]
-    return [...top, ...top.flatMap((task) => childDirectories(path.join(task, "tasks")))]
-}
-
-/**
- * The local Task (deliverable or parent) whose tracker reference is `label` (`#12`, `ENG-12`), repo-relative. Only a
- * directory named `<reference>-<slug>` can be its, so only those are read.
- */
-export function findLocalTask(root: string, label: string): { directory: string; status: EntityStatus } | undefined {
-    for (const directory of localTaskDirectories(root)) {
-        if (!path.basename(directory).startsWith(`${label.replace(/^#/, "")}-`)) continue
-        const status = readEntityStatus(directory)
-        // readEntityStatus already checked that the directory mirrors the recorded parent.
-        switch (status.entity) {
+    label: string,
+): Promise<{ directory: string; status: EntityStatus } | undefined> {
+    for (const summary of await relations(root, "workflow tools").entities()) {
+        if (summary.reference !== label) continue
+        switch (summary.shape.kind) {
             case "epic":
                 continue
             case "task":
-            case "parentTask":
-                if (trackerReferenceLabel(trackerReference(status.tracker)) === label)
-                    return { directory: path.relative(root, directory), status }
+            case "parent_task": {
+                const directory = path.join(root, PROJECT_LOCAL_ROOT, summary.directory)
+                if (!fs.existsSync(directory)) continue
+                return { directory: path.relative(root, directory), status: await readEntityStatus(directory) }
+            }
         }
     }
     return undefined
@@ -677,16 +1159,16 @@ export type LocalParent =
     | { kind: "none" }
 
 /** What this clone has for a Task issue's parent issue; the tracker reads decide the rest. */
-export function localParent(root: string, parent: ParentIssueReference): LocalParent {
+export async function localParent(root: string, parent: ParentIssueReference): Promise<LocalParent> {
     switch (parent.provider) {
         case "github":
-            if (findLocalEpic(root, parent) !== undefined) return { kind: "epic" }
+            if ((await findLocalEpic(root, parent)) !== undefined) return { kind: "epic" }
             break
         case "linear":
             break
     }
     const label = parent.provider === "github" ? `#${parent.issueNumber}` : parent.identifier
-    const task = findLocalTask(root, label)
+    const task = await findLocalTask(root, label)
     if (!task) return { kind: "none" }
     const status = task.status
     switch (status.entity) {
@@ -696,20 +1178,5 @@ export function localParent(root: string, parent: ParentIssueReference): LocalPa
             return { kind: "parentTask", task: parentTaskItem(status.tracker) }
         case "task":
             return status.parent.kind === "task" ? { kind: "subtask" } : { kind: "task" }
-    }
-}
-
-export function writeEntityStatus(entityDirectory: string, status: EntityStatus): void {
-    if (!EntityStatusValidator.check(status))
-        throw new Error(`cannot write invalid entity metadata: ${entityDirectory}`)
-    writeTextAtomically(path.join(entityDirectory, ENTITY_METADATA_FILE), `${JSON.stringify(status, null, 2)}\n`)
-}
-
-function readJson(filePath: string, label: string): unknown {
-    try {
-        return JSON.parse(fs.readFileSync(filePath, "utf-8"))
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        throw new Error(`invalid ${label} in ${filePath}: ${message}`)
     }
 }

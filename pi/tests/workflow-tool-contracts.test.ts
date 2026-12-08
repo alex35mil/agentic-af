@@ -15,6 +15,7 @@ import { registerNativeMcp } from "../extensions/mcp/index.ts"
 import generalReview from "../extensions/review/index.ts"
 
 import { EntityInitializationSchema } from "../workflows/extensions/init/entity.ts"
+import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
 import { IntegrationContextSchema } from "../workflows/extensions/integrations/index.ts"
 import { ReviewRequestSchema } from "../workflows/extensions/review/index.ts"
 import { LinearPhaseInputValidator, linearPhaseFacts } from "../workflows/extensions/integrations/phase.ts"
@@ -503,9 +504,9 @@ describe("workflow model-facing contracts", () => {
                 )
                 const directory = ".piton/.local/tasks/9-fixture-work"
                 if (!worker) assert.ok(fs.lstatSync(path.join(h.root, ".piton/.local")).isDirectory())
-                assert.ok(fs.existsSync(path.join(h.root, directory, "metadata.json")))
-                const metadataPath = path.join(h.root, directory, "metadata.json")
-                const initial = JSON.parse(fs.readFileSync(metadataPath, "utf8"))
+                const recorded = () => readEntityStatus(path.join(h.root, directory))
+                const initial = await recorded()
+                if (initial.entity !== "task") assert.fail("expected a Task")
                 git(h.root, "switch", initial.branch.name)
                 await invoke(`text(await tools.initialize_integration({entityDir:${JSON.stringify(directory)}}));`)
                 const target = {
@@ -523,8 +524,8 @@ describe("workflow model-facing contracts", () => {
                     await invoke(
                         `text(await tools.prepare_github_phase_mutation({entityDir:${JSON.stringify(directory)},phase:${JSON.stringify(phase)},native:${native}}));`,
                     )
-                    // Phase lives only on the tracker: preparing its write leaves metadata untouched.
-                    assert.deepEqual(JSON.parse(fs.readFileSync(metadataPath, "utf8")), initial)
+                    // Phase lives only on the tracker: preparing its write leaves the entity's record untouched.
+                    assert.deepEqual(await recorded(), initial)
                 }
                 await h.session.reload()
                 await invoke(
@@ -541,10 +542,9 @@ describe("workflow model-facing contracts", () => {
                     assert.ok(m.tokens <= DEFAULT_DECLARATIONS_TOKENS)
                     assert.ok(m.tools.every((t) => !names.has(t.name as (typeof expectedWorkflowTools)[number])))
                 }
-                assert.deepEqual(JSON.parse(fs.readFileSync(metadataPath, "utf8")).tracker, initial.tracker)
+                assert.deepEqual((await recorded()).tracker, initial.tracker)
                 assert.equal(fs.existsSync(path.join(h.root, directory, "status.md")), false)
                 if (layout === "linked") {
-                    assert.ok(fs.existsSync(path.join(source, directory, "metadata.json")))
                     assert.equal(
                         git(h.root, "status", "--porcelain", "--untracked-files=all", "--", ".piton/.local"),
                         "",

@@ -21,6 +21,7 @@ import {
     renderMergeResolutionComment,
 } from "../workflows/extensions/deliverable/merge-resolution.ts"
 import { beginUserReview, endUserReview } from "../workflows/extensions/deliverable/user-review.ts"
+import { setTaskKind } from "../workflows/extensions/deliverable/kind.ts"
 import {
     discardPart,
     markTaskInParts,
@@ -28,6 +29,8 @@ import {
     startNextPart,
 } from "../workflows/extensions/deliverable/parts.ts"
 import { pullRequestState } from "../workflows/extensions/integrations/resource-ids/operations.ts"
+import { recordResourceIds } from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
+import { readEntity, saveEntity } from "../workflows/extensions/__lib/entity.ts"
 import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
 import { prepareArtifactPersistence } from "../workflows/extensions/__lib/project-config.ts"
 import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"
@@ -94,37 +97,30 @@ function issue(number: number) {
 }
 
 // Records PR intent and the created PR #7 the way submission does.
-function recordPullRequest(root: string, directory: string) {
-    const metadataPath = path.join(root, directory, "metadata.json")
-    const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
-    metadata.forge = {
-        provider: "github",
-        repository: repo,
-        head: metadata.branch.name,
-        target: metadata.branch.target,
-    }
-    fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`)
-    const entity = path.basename(directory)
-    fs.writeFileSync(
-        path.join(root, directory, "resource-ids.json"),
-        JSON.stringify({
-            entity,
-            resourceIds: [
-                {
-                    scope: {
-                        entity,
-                        kind: "github-pull-request",
-                        mcpServer: "github",
-                        repository: repo,
-                        head: metadata.branch.name,
-                        target: metadata.branch.target,
-                    },
-                    value: { number: 7, url: "https://github.com/example/project/pull/7" },
-                },
-            ],
-        }),
-    )
-    return { directory, branch: metadata.branch.name as string, target: metadata.branch.target as string }
+async function recordPullRequest(root: string, directory: string) {
+    const absolute = path.join(root, directory)
+    const entity = await readEntity(absolute)
+    const status = entity.status
+    if (status.entity !== "task") throw new Error("a Task submits")
+    const branch = status.branch
+    await saveEntity(entity, {
+        ...status,
+        forge: { provider: "github", repository: repo, head: branch.name, target: branch.target },
+    })
+    await recordResourceIds(absolute, [
+        {
+            scope: {
+                entity: path.basename(directory),
+                kind: "github-pull-request",
+                mcpServer: "github",
+                repository: repo,
+                head: branch.name,
+                target: branch.target,
+            },
+            value: { number: 7, url: "https://github.com/example/project/pull/7" },
+        },
+    ])
+    return { directory, branch: branch.name, target: branch.target }
 }
 
 async function submittedTask(root: string, withPullRequest = true) {
@@ -176,28 +172,34 @@ function squashMerge(root: string, work: { branch: string; target: string }): st
 }
 
 // Saves a part's PR intent and its created PR #number the way begin_resource_creation and record_resource_creation do.
-function recordPartPullRequest(root: string, directory: string, number: number, title: string) {
-    const metadataPath = path.join(root, directory, "metadata.json")
-    const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
-    const branch = metadata.parts.current.branch as string
-    metadata.parts.current.forge = { provider: "github", repository: repo, head: branch, target: "main", title }
-    fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`)
-    const entity = path.basename(directory)
+async function recordPartPullRequest(root: string, directory: string, number: number, title: string) {
+    const absolute = path.join(root, directory)
+    const entity = await readEntity(absolute)
+    const status = entity.status
+    if (status.entity !== "task" || !status.parts || status.parts.current.state !== "working")
+        throw new Error("a Task working on a part records its PR")
+    const branch = status.parts.current.branch
+    await saveEntity(entity, {
+        ...status,
+        parts: {
+            ...status.parts,
+            current: {
+                ...status.parts.current,
+                forge: { provider: "github", repository: repo, head: branch, target: "main", title },
+            },
+        },
+    })
     const scope = {
-        entity,
+        entity: path.basename(directory),
         kind: "github-pull-request",
         mcpServer: "github",
         repository: repo,
         head: branch,
         target: "main",
     }
-    fs.writeFileSync(
-        path.join(root, directory, "resource-ids.json"),
-        JSON.stringify({
-            entity,
-            resourceIds: [{ scope, value: { number, url: `https://github.com/example/project/pull/${number}` } }],
-        }),
-    )
+    await recordResourceIds(absolute, [
+        { scope, value: { number, url: `https://github.com/example/project/pull/${number}` } },
+    ])
     return branch
 }
 
@@ -234,7 +236,7 @@ function cloneBranchExists(root: string, branch: string): boolean {
 }
 
 describe("Deliverable branch cleanup", () => {
-    it("registers the submit, ship, part, cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
+    it("registers the submit, ship, Kind, part, cleanup, merge-resolution, umbrella, and user-review tools under the Deliverable extension", async () => {
         const tools: string[] = []
         registerDeliverable({
             on() {},
@@ -244,6 +246,7 @@ describe("Deliverable branch cleanup", () => {
         assert.deepEqual(tools, [
             "submit_task",
             "ship_task",
+            "set_task_kind",
             "mark_task_in_parts",
             "record_task_part",
             "drop_task_part",
@@ -293,7 +296,11 @@ describe("Deliverable branch cleanup", () => {
             assert.equal(git(root, ["branch", "--show-current"]), work.target)
             assert.equal(cloneBranchExists(root, work.branch), false)
             assert.equal(git(root, ["ls-remote", "--heads", "origin", work.branch]).includes(work.branch), true)
-            assert.equal(fs.existsSync(path.join(root, work.directory, "resource-ids.json")), true)
+            // The PR stays the Task's.
+            assert.deepEqual(
+                (await readEntity(path.join(root, work.directory))).pulls.map((pull) => pull.number),
+                [7],
+            )
             assert.equal(fs.readFileSync(path.join(root, "outside-git-notes.txt"), "utf-8"), "keep me\n")
             assert.match(fs.readFileSync(path.join(root, "README.md"), "utf-8"), /working-tree note/)
         } finally {
@@ -414,7 +421,11 @@ describe("Deliverable branch cleanup", () => {
         try {
             const work = await submittedTask(root, false)
             const directory = path.join(root, work.directory)
-            const read = () => JSON.parse(fs.readFileSync(path.join(directory, "metadata.json"), "utf-8"))
+            const read = async () => {
+                const status = (await readEntity(directory)).status
+                if (status.entity !== "task") throw new Error("not a Task")
+                return status
+            }
             const tools = workflowMcpCatalog("github")
             const reader: Parameters<typeof recordClosedPart>[2] = (scope, evidence, number) =>
                 pullRequestState(scope, evidence, number, tools)
@@ -438,7 +449,7 @@ describe("Deliverable branch cleanup", () => {
             )
             for (const round of ["plan-001", "final-001", "interim-001"])
                 fs.mkdirSync(path.join(directory, "reviews", round), { recursive: true })
-            const first = recordPartPullRequest(root, work.directory, 7, "Low-risk changes")
+            const first = await recordPartPullRequest(root, work.directory, 7, "Low-risk changes")
             const sha = squashMerge(root, work)
             await assert.rejects(
                 recordClosedPart(
@@ -486,7 +497,7 @@ describe("Deliverable branch cleanup", () => {
             ])
             assert.deepEqual(fs.readdirSync(path.join(directory, "reviews")), ["plan-001"])
             assert.equal(fs.existsSync(path.join(directory, "result.md")), false)
-            assert.deepEqual(read().parts, {
+            assert.deepEqual((await read()).parts, {
                 shipped: [
                     {
                         branch: first,
@@ -497,10 +508,10 @@ describe("Deliverable branch cleanup", () => {
                 ],
                 current: { state: "between" },
             })
-            // The recorded PR's IDs are gone: the next part records its own.
+            // The part's PR stays the Task's as part 1, kept merged.
             assert.deepEqual(
-                JSON.parse(fs.readFileSync(path.join(directory, "resource-ids.json"), "utf-8")).resourceIds,
-                [],
+                (await readEntity(directory)).pulls.map((pull) => [pull.number, pull.part?.order, pull.state?.value]),
+                [[7, 1, "merged"]],
             )
 
             // Part 2 starts from the updated base, which another merge moved meanwhile.
@@ -520,7 +531,7 @@ describe("Deliverable branch cleanup", () => {
             const discarded = await discardPart(root, work.directory, runner)
             assert.deepEqual(discarded.droppedCommits, [])
             assert.equal(cloneBranchExists(root, "5-risky-change"), false)
-            assert.deepEqual(read().parts.current, { state: "between" })
+            assert.deepEqual((await read()).parts?.current, { state: "between" })
 
             // A part with a PR is dropped by closing the PR, never discarded.
             await startNextPart(root, { entityDir: work.directory, slug: "risky-change" })
@@ -528,7 +539,7 @@ describe("Deliverable branch cleanup", () => {
             git(root, ["add", "risky.txt"])
             git(root, ["commit", "-m", "risky change"])
             git(root, ["push", "-u", "origin", "5-risky-change"])
-            const dropped = recordPartPullRequest(root, work.directory, 8, "Risky change")
+            const dropped = await recordPartPullRequest(root, work.directory, 8, "Risky change")
             await assert.rejects(discardPart(root, work.directory, runner), /drop it by closing the PR/)
             const head = git(root, ["rev-parse", dropped])
             await assert.rejects(
@@ -541,14 +552,21 @@ describe("Deliverable branch cleanup", () => {
                 /close it unmerged first/,
             )
             // Once the plan is published, a change to the parts republishes it; a dropped part posts no comment.
-            const metadata = read()
-            metadata.tracker.planComment = {
-                state: "published",
-                token: "00000000-0000-4000-8000-000000000000",
-                id: 99,
-                url: "https://github.com/example/project/issues/5#issuecomment-99",
-            }
-            fs.writeFileSync(path.join(directory, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
+            const before = await readEntity(directory)
+            const status = before.status
+            if (status.tracker.provider !== "github") throw new Error("a GitHub Task")
+            await saveEntity(before, {
+                ...status,
+                tracker: {
+                    ...status.tracker,
+                    planComment: {
+                        state: "published",
+                        token: "00000000-0000-4000-8000-000000000000",
+                        id: 99,
+                        url: "https://github.com/example/project/issues/5#issuecomment-99",
+                    },
+                },
+            })
             const droppedPart = await recordClosedPart(
                 root,
                 { entityDir: work.directory, evidence: partRead(8, dropped, head, "closed"), outcome: "dropped" },
@@ -559,15 +577,44 @@ describe("Deliverable branch cleanup", () => {
             assert.equal(droppedPart.partComment.state, "none")
             assert.equal(droppedPart.plan.state, "republish")
             assert.deepEqual(
-                read().parts.shipped.map((part: { branch: string; outcome: string }) => [part.branch, part.outcome]),
+                (await read()).parts?.shipped.map((part) => [part.branch, part.outcome]),
                 [
                     [first, "merged"],
                     ["5-risky-change", "dropped"],
                 ],
             )
+            // A dropped part's PR is kept closed.
+            assert.deepEqual(
+                (await readEntity(directory)).pulls.map((pull) => [pull.number, pull.state?.value]),
+                [
+                    [7, "merged"],
+                    [8, "closed"],
+                ],
+            )
             assert.ok(fs.existsSync(path.join(directory, "parts", "02-risky-change")))
             // Only pushed part branches had settings to remove, each with the user's grant.
             assert.ok(settings.every((argv) => argv.slice(0, 4).join(" ") === "git config --local --remove-section"))
+        } finally {
+            fs.rmSync(parent, { recursive: true, force: true })
+        }
+    })
+
+    it("changes only a Task's Kind", async () => {
+        const { parent, root } = repository()
+        try {
+            const local = await initializeLocalTask(
+                { title: "Local", slug: "local", request: "Local work.", kind: "chore" },
+                { cwd: root, now: new Date("2026-11-30T00:00:00Z") },
+            )
+            const directory = path.join(root, local.directory)
+            const before = (await readEntity(directory)).status
+            assert.deepEqual(await setTaskKind(root, local.directory, "bugfix"), {
+                state: "changed",
+                from: "chore",
+                kind: "bugfix",
+            })
+            assert.deepEqual((await readEntity(directory)).status, { ...before, kind: "bugfix" })
+            assert.equal((await setTaskKind(root, local.directory, "bugfix")).state, "unchanged")
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }
@@ -587,13 +634,16 @@ describe("Deliverable branch cleanup", () => {
                 forge: { provider: "none" },
             })
             await assert.rejects(markTaskInParts(root, local.directory), /forge/)
-            const metadata = () =>
-                JSON.parse(fs.readFileSync(path.join(root, local.directory, "metadata.json"), "utf-8"))
-            assert.equal("parts" in metadata(), false)
+            const metadata = async () => (await readEntity(path.join(root, local.directory))).status
+            assert.equal("parts" in (await metadata()), false)
             writeProjectConfig(root, { branchFormat: "identifier-title", tracker: { provider: "none" }, forge })
             const marked = await markTaskInParts(root, local.directory)
             assert.equal(marked.state === "marked" && marked.prefix, "20261130-")
-            assert.deepEqual(metadata().parts, { shipped: [], current: { state: "working", branch: "20261130-local" } })
+            const marked2 = await metadata()
+            assert.deepEqual(marked2.entity === "task" && marked2.parts, {
+                shipped: [],
+                current: { state: "working", branch: "20261130-local" },
+            })
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }
@@ -625,12 +675,12 @@ describe("Deliverable branch cleanup", () => {
                     response,
                 },
             })
-            assert.deepEqual(githubMergeProof(root, evidence(pr), catalog), mergeProof(work, sha))
-            assert.throws(
+            assert.deepEqual(await githubMergeProof(root, evidence(pr), catalog), mergeProof(work, sha))
+            await assert.rejects(
                 () => githubMergeProof(root, evidence({ ...pr, merged: false, state: "open" }), catalog),
                 /does not show a merged PR/,
             )
-            assert.throws(
+            await assert.rejects(
                 () =>
                     githubMergeProof(
                         root,
@@ -642,11 +692,11 @@ describe("Deliverable branch cleanup", () => {
                     ),
                 /locally recorded PR/,
             )
-            assert.throws(
+            await assert.rejects(
                 () => githubMergeProof(root, evidence({ ...pr, head: { ...pr.head, sha: "0".repeat(40) } }), catalog),
                 /expected head/,
             )
-            assert.throws(
+            await assert.rejects(
                 () =>
                     githubMergeProof(
                         root,
@@ -705,32 +755,24 @@ describe("Deliverable branch cleanup", () => {
 
             // An umbrella branch with its PR recorded, as the parent's submission leaves it.
             const epicDir = path.join(root, epic.directory)
-            umbrellaEpic(root, epicDir, work.branch)
-            const metadataPath = path.join(epicDir, "metadata.json")
-            const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8"))
-            const forge = { provider: "github", repository: repo, head: work.branch, target: work.target }
-            metadata.umbrella = { name: work.branch, forge }
-            fs.writeFileSync(metadataPath, JSON.stringify(metadata))
-            const entity = path.basename(epic.directory)
-            fs.writeFileSync(
-                path.join(epicDir, "resource-ids.json"),
-                JSON.stringify({
-                    entity,
-                    resourceIds: [
-                        {
-                            scope: {
-                                entity,
-                                kind: "github-pull-request",
-                                mcpServer: "github",
-                                repository: repo,
-                                head: work.branch,
-                                target: work.target,
-                            },
-                            value: { number: 7, url: "https://github.com/example/project/pull/7" },
-                        },
-                    ],
-                }),
-            )
+            await umbrellaEpic(root, epicDir, work.branch)
+            const umbrellaRecord = await readEntity(epicDir)
+            if (umbrellaRecord.status.entity !== "epic") throw new Error("an Epic")
+            const forge = { provider: "github" as const, repository: repo, head: work.branch, target: work.target }
+            await saveEntity(umbrellaRecord, { ...umbrellaRecord.status, umbrella: { name: work.branch, forge } })
+            await recordResourceIds(epicDir, [
+                {
+                    scope: {
+                        entity: path.basename(epic.directory),
+                        kind: "github-pull-request",
+                        mcpServer: "github",
+                        repository: repo,
+                        head: work.branch,
+                        target: work.target,
+                    },
+                    value: { number: 7, url: "https://github.com/example/project/pull/7" },
+                },
+            ])
             commitBranch(root, work.branch)
             const headCommitSha = squashMerge(root, work)
             const applied = await runDeliveryCleanup(
@@ -790,9 +832,9 @@ describe("Deliverable branch cleanup", () => {
             )
             const epicDirectory = path.join(root, epic.directory)
             const epicBranch = path.basename(epic.directory)
-            const plan = `# Epic\n\n## Tasks\n\n${umbrellaEpic(root, epicDirectory, epicBranch)}\n### [#11] Child\n\n**Kind:** \`feature\`\n**Summary:** Implement it.\n`
+            const plan = `# Epic\n\n## Tasks\n\n${await umbrellaEpic(root, epicDirectory, epicBranch)}\n### [#11] Child\n\n**Kind:** \`feature\`\n**Summary:** Implement it.\n`
             fs.writeFileSync(path.join(epicDirectory, "epic.md"), plan)
-            acceptTaskList(epicDirectory, plan)
+            await acceptTaskList(epicDirectory, plan)
             git(root, ["push", "origin", epicBranch])
             const task = await initializeEntity(
                 {
@@ -805,7 +847,7 @@ describe("Deliverable branch cleanup", () => {
                 },
                 { cwd: root, tools: issueTools },
             )
-            const recorded = recordPullRequest(root, task.directory)
+            const recorded = await recordPullRequest(root, task.directory)
             commitBranch(root, recorded.branch)
             const sha = squashMerge(root, recorded)
             const result = await runDeliveryCleanup(
@@ -849,7 +891,7 @@ describe("Deliverable branch cleanup", () => {
                 )
                 assert.equal(cloneBranchExists(root, work.branch), true)
             }
-            runDeliveryCleanup(input, { cwd: root })
+            await runDeliveryCleanup(input, { cwd: root })
             assert.equal(cloneBranchExists(root, work.branch), false)
             assert.equal(git(root, ["branch", "--show-current"]), work.target)
         } finally {
@@ -917,11 +959,11 @@ describe("Deliverable merge-resolution comment", () => {
         const { parent, root, work } = await conflicted()
         try {
             const prepare = () => prepareMergeResolutionComment(root, { entityDir: work.directory, summary }, catalog)
-            assert.throws(prepare, /no merge of origin\/main/)
+            await assert.rejects(prepare, /no merge of origin\/main/)
             const merge = resolve(root, "branch\ntarget\n")
-            assert.throws(prepare, /push it before recording/)
+            await assert.rejects(prepare, /push it before recording/)
             git(root, ["push", "origin", work.branch])
-            const prepared = prepare()
+            const prepared = await prepare()
             assert.equal(prepared.merge, merge)
             assert.equal(prepared.mutation.tool, fixtureToolName("github", "add_issue_comment"))
             const { body, ...address } = prepared.mutation.arguments
@@ -946,7 +988,7 @@ describe("Deliverable merge-resolution comment", () => {
             git(root, ["add", "notes.txt"])
             git(root, ["commit", "-m", "follow-up"])
             git(root, ["push", "origin", work.branch])
-            const prepared = prepareMergeResolutionComment(root, { entityDir: work.directory, summary }, catalog)
+            const prepared = await prepareMergeResolutionComment(root, { entityDir: work.directory, summary }, catalog)
             assert.equal(prepared.merge, merge)
             assert.ok(prepared.mutation.arguments.body.endsWith(`<!-- merge-resolution:${merge} -->`))
         } finally {
@@ -967,13 +1009,13 @@ describe("Deliverable merge-resolution comment", () => {
             git(root, ["switch", work.branch])
             git(root, ["merge", "--no-ff", "--no-edit", "side"])
             git(root, ["push", "origin", work.branch])
-            assert.throws(prepare, /no merge of origin\/main/)
+            await assert.rejects(prepare, /no merge of origin\/main/)
             git(root, ["push", "origin", "side:main", "--force"])
             git(root, ["fetch", "origin"])
-            assert.throws(prepare, /resolved no conflicts/)
+            await assert.rejects(prepare, /resolved no conflicts/)
 
             const unsubmitted = await submittedTaskWithoutPr(root)
-            assert.throws(() => prepare(unsubmitted), /forge intent|recorded PR/)
+            await assert.rejects(() => prepare(unsubmitted), /forge intent|recorded PR/)
         } finally {
             fs.rmSync(parent, { recursive: true, force: true })
         }
@@ -1040,20 +1082,20 @@ describe("Deliverable user review", () => {
         const f = await reviewing()
         try {
             fs.appendFileSync(path.join(f.root, "README.md"), "uncommitted\n")
-            assert.equal(beginUserReview(f.root, f.work.directory).state, "ready")
+            assert.equal((await beginUserReview(f.root, f.work.directory)).state, "ready")
             assert.equal(git(f.root, ["rev-parse", "HEAD"]), f.base)
             assert.equal(attached(f.root), "")
             assert.equal(git(f.root, ["diff", "--cached", "--name-only"]), "step.txt")
             assert.equal(fs.existsSync(path.join(f.root, "upstream.txt")), false)
-            assert.equal(beginUserReview(f.root, f.work.directory).state, "ready", "Repeated begin is a no-op")
+            assert.equal((await beginUserReview(f.root, f.work.directory)).state, "ready", "Repeated begin is a no-op")
             fs.appendFileSync(path.join(f.root, "step.txt"), "review edit\n")
 
-            assert.equal(endUserReview(f.root, f.work.directory).state, "ended")
+            assert.equal((await endUserReview(f.root, f.work.directory)).state, "ended")
             assert.equal(attached(f.root), `refs/heads/${f.work.branch}`)
             assert.equal(git(f.root, ["rev-parse", "HEAD"]), f.head)
             assert.equal(git(f.root, ["diff", "--name-only"]), "README.md\nstep.txt")
             assert.equal(git(f.root, ["diff", "--cached", "--name-only"]), "")
-            assert.deepEqual(endUserReview(f.root, f.work.directory), { state: "notInReview" })
+            assert.deepEqual(await endUserReview(f.root, f.work.directory), { state: "notInReview" })
         } finally {
             f.close()
         }
@@ -1062,10 +1104,10 @@ describe("Deliverable user review", () => {
     it("refuses to end after a commit during the review, changing nothing", async () => {
         const f = await reviewing()
         try {
-            beginUserReview(f.root, f.work.directory)
+            await beginUserReview(f.root, f.work.directory)
             git(f.root, ["commit", "-qm", "commit during review"])
             const moved = git(f.root, ["rev-parse", "HEAD"])
-            assert.throws(() => endUserReview(f.root, f.work.directory), /review base/)
+            await assert.rejects(() => endUserReview(f.root, f.work.directory), /review base/)
             assert.equal(git(f.root, ["rev-parse", "HEAD"]), moved)
         } finally {
             f.close()
@@ -1076,10 +1118,10 @@ describe("Deliverable user review", () => {
         const f = await reviewing()
         try {
             git(f.root, ["switch", "main"])
-            assert.throws(() => beginUserReview(f.root, f.work.directory), /starts on the branch/)
+            await assert.rejects(() => beginUserReview(f.root, f.work.directory), /starts on the branch/)
             git(f.root, ["switch", f.work.branch])
             fs.writeFileSync(path.join(f.root, ".git", "MERGE_HEAD"), `${f.base}\n`)
-            assert.throws(() => beginUserReview(f.root, f.work.directory), /MERGE_HEAD/)
+            await assert.rejects(() => beginUserReview(f.root, f.work.directory), /MERGE_HEAD/)
             assert.equal(git(f.root, ["rev-parse", "HEAD"]), f.head)
         } finally {
             f.close()
@@ -1092,7 +1134,7 @@ describe("Deliverable user review", () => {
             const work = await submittedTask(root, false)
             git(root, ["switch", work.branch])
             const head = git(root, ["rev-parse", "HEAD"])
-            assert.equal(beginUserReview(root, work.directory).state, "uncommitted")
+            assert.equal((await beginUserReview(root, work.directory)).state, "uncommitted")
             assert.equal(attached(root), `refs/heads/${work.branch}`)
             assert.equal(git(root, ["rev-parse", "HEAD"]), head)
         } finally {

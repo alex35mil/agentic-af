@@ -142,9 +142,9 @@ export interface Parent {
 }
 
 /** Reads the parent at a directory; refuses an entity that isn't one. */
-export function readParent(root: string, directory: string): Parent {
+export async function readParent(root: string, directory: string): Promise<Parent> {
     const absolute = path.resolve(root, directory)
-    const status = asParent(readEntityStatus(absolute))
+    const status = asParent(await readEntityStatus(absolute))
     if (!status) throw new Error(`${directory} is not a parent: an Epic, or a Task whose subtasks were accepted`)
     const plan = parentPlan(status.entity)
     return { directory: path.relative(root, absolute), status, plan, planPath: path.join(absolute, plan.file) }
@@ -156,30 +156,33 @@ export type LocalParentLookup =
     | { state: "missing"; restore: { kind: "epic"; epic: Extract<TaskTrackerParent, { kind: "epic" }>["epic"] } }
     | { state: "missing"; restore: { kind: "parentTask"; task: ParentTaskItem } }
 
-export function findParent(root: string, parent: Exclude<TaskTrackerParent, { kind: "none" }>): LocalParentLookup {
+export async function findParent(
+    root: string,
+    parent: Exclude<TaskTrackerParent, { kind: "none" }>,
+): Promise<LocalParentLookup> {
     switch (parent.kind) {
         case "epic": {
-            const directory = findLocalEpic(root, parent.epic)
+            const directory = await findLocalEpic(root, parent.epic)
             return directory
-                ? { state: "found", parent: readParent(root, directory) }
+                ? { state: "found", parent: await readParent(root, directory) }
                 : { state: "missing", restore: { kind: "epic", epic: parent.epic } }
         }
         case "task": {
-            const found = findLocalTask(root, parentTaskLabel(parent.task))
+            const found = await findLocalTask(root, parentTaskLabel(parent.task))
             return found
-                ? { state: "found", parent: readParent(root, found.directory) }
+                ? { state: "found", parent: await readParent(root, found.directory) }
                 : { state: "missing", restore: { kind: "parentTask", task: parent.task } }
         }
     }
 }
 
 /** A local parent, or an error naming what to restore first. */
-export function requireParent(
+export async function requireParent(
     root: string,
     parent: Exclude<TaskTrackerParent, { kind: "none" }>,
     label: string,
-): Parent {
-    const lookup = findParent(root, parent)
+): Promise<Parent> {
+    const lookup = await findParent(root, parent)
     switch (lookup.state) {
         case "found":
             return lookup.parent
@@ -295,7 +298,7 @@ export type PlannedChild =
     | { state: "blocked"; reason: "untagged" | "canceled" | "started"; detail: string }
 
 /** The tagged plan Task for a child marker, when it can start: not canceled, and not started in this clone. */
-export function plannedChild(parent: Parent, marker: string): PlannedChild {
+export async function plannedChild(parent: Parent, marker: string): Promise<PlannedChild> {
     const task = readParentTasks(parent).find((candidate) => planTaskMarker(candidate) === marker)
     if (!task || task.issue !== "tagged")
         return {
@@ -305,7 +308,7 @@ export function plannedChild(parent: Parent, marker: string): PlannedChild {
         }
     if (task.canceled)
         return { state: "blocked", reason: "canceled", detail: `${parent.plan.noun} Task ${marker} is canceled` }
-    if (readPlanTaskDirectories(path.resolve(parent.planPath, "..")).has(marker))
+    if ((await readPlanTaskDirectories(path.resolve(parent.planPath, ".."))).has(marker))
         return { state: "blocked", reason: "started", detail: `${marker} already has a local Task directory` }
     return { state: "ready", task }
 }
@@ -364,12 +367,12 @@ export type PlanTaskProgress = Static<typeof PlanTaskProgressSchema>
 
 // Progress for every planned Task of a parent, from its plan and fresh tracker lifecycle for every tagged marker. A
 // local Task directory is optional detail: a Task may have started in another clone.
-export function readPlanTaskProgress(
+export async function readPlanTaskProgress(
     parent: Parent,
     trackerLifecycle: Readonly<Record<string, LifecycleState>> = {},
-): PlanTaskProgress {
+): Promise<PlanTaskProgress> {
     const planTasks = readParentTasks(parent)
-    const directories = readPlanTaskDirectories(path.dirname(parent.planPath))
+    const directories = await readPlanTaskDirectories(path.dirname(parent.planPath))
 
     const progress: PlanTaskProgress = {
         parent: entityLabel(parent.status),

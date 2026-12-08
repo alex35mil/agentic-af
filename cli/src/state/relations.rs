@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use super::{StateError, db::State, sqlite};
 use crate::{
     relations::{
-        Change, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntityView,
-        ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentView, Part, Phase, PullFacts, PullView,
-        RelationError, RelationRefusal, Repository, Source, TrackerItem, keep,
+        Change, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntitySummary,
+        EntityView, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentView, Part, Phase, PullFacts,
+        PullView, RelationError, RelationRefusal, Repository, Source, TrackerItem, WorkflowState, keep,
     },
     session::{SessionKey, context::PullState},
 };
@@ -40,9 +40,11 @@ struct EntityRow {
     parent: Option<i64>,
     shape: Option<String>,
     plan: Option<String>,
+    workflow: Option<String>,
+    revision: i64,
 }
 
-const ENTITY_COLUMNS: &str = "id, directory, item, title, parent, shape, plan";
+const ENTITY_COLUMNS: &str = "id, directory, item, title, parent, shape, plan, workflow, revision";
 
 impl EntityRow {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -54,6 +56,8 @@ impl EntityRow {
             parent: row.get(4)?,
             shape: row.get(5)?,
             plan: row.get(6)?,
+            workflow: row.get(7)?,
+            revision: row.get(8)?,
         })
     }
 }
@@ -185,8 +189,23 @@ impl Tx<'_> {
         }
     }
 
-    /// Writes a started entity's facts: a new row, or `existing` updated in place (its `id` kept). The parent is
-    /// checked by the caller.
+    /// Refuses a write whose revision isn't the one stored: a started entity's writes name the revision they read, and
+    /// a new or planned one's name none.
+    fn check_revision(existing: Option<&EntityRow>, revision: Option<u64>) -> Result<()> {
+        let stored = existing
+            .filter(|row| row.shape.is_some())
+            .map(|row| row.revision as u64);
+        match (stored, revision) {
+            (None, None) => Ok(()),
+            (Some(stored), Some(read)) if stored == read => Ok(()),
+            (stored @ Some(_), Some(_) | None) | (stored @ None, Some(_)) => {
+                Err(RelationRefusal::StaleState { revision: stored }.into())
+            }
+        }
+    }
+
+    /// Writes a started entity's facts and workflow state: a new row, or `existing` updated in place (its `id` kept),
+    /// with the revision bumped. The parent and the revision are checked by the caller.
     fn write_started(
         &self,
         source: &Path,
@@ -207,13 +226,15 @@ impl Tx<'_> {
             },
         };
         let shape = self.json(&facts.shape)?;
+        let workflow = self.json(&facts.workflow)?;
         let directory = facts.directory.to_string_lossy();
         match existing {
             Some(row) => {
                 self.tx
                     .execute(
-                        "UPDATE entities SET directory = ?2, item = ?3, title = ?4, parent = ?5, shape = ?6 WHERE id = ?1",
-                        params![row.id, directory, item, title, parent, shape],
+                        "UPDATE entities SET directory = ?2, item = ?3, title = ?4, parent = ?5, shape = ?6, \
+                         workflow = ?7, revision = revision + 1 WHERE id = ?1",
+                        params![row.id, directory, item, title, parent, shape, workflow],
                     )
                     .map_err(|e| self.sql(e))?;
                 Ok(row.id)
@@ -221,8 +242,17 @@ impl Tx<'_> {
             None => {
                 self.tx
                     .execute(
-                        "INSERT INTO entities (source, directory, item, title, parent, shape) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![source.to_string_lossy(), directory, item, title, parent, shape],
+                        "INSERT INTO entities (source, directory, item, title, parent, shape, workflow, revision) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                        params![
+                            source.to_string_lossy(),
+                            directory,
+                            item,
+                            title,
+                            parent,
+                            shape,
+                            workflow
+                        ],
                     )
                     .map_err(|e| self.sql(e))?;
                 Ok(self.tx.last_insert_rowid())
@@ -357,13 +387,15 @@ impl Tx<'_> {
     }
 
     fn view(&self, row: &EntityRow) -> Result<EntityView> {
-        let state = match (&row.directory, &row.shape) {
-            (Some(directory), Some(shape)) => EntityState::Started {
+        let state = match (&row.directory, &row.shape, &row.workflow) {
+            (Some(directory), Some(shape), Some(workflow)) => EntityState::Started {
                 directory: PathBuf::from(directory),
                 shape: self.decode("entity shape", shape)?,
+                workflow: self.decode("entity workflow state", workflow)?,
+                revision: row.revision as u64,
             },
-            (None, None) => EntityState::Planned,
-            (Some(_), None) | (None, Some(_)) => {
+            (None, None, None) => EntityState::Planned,
+            (Some(_), _, _) | (None, Some(_), _) | (None, None, Some(_)) => {
                 return Err(encoding(self.path, format!("entity {} is half started", row.id)).into());
             }
         };
@@ -384,6 +416,10 @@ impl Tx<'_> {
                     .as_deref()
                     .ok_or_else(|| encoding(self.path, format!("parent entity {} has no item", parent.id)))?;
                 Some(ParentView {
+                    kind: self
+                        .kind(&parent)?
+                        .ok_or_else(|| encoding(self.path, format!("parent entity {} isn't started", parent.id)))?,
+                    reference: self.item_view(item)?.item.reference,
                     item: self.item_id(item)?,
                     directory: parent.directory.map(PathBuf::from),
                 })
@@ -457,6 +493,7 @@ impl State {
     pub fn start_entity(&self, source: &Path, facts: &EntityFacts, session: SessionKey, at: u64) -> Result<EntityView> {
         let tx = self.transaction()?;
         let existing = tx.matching(source, facts)?;
+        Tx::check_revision(existing.as_ref(), facts.revision)?;
         let parent = facts.parent.as_ref().map(|item| tx.parent(source, item)).transpose()?;
         if let (Some(row), EntityOwner::Tracked { item }) = (&existing, &facts.owner)
             && row.parent != parent.as_ref().map(|p| p.id)
@@ -476,7 +513,33 @@ impl State {
     /// its directory.
     pub fn change_entity(&self, source: &Path, facts: &EntityFacts) -> Result<EntityView> {
         let tx = self.transaction()?;
-        let existing = tx.matching(source, facts)?.ok_or(RelationRefusal::UnknownEntity)?;
+        let existing = match &facts.from {
+            // A move that replaces its item too: the entity is the one at its current directory, and its new
+            // directory and item must be no other entity's.
+            Some(from) => {
+                let row = tx
+                    .entity_by_directory(source, from)?
+                    .ok_or(RelationRefusal::UnknownEntity)?;
+                match tx.matching(source, facts)? {
+                    Some(other) if other.id != row.id => {
+                        return Err(RelationRefusal::EntityConflict {
+                            directory: facts.directory.clone(),
+                            item: match &facts.owner {
+                                EntityOwner::Tracked { item } => item.id.clone(),
+                                EntityOwner::Local { .. } => return Err(RelationRefusal::UnknownEntity.into()),
+                            },
+                        }
+                        .into());
+                    }
+                    Some(_) | None => row,
+                }
+            }
+            None => tx.matching(source, facts)?.ok_or(RelationRefusal::UnknownEntity)?,
+        };
+        if existing.shape.is_none() {
+            return Err(RelationRefusal::UnknownEntity.into());
+        }
+        Tx::check_revision(Some(&existing), facts.revision)?;
         let parent = facts.parent.as_ref().map(|item| tx.parent(source, item)).transpose()?;
         if let (Some(parent), Some(item)) = (&parent, &facts.parent)
             && parent.id == existing.id
@@ -484,9 +547,108 @@ impl State {
             return Err(RelationRefusal::ParentIsNotAParent { item: item.clone() }.into());
         }
         let id = tx.write_started(source, Some(&existing), facts, parent.as_ref().map(|p| p.id))?;
+        // A new item for the same work (a Linear Task's issue replaced by its Epic's Project): the sessions that took
+        // the old one up worked on this entity, so they follow it.
+        if let (Some(old), EntityOwner::Tracked { item }) = (&existing.item, &facts.owner)
+            && *old != item.id.to_string()
+        {
+            tx.tx
+                .execute(
+                    "UPDATE session_items SET item = ?2 WHERE item = ?1",
+                    params![old, item.id.to_string()],
+                )
+                .map_err(|e| tx.sql(e))?;
+        }
         let view = tx.view(&tx.entity_by_id(id)?)?;
         tx.commit()?;
         Ok(view)
+    }
+
+    /// Replaces a started entity's workflow state when `revision` is the stored one, and bumps it.
+    pub fn set_workflow(
+        &self,
+        source: &Path,
+        directory: &Path,
+        revision: u64,
+        workflow: &WorkflowState,
+    ) -> Result<EntityView> {
+        let tx = self.transaction()?;
+        let row = tx
+            .entity_by_directory(source, directory)?
+            .ok_or(RelationRefusal::UnknownEntity)?;
+        Tx::check_revision(Some(&row), Some(revision))?;
+        tx.tx
+            .execute(
+                "UPDATE entities SET workflow = ?2, revision = revision + 1 WHERE id = ?1",
+                params![row.id, tx.json(workflow)?],
+            )
+            .map_err(|e| tx.sql(e))?;
+        let view = tx.view(&tx.entity_by_id(row.id)?)?;
+        tx.commit()?;
+        Ok(view)
+    }
+
+    /// Forgets one of the entity's pull requests (the forge proved it isn't the entity's): its row and kept state go;
+    /// the change log stays.
+    pub fn forget_pull(
+        &self,
+        source: &Path,
+        directory: &Path,
+        repository: &Repository,
+        number: u64,
+    ) -> Result<EntityView> {
+        let tx = self.transaction()?;
+        let row = tx
+            .entity_by_directory(source, directory)?
+            .ok_or(RelationRefusal::UnknownEntity)?;
+        let removed = tx
+            .tx
+            .execute(
+                "DELETE FROM pulls WHERE repository = ?1 AND number = ?2 AND entity = ?3",
+                params![repository.as_str(), number as i64, row.id],
+            )
+            .map_err(|e| tx.sql(e))?;
+        if removed == 0 {
+            return Err(RelationRefusal::UnknownPull {
+                repository: repository.clone(),
+                number,
+            }
+            .into());
+        }
+        let view = tx.view(&row)?;
+        tx.commit()?;
+        Ok(view)
+    }
+
+    /// The source's started entities, by directory.
+    pub fn started_entities(&self, source: &Path) -> Result<Vec<EntitySummary>> {
+        let tx = self.transaction()?;
+        let rows: Vec<EntityRow> = {
+            let mut statement = tx
+                .tx
+                .prepare(&format!(
+                    "SELECT {ENTITY_COLUMNS} FROM entities WHERE source = ?1 AND shape IS NOT NULL ORDER BY directory"
+                ))
+                .map_err(|e| tx.sql(e))?;
+            statement
+                .query_map(params![source.to_string_lossy()], EntityRow::read)
+                .and_then(Iterator::collect)
+                .map_err(|e| tx.sql(e))?
+        };
+        rows.iter()
+            .map(|row| {
+                let half = || encoding(self.path(), format!("entity {} is half started", row.id));
+                Ok(EntitySummary {
+                    directory: row.directory.clone().map(PathBuf::from).ok_or_else(half)?,
+                    shape: tx.decode("entity shape", row.shape.as_deref().ok_or_else(half)?)?,
+                    item: row.item.as_deref().map(|item| tx.item_id(item)).transpose()?,
+                    reference: match row.item.as_deref() {
+                        Some(item) => tx.item_view(item)?.item.reference,
+                        None => None,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// Sets the entity's published plan page.
@@ -823,7 +985,28 @@ mod tests {
                 },
             },
             parent: None,
+            workflow: workflow("epic"),
+            revision: None,
+            from: None,
         }
+    }
+
+    fn workflow(kind: &str) -> WorkflowState {
+        let mut map = serde_json::Map::new();
+        map.insert("kind".into(), kind.into());
+        WorkflowState(map)
+    }
+
+    /// `facts` over the revision stored for its directory, as a tool that just read the entity sends them.
+    fn current(state: &State, facts: EntityFacts) -> EntityFacts {
+        let by = EntityRef::Directory {
+            directory: facts.directory.clone(),
+        };
+        let revision = match state.entity_relations(Path::new(SOURCE), &by).map(|v| v.state) {
+            Ok(EntityState::Started { revision, .. }) => Some(revision),
+            Ok(EntityState::Planned) | Err(_) => None,
+        };
+        EntityFacts { revision, ..facts }
     }
 
     fn task(n: u64, parent: Option<u64>) -> EntityFacts {
@@ -842,6 +1025,9 @@ mod tests {
                 },
             },
             parent: parent.map(id),
+            workflow: workflow("task"),
+            revision: None,
+            from: None,
         }
     }
 
@@ -920,11 +1106,13 @@ mod tests {
         state
             .record_pull(source, Path::new("epics/10-e/tasks/11-t"), &pull(5, None), 300)
             .unwrap();
-        let again = state.start_entity(source, &task(11, Some(10)), 3, 400).unwrap();
+        let again = state
+            .start_entity(source, &current(&state, task(11, Some(10))), 3, 400)
+            .unwrap();
         assert_eq!(again.pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [5]);
         assert_eq!(again.sessions, [2, 3]);
         // The Epic started again keeps its children.
-        let epic_again = state.start_entity(source, &epic(10), 1, 500).unwrap();
+        let epic_again = state.start_entity(source, &current(&state, epic(10)), 1, 500).unwrap();
         assert_eq!(epic_again.children.len(), 3);
         assert_eq!(
             state.session_items(1).unwrap(),
@@ -1051,12 +1239,14 @@ mod tests {
             },
             ..task(30, None)
         };
-        state.change_entity(source, &parent_task).unwrap();
+        state
+            .change_entity(source, &current(&state, parent_task.clone()))
+            .unwrap();
         state.start_entity(source, &epic(10), 1, 1).unwrap();
         let moved = EntityFacts {
             directory: "epics/10-e/tasks/30-t".into(),
             parent: Some(id(10)),
-            ..parent_task
+            ..current(&state, parent_task)
         };
         let view = state.change_entity(source, &moved).unwrap();
         assert_eq!(view.pulls.len(), 2);
@@ -1074,7 +1264,7 @@ mod tests {
         // Its own item can't be its parent.
         let own = EntityFacts {
             parent: Some(id(30)),
-            ..moved
+            ..current(&state, moved)
         };
         assert_eq!(
             refusal(state.change_entity(source, &own)),
@@ -1093,6 +1283,198 @@ mod tests {
         let view = state.start_entity(source, &local, 1, 1).unwrap();
         assert_eq!(view.owner, OwnerView::Local { title: "Mine".into() });
         assert!(view.sessions.is_empty());
+    }
+
+    /// Every write of a started entity's workflow state applies only over the revision the tool read.
+    #[test]
+    fn workflow_state_writes_compare_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        let source = Path::new(SOURCE);
+        let directory = Path::new("tasks/30-t");
+        let revision = |view: &EntityView| match &view.state {
+            EntityState::Started { revision, workflow, .. } => (*revision, workflow.clone()),
+            EntityState::Planned => panic!("not started"),
+        };
+        let started = state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        assert_eq!(revision(&started), (1, workflow("task")));
+
+        let updated = state.set_workflow(source, directory, 1, &workflow("bugfix")).unwrap();
+        assert_eq!(revision(&updated), (2, workflow("bugfix")));
+        assert_eq!(
+            refusal(state.set_workflow(source, directory, 1, &workflow("chore"))),
+            RelationRefusal::StaleState { revision: Some(2) }
+        );
+        // entity_changed and entity_started again: a stale or missing revision is refused, nothing changes.
+        let stale = EntityFacts {
+            revision: Some(1),
+            ..task(30, None)
+        };
+        assert_eq!(
+            refusal(state.change_entity(source, &stale)),
+            RelationRefusal::StaleState { revision: Some(2) }
+        );
+        assert_eq!(
+            refusal(state.start_entity(source, &stale, 1, 1)),
+            RelationRefusal::StaleState { revision: Some(2) }
+        );
+        assert_eq!(
+            refusal(state.start_entity(source, &task(30, None), 1, 1)),
+            RelationRefusal::StaleState { revision: Some(2) }
+        );
+        let view = state
+            .entity_relations(
+                source,
+                &EntityRef::Directory {
+                    directory: directory.into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(revision(&view), (2, workflow("bugfix")));
+        // A new entity names no revision.
+        assert_eq!(
+            refusal(state.start_entity(
+                source,
+                &EntityFacts {
+                    revision: Some(1),
+                    ..task(31, None)
+                },
+                1,
+                1
+            )),
+            RelationRefusal::StaleState { revision: None }
+        );
+        // A planned child starts with none, and a write of a planned one is unknown.
+        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.plan_children(source, &id(10), &[item(11)]).unwrap();
+        let started = state.start_entity(source, &task(11, Some(10)), 1, 1).unwrap();
+        assert_eq!(revision(&started).0, 1);
+        state.plan_children(source, &id(10), &[item(11), item(12)]).unwrap();
+        assert_eq!(
+            refusal(state.change_entity(source, &task(12, Some(10)))),
+            RelationRefusal::UnknownEntity
+        );
+    }
+
+    /// A Linear Task becomes an Epic on a new Project: a new directory and a new item, the same record.
+    #[test]
+    fn a_move_from_its_directory_replaces_the_item_and_keeps_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        let source = Path::new(SOURCE);
+        let started = state.start_entity(source, &task(30, None), 4, 1).unwrap();
+        let revision = match started.state {
+            EntityState::Started { revision, .. } => revision,
+            EntityState::Planned => panic!("not started"),
+        };
+        let project = ItemId::LinearProject { id: "p".into() };
+        let converted = EntityFacts {
+            directory: "epics/20261002-t".into(),
+            owner: EntityOwner::Tracked {
+                item: TrackerItem {
+                    id: project.clone(),
+                    reference: None,
+                    title: "T".into(),
+                    url: None,
+                },
+            },
+            revision: Some(revision),
+            from: Some("tasks/30-t".into()),
+            ..epic(30)
+        };
+        // Without where it is now, the change finds no entity: neither its new directory nor its new item names one.
+        assert_eq!(
+            refusal(state.change_entity(
+                source,
+                &EntityFacts {
+                    from: None,
+                    ..converted.clone()
+                }
+            )),
+            RelationRefusal::UnknownEntity
+        );
+        let view = state.change_entity(source, &converted).unwrap();
+        assert!(
+            matches!(&view.state, EntityState::Started { directory, .. } if directory == Path::new("epics/20261002-t"))
+        );
+        assert_eq!(view.sessions, [4], "the record kept the session that took the Task up");
+        let by_item = state
+            .entity_relations(source, &EntityRef::Item { item: project })
+            .unwrap();
+        assert_eq!(by_item.sessions, view.sessions);
+        // A target another entity has is refused.
+        state.start_entity(source, &task(31, None), 4, 1).unwrap();
+        let onto = EntityFacts {
+            directory: "tasks/31-t".into(),
+            from: Some("epics/20261002-t".into()),
+            revision: Some(revision + 1),
+            ..converted
+        };
+        assert!(matches!(
+            refusal(state.change_entity(source, &onto)),
+            RelationRefusal::EntityConflict { .. }
+        ));
+    }
+
+    #[test]
+    fn forgets_a_pull_request_and_lists_started_entities() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        let source = Path::new(SOURCE);
+        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.plan_children(source, &id(10), &[item(11)]).unwrap();
+        state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        let repository = Repository::try_from("o/r".to_string()).unwrap();
+        state
+            .record_pull(source, Path::new("tasks/30-t"), &pull(7, None), 1)
+            .unwrap();
+        state
+            .set_pull_state(
+                &repository,
+                7,
+                Kept {
+                    value: PullState::Open,
+                    source: Source::Intent { session: 1 },
+                    at: 2,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            refusal(state.forget_pull(source, Path::new("epics/10-e"), &repository, 7)),
+            RelationRefusal::UnknownPull { number: 7, .. }
+        ));
+        let view = state
+            .forget_pull(source, Path::new("tasks/30-t"), &repository, 7)
+            .unwrap();
+        assert!(view.pulls.is_empty());
+        assert_eq!(
+            state
+                .changes(&Subject::Pull {
+                    repository: repository.clone(),
+                    number: 7
+                })
+                .len(),
+            1,
+            "the log stays"
+        );
+        assert!(matches!(
+            refusal(state.forget_pull(source, Path::new("tasks/30-t"), &repository, 7)),
+            RelationRefusal::UnknownPull { number: 7, .. }
+        ));
+
+        let listed = state.started_entities(source).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|e| (e.directory.clone(), e.shape.kind(), e.item.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (PathBuf::from("epics/10-e"), EntityKind::Epic, Some(id(10))),
+                (PathBuf::from("tasks/30-t"), EntityKind::Task, Some(id(30)))
+            ],
+            "the planned child isn't listed"
+        );
+        assert!(state.started_entities(Path::new("/elsewhere")).unwrap().is_empty());
     }
 
     /// State: a tool's intent at once, a read that confirms it, a read that corrects it, each logged once.

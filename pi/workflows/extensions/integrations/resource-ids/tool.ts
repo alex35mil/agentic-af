@@ -80,7 +80,7 @@ export const ResourceIdsToolValidator = compile(ResourceIdsToolSchema)
 // The PR is recorded either way; the link only reports how it went.
 async function linkIssue(ctx: ExtensionContext, entityDir: string, ids: ResourceIds) {
     if (!isResourceIdsKind(ids, "github-pull-request")) throw new Error("issue linking requires PR resource IDs")
-    const status = resolveResourceIdsContext(ctx.cwd, entityDir, "github-pull-request").status
+    const status = (await resolveResourceIdsContext(ctx.cwd, entityDir, "github-pull-request")).status
     return linkPullRequestIssue(ctx.cwd, status, ids.value.number, { projectTrusted: ctx.isProjectTrusted() })
 }
 
@@ -128,9 +128,12 @@ export function registerResourceIds(pi: ExtensionAPI, memo: OperationResourceIds
                         return { ...recorded, issueLink: await linkIssue(ctx, entityDir, pullRequest) }
                     }
                     if (input.action === "resolve")
-                        return resolveResourceIds(resolveResourceIdsContext(ctx.cwd, entityDir, input.resource), memo)
+                        return resolveResourceIds(
+                            await resolveResourceIdsContext(ctx.cwd, entityDir, input.resource),
+                            memo,
+                        )
                     if (input.action === "select") {
-                        const context = resolveResourceIdsContext(ctx.cwd, entityDir, input.resource)
+                        const context = await resolveResourceIdsContext(ctx.cwd, entityDir, input.resource)
                         const resourceIds = await selectPullRequestResourceIds(context, input.evidence, memo, tools)
                         return {
                             state: "resolved" as const,
@@ -139,8 +142,8 @@ export function registerResourceIds(pi: ExtensionAPI, memo: OperationResourceIds
                             issueLink: await linkIssue(ctx, entityDir, resourceIds),
                         }
                     }
-                    const resource = evidenceResourceKind(ctx.cwd, entityDir, input.evidence, input.action, tools)
-                    const context = resolveResourceIdsContext(ctx.cwd, entityDir, resource)
+                    const resource = await evidenceResourceKind(ctx.cwd, entityDir, input.evidence, input.action, tools)
+                    const context = await resolveResourceIdsContext(ctx.cwd, entityDir, resource)
                     if (input.action === "invalidate")
                         return invalidateStaleResourceIds(context, input.evidence, memo, tools)
                     const resourceIds = await recordResourceIdsEvidence(context, input.evidence, memo, tools)
@@ -166,7 +169,7 @@ export function registerResourceIds(pi: ExtensionAPI, memo: OperationResourceIds
         parameters: FindSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const entityDir = parse(FindValidator, params).entityDir.replace(/^@/, "")
-            const status = resolveResourceIdsContext(ctx.cwd, entityDir, "github-pull-request").status
+            const status = (await resolveResourceIdsContext(ctx.cwd, entityDir, "github-pull-request")).status
             const result = await findPullRequest(ctx.cwd, status, { projectTrusted: ctx.isProjectTrusted() })
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },

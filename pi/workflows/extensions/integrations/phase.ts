@@ -300,6 +300,22 @@ export function planPhaseMutation(
 }
 
 /**
+ * The Status and Phase `planActivityWrites` sets, as the kept state reports them: Phase only when the tracker shows it.
+ */
+export function activityState(
+    tracker: TrackerConfig,
+    lifecycle: LifecycleState,
+    activity: Phase | null,
+): { lifecycle: LifecycleState; phase?: Phase | null } {
+    switch (trackerPhase(tracker).state) {
+        case "configured":
+            return { lifecycle, phase: projectedPhase(lifecycle, activity) }
+        case "notConfigured":
+            return { lifecycle }
+    }
+}
+
+/**
  * The absolute writes that set an item's Status and Phase together: the Status for `lifecycle`, and the Phase for
  * `activity` while In Progress, cleared otherwise. Writing both at once needs no read of the current Phase on GitHub,
  * since each field is set to its value outright. Linear keeps Phase as a label among the item's labels, so it needs

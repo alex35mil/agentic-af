@@ -79,7 +79,7 @@ export async function publishPlan(
 ): Promise<PublishPlan> {
     const root = project.resolveRootDir(cwd)
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     const file = path.join(directory, status.entity === "epic" ? "epic.md" : "plan.md")
     if (!fs.existsSync(file))
         return { state: "stop", reason: `${path.basename(file)} doesn't exist yet: write the plan first` }

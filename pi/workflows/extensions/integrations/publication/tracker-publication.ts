@@ -1,20 +1,13 @@
 import { randomUUID } from "node:crypto"
-import * as path from "node:path"
-import { withFileMutationQueue, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { type Static, Type } from "typebox"
 import { compile, parse } from "../../../../extensions/__lib/schema.js"
 import { workflowTools } from "../../__lib/tools.js"
 
 import type { McpToolCatalog } from "../../../../extensions/__lib/mcp.js"
 import * as project from "../../../../extensions/__lib/project.js"
-import {
-    ENTITY_METADATA_FILE,
-    type EntityStatus,
-    planParts,
-    readEntityStatus,
-    resolveEntityDirectory,
-    writeEntityStatus,
-} from "../../__lib/entity.js"
+import { type EntityStatus, planParts, readEntity, resolveEntityDirectory, saveEntity } from "../../__lib/entity.js"
+import { entityRelations } from "../../__lib/entity-record.js"
 import { assertAcceptedTaskList } from "../../__lib/plan-task-acceptance.js"
 import { resolveAnnouncementOrigin, withPlanAnnouncement } from "./announcement-state.js"
 import { assertArtifactPersistencePrepared } from "../../__lib/project-config.js"
@@ -32,7 +25,7 @@ import {
 } from "./plan-announcement.js"
 import { renderPlanParts } from "./projection.js"
 import type { PublicationAdapter, PublicationIdentity } from "./plan-publication.js"
-import { requireTrackerItem, type TrackerRecord } from "../records.js"
+import { publishedPlanUrl, requireTrackerItem, type TrackerRecord } from "../records.js"
 import { EvidenceSchema } from "../resource-ids/tool.js"
 import { githubPublication, pinPlanComment } from "./github.js"
 import { linearPublication } from "./linear.js"
@@ -240,8 +233,8 @@ function runPublication<I, P, Q extends PublicationIdentity<I>>(
 
 /**
  * Runs one publication step. When it confirms a GitHub plan comment's first publication (recorded, or identified by
- * recovery), it then pins that comment, after the metadata write and outside its queue, and reports the outcome as
- * `pin`. A failed pin leaves the publication as it is.
+ * recovery), it then pins that comment, after the entity's state is saved, and reports the outcome as `pin`. A failed
+ * pin leaves the publication as it is.
  */
 export async function trackerPublication(
     cwd: string,
@@ -252,9 +245,7 @@ export async function trackerPublication(
     const input = parse(TrackerPublicationValidator, raw)
     const root = project.resolveRootDir(cwd)
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const { result, firstPublication } = await withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), () =>
-        publish(root, cwd, directory, input, tools),
-    )
+    const { result, firstPublication } = await publish(root, cwd, directory, input, tools)
     if (!firstPublication) return result
     const { server, repository, commentId } = firstPublication
     return { ...result, pin: await pinPlanComment(root, server, repository, commentId, github) }
@@ -269,47 +260,66 @@ async function publish(
 ) {
     assertArtifactPersistencePrepared(root)
     const configured = requireTracker(loadIntegrationRoles(root), "plan publication")
-    const status = readEntityStatus(directory)
+    const entity = await readEntity(directory)
+    const status = entity.status
     assertEntityTracker(status, configured)
     const tracker = requireTrackerItem(status.tracker, "plan publication")
     const server = configured.mcpServer
-    // Publication and announcement saves can follow each other in one call; each builds on the latest record.
+    // Publication and announcement saves can follow each other in one step; each builds on the latest record, and the
+    // last is saved once the step ends, over the revision read (also when a later part of the step throws).
     let current = tracker
+    let saved = false
     const save = (record: TrackerRecord) => {
         current = record
-        writeEntityStatus(directory, { ...status, tracker: record })
+        saved = true
     }
+    const persist = async () => {
+        if (!saved) return
+        await saveEntity(entity, { ...status, tracker: current })
+        const url = publishedPlanUrl(tracker) === undefined ? publishedPlanUrl(current) : undefined
+        if (url) await entityRelations(directory).planPublished(directory, url)
+    }
+    // Only an update's announcement names an origin; it's resolved before the step, which runs without waiting.
+    const origin =
+        input.action === "prepareUpdate" && input.announcement?.origin
+            ? await resolveAnnouncementOrigin(root, cwd, directory, status, input.announcement.origin)
+            : undefined
     const context = {
         status,
-        resolveOrigin: (origin: AnnouncementInput["origin"]) =>
-            resolveAnnouncementOrigin(root, cwd, directory, status, origin),
+        resolveOrigin: (requested: AnnouncementInput["origin"]) => (requested === undefined ? undefined : origin),
         announcement: tracker.planAnnouncement,
         saveAnnouncement: (state: PlanAnnouncement | undefined) => save(withPlanAnnouncement(current, state)),
     }
-    if (tracker.provider === "github") {
-        let published: number | undefined
+    try {
+        if (tracker.provider === "github") {
+            let published: number | undefined
+            const result = runPublication(input, {
+                ...context,
+                adapter: githubPublication(tracker, server, tools, (planComment) => {
+                    // Only the pending-to-published step pins: later edits keep the comment pinned.
+                    if (tracker.planComment.state === "pending" && planComment.state === "published")
+                        published = planComment.id
+                    save({ ...(current as typeof tracker), planComment })
+                }),
+            })
+            return {
+                result,
+                firstPublication:
+                    published === undefined
+                        ? undefined
+                        : { server, repository: tracker.repository, commentId: published },
+            }
+        }
         const result = runPublication(input, {
             ...context,
-            adapter: githubPublication(tracker, server, tools, (planComment) => {
-                // Only the pending-to-published step pins: later edits keep the comment pinned.
-                if (tracker.planComment.state === "pending" && planComment.state === "published")
-                    published = planComment.id
-                save({ ...(current as typeof tracker), planComment })
-            }),
+            adapter: linearPublication(tracker, server, tools, (planDocument) =>
+                save({ ...(current as typeof tracker), planDocument }),
+            ),
         })
-        return {
-            result,
-            firstPublication:
-                published === undefined ? undefined : { server, repository: tracker.repository, commentId: published },
-        }
+        return { result, firstPublication: undefined }
+    } finally {
+        await persist()
     }
-    const result = runPublication(input, {
-        ...context,
-        adapter: linearPublication(tracker, server, tools, (planDocument) =>
-            save({ ...(current as typeof tracker), planDocument }),
-        ),
-    })
-    return { result, firstPublication: undefined }
 }
 
 export function registerTrackerPublication(pi: ExtensionAPI, tools: McpToolCatalog): void {

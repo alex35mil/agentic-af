@@ -314,8 +314,8 @@ export default function (pi: ExtensionAPI) {
                     if (!fs.existsSync(entityDir)) {
                         return textResult(`Entity directory does not exist: ${path.relative(ctx.cwd, entityDir)}`, true)
                     }
-                    assertReviewEntity(entityDir, input.entity)
-                    assertReviewPreconditions(entityDir, phase)
+                    await assertReviewEntity(entityDir, input.entity)
+                    await assertReviewPreconditions(entityDir, phase)
                     const pass = chooseReviewPass(
                         readReviewCycle(entityDir, phase),
                         phase,
@@ -351,12 +351,12 @@ export default function (pi: ExtensionAPI) {
                         const reviewRound = await snapshotDeliverableRound(entityDir, subject.prepared, round)
                         snapshotPath = deliverableRoundSnapshot(reviewRound)
                         const passPrompt = await reviewPassPrompt(entityDir, phase, pass, candidateOf(reviewRound))
-                        prompt = await (() => {
+                        prompt = await (async () => {
                             switch (reviewRound.phase) {
                                 case "final":
                                 case "conflict-plan":
                                 case "conflict-merge":
-                                    if (isParentDirectory(entityDir))
+                                    if (await isParentDirectory(entityDir))
                                         return buildParentBranchPrompt(
                                             ctx,
                                             entityDir,
@@ -423,7 +423,7 @@ export default function (pi: ExtensionAPI) {
             const input: RecordReviewResponseParams = parse(RecordReviewResponseValidator, params)
             assertArtifactPersistencePrepared(ctx.cwd)
             const entityDir = resolveEntityDir(ctx.cwd, input.entityDir)
-            const status = readEntityStatus(entityDir)
+            const status = await readEntityStatus(entityDir)
             switch (status.entity) {
                 case "epic":
                 case "parentTask":
@@ -464,8 +464,8 @@ function resolveEntityDir(cwd: string, raw: string): string {
  * Every input a review round needs, checked before the round directory exists, so a rejected
  * review leaves `reviews/` unchanged and doesn't consume a round number.
  */
-export function assertReviewPreconditions(directory: string, phase: ReviewPhase): void {
-    const status = readEntityStatus(directory)
+export async function assertReviewPreconditions(directory: string, phase: ReviewPhase): Promise<void> {
+    const status = await readEntityStatus(directory)
     // A Task's parent Epic needs no check here: reading its metadata already requires it.
     switch (status.entity) {
         case "epic":
@@ -551,8 +551,8 @@ function assertParentPhase(status: ParentEntityStatus, phase: ReviewPhase): void
     }
 }
 
-function isParentDirectory(entityDir: string): boolean {
-    const status = readEntityStatus(entityDir)
+async function isParentDirectory(entityDir: string): Promise<boolean> {
+    const status = await readEntityStatus(entityDir)
     switch (status.entity) {
         case "epic":
         case "parentTask":
@@ -562,8 +562,8 @@ function isParentDirectory(entityDir: string): boolean {
     }
 }
 
-function assertReviewEntity(directory: string, expected: ReviewEntity): void {
-    const status = readEntityStatus(directory)
+async function assertReviewEntity(directory: string, expected: ReviewEntity): Promise<void> {
+    const status = await readEntityStatus(directory)
     // A parent Task is a Task: review_task reviews its plan, and its phase checks refuse the rest.
     const actual: ReviewEntity = (() => {
         switch (status.entity) {
@@ -597,8 +597,8 @@ export type ReviewedDocument = "epic.md" | "plan.md" | "report.md" | "result.md"
  * The document a snapshot category reviews: the plan, or the completion artifact. A parent's final round reviews the
  * `result.md` for its whole umbrella branch, whatever its Kind.
  */
-function reviewedDocument(entityDir: string, phase: SnapshotPhase): ReviewedDocument {
-    const status = readEntityStatus(entityDir)
+async function reviewedDocument(entityDir: string, phase: SnapshotPhase): Promise<ReviewedDocument> {
+    const status = await readEntityStatus(entityDir)
     switch (status.entity) {
         case "epic":
             switch (phase) {
@@ -684,8 +684,8 @@ export function formatFailedReviewPause(failedRounds: readonly number[]): string
 }
 
 /** The Task under a Task review: a deliverable Task, or a parent Task (plan rounds only). */
-function reviewedTaskStatus(entityDir: string) {
-    const status = readEntityStatus(entityDir)
+async function reviewedTaskStatus(entityDir: string) {
+    const status = await readEntityStatus(entityDir)
     switch (status.entity) {
         case "epic":
             throw new Error(`expected Task status in ${entityDir}`)
@@ -716,8 +716,8 @@ function deliverableBranches(
  * The branch a conflict round merges into and the target it merges: the delivered branch, which is a whole Task's
  * branch, the current part's branch for a Task in parts, or a parent's umbrella branch, into its target or base.
  */
-export function conflictBranches(entityDir: string): { name: string; target: string } {
-    const delivery = requireDelivery(readEntityStatus(entityDir), "A conflict review")
+export async function conflictBranches(entityDir: string): Promise<{ name: string; target: string }> {
+    const delivery = requireDelivery(await readEntityStatus(entityDir), "A conflict review")
     return { name: delivery.branch, target: delivery.target }
 }
 
@@ -740,8 +740,8 @@ function commitParents(root: string, commit: string): string[] {
  * When the branch head is an unpushed merge of that same target (replanning after a committed merge),
  * the conflict is the one between its first parent and the target: where `git reset --keep` returns.
  */
-export function conflictForPlan(root: string, entityDir: string, resolution: string): ConflictRecord {
-    const branch = conflictBranches(entityDir)
+export async function conflictForPlan(root: string, entityDir: string, resolution: string): Promise<ConflictRecord> {
+    const branch = await conflictBranches(entityDir)
     const targetRef = `refs/remotes/origin/${branch.target}`
     if (!Git.succeeds(root, ["rev-parse", "--verify", "--quiet", `${targetRef}^{commit}`]))
         throw new Error(`conflict-plan review requires the fetched target ${targetRef}; fetch origin first`)
@@ -770,7 +770,7 @@ export async function conflictForMerge(root: string, entityDir: string) {
         ConflictRecordValidator,
         JSON.parse(await fs.promises.readFile(path.join(newest.directory, CONFLICT_RECORD_FILE), "utf-8")),
     )
-    const branch = conflictBranches(entityDir)
+    const branch = await conflictBranches(entityDir)
     if (conflict.branch !== branch.name || conflict.target !== branch.target)
         throw new Error(`${newest.entry} recorded a different branch or target than the stored branch contract`)
     const merge = Git.run(root, ["rev-parse", `refs/heads/${branch.name}^{commit}`])
@@ -792,14 +792,14 @@ export async function prepareDeliverableRound(
         case "plan":
             return { phase: input.phase }
         case "final":
-            if (isParentDirectory(entityDir)) assertOnUmbrellaBranch(project.resolveRootDir(cwd), entityDir)
+            if (await isParentDirectory(entityDir)) await assertOnUmbrellaBranch(project.resolveRootDir(cwd), entityDir)
             return { phase: input.phase }
         case "interim":
             return { phase: "interim", subject: input.subject }
         case "conflict-plan":
             return {
                 phase: "conflict-plan",
-                conflict: conflictForPlan(project.resolveRootDir(cwd), entityDir, input.resolution),
+                conflict: await conflictForPlan(project.resolveRootDir(cwd), entityDir, input.resolution),
             }
         case "conflict-merge":
             return {
@@ -811,8 +811,8 @@ export async function prepareDeliverableRound(
 }
 
 /** A parent's final round diffs the checkout against its base, so the checkout must be on the umbrella branch. */
-function assertOnUmbrellaBranch(root: string, entityDir: string): void {
-    const { branch } = requireDelivery(readEntityStatus(entityDir), "A parent's final review")
+async function assertOnUmbrellaBranch(root: string, entityDir: string): Promise<void> {
+    const { branch } = requireDelivery(await readEntityStatus(entityDir), "A parent's final review")
     const current = Git.tryRun(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
     if (current !== branch)
         throw new Error(
@@ -835,7 +835,12 @@ export async function snapshotDeliverableRound(
         case "plan":
             return {
                 phase: "plan",
-                planSnapshot: await snapshotCandidate(entityDir, reviewedDocument(entityDir, "plan"), "plan", round),
+                planSnapshot: await snapshotCandidate(
+                    entityDir,
+                    await reviewedDocument(entityDir, "plan"),
+                    "plan",
+                    round,
+                ),
             }
         case "interim":
             return { phase: "interim", subject: prepared.subject }
@@ -844,7 +849,7 @@ export async function snapshotDeliverableRound(
                 phase: "final",
                 completionSnapshot: await snapshotCandidate(
                     entityDir,
-                    reviewedDocument(entityDir, "final"),
+                    await reviewedDocument(entityDir, "final"),
                     "final",
                     round,
                 ),
@@ -1014,7 +1019,7 @@ export async function buildParentBranchPrompt(
     instructions?: string,
     pass: PassPrompt = NO_PASS_PROMPT,
 ): Promise<string> {
-    const parent = readParent(project.resolveRootDir(ctx.cwd), parentDir)
+    const parent = await readParent(project.resolveRootDir(ctx.cwd), parentDir)
     const delivery = requireDelivery(parent.status, "A parent branch review")
     const plan = await readOptional(parent.planPath)
     const brief = await readOptional(path.join(parentDir, "brief.md"))
@@ -1147,8 +1152,8 @@ export async function buildDeliverableReviewPrompt(
     const relPlanPath = path.relative(ctx.cwd, planPath)
     const plan = await readOptional(planPath)
     const brief = await readOptional(path.join(deliverableDir, "brief.md"))
-    const metadata = await readOptional(path.join(deliverableDir, "metadata.json"))
-    const entityStatus = reviewedTaskStatus(deliverableDir)
+    // The Task as piton's daemon keeps it: its Kind, branch, parent, and workflow state.
+    const entityStatus = await reviewedTaskStatus(deliverableDir)
     const artifact = completionArtifact(entityStatus.kind)
     const completion = completionSnapshot ? await readOptional(completionSnapshot) : ""
     if (completionSnapshot && !completion.trim())
@@ -1189,7 +1194,10 @@ export async function buildDeliverableReviewPrompt(
     })()
     const diff =
         phase === "final"
-            ? await branchDiff(ctx.cwd, requireDelivery(readEntityStatus(deliverableDir), "A final review").target)
+            ? await branchDiff(
+                  ctx.cwd,
+                  requireDelivery(await readEntityStatus(deliverableDir), "A final review").target,
+              )
             : ""
     // A plan that lists subtasks gets the parent checks an Epic plan gets, with the last reviewed copy as the
     // reference for markers that must survive.
@@ -1243,9 +1251,9 @@ export async function buildDeliverableReviewPrompt(
         "",
         fence(truncate(brief || "(missing)", MAX_EMBEDDED_FILE_BYTES), "markdown"),
         "",
-        "# metadata.json",
+        "# Entity",
         "",
-        fence(truncate(metadata || "(missing)", MAX_EMBEDDED_FILE_BYTES), "json"),
+        fence(truncate(JSON.stringify(entityStatus, null, 2), MAX_EMBEDDED_FILE_BYTES), "json"),
         "",
         ...conflict,
         completion
@@ -1286,7 +1294,7 @@ async function readParentContext(cwd: string, deliverableDir: string): Promise<P
             break
     }
     const root = project.resolveRootDir(cwd)
-    const parent = readParent(root, container.directory)
+    const parent = await readParent(root, container.directory)
     const plan = await readOptional(parent.planPath)
     const brief = await readOptional(path.join(container.directory, "brief.md"))
     const content = [

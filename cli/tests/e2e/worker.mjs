@@ -273,10 +273,22 @@ await runTests({
             directory: join(local, "epics/10-e"),
             owner: { kind: "tracked", item: item(10) },
             shape: { kind: "epic", branches: { base: "main", umbrella: "10-e", relation: "umbrella" } },
+            workflow: { kind: "epic" },
         });
         assert.equal(epic.type, "relations", JSON.stringify(epic));
         assert.equal(epic.entity.directory, "epics/10-e");
         assert.deepEqual(epic.entity.sessions, [key]);
+        assert.deepEqual([epic.entity.workflow, epic.entity.revision], [{ kind: "epic" }, 1]);
+        // A write over a revision the tool didn't read changes nothing.
+        const stale = await ask({ type: "entity_workflow", directory: join(local, "epics/10-e"), revision: 0, workflow: {} });
+        assert.deepEqual(stale.refusal, { why: "stale_state", revision: 1 });
+        const written = await ask({
+            type: "entity_workflow",
+            directory: join(local, "epics/10-e"),
+            revision: 1,
+            workflow: { kind: "epic", accepted: true },
+        });
+        assert.deepEqual([written.entity.workflow, written.entity.revision], [{ kind: "epic", accepted: true }, 2]);
         const planned = await ask({ type: "children_planned", parent: "github:o/r#10", children: [item(11)] });
         assert.deepEqual(planned.entity.children.map((child) => child.id), ["github:o/r#11"]);
         const task = await ask({
@@ -285,6 +297,7 @@ await runTests({
             owner: { kind: "tracked", item: item(11) },
             shape: { kind: "task", branch: { name: "11-t", start: "10-e", target: "10-e" } },
             parent: "github:o/r#10",
+            workflow: { kind: "feature" },
         });
         assert.equal(task.entity.parent.directory, "epics/10-e");
         const pull = await ask({
@@ -307,6 +320,18 @@ await runTests({
         assert.deepEqual(read.entity.children.map((child) => [child.id, child.status.value.lifecycle, child.directory]), [
             ["github:o/r#11", "in_review", "epics/10-e/tasks/11-t"],
         ]);
+        const listed = await ask({ type: "entities" });
+        assert.deepEqual(listed.entities.map((e) => [e.directory, e.shape.kind, e.item]), [
+            ["epics/10-e", "epic", "github:o/r#10"],
+            ["epics/10-e/tasks/11-t", "task", "github:o/r#11"],
+        ]);
+        const forgotten = await ask({
+            type: "pull_forgotten",
+            directory: join(local, "epics/10-e/tasks/11-t"),
+            repository: "o/r",
+            number: 3,
+        });
+        assert.deepEqual(forgotten.entity.pulls, []);
 
         // Refusals name why; nothing changes.
         const outside = await ask({ type: "plan_published", directory: join(ctx.source, "src"), url: "https://p" });

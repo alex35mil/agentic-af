@@ -1,7 +1,6 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 
 import type { McpToolCatalog } from "../../../extensions/__lib/mcp.js"
@@ -10,12 +9,12 @@ import * as project from "../../../extensions/__lib/project.js"
 import { completionArtifact, slugify } from "../__lib/domain.js"
 import {
     type DeliverableStatus,
-    ENTITY_METADATA_FILE,
+    type Entity,
     LOCAL_REVIEWS_DIR,
-    readEntityStatus,
+    readEntity,
     requireDeliverable,
     resolveEntityDirectory,
-    writeEntityStatus,
+    saveEntity,
 } from "../__lib/entity.js"
 import * as Git from "../../../extensions/__lib/git.js"
 import * as Branch from "../__lib/branch.js"
@@ -34,16 +33,16 @@ import { loadIntegrationRoles, requireForge } from "../integrations/config.js"
 import { partComment, partsPlanStep } from "../integrations/part-comment.js"
 import { trackerReference } from "../integrations/records.js"
 import {
-    invalidateResourceIds,
     isResourceIdsKind,
     readCachedResourceIds,
     type ResourceIdsScope,
 } from "../integrations/resource-ids/resource-ids.js"
 import { resolveResourceIdsContext } from "../integrations/resource-ids/operations.js"
+import { reportPullState } from "../integrations/kept-state.js"
 
 // The tools that move a Task that ships in parts through its states: mark it, record a merged or dropped part, discard
-// an unsubmitted part branch, and start the next part. Each reads metadata, applies one transition from `parts.ts`,
-// and does the Git and file work that transition implies.
+// an unsubmitted part branch, and start the next part. Each reads the Task from piton's daemon, applies one transition
+// from `parts.ts`, saves it over the revision it read, and does the Git and file work that transition implies.
 
 export const PartTaskInputSchema = Type.Object(
     { entityDir: Type.String({ minLength: 1, description: "Task directory" }) },
@@ -87,16 +86,24 @@ export const NextPartInputValidator = compile(NextPartInputSchema)
 interface PartContext {
     root: string
     directory: string
+    entity: Entity
     status: DeliverableStatus
     prefix: string
 }
 
-function partContext(cwd: string, entityDir: string, operation: string): PartContext {
+async function partContext(cwd: string, entityDir: string, operation: string): Promise<PartContext> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const status = requireDeliverable(readEntityStatus(directory), operation)
-    return { root, directory, status, prefix: partBranchPrefix(status.branch.name, trackerReference(status.tracker)) }
+    const entity = await readEntity(directory)
+    const status = requireDeliverable(entity.status, operation)
+    return {
+        root,
+        directory,
+        entity,
+        status,
+        prefix: partBranchPrefix(status.branch.name, trackerReference(status.tracker)),
+    }
 }
 
 function requireParts(status: DeliverableStatus, operation: string): TaskParts {
@@ -105,32 +112,26 @@ function requireParts(status: DeliverableStatus, operation: string): TaskParts {
     return status.parts
 }
 
-function withMetadata<T>(directory: string, run: () => Promise<T> | T): Promise<T> {
-    return withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), async () => run())
-}
-
 /**
  * Marks a Task as shipping in parts, before its first PR intent exists. Its first part works on the Task's branch.
  * Parts are PRs, so it needs the forge; a local Task with the forge on can ship in parts.
  */
 export async function markTaskInParts(cwd: string, entityDir: string) {
-    const context = partContext(cwd, entityDir, "Shipping in parts")
+    const context = await partContext(cwd, entityDir, "Shipping in parts")
     requireForge(loadIntegrationRoles(context.root), "Shipping in parts")
-    return withMetadata(context.directory, () => {
-        const status = requireDeliverable(readEntityStatus(context.directory), "Shipping in parts")
-        if (status.parts) return { state: "unchanged" as const, branch: currentBranch(status.parts) }
-        if (status.forge)
-            throw new Error(
-                "the Task already has PR intent for its whole work: a Task ships in parts only when that's decided before its first PR",
-            )
-        writeEntityStatus(context.directory, { ...status, parts: partsStarted(status.branch.name) })
-        return {
-            state: "marked" as const,
-            branch: status.branch.name,
-            prefix: context.prefix,
-            next: "Each part's PR takes partTitle in begin_resource_creation, and its body says Part of the issue, never Closes.",
-        }
-    })
+    const status = context.status
+    if (status.parts) return { state: "unchanged" as const, branch: currentBranch(status.parts) }
+    if (status.forge)
+        throw new Error(
+            "the Task already has PR intent for its whole work: a Task ships in parts only when that's decided before its first PR",
+        )
+    await saveEntity(context.entity, { ...status, parts: partsStarted(status.branch.name) })
+    return {
+        state: "marked" as const,
+        branch: status.branch.name,
+        prefix: context.prefix,
+        next: "Each part's PR takes partTitle in begin_resource_creation, and its body says Part of the issue, never Closes.",
+    }
 }
 
 function currentBranch(parts: TaskParts): string | undefined {
@@ -143,13 +144,13 @@ function currentBranch(parts: TaskParts): string | undefined {
 }
 
 /** The PR the current part recorded, checked against a fresh PR read: merged, or closed without merging. */
-function closedPart(
+async function closedPart(
     context: PartContext,
     parts: TaskParts,
     evidence: { tool: string; arguments: Record<string, unknown>; response: unknown },
     expected: "merged" | "dropped",
     readPullRequest: PullRequestReader,
-): { pullRequest: ShippedPart["pullRequest"]; headSha: string; branch: string; scope: PullRequestScope } {
+): Promise<{ pullRequest: ShippedPart["pullRequest"]; headSha: string; branch: string; scope: PullRequestScope }> {
     const current = parts.current
     switch (current.state) {
         case "between":
@@ -158,9 +159,9 @@ function closedPart(
             break
     }
     if (!current.forge) throw new Error("the current part has no PR intent, so no PR to record")
-    const scoped = resolveResourceIdsContext(context.root, context.directory, "github-pull-request")
+    const scoped = await resolveResourceIdsContext(context.root, context.directory, "github-pull-request")
     if (scoped.scope.kind !== "github-pull-request") throw new Error("recording a part requires PR addressing")
-    const saved = readCachedResourceIds(context.directory, scoped.scope)
+    const saved = await readCachedResourceIds(context.directory, scoped.scope)
     if (!saved || !isResourceIdsKind(saved, "github-pull-request"))
         throw new Error("recording a part requires its locally recorded PR; investigate and record the exact PR first")
     const read = readPullRequest(scoped.scope, evidence, saved.value.number)
@@ -254,19 +255,25 @@ export async function recordClosedPart(
     tools: McpToolCatalog,
     runner?: Branch.ProgramRunner,
 ) {
-    const context = partContext(cwd, input.entityDir, "Recording a part")
-    const recorded = await withMetadata(context.directory, async () => {
-        const status = requireDeliverable(readEntityStatus(context.directory), "Recording a part")
+    const context = await partContext(cwd, input.entityDir, "Recording a part")
+    const recorded = await (async () => {
+        const status = context.status
         const parts = requireParts(status, "Recording a part")
-        const closed = closedPart({ ...context, status }, parts, input.evidence, input.outcome, readPullRequest)
+        const closed = await closedPart(context, parts, input.evidence, input.outcome, readPullRequest)
         const next = nextParts(parts, { kind: "closed", pullRequest: closed.pullRequest, outcome: input.outcome })
-        const archive = archivePart({ ...context, status }, next.shipped.length, closed.branch)
         const updated = { ...status, parts: next }
-        writeEntityStatus(context.directory, updated)
+        // Saved before the archive moves files, so a refused write (another session changed the Task) moves nothing.
+        await saveEntity(context.entity, updated)
+        const archive = archivePart(context, next.shipped.length, closed.branch)
         return { ...closed, archive, status: updated, parts: next }
-    })
-    // The part's PR is recorded in `shipped`; its cached IDs addressed the part that no longer has a branch.
-    await invalidateResourceIds(context.directory, recorded.scope)
+    })()
+    // The part's PR stays the Task's, with its part order; the read just showed its state.
+    const reported = await reportPullState(
+        context.directory,
+        recorded.scope.repository,
+        recorded.pullRequest.number,
+        input.outcome === "merged" ? "merged" : "closed",
+    )
     const git = await returnToBase(context, recorded.branch, recorded.headSha, runner)
     const part = recorded.parts.shipped.at(-1)!
     const roles = loadIntegrationRoles(context.root)
@@ -288,6 +295,7 @@ export async function recordClosedPart(
         ...git,
         remoteBranchDeleted: false as const,
         partComment: comment,
+        ...reported,
         plan: partsPlanStep(roles, recorded.status),
         next: "Post partComment when it's post (a workflow publication, sent without approval) and report an unposted one, then follow plan. Set native Status to In Progress and Phase to Execution, then ask the user: another part, or is the Task done? 'More' runs start_next_task_part; 'done' sets Done with prepare_lifecycle_mutation.",
     }
@@ -295,9 +303,9 @@ export async function recordClosedPart(
 
 /** Discards the current part's branch when it has no PR, with the user's approval, and puts the Task between parts. */
 export async function discardPart(cwd: string, entityDir: string, runner?: Branch.ProgramRunner) {
-    const context = partContext(cwd, entityDir, "Discarding a part")
-    const discarded = await withMetadata(context.directory, () => {
-        const status = requireDeliverable(readEntityStatus(context.directory), "Discarding a part")
+    const context = await partContext(cwd, entityDir, "Discarding a part")
+    const discarded = await (async () => {
+        const status = context.status
         const parts = requireParts(status, "Discarding a part")
         const branch = currentBranch(parts)
         const next = nextParts(parts, { kind: "discarded" })
@@ -318,9 +326,9 @@ export async function discardPart(cwd: string, entityDir: string, runner?: Branc
                   .split(/\r?\n/)
                   .filter(Boolean)
             : []
-        writeEntityStatus(context.directory, { ...status, parts: next })
+        await saveEntity(context.entity, { ...status, parts: next })
         return { branch, droppedCommits: dropped }
-    })
+    })()
     const git = await returnToBase(context, discarded.branch, undefined, runner)
     return {
         entity: path.basename(context.directory),
@@ -333,11 +341,11 @@ export async function discardPart(cwd: string, entityDir: string, runner?: Branc
 
 /** Starts the next part from between parts: a new branch `<prefix><slug>` from the updated base, checked out. */
 export async function startNextPart(cwd: string, input: { entityDir: string; slug: string }) {
-    const context = partContext(cwd, input.entityDir, "Starting the next part")
+    const context = await partContext(cwd, input.entityDir, "Starting the next part")
     const slug = slugify(input.slug)
     const branch = `${context.prefix}${slug}`
-    return withMetadata(context.directory, () => {
-        const status = requireDeliverable(readEntityStatus(context.directory), "Starting the next part")
+    {
+        const status = context.status
         const parts = requireParts(status, "Starting the next part")
         const next = nextParts(parts, { kind: "nextStarted", branch })
         const { root } = context
@@ -354,7 +362,7 @@ export async function startNextPart(cwd: string, input: { entityDir: string; slu
                 throw new Error(`the local base ${base} has commits origin lacks; reconcile it first`)
         }
         Git.run(root, ["switch", "-c", branch, origin])
-        writeEntityStatus(context.directory, { ...status, parts: next })
+        await saveEntity(context.entity, { ...status, parts: next })
         return {
             entity: path.basename(context.directory),
             state: "working" as const,
@@ -362,5 +370,5 @@ export async function startNextPart(cwd: string, input: { entityDir: string; slu
             start: origin,
             next: "Implement the part, write its result.md, and run its final review; its PR takes partTitle in begin_resource_creation.",
         }
-    })
+    }
 }
