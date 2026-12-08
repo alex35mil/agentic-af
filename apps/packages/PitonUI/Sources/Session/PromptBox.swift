@@ -122,6 +122,16 @@ struct PromptBox<Leading: View>: View {
         .onChange(of: focused) { _, now in
             let edits = now && upEdits
             if actions.promptBox.editable != edits { actions.promptBox.editable = edits }
+            let editing = now && holdsQueued
+            if actions.promptBox.editing != editing { actions.promptBox.editing = editing }
+        }
+        // Whether Esc cancels: a queued message is open here.
+        .onChange(of: holdsQueued, initial: true) { _, holds in
+            if focused, actions.promptBox.editing != holds { actions.promptBox.editing = holds }
+        }
+        // Esc (the keymap's `cancel_edit`) while a queued message is open here: Cancel.
+        .onChange(of: actions.promptRequests.cancelEdit) {
+            if focused, case .live(_, _, _, let editing?, _) = send { editing.cancel() }
         }
         // ⇧⌘I: the first image selected; the selection takes the keys until it ends.
         .onChange(of: actions.promptRequests.focusImages) {
@@ -312,6 +322,12 @@ struct PromptBox<Leading: View>: View {
         case .live(_, _, _, nil, _?): return true
         case .live, .first: return false
         }
+    }
+
+    /// A queued message is open in the box.
+    private var holdsQueued: Bool {
+        if case .live(_, _, _, _?, _) = send { return true }
+        return false
     }
 
     /// Nothing to send: no text, no images (or images still uploading). A queued message open in the box always sends:

@@ -91,8 +91,8 @@ private struct KeyDispatch: ViewModifier {
                         {
                             return true
                         }
-                        // Only the window's own keys go to the keymap.
-                        guard event.window === window else { return false }
+                        // Only the window's own keys go to the keymap; Esc while composing is the composition's.
+                        guard event.window === window, !(composing && chord == KeyChord(.escape)) else { return false }
                         switch handler.press(chord) {
                         case .passThrough: return false
                         case .run, .pending, .cancelled, .off: return true

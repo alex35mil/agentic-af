@@ -128,6 +128,8 @@ public final class ActionHandler {
         case .steer, .followUp: return modals.isEmpty && menu == nil
         // The box on the focus path is empty, and its session has a queued message to open.
         case .editQueued: return modals.isEmpty && menu == nil && promptBox.editable
+        // The box on the focus path holds a queued message.
+        case .cancelEdit: return modals.isEmpty && menu == nil && promptBox.editing
         // The conversation on screen: a live session's, with no modal over it.
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom,
             .scrollToFirstResponse, .scrollToLastResponse:
@@ -159,6 +161,7 @@ public final class ActionHandler {
         case .attachImages: promptRequests.images += 1
         case .focusImages: promptRequests.focusImages += 1
         case .editQueued: promptRequests.editQueued += 1
+        case .cancelEdit: promptRequests.cancelEdit += 1
         case .steer: promptRequests.send = PromptRequests.Send(mode: .steer, count: promptRequests.send.count + 1)
         case .followUp:
             promptRequests.send = PromptRequests.Send(mode: .followUp, count: promptRequests.send.count + 1)
@@ -424,6 +427,8 @@ struct ScrollRequest: Equatable {
 struct PromptBoxState: Equatable {
     /// ↑ opens the queued message closest to it: the box is empty, and its session has one that can be edited.
     var editable = false
+    /// Esc cancels: a queued message is open in it.
+    var editing = false
 }
 
 /// Requests from the keys for the prompt box on screen: each count's change opens that control.
@@ -436,6 +441,8 @@ struct PromptRequests: Equatable {
     var send = Send(mode: .steer, count: 0)
     /// The box opens the queued message closest to it.
     var editQueued = 0
+    /// The box leaves the queued message open in it as it was.
+    var cancelEdit = 0
 
     struct Send: Equatable {
         let mode: SendMode

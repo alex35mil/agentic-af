@@ -1663,8 +1663,10 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
   sessions, a project's stopped sessions only while they're unfolded. In `prompt`, Send or Steer ↩ (`steer`) and Send
   or Follow Up ⌥↩ (`follow_up`), and Edit Last Queued Message ↑ (`edit_queued`), which runs only in an empty box
-  with a queued message to open: otherwise ↑ goes on to the box (the caret), the one action whose key does. Shift+Return
-  breaks the line and isn't an action.
+  with a queued message to open: otherwise ↑ goes on to the box (the caret). Cancel Editing Queued Message Esc
+  (`cancel_edit`) runs only while a queued message is open in the box, as its Cancel does: otherwise, or while an input
+  method composes, Esc goes on to the box. These two are the actions whose keys do. Shift+Return breaks the line and
+  isn't an action.
   In `conversation` (so from its prompt box too), scrolling the conversation on screen: 15 lines up and down ⌥⌘↑ and
   ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
   ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.

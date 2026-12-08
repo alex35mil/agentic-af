@@ -351,6 +351,8 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.return, [.option])), .action(.followUp)),
                 // In an empty box only; with text, ↑ moves the caret.
                 (KeySequence(KeyChord(.up)), .action(.editQueued)),
+                // Only while a queued message is open in the box: Cancel's key.
+                (KeySequence(KeyChord(.escape)), .action(.cancelEdit)),
             ]),
         // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
