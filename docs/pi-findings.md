@@ -70,6 +70,20 @@ For one prompt, in order: the `prompt` response (`disposition: "started"`), `age
 - Follow-ups queued together become user messages with the same `timestamp` as the run's first prompt (one
   millisecond). A message's timestamp doesn't identify it.
 
+## Delivering queued messages (`delivery`, pi 1.5.2, 2026-12-08)
+
+- When pi takes a message from its queue, it emits the shorter `queue_update` immediately before that user message's
+  `message_start`, for a steer and a follow-up alike. A steer is delivered after the assistant message's `message_end`
+  (between turns); follow-ups one at a time after the run would stop. The delivered user message's first text block is
+  the queued text (an image block follows it; the faux model adds no image hint; pi appends hints after `\n\n` when it
+  resizes, per `_normalizeQueuedMessageImages`).
+- Nothing in the persisted entry says the message was queued, or how: the steer/follow-up kind is known only live.
+- `clear_queue` emits one `queue_update` with the queues empty, and no user message follows for what it removed.
+- A retried run (a retryable error): `message_end` (`stopReason: "error"`), `agent_end {willRetry: true}`,
+  `auto_retry_start`, a second `agent_start` (no `agent_settled` before it), the retried turn, `auto_retry_end`,
+  `agent_end {willRetry: false}`, `agent_settled`. One `agent_start`..`agent_settled` span can hold several
+  `agent_start`s; the faux extension's `flaky` directive makes one.
+
 ## Tools (`tool`)
 
 - `tool_execution_start` has `toolCallId`, `toolName`, `args`; `tool_execution_update` adds `partialResult`;

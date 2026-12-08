@@ -194,7 +194,8 @@ and enforce no thresholds.
 **Every Task that changes the conversation's views** measures before and after its change, once each, and records both
 in its result. It measures only the phases its change can affect (`--phase`), and its result says which and why; a
 change that adds no drawing work (a request, a scroll command) needs no measurement, and says so. Each measurement is
-`mise run apps:bench --runs 5` with those phases, asked of the user first with how long it takes. A phase whose
+`mise run apps:bench --runs 5` with those phases, run without asking or waiting for the user: the agent says in one
+line that it's taking the screen and for how long, then runs it. A phase whose
 instructions per second grew more than 10% over its own before numbers blocks shipping, unless the user accepts it.
 
 **Baseline** (#577, Apple M5 Max (Mac17,7), 18 cores, release, median of 5 runs):

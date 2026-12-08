@@ -65,7 +65,7 @@ extension SessionModel {
     }
 }
 
-/// What the entries are, by kind and id: `u`ser, `a`gent, `n`otice, `t`ools (with its calls and messages).
+/// What the entries are, by kind and id: `u`ser, `a`gent, `n`otice, `r`un, `t`ools (with its calls and messages).
 private func shape(_ model: SessionModel) -> [String] {
     model.entries.map { entry in
         switch entry {
@@ -75,6 +75,7 @@ private func shape(_ model: SessionModel) -> [String] {
             "t\(run.id)[\(run.calls.map { "\($0.id)" }.joined(separator: ","))|\(run.messages.map { "\($0)" }.joined(separator: ","))]"
         case .summary(let item): "s\(item.id)"
         case .notice(let item): "n\(item.id)"
+        case .run(let item): "r\(item.id)"
         case .other(let item): "o\(item.id)"
         }
     }

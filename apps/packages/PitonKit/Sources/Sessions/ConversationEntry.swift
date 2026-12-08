@@ -12,6 +12,8 @@ public enum ConversationEntry: Sendable, Hashable, Identifiable {
     case tools(ToolRun)
     case summary(SummaryItem)
     case notice(NoticeItem)
+    /// A run's end: "Cooked in 1m 3s".
+    case run(RunItem)
     case other(OtherItem)
 
     public var id: ItemID {
@@ -21,6 +23,7 @@ public enum ConversationEntry: Sendable, Hashable, Identifiable {
         case .tools(let run): run.id
         case .summary(let item): item.id
         case .notice(let item): item.id
+        case .run(let item): item.id
         case .other(let item): item.id
         }
     }
@@ -136,7 +139,7 @@ extension [ConversationEntry] {
         last { entry in
             switch entry {
             case .tools(let run): run.id == item || run.holds(item)
-            case .user, .assistant, .summary, .notice, .other: entry.id == item
+            case .user, .assistant, .summary, .notice, .run, .other: entry.id == item
             }
         }?.id
     }
@@ -149,7 +152,7 @@ extension [ConversationEntry] {
             switch entry {
             case .user: return responses.reversed()
             case .assistant(let message): responses.append(message.id)
-            case .tools, .summary, .notice, .other: break
+            case .tools, .summary, .notice, .run, .other: break
             }
         }
         return responses.reversed()
@@ -198,6 +201,9 @@ extension ConversationEntry {
             case .notice(let item):
                 close()
                 entries.append(.notice(item))
+            case .run(let item):
+                close()
+                entries.append(.run(item))
             case .other(let item):
                 close()
                 entries.append(.other(item))
@@ -215,7 +221,7 @@ extension ConversationEntry {
             let index = entries.lastIndex(where: { entry in
                 switch entry {
                 case .tools(let run): run.holds(id)
-                case .user, .assistant, .summary, .notice, .other: entry.id == id
+                case .user, .assistant, .summary, .notice, .run, .other: entry.id == id
                 }
             })
         else { return nil }
@@ -236,9 +242,11 @@ extension ConversationEntry {
             entries[index] = .summary(item)
         case (.notice, .notice(let item)):
             entries[index] = .notice(item)
+        case (.run, .run(let item)):
+            entries[index] = .run(item)
         case (.other, .other(let item)):
             entries[index] = .other(item)
-        case (.tools, _), (.assistant, _), (.user, _), (.summary, _), (.notice, _), (.other, _):
+        case (.tools, _), (.assistant, _), (.user, _), (.summary, _), (.notice, _), (.run, _), (.other, _):
             return nil
         }
         return entries

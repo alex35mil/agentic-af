@@ -48,7 +48,8 @@ Each area's code structure (where a new module, file, or type goes, and how it's
 - `apps:bench` (`piton-bench`) takes over the user's screen while it runs: its window stays in front and receives the
   scroll and key events it sends. Never run it to debug or explore; debug with unit tests and probes that don't take the
   screen. A Task runs it at most once before and once after its change, only for the phases its change can affect
-  (`--phase`), after asking the user with how long it takes (`docs/development.md`, "Measuring the conversation").
+  (`--phase`), without asking or waiting for the user: say in one line that it's taking the screen and for how long,
+  then run it (`docs/development.md`, "Measuring the conversation").
 - `apps/Piton.xcodeproj` and `apps/*/Info.plist` are generated from `apps/project.yml` by XcodeGen. Never edit or
   commit them; Info.plist keys go in the target's `info.properties`.
 - Piton must not change how pi works: the daemon runs `pi --mode rpc` as the user would and never touches pi's

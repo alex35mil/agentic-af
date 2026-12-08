@@ -50,7 +50,7 @@ fn joins(item: &Item) -> bool {
     match item {
         Item::Tool { .. } => true,
         Item::Assistant { content, error, .. } => error.is_none() && !content.iter().any(has_text),
-        Item::User { .. } | Item::Summary { .. } | Item::Notice { .. } | Item::Other { .. } => false,
+        Item::User { .. } | Item::Summary { .. } | Item::Notice { .. } | Item::Run { .. } | Item::Other { .. } => false,
     }
 }
 
@@ -61,6 +61,7 @@ fn is_call(item: &Item) -> bool {
         | Item::Assistant { .. }
         | Item::Summary { .. }
         | Item::Notice { .. }
+        | Item::Run { .. }
         | Item::Other { .. } => false,
     }
 }
@@ -100,6 +101,7 @@ mod tests {
             id,
             timestamp: None,
             content: json!("hi"),
+            delivery: None,
         }
     }
 
@@ -162,6 +164,14 @@ mod tests {
         }
     }
 
+    fn run(id: u64) -> Item {
+        Item::Run {
+            id,
+            outcome: crate::session::runs::Outcome::Done,
+            text: "Cooked in 4s".into(),
+        }
+    }
+
     #[test]
     fn runs_take_their_silent_messages_and_break_on_anything_shown() {
         let items = [
@@ -177,6 +187,9 @@ mod tests {
             call(10),
             notice(11),
             silent(12),
+            run(13),
+            call(14),
+            run(15),
         ];
         assert_eq!(
             spans(&items),
@@ -190,6 +203,10 @@ mod tests {
                 vec![11],
                 // A silent message with no call after it stands alone.
                 vec![12],
+                vec![13],
+                // A run's line ends a run of calls.
+                vec![14],
+                vec![15],
             ]
         );
     }

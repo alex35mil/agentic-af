@@ -41,6 +41,24 @@ pub struct HostFile {
     pub debugging: DebuggingTable,
     #[serde(default, skip_serializing_if = "ZonesTable::is_empty")]
     pub zones: ZonesTable,
+    #[serde(default, skip_serializing_if = "VerbsTable::is_empty")]
+    pub verbs: VerbsTable,
+}
+
+/// `[verbs]`: the pairs a run's verbs are picked from (`session/runs.rs`):
+///
+/// ```toml
+/// [verbs]
+/// use_defaults = true                          # add to the defaults (true) or replace them (false); unset: true
+/// pairs = [["Brewing coffee", "Brewed coffee"]]  # [active, done]
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerbsTable {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_defaults: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<Vec<[String; 2]>>,
 }
 
 /// `[zones]`: where the context panel's bars turn yellow and red, in percent of what they measure:
@@ -202,7 +220,8 @@ is_empty!(
     TailscaleTable,
     DebuggingTable,
     ZonesTable,
-    ZoneTable
+    ZoneTable,
+    VerbsTable
 );
 
 impl HostFile {
@@ -232,6 +251,16 @@ impl HostFile {
                     "zones.{name}: warning and danger are percentages from 1 to 100"
                 ));
             }
+        }
+        if self
+            .verbs
+            .pairs
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|verb| verb.trim().is_empty())
+        {
+            return Err("verbs.pairs: every verb needs text".into());
         }
         Ok(())
     }
@@ -274,6 +303,8 @@ impl HostFile {
         nearer(&mut self.zones.window.danger, n.zones.window.danger);
         nearer(&mut self.zones.limits.warning, n.zones.limits.warning);
         nearer(&mut self.zones.limits.danger, n.zones.limits.danger);
+        nearer(&mut self.verbs.use_defaults, n.verbs.use_defaults);
+        nearer(&mut self.verbs.pairs, n.verbs.pairs);
     }
 }
 
@@ -295,6 +326,21 @@ mod tests {
         );
         assert_eq!(base.roots.as_deref(), Some(&["~/a".to_string()][..]));
         assert_eq!(base.keep_awake, Some(false));
+    }
+
+    #[test]
+    fn verbs_parse_merge_and_refuse_empty_ones() {
+        let mut file: HostFile = toml::from_str("[verbs]\npairs = [[\"Brewing\", \"Brewed\"]]\n").unwrap();
+        assert_eq!(file.check(), Ok(()));
+        file.merge(toml::from_str("[verbs]\nuse_defaults = false\n").unwrap());
+        assert_eq!(file.verbs.use_defaults, Some(false));
+        assert_eq!(
+            file.verbs.pairs,
+            Some(vec![["Brewing".to_string(), "Brewed".to_string()]])
+        );
+        let empty: HostFile = toml::from_str("[verbs]\npairs = [[\"Brewing\", \" \"]]\n").unwrap();
+        assert!(empty.check().unwrap_err().contains("verbs.pairs"));
+        assert!(toml::from_str::<HostFile>("[verbs]\npairs = [[\"one\"]]\n").is_err());
     }
 
     #[test]

@@ -803,7 +803,10 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 `switch_session`/`new_session`/`fork`/`clone` and successful compactions, and kept current from the event stream.
 
 - **Items** (flat list, conversation order, each with a daemon-assigned `id`):
-  - `user {content}`: pi's content (string or blocks).
+  - `user {content, delivery?}`: pi's content (string or blocks). `delivery` (`steer`, `follow_up`) says how a message
+    pi took from its queue was sent: pi emits the shorter `queue_update` just before that message starts
+    (`docs/pi-findings.md`, "Delivering queued messages"), and the view matches its text. pi persists no such mark, so
+    it's there only for messages this view saw delivered.
   - `assistant {content, streaming, stop_reason, error, model}`: pi's content blocks (`text`, `thinking`, `toolCall`).
   - `tool {call_id, message, name, kind, view?, status, preview, truncated}`: one per tool call, `message` = the assistant
     item that made it. `preview` is the output's text tail (40 lines, 4 KB); the full result via `session.tool_output`.
@@ -829,8 +832,15 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
       `[accepted]`, `[rejected]`, or `[aborted]` (pi.nvim's convention, which the permissions extension follows) is
       `done`, `rejected`, or `aborted` whatever pi's error flag says, and the prefix is cut from the preview;
       otherwise the error flag decides. A finished call never goes back to running.
-  - `summary {kind: compaction|branch, text}`, `notice {level, text}` (retries, failures, aborts, extension errors),
+  - `summary {kind: compaction|branch, text}`, `notice {level, text}` (retries, failures, extension errors),
     `other {role, message}` (roles the view doesn't model, passed through).
+  - `run {outcome: done|aborted|failed, text}`: a run's end (`cli/src/session/runs.rs`), from its first `agent_start`
+    to its `agent_settled` (a retry's second `agent_start` is the same run): "Cooked in 1m 3s" with the done verb of the
+    pair picked at its start (`[verbs]`, docs/daemon.md) and the duration in at most two units, or "Aborted" or
+    "Failed" (the last agent message's error). A run done in under a second has none. pi doesn't record runs, so lines
+    exist only for runs this view saw. A rebuild of the same conversation (a compaction) puts this view's lines and
+    deliveries back, each line before the first message after its run's end, dropped when no message from before it is
+    left; a switch, new session, fork, or clone forgets them.
   - System messages aren't shown.
 - **Images:** no image data travels in items, changes, or `session.tool_output`. Each pi image block, at any depth,
   becomes `{type: "image", image: <id>, mime_type}`, and `session.image` returns one image's data. A pasted screenshot
@@ -841,8 +851,8 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   `state {state}`, `reset` (conversation replaced; a new snapshot follows).
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
   (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
-  supports), `thinking_level`, queue (`steering`, `follow_up`),
-  pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
+  supports), `thinking_level`, queue (`steering`, `follow_up`), `run` (`{verb}`, the active verb while a run works,
+  the same on every client), pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
   "Code highlighting"), and pending Piton questions (`questions`, typed; today the block question for a command,
   `kind: "command"`, see "The block question").
 - **Window:** the items of the newest `limit` entries (default 50, max 200); `conversation.history` pages back the same

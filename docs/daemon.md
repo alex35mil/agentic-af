@@ -185,6 +185,10 @@ danger = 90
 warning = 70
 danger = 90
 
+[verbs]                   # a run's verbs, picked at random per run (below)
+use_defaults = true       # your pairs are added to the defaults; false: they replace them
+pairs = []                # [active, done], e.g. [["Brewing coffee", "Brewed coffee"]]
+
 [integrations.mise]       # `mise env -C <workspace>` for every launch, trust for workers
 enabled = true            # unset: used when installed, off otherwise
 command = ["mise"]        # found through the login shell's PATH
@@ -205,6 +209,17 @@ log_level = "info"        # host logging level ("info" or "debug"); `piton loggi
                           # until it expires or the daemon restarts
 session_analysis = true   # development installs only (development.md)
 ```
+
+**Run verbs** (`[verbs]`, as pi.nvim's): the daemon picks one pair when a run starts, so every device shows the same.
+While the run works, the conversation shows the active verb with a spinner ("Cooking spaghetti…"); when it ends, a line
+with the done verb and how long it took ("Cooked in 1m 3s"; "8h 27m", never "507m 8s"), or "Aborted" or "Failed". A run
+that finished in under a second gets no line. The defaults are pi.nvim's (at `17684b4`) without "Opening
+kournikova.jpg": rm -rf'ing /, Cooking spaghetti, Burning tokens, Shaving yaks, Racking up debt, Mining bitcoins,
+Stacking overflow, Deploying on Friday (picked only on Fridays, this Mac's time), Jiggling wiggling, Rewriting in Rust,
+Git blaming, Tail-recursing, Making no mistakes, Making your codebase great again, Dangerously skipping permissions,
+Agently replacing you. With no pairs at all (`use_defaults = false` and none of your own), a run is "Working" and
+"Completed". A change applies to the next run. The lines exist only for runs the daemon saw: pi doesn't record runs, so a
+conversation opened after pi or the daemon restarted has none for its earlier runs.
 
 Durations are a whole number and one unit: `ms`, `s`, `m`, or `h` (`"500ms"`, `"10s"`, `"10m"`, `"1h"`). Only
 `approval_timeout` also takes `"never"`; zero isn't a duration.

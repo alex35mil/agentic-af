@@ -39,6 +39,8 @@ pub struct DaemonConfig {
     pub favorites: Vec<String>,
     /// Where the context panel's bars turn yellow and red.
     pub zones: ZonesConfig,
+    /// The pairs runs' verbs are picked from (`[verbs]`).
+    pub verbs: crate::session::runs::Verbs,
     /// Where configuration lives: home and the global tier.
     pub paths: Paths,
 }
@@ -249,6 +251,10 @@ impl DaemonConfig {
             roots: host.roots.unwrap_or_default(),
             favorites: host.favorites.unwrap_or_default(),
             zones: ZonesConfig::new(&host.zones),
+            verbs: crate::session::runs::Verbs::new(
+                host.verbs.use_defaults.unwrap_or(true),
+                host.verbs.pairs.as_deref().unwrap_or_default(),
+            ),
             paths,
         }
     }

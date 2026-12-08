@@ -183,11 +183,19 @@ public enum NoticeLevel: String, Codable, Sendable {
     case error
 }
 
+/// How a user message was queued before pi took it.
+public enum Delivery: String, Codable, Sendable {
+    case steer
+    case followUp = "follow_up"
+}
+
 public struct UserItem: Codable, Sendable, Hashable {
     public let id: ItemID
     public let timestamp: Int64?
     /// pi's content: a string or content blocks.
     public let content: JSON
+    /// How it was queued, when the core saw pi take it from its queue (it can't tell after pi or the daemon restarts).
+    public let delivery: Delivery?
 
     public var blocks: [ContentBlock] { ContentBlock.blocks(of: content) }
 }
@@ -269,6 +277,18 @@ public struct NoticeItem: Codable, Sendable, Hashable {
     public let text: String
 }
 
+/// How a run ended.
+public enum RunOutcome: String, Codable, Sendable {
+    case done, aborted, failed
+}
+
+/// A run's end, as the core words it: "Cooked in 1m 3s", "Aborted", "Failed".
+public struct RunItem: Codable, Sendable, Hashable {
+    public let id: ItemID
+    public let outcome: RunOutcome
+    public let text: String
+}
+
 public struct OtherItem: Codable, Sendable, Hashable {
     public let id: ItemID
     public let role: String
@@ -282,6 +302,7 @@ public enum Item: Sendable, Hashable, Identifiable {
     case tool(ToolItem)
     case summary(SummaryItem)
     case notice(NoticeItem)
+    case run(RunItem)
     case other(OtherItem)
 
     public var id: ItemID {
@@ -291,6 +312,7 @@ public enum Item: Sendable, Hashable, Identifiable {
         case .tool(let i): i.id
         case .summary(let i): i.id
         case .notice(let i): i.id
+        case .run(let i): i.id
         case .other(let i): i.id
         }
     }
@@ -314,6 +336,7 @@ extension Item: Codable {
         case "tool": self = .tool(try ToolItem(from: decoder))
         case "summary": self = .summary(try SummaryItem(from: decoder))
         case "notice": self = .notice(try NoticeItem(from: decoder))
+        case "run": self = .run(try RunItem(from: decoder))
         case "other": self = .other(try OtherItem(from: decoder))
         default: throw UnknownVariant(kind: "item", value: type)
         }
@@ -336,6 +359,9 @@ extension Item: Codable {
             try i.encode(to: encoder)
         case .notice(let i):
             try container.encode("notice", forKey: .type)
+            try i.encode(to: encoder)
+        case .run(let i):
+            try container.encode("run", forKey: .type)
             try i.encode(to: encoder)
         case .other(let i):
             try container.encode("other", forKey: .type)

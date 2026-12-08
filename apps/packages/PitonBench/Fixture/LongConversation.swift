@@ -141,20 +141,26 @@ public struct LongConversation: Sendable {
         ])
     }
 
-    /// The session view's state.
+    /// The session view's state: a working session has a run, so the conversation shows its verb.
     public static func state(status: SessionStatus, title: String = title) -> JSON {
-        .object([
-            "status": .string(status.rawValue), "workspace": .string(workspace), "mode": .string("host"),
-            "session_id": .string("bench"), "session_file": .null, "session_name": .null,
-            "title": .string(title),
-            "model": .object([
-                "provider": .string("anthropic"), "id": .string(model), "name": .string("Claude Opus"),
-                "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
-            ]),
-            "thinking_level": .string("high"),
-            "queue": .object(["steering": .array([]), "follow_up": .array([])]),
-            "dialogs": .array([]), "questions": .array([]),
-        ])
+        let run: JSON =
+            switch status {
+            case .working: .object(["verb": .string("Cooking spaghetti")])
+            case .idle, .needsInput, .stopping: .null
+            }
+        return
+            .object([
+                "status": .string(status.rawValue), "workspace": .string(workspace), "mode": .string("host"),
+                "session_id": .string("bench"), "session_file": .null, "session_name": .null,
+                "title": .string(title),
+                "model": .object([
+                    "provider": .string("anthropic"), "id": .string(model), "name": .string("Claude Opus"),
+                    "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
+                ]),
+                "thinking_level": .string("high"),
+                "queue": .object(["steering": .array([]), "follow_up": .array([])]),
+                "dialogs": .array([]), "questions": .array([]), "run": run,
+            ])
     }
 
     /// A `change` line.

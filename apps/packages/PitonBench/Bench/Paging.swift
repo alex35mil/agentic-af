@@ -41,7 +41,7 @@ enum Paging: String {
         return model.entries.compactMap { entry -> Int? in
             switch entry {
             case .tools(let run): (run.calls.map(\.id) + run.messages).compactMap { index[$0] }.min()
-            case .user, .assistant, .summary, .notice, .other: index[entry.id]
+            case .user, .assistant, .summary, .notice, .run, .other: index[entry.id]
             }
         }
     }

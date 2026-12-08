@@ -2,7 +2,7 @@
   "type": "snapshot",
   "session": 7,
   "view": 1700000000000000,
-  "seq": 17,
+  "seq": 18,
   "items": [
     {
       "type": "user",
@@ -53,15 +53,27 @@
       "truncated": false
     },
     {
-      "type": "notice",
+      "type": "user",
       "id": 4,
-      "level": "warning",
-      "text": "Retrying (1/3): 529 overloaded"
+      "timestamp": 5,
+      "content": [
+        {
+          "type": "text",
+          "text": "also this"
+        }
+      ],
+      "delivery": "steer"
     },
     {
       "type": "notice",
       "id": 5,
-      "level": "info",
+      "level": "warning",
+      "text": "Retrying (1/3): 529 overloaded"
+    },
+    {
+      "type": "run",
+      "id": 6,
+      "outcome": "aborted",
       "text": "Aborted"
     }
   ],
@@ -135,6 +147,9 @@
           }
         ]
       }
-    ]
+    ],
+    "run": {
+      "verb": "Cooking spaghetti"
+    }
   }
 }
