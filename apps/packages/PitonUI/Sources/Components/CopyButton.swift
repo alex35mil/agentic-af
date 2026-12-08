@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// A small copy symbol that puts `text` on the pasteboard, then shows a check for the toast's duration: a code block's,
-/// an agent message's. A `.glyph` button, so it takes `glyphEdge()` at a row's or a card's edge.
+/// A small, muted copy symbol (`square.on.square` at the label size, in the dim color) that puts `text` on the
+/// pasteboard, then shows a check for the toast's duration: a code block's, an agent message's. A `.glyph` button, so
+/// its hit room stays an icon button's square and it takes `glyphEdge()` at a row's or a card's edge.
 struct PitonCopyButton: View {
     let label: String
     let text: () -> String
@@ -14,12 +15,16 @@ struct PitonCopyButton: View {
     }
 
     var body: some View {
-        Button(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "doc.on.doc") {
+        Button {
             Pasteboard.copy(text())
             copied = true
+        } label: {
+            // Its own color over the button's role: the symbol stays out of the way until it's needed.
+            Label(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "square.on.square")
+                .font(.system(size: theme.length("font.label.size")))
+                .foregroundStyle(copied ? theme.success.fg : theme.dim)
         }
-        .buttonStyle(PitonButton(.glyph, role: copied ? .success : .quiet))
-        .font(.system(size: theme.length("font.caption.size")))
+        .buttonStyle(PitonButton(.glyph, role: .quiet))
         .help(copied ? "Copied" : label)
         .fixedSize()
         .task(id: copied) {
