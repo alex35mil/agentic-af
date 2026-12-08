@@ -140,7 +140,7 @@ second session, and a busy one (300 items of turns, then one run of 300 tool cal
 session's items and change lines, so it resumes a reconnecting client as the daemon does, and cuts pages by entries as
 the daemon does (`--paging items` cuts them by raw items, as before #624, for before numbers). It needs no daemon or pi
 and runs in a sandboxed worker, but needs a logged-in, unlocked session that can show windows. It takes the window
-through nine phases, each settled for 2 s, then measured:
+through ten phases, each settled for 2 s, then measured:
 
 - `idle`: nothing changes.
 - `thinking`: the last agent message thinks, so only its indicator animates.
@@ -158,13 +158,24 @@ through nine phases, each settled for 2 s, then measured:
 - `opening`: ⌥↑ twice, to the busy session, opened for the first time. It prints how long from the second key until the
   conversation shows, and how many `conversation.history` pages it asked for by 3 s after (auto-load filling the
   screen).
+- `restoring`: four sessions of the same conversation, each opened fresh and scrolled up by the wheel (800, 3,000, 8,000,
+  20,000 points), then ⌥↓ away and ⌥↑ back. It prints how far what showed on return moved from what showed when left,
+  the largest of the four (a session the earlier phases scrolled through has its rows measured, so a return to it would
+  land whatever the opening did).
 
 For each phase it prints the process's CPU and the main thread's busy time, as a percentage of one core, and the
 instructions the process retired per second, each the median of `--runs` runs (3 by default), each run in its own
 process. CPU time swings by half between runs of the same code (clock speed, efficiency or performance cores);
 instructions vary about 1%, so compare those. The display must be awake: the bench keeps it awake while it runs, refuses
 to start when it's asleep, and fails a run whose window stopped drawing or whose wheel didn't scroll. `--json PATH` also writes them, `--screenshots DIR` saves the
-window as each phase starts and ends measuring, and `--items N` changes the conversation's length.
+window as each phase starts and ends measuring, and `--items N` changes the conversation's length. `--phase NAME`
+(repeatable) measures only the named phases, running the phases each builds on first, unmeasured (`streaming` needs
+`thinking` and `working` before it; `restoring` starts from `opening`'s session).
+
+**The bench takes over the screen.** Its window stays in front and receives the scroll and key events it sends, so the
+Mac can't be used while it runs, and it needs a logged-in, unlocked session with a lit display. A full run of every
+phase takes about 3 minutes; `--runs 5` about 16. Run it only for a Task's before and after measurement, never to debug
+a change or a phase: debug with the model's unit tests and with probes that don't take the screen, then measure once.
 
 For the two return phases it also prints how long a return took to show the conversation current, the instructions
 retired meanwhile, and how many points short of where it settled the conversation first showed (`returning`: from the
@@ -180,9 +191,11 @@ PitonKit's `ConversationPerformanceTests` (run with `apps:test:unit`) time the m
 conversation: applying a streaming turn, and working out what each item shows (`ItemDisplay`). They print averages
 and enforce no thresholds.
 
-**Every Task that changes the conversation's views** runs `mise run apps:bench --runs 5` before and after its change and
-records both in its result. A phase whose instructions per second grew more than 10% over its own before numbers
-blocks shipping, unless the user accepts it.
+**Every Task that changes the conversation's views** measures before and after its change, once each, and records both
+in its result. It measures only the phases its change can affect (`--phase`), and its result says which and why; a
+change that adds no drawing work (a request, a scroll command) needs no measurement, and says so. Each measurement is
+`mise run apps:bench --runs 5` with those phases, asked of the user first with how long it takes. A phase whose
+instructions per second grew more than 10% over its own before numbers blocks shipping, unless the user accepts it.
 
 **Baseline** (#577, Apple M5 Max (Mac17,7), 18 cores, release, median of 5 runs):
 
@@ -263,6 +276,22 @@ again until its entry reports, and placed without clamping.
 The busy session showed 1.27 s after the key before and 1.21 s after, with no history page asked for either way.
 Before, it opened on one collapsed block (50 items of its run) with empty space below, and asked for nothing more. After,
 it opens with 50 entries: the turns before the run, and the whole run.
+
+**Opening at the reading spot's entry** (#636, same machine, median of 5; before: main at `52138e8` with this Task's
+bench). A returning conversation's scroll view starts at the spot's entry instead of its end.
+
+| Phase | Before: M instructions/s | After: M instructions/s |
+| --- | --- | --- |
+| thinking | 296 | 297 |
+| streaming | 1,068 | 1,090 |
+| scrolling | 7,647 | 7,386 |
+| returning | 865 | 846 |
+| switching | 4,500 | 4,501 |
+| loading | 9,221 | 9,094 |
+| opening | 6,603 | 6,568 |
+| restoring | 8,585 | 8,673 |
+
+A return to a spot moved what was shown by 900 points before (out of view) and 0 after.
 
 ## Getting the app on the iPhone and iPad
 

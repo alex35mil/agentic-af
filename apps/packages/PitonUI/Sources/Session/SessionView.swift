@@ -73,6 +73,13 @@ struct ConversationView: View {
     @State private var attachments: DraftImages
     /// The conversation's scroll position: the only way the app scrolls it, as `scroll` says.
     @State private var position = ScrollPosition()
+    /// Where the scroll view starts: at its end, or at the entry of the spot it opens at. Starting at the end, the entry
+    /// sits among heights the lazy stack only estimated for rows it hasn't drawn, and a scroll to it lands where the
+    /// estimates put it, with the entry never laid out (a bench probe: 900 pt off, out of view; the Mac's log: opened at
+    /// the end). Starting at the entry lays it out at once.
+    @State private var start: ScrollStart
+    /// The scroll view's identity: made again, starting at the entry, when the spot's entry is found after it started.
+    @State private var scrollView = 0
     /// Who moves the conversation: it follows the newest items at its end, or stays where the user scrolled it. A session
     /// the user left reading opens hidden at that spot; one the store kept otherwise opens following, at once; one
     /// opened for the first time opens hidden until it settles.
@@ -81,6 +88,8 @@ struct ConversationView: View {
     @State private var opening = OpeningTimers()
     /// Where each entry is in the conversation's content, as it last laid out.
     @State private var frames = EntryFrames()
+    /// The `scroll` log's lines about the reading spot.
+    @State private var trace = SpotTrace()
     /// A line of the conversation's text, measured: a keyboard step's unit.
     @State private var line: CGFloat = 20
     /// The prompt box's top, in global coordinates (0 until measured): a drag from the history that reaches it hides the
@@ -108,6 +117,22 @@ struct ConversationView: View {
                 .opening
             } else { .following }
         _scroll = State(initialValue: ConversationScroll(start: start))
+        // A kept model has the spot's entry already: the scroll view starts there.
+        let entry: ItemID? =
+            switch (start, store.models[session].map { model in { model.locate($0) } }) {
+            case (.spot(let saved), let locate?):
+                switch locate(saved) {
+                case .found(let entry): entry
+                case .older, .missing: nil
+                }
+            case (.spot, nil), (.opening, _), (.following, _): nil
+            }
+        if let entry {
+            _start = State(initialValue: .entry(entry))
+            _position = State(initialValue: ScrollPosition(id: entry, anchor: .top))
+        } else {
+            _start = State(initialValue: .end)
+        }
     }
 
     private var model: SessionModel? { store.models[session] }
@@ -151,7 +176,8 @@ struct ConversationView: View {
                                 frame in
                                 frames.frames[entry.id] = frame
                                 frames.laidOut = true
-                                if scroll.placing?.entry == entry.id {
+                                if let spot = scroll.placing, spot.entry == entry.id {
+                                    trace.placed(session: session, spot: spot, frame: frame, metrics: scroll.metrics)
                                     handle(.entry(entry.id, top: frame.minY, bottom: frame.maxY))
                                 }
                             }
@@ -186,12 +212,14 @@ struct ConversationView: View {
             // An expanded tool block takes at most part of what shows of the conversation.
             .environment(\.conversationHeight, scroll.metrics?.visible)
         }
+        .id(scrollView)
         // No scroll bar, whatever the pointing device: with a mouse connected, the Mac's scroll bars are always shown
         // and take room, a bar down the middle of the window beside a centered column. The ↓ button above the box
         // takes the conversation back to its end.
         .scrollIndicators(.never)
-        // Its first frame at the end: a kept session shows at once, with no hidden wait to get there.
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // Its first frame at the end: a kept session shows at once, with no hidden wait to get there. Not when it starts
+        // at a spot's entry.
+        .defaultScrollAnchor(start.anchor, for: .initialOffset)
 
         // Every scroll the app makes goes through `scroll` (`ConversationScroll`), one state for who moves the conversation:
         // following its end, the user scrolling, or the user reading away from it. Its geometry and the user's scroll
@@ -231,7 +259,9 @@ struct ConversationView: View {
         // while the compact split view pushes the conversation (a probe: dropped at appear, landing ~40 ms later).
         .onChange(of: scroll.placement, initial: true) { _, placement in
             switch placement {
-            case .seeking?: opening.retrying { handle(.retry) }
+            case .seeking(let spot)?:
+                startAt(spot.entry)
+                opening.retrying { handle(.retry) }
             case .reaching?, nil: opening.stopRetrying()
             }
         }
@@ -316,7 +346,9 @@ struct ConversationView: View {
         switch command {
         case .toBottom?: position.scrollTo(edge: .bottom)
         case .to(let y)?: position.scrollTo(y: y)
-        case .toEntry(let id)?: position.scrollTo(id: id, anchor: .top)
+        case .toEntry(let id)?:
+            trace.seek(session: session, entry: id, frame: frames.frames[id], metrics: scroll.metrics)
+            position.scrollTo(id: id, anchor: .top)
         case .loadEarlier?:
             Task {
                 let load = await store.loadEarlier(session)
@@ -338,8 +370,22 @@ struct ConversationView: View {
             guard let view = model?.resumePoint?.view, let spot = frames.spot(at: scroll.metrics?.position) else {
                 return
             }
-            store.readingSpots[session] = SavedSpot(view: view, spot: spot)
+            let saved = SavedSpot(view: view, spot: spot)
+            guard store.readingSpots[session] != saved else { return }
+            store.readingSpots[session] = saved
+            trace.saved(session: session, spot: spot, frame: frames.frames[spot.entry], metrics: scroll.metrics)
         }
+    }
+
+    /// An opening conversation about to seek its spot's entry starts its scroll view there, made again if it started
+    /// elsewhere (the entry was found once the snapshot or a page came). Hidden meanwhile, so nothing shows the change.
+    /// Only while it opens: a spot placed later (a page above, a keyboard reveal) scrolls in the view it's in.
+    private func startAt(_ entry: ItemID) {
+        guard !scroll.shows, start != .entry(entry) else { return }
+        start = .entry(entry)
+        position = ScrollPosition(id: entry, anchor: .top)
+        frames = EntryFrames()
+        scrollView += 1
     }
 
     /// While the conversation looks for the spot it opens at: where the spot's item is in the model now.
@@ -497,6 +543,60 @@ struct ConversationView: View {
         guard images == 0 else { return }
         let draft = draft
         Task { await draft.commit() }
+    }
+}
+
+/// Where a conversation's scroll view starts.
+private enum ScrollStart: Equatable {
+    /// Its end, as a conversation opened for the first time or kept following does.
+    case end
+    /// The entry of the spot it opens at.
+    case entry(ItemID)
+
+    var anchor: UnitPoint? {
+        switch self {
+        case .end: .bottom
+        case .entry: nil
+        }
+    }
+}
+
+/// The `scroll` log's lines about the reading spot (debug): when it's saved, each scroll to its entry, and when its entry
+/// reports while it's placed, so a return that misses says which step did. A reference, so logging never redraws.
+@MainActor
+private final class SpotTrace {
+    /// Scrolls to the entry since the last spot was placed: the first and every fifth are logged, the resends being 30 ms
+    /// apart and the log keeping at most 20 lines a second.
+    private var seeks = 0
+
+    func saved(session: SessionKey, spot: ReadingSpot, frame: CGRect?, metrics: ScrollMetrics?) {
+        record(
+            "spot saved session=\(session) entry=\(spot.entry) offset=\(Int(spot.offset)) top=\(Self.top(frame)) \(Self.at(metrics))"
+        )
+    }
+
+    func seek(session: SessionKey, entry: ItemID, frame: CGRect?, metrics: ScrollMetrics?) {
+        seeks += 1
+        guard seeks == 1 || seeks % 5 == 0 else { return }
+        record(
+            "spot seek session=\(session) entry=\(entry) count=\(seeks) frame=\(frame.map { "\(Int($0.minY))..\(Int($0.maxY))" } ?? "none") \(Self.at(metrics))"
+        )
+    }
+
+    func placed(session: SessionKey, spot: ReadingSpot, frame: CGRect, metrics: ScrollMetrics?) {
+        seeks = 0
+        record(
+            "spot placed session=\(session) entry=\(spot.entry) top=\(Int(frame.minY)) target=\(Int(frame.minY + spot.offset)) \(Self.at(metrics))"
+        )
+    }
+
+    private func record(_ line: String) { AppLogging.shared.record(line, category: "scroll") }
+
+    private static func top(_ frame: CGRect?) -> String { frame.map { "\(Int($0.minY))" } ?? "none" }
+
+    private static func at(_ metrics: ScrollMetrics?) -> String {
+        metrics.map { "position=\(Int($0.position)) content=\(Int($0.content)) visible=\(Int($0.visible))" }
+            ?? "no geometry"
     }
 }
 
