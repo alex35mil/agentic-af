@@ -1,0 +1,47 @@
+{
+  "type": "snapshot",
+  "session": 9,
+  "view": 1700000000000002,
+  "seq": 0,
+  "items": [
+    {
+      "type": "user",
+      "id": 1,
+      "timestamp": 1,
+      "content": "fix login"
+    },
+    {
+      "type": "summary",
+      "id": 2,
+      "kind": "compaction",
+      "tokens": {
+        "before": 90000
+      },
+      "text": "We looked at the login."
+    },
+    {
+      "type": "user",
+      "id": 3,
+      "timestamp": 2,
+      "content": "go on"
+    },
+    {
+      "type": "summary",
+      "id": 4,
+      "kind": "compaction",
+      "tokens": {
+        "before": 150000,
+        "after": 32000
+      },
+      "text": "We fixed the login."
+    },
+    {
+      "type": "summary",
+      "id": 5,
+      "kind": "branch",
+      "text": "Tried another way."
+    }
+  ],
+  "has_more": false,
+  "state": null
+}

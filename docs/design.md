@@ -832,8 +832,12 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
       `[accepted]`, `[rejected]`, or `[aborted]` (pi.nvim's convention, which the permissions extension follows) is
       `done`, `rejected`, or `aborted` whatever pi's error flag says, and the prefix is cut from the preview;
       otherwise the error flag decides. A finished call never goes back to running.
-  - `summary {kind: compaction|branch, text}`, `notice {level, text}` (retries, failures, extension errors),
-    `other {role, message}` (roles the view doesn't model, passed through).
+  - `summary {kind: compaction|branch, text, tokens?}`, `notice {level, text}` (retries, failures, extension errors),
+    `other {role, message}` (roles the view doesn't model, passed through). A compaction's `tokens` is `{before,
+    after?}` (`cli/src/session/compaction.rs`): `before` is pi's entry's `tokensBefore` (none for an extension's
+    boundary draft, which has no count); `after` is pi's `estimatedTokensAfter`, which only `compaction_end` reports,
+    so it's there only for compactions this view saw end. Like run lines, a rebuild of the same conversation keeps it,
+    and a switch, new session, fork, or clone forgets it. A failed or aborted compaction is a `notice`.
   - `run {outcome: done|aborted|failed, text}`: a run's end (`cli/src/session/runs.rs`), from its first `agent_start`
     to its `agent_settled` (a retry's second `agent_start` is the same run): "Cooked in 1m 3s" with the done verb of the
     pair picked at its start (`[verbs]`, docs/daemon.md) and the duration in at most two units, or "Aborted" or
@@ -852,7 +856,9 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
   (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
   supports), `thinking_level`, queue (`steering`, `follow_up`), `run` (`{verb}`, the active verb while a run works,
-  the same on every client), pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
+  the same on every client), `compaction` (`{reason: manual|threshold|overflow}`, from pi's `compaction_start` until
+  its `compaction_end`: the apps show it at the history's end, over the run's verb, since pi refuses a manual
+  compaction's prompts), pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
   "Code highlighting"), and pending Piton questions (`questions`, typed; today the block question for a command,
   `kind: "command"`, see "The block question").
 - **Window:** the items of the newest `limit` entries (default 50, max 200); `conversation.history` pages back the same

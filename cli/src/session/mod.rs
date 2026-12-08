@@ -4,6 +4,7 @@
 
 pub mod attachments;
 mod commands;
+mod compaction;
 pub mod context;
 mod draft;
 mod entries;

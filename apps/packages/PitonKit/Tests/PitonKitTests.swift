@@ -67,6 +67,29 @@ private let decoder = JSONDecoder()
     #expect(question.wording.text(.host).contains("no sandbox"))
     #expect(question.writableVars.map(\.source) == ["/Users/me/Projects/app/mise.toml", nil])
     #expect(question.writableVars.last?.names == ["PATH"])
+    // pi compacts as the run goes on.
+    #expect(state.compaction == ActiveCompaction(reason: .threshold))
+}
+
+/// A compaction's summary carries its tokens: before and after for one the core saw end, before only for an older one; a
+/// branch summary has none. Encoding gives back what was decoded.
+@Test func decodesCompactionSummaries() throws {
+    let snapshot = try decodeSnapshot("snapshot-compacted.json")
+    let summaries = snapshot.items.compactMap { item -> SummaryItem? in
+        if case .summary(let summary) = item { summary } else { nil }
+    }
+    #expect(
+        summaries.map(\.kind) == [
+            .compaction(CompactionTokens(before: 90000, after: nil)),
+            .compaction(CompactionTokens(before: 150_000, after: 32000)),
+            .branch,
+        ])
+    #expect(summaries[1].text == "We fixed the login.")
+    #expect(snapshot.state?.compaction == nil)
+    for summary in summaries {
+        let again = try decoder.decode(SummaryItem.self, from: JSONEncoder().encode(summary))
+        #expect(again == summary)
+    }
 }
 
 @Test func changesRebuildTheSnapshot() throws {

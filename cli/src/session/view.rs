@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 
 pub use super::tool_call::ToolStatus;
 use super::{
+    compaction::{ActiveCompaction, CompactionTokens, Compactions},
     entries,
     file_change::{Before, FileChange},
     runs::{Outcome, Run, Stop, Verbs},
@@ -158,6 +159,7 @@ pub enum Item {
     },
     Summary {
         id: ItemId,
+        #[serde(flatten)]
         kind: SummaryKind,
         text: String,
     },
@@ -202,10 +204,15 @@ enum ToolProgress {
     },
 }
 
+/// What a summary item summarizes; serialized into the item as `kind`, with a compaction's `tokens`.
 #[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SummaryKind {
-    Compaction,
+    Compaction {
+        /// None when pi's entry has no count (an extension's boundary draft).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<CompactionTokens>,
+    },
     Branch,
 }
 
@@ -266,6 +273,8 @@ pub struct ViewState {
     pub questions: Vec<Value>,
     /// The run pi is working on, from its `agent_start` until it settles.
     pub run: Option<ActiveRun>,
+    /// The compaction pi is running, from its `compaction_start` until its `compaction_end`.
+    pub compaction: Option<ActiveCompaction>,
 }
 
 /// A run in progress, as the conversation shows it: "Cooking spaghetti…".
@@ -363,6 +372,8 @@ pub struct View {
     run_lines: Vec<RunLine>,
     /// Lines of runs that settled while a rebuild held the records.
     held_lines: Vec<RunLine>,
+    /// The compaction running, and the after counts of those this view saw end.
+    compactions: Compactions,
 }
 
 struct StartupNotice {
@@ -403,6 +414,7 @@ impl View {
             delivered: Vec::new(),
             run_lines: Vec::new(),
             held_lines: Vec::new(),
+            compactions: Compactions::default(),
         }
     }
 
@@ -418,6 +430,7 @@ impl View {
         self.delivered.clear();
         self.run_lines.clear();
         self.held_lines.clear();
+        self.compactions.forget_conversation();
     }
 
     // ----- Reading -----
@@ -600,6 +613,7 @@ impl View {
             dialogs: input.dialogs,
             questions: input.questions,
             run: self.run.active_verb().map(|verb| ActiveRun { verb: verb.to_string() }),
+            compaction: self.compactions.running().cloned(),
         };
         if self.state.as_ref() == Some(&state) {
             return None;
@@ -779,6 +793,7 @@ impl View {
         // The run and the queue are followed as records arrive, even while a rebuild holds them: what pi doesn't persist
         // the rebuild puts back.
         let settled = self.follow_run(kind, record);
+        self.compactions.follow(kind, record);
         if let Some(held) = &mut self.pending_reset {
             held.push((kind.to_string(), record.clone()));
             self.held_lines.extend(settled);
@@ -1042,9 +1057,10 @@ impl View {
             "compaction" => {
                 let id = self.next();
                 let text = str_field(entry, "summary").unwrap_or_default();
+                let tokens = self.compactions.tokens(entry);
                 self.push(Item::Summary {
                     id,
-                    kind: SummaryKind::Compaction,
+                    kind: SummaryKind::Compaction { tokens },
                     text,
                 });
             }
@@ -1275,7 +1291,9 @@ impl View {
             "compactionSummary" | "branchSummary" => {
                 let id = self.next();
                 let kind = if role == "compactionSummary" {
-                    SummaryKind::Compaction
+                    SummaryKind::Compaction {
+                        tokens: self.compactions.tokens(message),
+                    }
                 } else {
                     SummaryKind::Branch
                 };
@@ -2026,7 +2044,48 @@ mod tests {
         view.finish_reset(&data, &[]);
         let snap = view.snapshot(50);
         assert_eq!(snap["items"][1]["type"], "summary");
+        assert_eq!(snap["items"][1]["kind"], "compaction");
         assert_eq!(snap["items"][1]["text"], "we talked");
+        assert!(snap["items"][1].get("tokens").is_none(), "no count in the entry");
+    }
+
+    /// A running compaction is in the state from its start to its end, also while a rebuild holds the records; its
+    /// summary carries the tokens before from pi's entry and after from the `compaction_end` this view saw.
+    #[test]
+    fn compaction_runs_in_the_state_and_its_summary_has_tokens() {
+        let mut view = View::new(1);
+        assert_eq!(state_now(&mut view).unwrap().compaction, None);
+        apply_all(&mut view, vec![json!({"type":"compaction_start","reason":"threshold"})]);
+        let state = serde_json::to_value(state_now(&mut view).unwrap()).unwrap();
+        assert_eq!(state["compaction"], json!({"reason": "threshold"}));
+        let result =
+            json!({"summary":"we talked","firstKeptEntryId":"e1","tokensBefore":150000,"estimatedTokensAfter":32000});
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"compaction_end","reason":"threshold","aborted":false,"willRetry":false,"result":result}),
+            ],
+        );
+        assert_eq!(state_now(&mut view).unwrap().compaction, None);
+        let data = entries(vec![
+            json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"one","timestamp":1}}),
+            json!({"type":"compaction","id":"e2","parentId":"e1","summary":"we talked","firstKeptEntryId":"e1","tokensBefore":150000}),
+        ]);
+        view.begin_reset();
+        // A manual compaction starts while the rebuild holds the records: the state still shows it.
+        apply_all(&mut view, vec![json!({"type":"compaction_start","reason":"manual"})]);
+        assert_eq!(
+            state_now(&mut view).unwrap().compaction.map(|c| c.reason),
+            Some(super::super::compaction::CompactionReason::Manual)
+        );
+        view.finish_reset(&data, &[]);
+        let snap = view.snapshot(50);
+        assert_eq!(snap["items"][1]["tokens"], json!({"before": 150000, "after": 32000}));
+        // Another conversation's rebuild knows only what its entry says.
+        view.forget_conversation();
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        assert_eq!(view.snapshot(50)["items"][1]["tokens"], json!({"before": 150000}));
     }
 
     /// Follow-ups queued together reach pi in one millisecond: each is its own message, live and across a rebuild.
@@ -2578,6 +2637,9 @@ mod tests {
             .find(|l| l["change"]["op"] == "delta")
             .and_then(|l| l["seq"].as_u64())
             .unwrap();
+        // pi compacts as the run goes on: the state says so, with why.
+        let (k, m) = rec(json!({"type":"compaction_start","reason":"threshold"}));
+        view.apply(&k, &m);
         let dialog = json!({"type":"extension_ui_request","id":"d1","method":"select","title":"Allow?","options":["Allow","Block"],"timeout":30000});
         if let Some(change) = view.publish_state(state(SessionStatus::NeedsInput, vec![dialog], vec![question])) {
             lines.push(view.commit(change).line.to_string());
@@ -2740,6 +2802,31 @@ mod tests {
                 json!({"type":"reply","id":"c9","ok":true,"data":Image { mime_type: Some("image/png".into()), data: "AAAA".into() }}).to_string(),
             ),
             ("conversation-history.json", view.conversation_history(3, 50).to_string()),
+            ("snapshot-compacted.json", {
+                // Two compactions: one this view saw end (its estimate after), and one from before (its count before
+                // only).
+                let mut compacted = View::with_id(9, ViewId::new(1_700_000_000_000_002));
+                apply_all(
+                    &mut compacted,
+                    vec![
+                        json!({"type":"compaction_start","reason":"manual"}),
+                        json!({"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"result":
+                            {"summary":"We fixed the login.","firstKeptEntryId":"e3","tokensBefore":150000,"estimatedTokensAfter":32000}}),
+                    ],
+                );
+                compacted.begin_reset();
+                compacted.finish_reset(
+                    &tests::entries(vec![
+                        json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"fix login","timestamp":1}}),
+                        json!({"type":"compaction","id":"e2","parentId":"e1","summary":"We looked at the login.","firstKeptEntryId":"e1","tokensBefore":90000}),
+                        json!({"type":"message","id":"e3","parentId":"e2","message":{"role":"user","content":"go on","timestamp":2}}),
+                        json!({"type":"compaction","id":"e4","parentId":"e3","summary":"We fixed the login.","firstKeptEntryId":"e3","tokensBefore":150000}),
+                        json!({"type":"branch_summary","id":"e5","parentId":"e4","summary":"Tried another way.","fromId":"e3"}),
+                    ]),
+                    &[],
+                );
+                compacted.snapshot(50).to_string()
+            }),
             ("entries.json", entries_fixture()),
             ("changes.jsonl", lines.join("\n")),
             ("context.json", {
