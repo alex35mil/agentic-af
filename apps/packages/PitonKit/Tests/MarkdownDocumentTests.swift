@@ -205,6 +205,12 @@ private func document(_ text: String, streaming: Bool = false) -> MarkdownDocume
         throw Unexpected()
     }
     #expect(plain(soft) == "first second")
+    // A fence inside a list item keeps its lines as written: no trailing spaces in the code.
+    let nested = MarkdownDocument("- step\n  ```\n  a\n  b\n  ```\n- next", streaming: false, breaks: .hard).blocks
+    guard case .list(let list) = nested.first, case .code(let code)? = list.items.first?.blocks.last else {
+        throw Unexpected()
+    }
+    #expect(code.code == "a\nb")
 }
 
 private struct Unexpected: Error {}

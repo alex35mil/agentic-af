@@ -87,10 +87,26 @@ public struct MarkdownDocument: Sendable, Hashable {
     }
 
     /// `text` with CommonMark's hard break (two trailing spaces) on every line, so each newline breaks the line. The
-    /// parser drops them where a line ends a block (a heading, a table row, a paragraph's last line), and an indented code
-    /// line (four spaces or a tab) keeps its text as written.
+    /// parser drops them where a line ends a block (a heading, a table row, a paragraph's last line). Code keeps its
+    /// lines as written: an indented code line (four spaces or a tab), and a fence inside a list or a quote, from its
+    /// opening line to its closing one (a top-level fence never gets here: it's its own segment).
     private static func hardBreaks(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+        var fence: (character: Character, length: Int)?
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            // The line past its quote markers and indentation: where a nested fence's marker would be.
+            let content = line.drop { $0 == " " || $0 == ">" || $0 == "\t" }
+            let mark = content.first.flatMap { $0 == "`" || $0 == "~" ? $0 : nil }
+            let run = mark.map { mark in content.prefix { $0 == mark }.count } ?? 0
+            if let open = fence {
+                if mark == open.character, run >= open.length, content.dropFirst(run).allSatisfy(\.isWhitespace) {
+                    fence = nil
+                }
+                return String(line)
+            }
+            if let mark, run >= 3 {
+                fence = (mark, run)
+                return String(line)
+            }
             if line.hasPrefix("    ") || line.hasPrefix("\t") || line.allSatisfy(\.isWhitespace) { return String(line) }
             return line + "  "
         }.joined(separator: "\n")
