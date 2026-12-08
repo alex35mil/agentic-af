@@ -118,6 +118,11 @@ queued message's images are on pi's agent queue, and an extension's queued custo
   `tool_execution_end` has `result`, `isError`, `durationMs`.
 - While a tool runs, `isStreaming` is true and `get_entries` already contains the assistant message with the tool
   call; the tool result appears only after the tool ends.
+- The persisted `toolResult` message carries `durationMs` (when pi measured it) and `timestamp`, taken when the result
+  is made, at the call's end (pi 1.5.2, `agent-loop.js` `createToolResultMessage`; 84 of 85 results in a real session
+  file had `durationMs`, 2026-12-08).
+- A `bash` call that exits non-zero ends its result's text with `Command exited with code N` and is an error
+  (`isError: true`); its `details` hold only truncation (pi 1.5.2 `tools/bash.js`, seen in a real session file).
 
 ## Nested tool calls (`nested`, pi 1.5.2, 2026-12-07)
 
