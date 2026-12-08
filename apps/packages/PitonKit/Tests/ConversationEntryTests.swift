@@ -131,19 +131,16 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(shape(model) == ["u1", "a2"])
     try model.apply(.append(try tool(3, .pending, message: 2)))
     #expect(shape(model) == ["u1", "t3[3|2]"])
-    #expect(try run(model, 1).activity == .thinking)
 }
 
-/// A silent message after a block joins it, and the block shows what it's doing.
+/// A silent message after a block joins it.
 @Test func silentMessageAfterARunJoinsIt() throws {
     var model = try conversation([try user(1), try tool(2)])
     try model.apply(.append(try thinking(3)))
     #expect(shape(model) == ["u1", "t2[2|3]"])
-    #expect(try run(model, 1).activity == .thinking)
     // It writes text: it's its own entry, after the block.
     try model.apply(.delta(item: 3, index: 1, field: .text, text: "Done"))
     #expect(shape(model) == ["u1", "t2[2|]", "a3"])
-    #expect(try run(model, 1).activity == .finished)
 }
 
 /// The failure count, and the call a collapsed block shows: the newest running one, else the last.

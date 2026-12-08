@@ -221,18 +221,12 @@ private let decoder = JSONDecoder()
     #expect(ImageFit.verticalAnchor(height: 1000, available: 1000) == 0.5)
 }
 
-@Test func activityFollowsTheNewestBlock() throws {
-    func message(_ blocks: [String], streaming: Bool) throws -> AssistantItem {
-        let content = blocks.map { #"{"type":"\#($0)","\#($0)":"x"}"# }.joined(separator: ",")
-        let json = #"{"id":1,"content":[\#(content)],"streaming":\#(streaming)}"#
-        return try decoder.decode(AssistantItem.self, from: Data(json.utf8))
-    }
-    #expect(try message([], streaming: true).activity == .responding)
-    #expect(try message(["thinking"], streaming: true).activity == .thinking)
-    #expect(try message(["thinking", "text"], streaming: true).activity == .responding)
-    #expect(try message(["text", "thinking"], streaming: true).activity == .thinking)
-    #expect(try message(["thinking"], streaming: false).activity == .finished)
-    #expect(try message(["thinking", "text", "text"], streaming: false).text == "x\n\nx")
+/// A message's text joins its text blocks, leaving thinking out.
+@Test func textJoinsTheTextBlocks() throws {
+    let json =
+        #"{"id":1,"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"x"},"#
+        + #"{"type":"text","text":"x"}],"streaming":false}"#
+    #expect(try decoder.decode(AssistantItem.self, from: Data(json.utf8)).text == "x\n\nx")
 }
 
 @Test func toolsLinkToTheirMessage() throws {

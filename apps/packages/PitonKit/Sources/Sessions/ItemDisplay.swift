@@ -80,17 +80,15 @@ public struct UserDisplay: Sendable, Hashable, Identifiable {
     public var id: ItemID { item.id }
 }
 
-/// An agent message: what it's doing, and its text as Markdown (nil when it has none).
+/// An agent message: its text as Markdown (nil when it has none).
 public struct AssistantDisplay: Sendable, Hashable, Identifiable {
     public let item: AssistantItem
-    public let activity: AssistantItem.Activity
     public let markdown: MarkdownDocument?
 
     /// `previous` is the same message's display before its text changed: only the Markdown that changed is parsed.
     public init(_ item: AssistantItem, previous: AssistantDisplay? = nil) {
         let text = item.text
         self.item = item
-        activity = item.activity
         markdown =
             text.isEmpty
             ? nil : MarkdownDocument(text, streaming: item.streaming, reusing: previous?.markdown)

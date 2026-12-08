@@ -38,8 +38,6 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
     public private(set) var calls: [ToolDisplay]
     /// The silent agent messages it took in, oldest first.
     public private(set) var messages: [ItemID]
-    /// What the newest of those messages is doing; `.finished` when it took none.
-    public private(set) var activity: AssistantItem.Activity
     /// How many calls failed.
     public private(set) var failed: Int
     /// The call it shows collapsed: the newest one pending or running, else the last.
@@ -51,7 +49,6 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
         self.id = id
         self.calls = calls
         self.messages = messages.map(\.id)
-        activity = messages.last?.activity ?? .finished
         failed = 0
         current = calls[calls.count - 1]
         progress = .running(started: nil)
@@ -68,11 +65,6 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
         guard let index = calls.lastIndex(where: { $0.id == call.id }) else { return }
         calls[index] = call
         summarize()
-    }
-
-    /// One of its messages changed, and is still silent.
-    mutating func replace(_ message: AssistantDisplay) {
-        if message.id == messages.last { activity = message.activity }
     }
 
     private mutating func summarize() {
@@ -222,9 +214,9 @@ extension ConversationEntry {
         case (.tools(var run), .tool(let call)):
             run.replace(call)
             entries[index] = .tools(run)
-        case (.tools(var run), .assistant(let message)) where message.silent:
-            run.replace(message)
-            entries[index] = .tools(run)
+        // A silent message changing inside a run (thinking, starting a call) changes nothing the run shows.
+        case (.tools, .assistant(let message)) where message.silent:
+            break
         // A silent message standing alone stays alone while it's silent; one with text keeps its text.
         case (.assistant(let old), .assistant(let message)) where old.silent == message.silent:
             entries[index] = .assistant(message)

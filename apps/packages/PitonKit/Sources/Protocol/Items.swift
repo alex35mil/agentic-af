@@ -228,31 +228,7 @@ public struct AssistantItem: Codable, Sendable, Hashable {
         case stopReason = "stop_reason"
     }
 
-    /// What the message is doing now.
-    public enum Activity: Sendable, Hashable {
-        /// Streaming, and the newest block is thinking.
-        case thinking
-        /// Streaming text or a tool call (or nothing yet).
-        case responding
-        case finished
-    }
-
     public var blocks: [ContentBlock] { content.map(ContentBlock.init) }
-
-    public var activity: Activity {
-        guard streaming else { return .finished }
-        // Blocks not started yet are null placeholders.
-        let newest = content.last { block in
-            switch block {
-            case .object: true
-            case .null, .bool, .integer, .number, .string, .array: false
-            }
-        }
-        switch newest.map(ContentBlock.init) {
-        case .thinking?: return .thinking
-        case .text?, .toolCall?, .image?, .other?, nil: return .responding
-        }
-    }
 
     /// The `text` blocks, joined.
     public var text: String { blocks.text(separator: "\n\n") }
