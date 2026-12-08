@@ -69,11 +69,13 @@ impl FileChange {
             FileChange::Write { content, .. } => (content.lines().count(), 0),
             FileChange::Edit { edits, .. } => edits.iter().fold((0, 0), |(added, removed), edit| {
                 let diff = similar::TextDiff::from_lines(&edit.old_text, &edit.new_text);
-                let (a, r) = diff.iter_all_changes().fold((0, 0), |(a, r), change| match change.tag() {
-                    similar::ChangeTag::Insert => (a + 1, r),
-                    similar::ChangeTag::Delete => (a, r + 1),
-                    similar::ChangeTag::Equal => (a, r),
-                });
+                let (a, r) = diff
+                    .iter_all_changes()
+                    .fold((0, 0), |(a, r), change| match change.tag() {
+                        similar::ChangeTag::Insert => (a + 1, r),
+                        similar::ChangeTag::Delete => (a, r + 1),
+                        similar::ChangeTag::Equal => (a, r),
+                    });
                 (added + a, removed + r)
             }),
         }

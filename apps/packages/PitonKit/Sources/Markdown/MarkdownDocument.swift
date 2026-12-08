@@ -52,7 +52,8 @@ public struct MarkdownDocument: Sendable, Hashable {
                 parsed.append(kept.open == open ? kept : kept.reopened(open))
             } else {
                 count += 1
-                parsed.append(Parsed(segment: segment, open: open, blocks: Self.parse(segment, open: open, breaks: breaks)))
+                parsed.append(
+                    Parsed(segment: segment, open: open, blocks: Self.parse(segment, open: open, breaks: breaks)))
             }
         }
         self.parsed = parsed

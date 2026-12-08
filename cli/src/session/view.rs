@@ -1777,7 +1777,10 @@ mod tests {
         let snap = view.snapshot(50);
         let items = snap["items"].as_array().unwrap();
         let tools: Vec<&Value> = items.iter().filter(|i| i["type"] == "tool").collect();
-        assert_eq!((&tools[0]["started_at"], &tools[0]["duration_ms"]), (&json!(4_960), &json!(40)));
+        assert_eq!(
+            (&tools[0]["started_at"], &tools[0]["duration_ms"]),
+            (&json!(4_960), &json!(40))
+        );
         assert_eq!(tools[0]["summary"], "3 lines");
         assert_eq!(tools[1]["summary"], "+2 −1");
         assert!(tools[2].get("started_at").is_none(), "no duration, no time");

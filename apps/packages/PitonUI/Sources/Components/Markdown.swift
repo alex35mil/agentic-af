@@ -221,15 +221,15 @@ private struct MarkdownCodeView: View {
         }
         .background(theme.base)
         .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
-            .task(id: code) {
-                highlighted = nil
-                guard code.closed else { return }
-                if let kept = await highlighter.cached(code.language, code.code) {
-                    highlighted = kept
-                    return
-                }
-                highlighted = try? await highlighter.highlight(code.language, code.code)
+        .task(id: code) {
+            highlighted = nil
+            guard code.closed else { return }
+            if let kept = await highlighter.cached(code.language, code.code) {
+                highlighted = kept
+                return
             }
+            highlighted = try? await highlighter.highlight(code.language, code.code)
+        }
     }
 
     private var rows: [CodeRow] {
