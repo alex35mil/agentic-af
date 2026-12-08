@@ -615,11 +615,13 @@ async fn workspaces_without_a_tracker_read_nothing() {
     );
     let base_env = crate::launch::Env::new();
     let trust = |_: &crate::project::Workspace| Ok(crate::trust::TrustState::NothingToTrust);
+    let workers = |_: &std::path::Path| Vec::new();
     let context = Context {
         config: &config,
         integrations: &integrations,
         base_env: &base_env,
         trust: &trust,
+        workers: &workers,
     };
 
     let (absent, timings) = list(&context, &repo, List::Priority).await;
@@ -763,11 +765,13 @@ async fn real_tracker() {
         .expect("the login shell's environment");
     let integrations = crate::integrations::Integrations::resolve(&config, &base_env);
     let trust = |_: &crate::project::Workspace| Ok(crate::trust::TrustState::NothingToTrust);
+    let workers = |_: &std::path::Path| Vec::new();
     let context = Context {
         config: &config,
         integrations: &integrations,
         base_env: &base_env,
         trust: &trust,
+        workers: &workers,
     };
     let items =
         |what: &str, started: std::time::Instant, (result, timings): (Result<Listing, TrackerError>, Timings)| {

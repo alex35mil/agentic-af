@@ -39,6 +39,14 @@ pub enum Phase {
     SelfReview,
 }
 
+/// What a live read found about an item's Phase: the tracker shows one (or none), or the read doesn't cover Phase (a
+/// tracker or board without it), so what's kept stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhaseRead {
+    Read(Option<Phase>),
+    Unread,
+}
+
 /// Where a kept value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

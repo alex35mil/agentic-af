@@ -1,13 +1,16 @@
 //! Reading a live session's context facts for its panel, off the session's task: its work item and pull requests (the
-//! workflow's records, then the tracker and forge), what its checkout changes (Git), and its account's rate limits. A
-//! read follows an event, never a timer: the session asks (`context_wanted`) when a watcher comes and when a run
-//! settles; a write through the project's tracker or forge MCP server reports itself (`context_changed`); and while the
-//! session is watched, a change to the workflow's records or the checkout's Git state does (`ContextWatch`). Reads are
-//! debounced per session, run in the background, and handed back as `ContextFacts` and `ContextLimits`.
+//! work relations, with their kept state, which a live read of the tracker and forge refreshes), what its checkout
+//! changes (Git), and its account's rate limits. A read follows an event, never a timer: the session asks
+//! (`context_wanted`) when a watcher comes and when a run settles; a write through the project's tracker or forge MCP
+//! server reports itself (`context_changed`); a relation a session's workflow tools record does
+//! (`Daemon::relations_changed`); and while the session is watched, a change to the checkout's Git state does
+//! (`ContextWatch`). Reads are debounced per session, run in the background, and handed back as `ContextFacts` and
+//! `ContextLimits`.
 //!
-//! The tracker and forge are read only while some app watches the session. Their answer is reused for a minute while it
-//! covers every pull request listed; a write through their servers drops it. Between reads the last answer (or its
-//! problem) stays. Nothing here runs for a session nobody watches.
+//! The tracker and forge are read only while some app watches the session. What a read finds is kept in the relations
+//! (`Source::Read`); the panel shows what's kept. A session's last read is reused for a minute while it covered every
+//! pull request listed; a write through the tracker's or forge's servers drops it. A role whose read failed writes
+//! nothing, so the kept values stay, with its problem. Nothing here runs for a session nobody watches.
 
 use std::{
     collections::BTreeMap,
@@ -16,42 +19,20 @@ use std::{
 };
 
 use super::{Daemon, lock};
-use crate::session::{
-    ContextWanted, SessionCmd, SessionKey,
-    context::{BranchInfo, Facts, LimitsBox, Problem, PullRequest, Work, WorkItem},
+use crate::{
+    relations::{TrackerItem, WorkRecord},
+    session::{
+        ContextWanted, SessionCmd, SessionKey,
+        context::{BranchInfo, Facts, LimitsBox, Problem, PullRequest, Work, WorkItem},
+    },
 };
 
 /// How long a session's reads wait for more asks before they run.
 const DEBOUNCE: Duration = Duration::from_secs(2);
-/// How long the tracker and forge's answer is reused.
+/// How long a session's last live read is reused.
 const LIVE_FOR: Duration = Duration::from_secs(60);
 
-/// How long a project's parents (its Epics and parent Tasks, `project::work_parents`) are reused before they're read
-/// again: the session list is rebuilt on every change, and a parent's Tasks change rarely.
-const PARENTS_FOR: Duration = Duration::from_secs(5);
-
-/// Each project's parents as last read, for the session list's groups.
-#[derive(Default)]
-pub struct ParentsCache {
-    read: std::sync::Mutex<BTreeMap<std::path::PathBuf, (Instant, Vec<crate::project::ParentRecord>)>>,
-}
-
-impl ParentsCache {
-    /// `source`'s parents, read again when the last read is older than [`PARENTS_FOR`].
-    pub fn read(&self, source: &std::path::Path) -> Vec<crate::project::ParentRecord> {
-        let mut read = lock(&self.read);
-        match read.get(source) {
-            Some((at, parents)) if at.elapsed() < PARENTS_FOR => parents.clone(),
-            Some(_) | None => {
-                let parents = crate::project::work_parents(source);
-                read.insert(source.to_path_buf(), (Instant::now(), parents.clone()));
-                parents
-            }
-        }
-    }
-}
-
-/// Per session: whether a read is scheduled, the provider its limits follow, and the last live answer.
+/// Per session: whether a read is scheduled, the provider its limits follow, and its last live read.
 #[derive(Default)]
 pub struct Reads {
     sessions: BTreeMap<SessionKey, SessionReads>,
@@ -62,7 +43,7 @@ struct SessionReads {
     scheduled: bool,
     watched: bool,
     provider: Option<String>,
-    live: Option<(Instant, Live)>,
+    live: Option<(Instant, LastRead)>,
     /// Writes through the tracker or forge so far: a read stores its live answer only when none came since it began,
     /// so a read already running when a write lands can't put the old answer back.
     writes: u64,
@@ -112,8 +93,8 @@ impl SessionReads {
         self.schedule()
     }
 
-    /// The live answer to reuse for `pulls`: one younger than [`LIVE_FOR`] that read every one of them.
-    fn reusable(&self, pulls: &[u64]) -> Option<Live> {
+    /// The live read to reuse for `pulls`: one younger than [`LIVE_FOR`] that read every one of them.
+    fn reusable(&self, pulls: &[u64]) -> Option<LastRead> {
         self.live
             .as_ref()
             .filter(|(at, live)| at.elapsed() < LIVE_FOR && pulls.iter().all(|p| live.pulls_read.contains(p)))
@@ -126,32 +107,15 @@ impl SessionReads {
     }
 }
 
-/// The last tracker and forge answer for a session.
+/// A session's last live read of the tracker and forge: what it found is in the relations; this is what it covered,
+/// what failed, and when.
 #[derive(Clone, Default, Debug, PartialEq)]
-struct Live {
-    item: Option<crate::tracker::live::ItemState>,
-    pulls: Vec<crate::tracker::live::PullStateNow>,
+struct LastRead {
     /// The pull requests it asked about: a list with one it didn't is read again.
     pulls_read: Vec<u64>,
     problems: Vec<Problem>,
+    /// Unix ms.
     at: u64,
-}
-
-impl Live {
-    /// This read over the one before it: a role whose read failed keeps the previous read's values (its problem says
-    /// why they're old); a role that answered replaces them.
-    fn over(self, previous: Option<&Live>) -> Live {
-        let failed = |role: crate::tracker::ListedRole| self.problems.iter().any(|p| p.role == role);
-        let item = match (failed(crate::tracker::ListedRole::Tracker), previous) {
-            (true, Some(previous)) => previous.item.clone(),
-            (true, None) | (false, _) => self.item.clone(),
-        };
-        let pulls = match (failed(crate::tracker::ListedRole::Forge), previous) {
-            (true, Some(previous)) => previous.pulls.clone(),
-            (true, None) | (false, _) => self.pulls.clone(),
-        };
-        Live { item, pulls, ..self }
-    }
 }
 
 impl Daemon {
@@ -173,15 +137,15 @@ impl Daemon {
         }
     }
 
-    /// Starts watching the files a session's facts come from: its source's workflow records and its checkout's Git
-    /// state. A watch that can't start leaves the session to its other events.
+    /// Starts watching the files a session's facts come from: its checkout's Git state. A watch that can't start leaves
+    /// the session to its other events.
     fn watch_context_files(self: &Arc<Self>, key: SessionKey) {
         let Some(record) = self.records.get(key) else { return };
         let Some(workspace) = record.workspace() else { return };
         let daemon = Arc::downgrade(self);
         // notify calls back on its own thread, outside the runtime: the read is scheduled through the runtime's handle.
         let runtime = tokio::runtime::Handle::current();
-        let watch = ContextWatch::start(&record.project, &workspace, move || {
+        let watch = ContextWatch::start(&workspace, move || {
             let daemon = daemon.clone();
             runtime.spawn(async move {
                 if let Some(daemon) = daemon.upgrade() {
@@ -218,17 +182,14 @@ impl Daemon {
         let daemon = self.clone();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            let config = daemon.config();
-            let trust = |workspace: &crate::project::Workspace| daemon.trust_state(workspace);
-            let context = crate::tracker::Context {
-                config: &config,
-                integrations: &daemon.integrations,
-                base_env: &daemon.base_env,
-                trust: &trust,
+            let servers = {
+                let config = daemon.config();
+                let reads = daemon.tracker_reads();
+                let context = daemon.tracker_context(&config, &reads);
+                crate::tracker::role_servers(&context, &workspace)
+                    .map_err(|e| crate::debug!("context of {}: servers: {e}", workspace.display()))
+                    .unwrap_or_default()
             };
-            let servers = crate::tracker::role_servers(&context, &workspace)
-                .map_err(|e| crate::debug!("context of {}: servers: {e}", workspace.display()))
-                .unwrap_or_default();
             let schedule = {
                 let mut reads = lock(&daemon.context_reads);
                 match reads.sessions.get_mut(&key) {
@@ -242,7 +203,22 @@ impl Daemon {
         });
     }
 
-    /// A watched file changed: the session's facts are read again.
+    /// A relation was recorded in `source`: every watched session there reads its facts again.
+    pub(super) fn context_relations_changed(self: &Arc<Self>, source: &std::path::Path) {
+        let watched: Vec<SessionKey> = lock(&self.context_reads)
+            .sessions
+            .iter()
+            .filter(|(_, r)| r.watched)
+            .map(|(k, _)| *k)
+            .collect();
+        for key in watched {
+            if self.records.get(key).is_some_and(|record| record.project == source) {
+                self.context_files_changed(key);
+            }
+        }
+    }
+
+    /// A watched file changed, or a relation was recorded: the session's facts are read again.
     fn context_files_changed(self: &Arc<Self>, key: SessionKey) {
         let schedule = {
             let mut reads = lock(&self.context_reads);
@@ -375,137 +351,208 @@ impl Daemon {
         let Some(workspace) = record.workspace() else { return };
         let item = record.item.clone();
         let source = record.project.clone();
-        let base = worker_base(&workspace, &source);
-        // Git and the records off the async runtime: they're file reads and short processes.
+        // The relations, Git, and the tracker's names off the async runtime: short reads and processes.
         let local = {
-            let (workspace, source, item, base) = (workspace.clone(), source.clone(), item.clone(), base.clone());
+            let daemon = self.clone();
+            let (workspace, source, item) = (workspace.clone(), source.clone(), item.clone());
             tokio::task::spawn_blocking(move || {
-                let work = item
-                    .as_ref()
-                    .and_then(|item| crate::project::work_for(&source, &item.id.to_string()));
+                let base = daemon.worker_base(&workspace, &source);
+                let work = item.as_ref().and_then(|item| daemon.work(&source, &item.id));
                 let branch = crate::project::diff::branch(&workspace);
                 let diff = base.as_deref().and_then(|base| {
                     crate::project::diff::read(&workspace, base)
                         .map_err(|e| crate::debug!("context of {}: diff: {e}", workspace.display()))
                         .ok()
                 });
-                (work, branch, diff)
+                let config = daemon.config();
+                let reads = daemon.tracker_reads();
+                let names = crate::tracker::live::names(&daemon.tracker_context(&config, &reads), &workspace);
+                (work, branch, base, diff, names)
             })
             .await
-            .unwrap_or_default()
         };
-        let (work_record, branch, diff) = local;
+        let Ok((work_record, branch, base, diff, names)) = local else {
+            return;
+        };
         let pulls: Vec<u64> = work_record
             .as_ref()
             .map(|w| w.pull_requests.iter().map(|p| p.number).collect())
             .unwrap_or_default();
-        // The cached answer when it read every listed PR; otherwise a new read, kept only when no write came during it.
+        // The last read when it covered every listed PR; otherwise a new one, kept only when no write came during it.
         let (cached, writes) = {
             let reads = lock(&self.context_reads);
             let entry = reads.sessions.get(&key);
             (entry.and_then(|e| e.reusable(&pulls)), entry.map_or(0, |e| e.writes))
         };
-        let live = match cached {
-            Some(live) => live,
+        let last = match cached {
+            Some(last) => last,
             None => {
-                let item_id = item.as_ref().map(|i| i.id.to_string());
-                let read = self.read_live(&workspace, item_id.as_deref(), &pulls).await;
-                let mut reads = lock(&self.context_reads);
-                let entry = reads.sessions.get_mut(&key);
-                let live = read.over(entry.as_ref().and_then(|e| e.live.as_ref()).map(|(_, l)| l));
-                if let Some(entry) = entry.filter(|e| e.writes == writes) {
-                    entry.live = Some((Instant::now(), live.clone()));
+                let read = self.read_live(&workspace, item.as_ref(), &pulls).await;
+                let current = lock(&self.context_reads)
+                    .sessions
+                    .get(&key)
+                    .is_some_and(|e| e.writes == writes);
+                // A write through the tracker or forge landed while it ran: its answer may be older than the write.
+                if current {
+                    self.keep_read(item.as_ref(), read.live, read.last.at);
                 }
-                live
+                let mut reads = lock(&self.context_reads);
+                if let Some(entry) = reads.sessions.get_mut(&key).filter(|e| e.writes == writes) {
+                    entry.live = Some((Instant::now(), read.last.clone()));
+                }
+                read.last
             }
         };
-        let work = item.map(|item| Work {
-            item: WorkItem {
-                reference: item.reference.clone(),
-                title: item.title.clone(),
-                url: live.item.as_ref().and_then(|s| s.url.clone()),
-                status: live.item.as_ref().and_then(|s| s.status.clone()),
-                phase: live.item.as_ref().and_then(|s| s.phase.clone()),
-            },
-            plan: work_record.as_ref().and_then(|w| w.plan.clone()),
-            pull_requests: work_record
-                .as_ref()
-                .map(|w| {
-                    w.pull_requests
-                        .iter()
-                        .map(|p| {
-                            let now = live.pulls.iter().find(|s| s.number == p.number);
-                            PullRequest {
-                                number: p.number,
-                                url: p.url.clone(),
-                                child: p.child.clone(),
-                                state: now.map(|s| s.state),
-                                checks: now.and_then(|s| s.checks),
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            branch: branch_info(branch, base.clone()),
-        });
+        // What's kept now, the read's answer included.
+        let work_record = match &item {
+            Some(item) => {
+                let daemon = self.clone();
+                let (source, id) = (source.clone(), item.id.clone());
+                tokio::task::spawn_blocking(move || daemon.work(&source, &id))
+                    .await
+                    .unwrap_or(work_record)
+            }
+            None => work_record,
+        };
+        let kept = match &item {
+            Some(item) => {
+                let daemon = self.clone();
+                let id = item.id.clone();
+                tokio::task::spawn_blocking(move || daemon.kept_item(&id))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        let work = item.map(|item| work_box(&item, kept, work_record, names.as_ref(), branch_info(branch, base)));
         let facts = Facts {
             work,
             // Nothing would ship: no box.
             diff: diff.filter(|d| d.files > 0),
-            checked_at: (live.at > 0).then_some(live.at),
-            problems: live.problems.clone(),
+            checked_at: (last.at > 0).then_some(last.at),
+            problems: last.problems.clone(),
         };
         if let Some(handle) = self.session(key) {
             let _ = handle.tx.send(SessionCmd::ContextFacts(Box::new(facts)));
         }
     }
 
-    async fn read_live(&self, workspace: &std::path::Path, item: Option<&str>, pulls: &[u64]) -> Live {
+    /// Reads the tracker and forge for `item` and `pulls`, as the session's workspace reaches them.
+    async fn read_live(&self, workspace: &std::path::Path, item: Option<&TrackerItem>, pulls: &[u64]) -> LiveRead {
+        let at = crate::session::now_ms();
         if item.is_none() && pulls.is_empty() {
-            return Live::default();
+            return LiveRead::default();
         }
-        let pulls_read = pulls.to_vec();
         let config = self.config();
-        let trust = |workspace: &crate::project::Workspace| self.trust_state(workspace);
-        let context = crate::tracker::Context {
-            config: &config,
-            integrations: &self.integrations,
-            base_env: &self.base_env,
-            trust: &trust,
-        };
-        let read = crate::tracker::live::read(&context, workspace, item, pulls).await;
+        let reads = self.tracker_reads();
+        let context = self.tracker_context(&config, &reads);
+        let id = item.map(|item| item.id.to_string());
+        let read = crate::tracker::live::read(&context, workspace, id.as_deref(), pulls).await;
         for (role, message) in &read.problems {
             crate::log!("context of {}: {role:?}: {message}", workspace.display());
         }
-        Live {
-            item: read.item,
-            pulls: read.pulls,
-            pulls_read,
-            problems: read
-                .problems
-                .into_iter()
-                .map(|(role, message)| Problem { role, message })
-                .collect(),
-            at: crate::session::now_ms(),
+        LiveRead {
+            last: LastRead {
+                pulls_read: pulls.to_vec(),
+                problems: read
+                    .problems
+                    .iter()
+                    .map(|(role, message)| Problem {
+                        role: *role,
+                        message: message.clone(),
+                    })
+                    .collect(),
+                at,
+            },
+            live: read,
+        }
+    }
+
+    /// Keeps what a live read found: the item's facts, Status, and Phase, and each recorded pull request's state and
+    /// checks. A role that failed found nothing, so what's kept stays.
+    fn keep_read(&self, item: Option<&TrackerItem>, live: crate::tracker::live::Live, at: u64) {
+        if let (Some(item), Some(state)) = (item, live.item) {
+            let facts = TrackerItem {
+                url: state.url.or_else(|| item.url.clone()),
+                ..item.clone()
+            };
+            self.item_read(&facts, state.status, state.phase, at);
+        }
+        if let Some((repository, pulls)) = live.pulls {
+            self.pulls_read(
+                &repository,
+                pulls.into_iter().map(|p| (p.number, p.state, p.checks)),
+                at,
+            );
+        }
+    }
+
+    /// A checkout's base: a worker's recorded base, else the source's default branch.
+    fn worker_base(&self, workspace: &std::path::Path, source: &std::path::Path) -> Option<String> {
+        match self.worker_info(workspace) {
+            Ok(info) => Some(info.base.branch().to_string()),
+            Err(_) => crate::project::diff::default_branch(source),
         }
     }
 }
 
-/// The files a watched session's facts come from, watched while some app watches it: the source's workflow records
-/// (`.piton/.local/`, where a PR, a part, or a plan is recorded), and the checkout's Git state (`HEAD` and `index` in
-/// its Git directory, `refs/` and `packed-refs` in the common one, from `git rev-parse`, so a linked worktree is
-/// watched where its files are). Git's lock files are left out, so the daemon's own Git reads never set it off; its
-/// objects and logs aren't watched. Dropping it stops the watch.
+/// A live read: what the tracker and forge answered, and what it covered.
+#[derive(Default)]
+struct LiveRead {
+    live: crate::tracker::live::Live,
+    last: LastRead,
+}
+
+/// The Work box for `item`: its kept Status and Phase as the tracker names them, its plan, and its pull requests with
+/// their kept state and checks.
+fn work_box(
+    item: &TrackerItem,
+    kept: Option<crate::relations::ItemView>,
+    record: Option<WorkRecord>,
+    names: Option<&crate::tracker::live::Names>,
+    branch: Option<BranchInfo>,
+) -> Work {
+    let (url, status, phase) = match kept {
+        Some(view) => (view.item.url, view.status, view.phase),
+        None => (item.url.clone(), None, None),
+    };
+    let record = record.unwrap_or_default();
+    Work {
+        item: WorkItem {
+            reference: item.reference.clone(),
+            title: item.title.clone(),
+            url,
+            status: names.and_then(|names| status.map(|kept| names.status(&item.id, &kept.value))),
+            phase: names.and_then(|names| phase.and_then(|kept| kept.value).and_then(|phase| names.phase(phase))),
+        },
+        plan: record.plan,
+        pull_requests: record
+            .pull_requests
+            .into_iter()
+            .map(|p| PullRequest {
+                number: p.number,
+                url: p.url,
+                child: p.child,
+                state: p.state.map(|kept| kept.value),
+                checks: p.checks.and_then(|kept| kept.value),
+            })
+            .collect(),
+        branch,
+    }
+}
+
+/// The files a watched session's facts come from, watched while some app watches it: the checkout's Git state (`HEAD`
+/// and `index` in its Git directory, `refs/` and `packed-refs` in the common one, from `git rev-parse`, so a linked
+/// worktree is watched where its files are). Git's lock files are left out, so the daemon's own Git reads never set it
+/// off; its objects and logs aren't watched. The work relations aren't files: recording one reads again
+/// (`Daemon::relations_changed`). Dropping it stops the watch.
 struct ContextWatch {
     _watcher: notify::RecommendedWatcher,
 }
 
 impl ContextWatch {
-    fn start(
-        source: &std::path::Path,
-        checkout: &std::path::Path,
-        changed: impl Fn() + Send + 'static,
-    ) -> Result<Self, String> {
+    fn start(checkout: &std::path::Path, changed: impl Fn() + Send + 'static) -> Result<Self, String> {
         use notify::{RecursiveMode, Watcher};
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if let Ok(event) = event
@@ -515,56 +562,34 @@ impl ContextWatch {
             }
         })
         .map_err(|e| e.to_string())?;
-        let mut watched = 0;
-        // The records where they are (`.piton/.local` is often a link into another checkout's); before a first Task
-        // creates them, the project's `.piton/`, so their creation is seen. The project folder itself is never watched
-        // (a recursive watch of a whole checkout is costly); its `.piton/` created later is picked up at the next watch.
-        let records = source.join(crate::project::SHARED_PATH);
-        let records_root = records
-            .canonicalize()
-            .ok()
-            .or_else(|| Some(source.join(crate::config::PITON_DIR)).filter(|dir| dir.is_dir()));
-        if let Some(root) = records_root {
+        let (git_dir, common_dir) = crate::project::diff::git_dirs(checkout).ok_or("no Git directory to watch")?;
+        // The Git directory itself, not recursively: HEAD and the index change there. Refs in the common one.
+        watcher
+            .watch(&git_dir, RecursiveMode::NonRecursive)
+            .map_err(|e| e.to_string())?;
+        if common_dir != git_dir {
             watcher
-                .watch(&root, RecursiveMode::Recursive)
+                .watch(&common_dir, RecursiveMode::NonRecursive)
                 .map_err(|e| e.to_string())?;
-            watched += 1;
         }
-        if let Some((git_dir, common_dir)) = crate::project::diff::git_dirs(checkout) {
-            // The Git directory itself, not recursively: HEAD and the index change there. Refs in the common one.
+        let refs = common_dir.join("refs");
+        if refs.exists() {
             watcher
-                .watch(&git_dir, RecursiveMode::NonRecursive)
+                .watch(&refs, RecursiveMode::Recursive)
                 .map_err(|e| e.to_string())?;
-            if common_dir != git_dir {
-                watcher
-                    .watch(&common_dir, RecursiveMode::NonRecursive)
-                    .map_err(|e| e.to_string())?;
-            }
-            let refs = common_dir.join("refs");
-            if refs.exists() {
-                watcher
-                    .watch(&refs, RecursiveMode::Recursive)
-                    .map_err(|e| e.to_string())?;
-            }
-            watched += 1;
         }
-        match watched {
-            0 => Err("no workflow records or Git directory to watch".into()),
-            _ => Ok(Self { _watcher: watcher }),
-        }
+        Ok(Self { _watcher: watcher })
     }
 }
 
-/// Whether a changed path is one a session's facts follow: a workflow record (an entity's `metadata.json` or
-/// `resource-ids.json`), or Git's `HEAD`, `index`, refs, and `packed-refs`. Lock files (Git's `index.lock`, a ref's
-/// `.lock`) never count, nor does the rest of an entity's folder (its notes, reviews, scratch files), which the panel
-/// doesn't read.
+/// Whether a changed path is one a session's facts follow: Git's `HEAD`, `index`, refs, and `packed-refs`. Lock files
+/// (Git's `index.lock`, a ref's `.lock`) never count.
 fn relevant(path: &std::path::Path) -> bool {
     if path.extension().is_some_and(|ext| ext == "lock") {
         return false;
     }
     match path.file_name().and_then(|name| name.to_str()) {
-        Some("HEAD" | "index" | "packed-refs" | "metadata.json" | "resource-ids.json") => true,
+        Some("HEAD" | "index" | "packed-refs") => true,
         Some(_) | None => path.to_string_lossy().contains("/refs/"),
     }
 }
@@ -578,91 +603,87 @@ fn branch_info(branch: Option<String>, target: Option<String>) -> Option<BranchI
     }
 }
 
-/// The branch a checkout's work is measured against: a worker's recorded base, else the source's default branch.
-fn worker_base(workspace: &std::path::Path, source: &std::path::Path) -> Option<String> {
-    match crate::project::worker_info(workspace) {
-        Ok(info) => Some(info.base.branch().to_string()),
-        Err(_) => crate::project::diff::default_branch(source),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
+        relations::{ItemStatus, ItemView, Kept, Lifecycle, Phase, RecordedPull, Repository, Source},
         session::context::{Checks, PullState},
-        tracker::{
-            ListedRole,
-            live::{ItemState, PullStateNow},
-        },
     };
 
-    fn answered() -> Live {
-        Live {
-            item: Some(ItemState {
-                url: Some("https://github.com/me/app/issues/514".into()),
-                status: Some("In Progress".into()),
-                phase: Some("Execution".into()),
-            }),
-            pulls: vec![PullStateNow {
-                number: 563,
-                state: PullState::Open,
-                checks: Some(Checks::Passing),
-            }],
+    fn answered() -> LastRead {
+        LastRead {
             pulls_read: vec![563],
             problems: vec![],
             at: 1,
         }
     }
 
-    fn failed(role: ListedRole) -> Problem {
-        Problem {
-            role,
-            message: "timed out".into(),
+    fn kept<T>(value: T) -> Kept<T> {
+        Kept {
+            value,
+            source: Source::Read,
+            at: 1,
         }
     }
 
-    /// A role whose read failed keeps the last good values, with its problem and the new time; one that answered
-    /// replaces them, even with nothing (an item the tracker no longer has).
+    /// The Work box shows what's kept: the Status and Phase as the tracker names them (an unmapped Status as found),
+    /// the item's URL as last seen, and each PR's state and checks. Nothing kept yet shows none.
     #[test]
-    fn a_failed_read_keeps_the_last_good_values() {
-        let previous = answered();
-        let tracker_down = Live {
-            problems: vec![failed(ListedRole::Tracker)],
-            at: 2,
-            pulls: vec![],
-            pulls_read: vec![563],
-            item: None,
+    fn the_work_box_shows_the_kept_state_by_the_trackers_names() {
+        let item = TrackerItem {
+            id: "github:me/app#514".parse().unwrap(),
+            reference: Some("#514".into()),
+            title: "Fix".into(),
+            url: None,
         };
-        let merged = tracker_down.over(Some(&previous));
-        assert_eq!(merged.item, previous.item, "the tracker's Status kept");
-        assert_eq!(merged.pulls, vec![], "the forge answered: its (empty) answer stands");
-        assert_eq!((merged.at, merged.problems.len()), (2, 1));
-
-        let both_down = Live {
-            problems: vec![failed(ListedRole::Tracker), failed(ListedRole::Forge)],
-            at: 3,
-            ..Live::default()
+        let names = crate::tracker::live::tests::names();
+        let names = Some(&names);
+        let view = ItemView {
+            item: TrackerItem {
+                url: Some("https://github.com/me/app/issues/514".into()),
+                ..item.clone()
+            },
+            status: Some(kept(ItemStatus::Lifecycle {
+                lifecycle: Lifecycle::InProgress,
+            })),
+            phase: Some(kept(Some(Phase::SelfReview))),
         };
-        let merged = both_down.over(Some(&previous));
+        let record = WorkRecord {
+            plan: Some("https://plan".into()),
+            pull_requests: vec![RecordedPull {
+                repository: Repository::try_from("me/app".to_string()).unwrap(),
+                number: 563,
+                url: "https://github.com/me/app/pull/563".into(),
+                child: None,
+                state: Some(kept(PullState::Open)),
+                checks: Some(kept(Some(Checks::Passing))),
+            }],
+        };
+        let work = work_box(&item, Some(view.clone()), Some(record), names, None);
+        assert_eq!(work.item.status.as_deref(), Some("In Progress"));
+        assert_eq!(work.item.phase.as_deref(), Some("Self-Review"));
+        assert_eq!(work.item.url.as_deref(), Some("https://github.com/me/app/issues/514"));
+        assert_eq!(work.plan.as_deref(), Some("https://plan"));
         assert_eq!(
-            (merged.item, merged.pulls),
-            (previous.item.clone(), previous.pulls.clone())
+            (work.pull_requests[0].state, work.pull_requests[0].checks),
+            (Some(PullState::Open), Some(Checks::Passing))
         );
 
-        let first_read_failed = Live {
-            problems: vec![failed(ListedRole::Forge)],
-            ..Live::default()
+        let unmapped = ItemView {
+            status: Some(kept(ItemStatus::Unmapped { name: "Blocked".into() })),
+            phase: Some(kept(None)),
+            ..view
         };
+        let work = work_box(&item, Some(unmapped), None, names, None);
+        assert_eq!(work.item.status.as_deref(), Some("Blocked"));
+        assert_eq!(work.item.phase, None);
+        assert!(work.pull_requests.is_empty());
+
+        let nothing = work_box(&item, None, None, names, None);
         assert_eq!(
-            first_read_failed.clone().over(None),
-            first_read_failed,
-            "nothing to keep"
-        );
-        assert_eq!(
-            answered().over(Some(&both_down_values())),
-            answered(),
-            "an answer replaces"
+            (nothing.item.status, nothing.item.phase, nothing.item.url),
+            (None, None, None)
         );
     }
 
@@ -686,13 +707,6 @@ mod tests {
         assert!(!reads.timer_current(generation), "the pending timer is stale");
         assert_eq!(reads.live, None, "the next watcher gets fresh live facts");
         assert!(reads.wanted(watched(true)));
-    }
-
-    fn both_down_values() -> Live {
-        Live {
-            item: Some(ItemState::default()),
-            ..Live::default()
-        }
     }
 
     /// The cached answer is reused only for the PRs it read: a newly listed PR, and a write through the tracker or forge,
@@ -762,17 +776,15 @@ mod tests {
         assert_eq!(row(Some("571-fix"), None), None);
     }
 
-    /// The watch follows the records and Git's HEAD, index, and refs, never Git's lock files or its objects.
+    /// The watch follows Git's HEAD, index, and refs, never Git's lock files or its objects, and never the workflow's
+    /// files: the relations are recorded through the daemon, which reads again then.
     #[test]
     fn only_the_files_the_facts_come_from_count() {
         use std::path::Path;
         let records = format!("/p/{}/tasks/571", crate::project::SHARED_PATH);
-        assert!(relevant(Path::new(&format!("{records}/metadata.json"))));
-        assert!(relevant(Path::new(&format!("{records}/resource-ids.json"))));
-        assert!(
-            !relevant(Path::new(&format!("{records}/notes.md"))),
-            "what the panel doesn't read"
-        );
+        assert!(!relevant(Path::new(&format!("{records}/metadata.json"))));
+        assert!(!relevant(Path::new(&format!("{records}/resource-ids.json"))));
+        assert!(!relevant(Path::new(&format!("{records}/notes.md"))));
         assert!(!relevant(Path::new(&format!(
             "{records}/reviews/final-001/agent.jsonl"
         ))));

@@ -1,7 +1,8 @@
 //! Workers: disposable APFS copy-on-write clones of a source checkout's working tree as it is, created next to it as
 //! `<parent>/<repo>.workers/<name>`, where agents work in isolation, then brought to their base branch inside the clone
 //! (`update::reset_worker`); the source isn't touched. The base is the branch the worker's work starts from, found in
-//! the workflow's records (`work::base_for`), else the remote's default branch, and recorded as `agent.base`. The
+//! the work relations (`State::work_base`, looked up by the caller), else the remote's default branch. The worker's
+//! item and base are kept in the daemon's `workers` relation, which the reads here take as [`Recorded`]. The
 //! `<repo>.workers` folder is created with the first worker and removed with the last. Everything is cloned except
 //! `.piton/.local`, which is linked to the source's, the `[workers] skip` paths of the source's configuration, and
 //! Git's in-progress operation state. Deleting a worker brings the base branch in the source up to the remote's
@@ -20,10 +21,15 @@ use crate::{
     launch::Env,
     project::{
         self, ProjectError, Relation, SHARED_PATH,
+        pr_review::{PrReview, pr_review},
         update::{self, Blocked, CreateUpdate, DeleteUpdate, GitRunner, SourcePlan, UpdateError, UpdateTarget},
-        work::{self, PrReview, WorkBase, pr_review},
     },
+    relations::{WorkBase, WorkerRow},
 };
+
+/// The workers the daemon recorded for a source (`State::workers`), by source checkout: where a worker's item and base
+/// are read from. A worker with no row is one the relations never saw (made before they kept workers).
+pub type Recorded<'a> = &'a dyn Fn(&Path) -> Vec<WorkerRow>;
 
 /// How piton runs mise for workers: the resolved program, its leading arguments, and the environment it runs with (the
 /// daemon's base environment, so mise sees the user's `MISE_*` settings).
@@ -93,10 +99,9 @@ pub struct WorkerInfo {
 pub enum Base {
     /// Chosen at creation: the branch the work item's workflow record says its work starts from.
     Work { branch: String, from: BaseRecord },
-    /// The remote's default branch: no work item, none the workflow's records know, or an existing worker that never
-    /// recorded one.
+    /// The remote's default branch: no work item, none the relations know, or an existing worker they never recorded.
     Default { branch: String, why: NoRecord },
-    /// An existing worker's, as its creation recorded it (`agent.base`).
+    /// An existing worker's, as its creation recorded it (its `workers` row).
     Recorded { branch: String },
 }
 
@@ -116,8 +121,9 @@ impl Base {
         }
     }
 
-    fn of(source: &Path, item_id: Option<&str>) -> Result<Self> {
-        let found = item_id.map(|id| work::base_for(source, id));
+    /// The base for a new worker of `source` for `item_id`, with `found`, what the relations say about the item.
+    fn of(source: &Path, item_id: Option<&str>, found: Option<WorkBase>) -> Result<Self> {
+        let found = item_id.map(|_| found);
         Ok(match found {
             Some(Some(WorkBase::Task { branch })) => Base::Work {
                 branch,
@@ -171,9 +177,9 @@ impl BaseRecord {
 pub enum NoRecord {
     /// The request named no work item.
     NoItem,
-    /// No workflow record in the source names the work item.
+    /// No relation in the source names the work item.
     Unknown,
-    /// A worker created before workers recorded their base: it was reset to the default branch.
+    /// A worker the relations have no row for: its base and item are unknown.
     Unrecorded,
 }
 
@@ -182,7 +188,7 @@ impl NoRecord {
         match self {
             NoRecord::NoItem => "no work item",
             NoRecord::Unknown => "no workflow record for the work item",
-            NoRecord::Unrecorded => "the worker recorded no base",
+            NoRecord::Unrecorded => "piton has no record of the worker",
         }
     }
 }
@@ -375,9 +381,11 @@ pub fn source_of(from: &Path) -> Result<PathBuf> {
 /// Clones the source's working tree as it is into a new worker, to be brought to the remote's default branch with
 /// [`Cloned::reset`]. The source isn't changed. With `mise`, a worker of a mise-trusted source is trusted too: its
 /// config files are the source's, cloned, so cloning never grants trust the user hasn't given. `paths` locates the
-/// configuration chain the skip list and the update setting come from.
+/// configuration chain the skip list and the update setting come from. `found` is what the relations say the request's
+/// work item starts from (`State::work_base`), when it names one.
 pub fn clone(
     request: &CreateRequest,
+    found: Option<WorkBase>,
     mise: Option<&Mise>,
     paths: &crate::config::Paths,
     filter: &crate::config::GrantFilter,
@@ -401,7 +409,7 @@ pub fn clone(
         .map_err(|e| WorkerRefusal::InvalidConfiguration { message: e.to_string() })?
         .workers;
     let skip_list = workers.skip;
-    let base = Base::of(&source, request.item_id.as_deref())?;
+    let base = Base::of(&source, request.item_id.as_deref(), found)?;
     let rule = pull_rule(&source, paths, filter)?;
 
     // Created outside the cleanup below, so a failure never removes a directory this call didn't create.
@@ -424,15 +432,12 @@ pub fn clone(
         skip.extend(GIT_OPERATION_STATE.iter().map(|s| segments(s)));
         clone_tree(&source, &path, &skip)?;
         link_shared(&source, &path)?;
+        // The layout claim and the shown name; the item and base are the daemon's `workers` row.
         for (key, value) in [
-            ("agent.source", Some(source.to_string_lossy().into_owned())),
-            ("agent.label", Some(label.clone())),
-            ("agent.itemId", request.item_id.clone()),
-            ("agent.base", Some(base.branch().to_string())),
+            ("agent.source", source.to_string_lossy().into_owned()),
+            ("agent.label", label.clone()),
         ] {
-            if let Some(value) = value {
-                git_ok(&path, &["config", "--local", key, &value]).map_err(failed)?;
-            }
+            git_ok(&path, &["config", "--local", key, &value]).map_err(failed)?;
         }
         if let Some(mise) = mise
             && mise.trusts(&source).map_err(failed)?
@@ -542,12 +547,13 @@ impl Cloned {
 #[cfg(test)]
 pub fn create(
     request: &CreateRequest,
+    found: Option<WorkBase>,
     mise: Option<&Mise>,
     paths: &crate::config::Paths,
     filter: &crate::config::GrantFilter,
     git: &dyn GitRunner,
 ) -> Result<WorkerInfo> {
-    clone(request, mise, paths, filter)?.reset(git)
+    clone(request, found, mise, paths, filter)?.reset(git)
 }
 
 /// Where a worker of `source` named `slug` lives: `<parent>/<repo>.workers/<slug>`. A source with no parent (the file
@@ -711,12 +717,13 @@ fn link_shared(source: &Path, worker: &Path) -> Result<()> {
 }
 
 /// The workers of `from`'s source: the folders in its `<repo>.workers` that resolve to it. No such folder, no workers.
-pub fn list(from: &Path) -> Result<Vec<WorkerInfo>> {
-    workers_of(&source_of(from)?)
+pub fn list(from: &Path, recorded: Recorded<'_>) -> Result<Vec<WorkerInfo>> {
+    let source = source_of(from)?;
+    workers_of(&source, &recorded(&source))
 }
 
-/// The workers of the source checkout `source`.
-fn workers_of(source: &Path) -> Result<Vec<WorkerInfo>> {
+/// The workers of the source checkout `source`, with its recorded rows.
+fn workers_of(source: &Path, rows: &[WorkerRow]) -> Result<Vec<WorkerInfo>> {
     let source = source.to_path_buf();
     let container = project::workers_dir(&source).ok_or_else(|| failed("source has no parent"))?;
     let entries = match workers_dir_state(&container) {
@@ -733,7 +740,7 @@ fn workers_of(source: &Path) -> Result<Vec<WorkerInfo>> {
         if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             continue;
         }
-        if let Ok(info) = info(&entry.path())
+        if let Ok(info) = info_with(&entry.path(), |_| rows.to_vec())
             && info.source == source
         {
             workers.push(info);
@@ -743,43 +750,49 @@ fn workers_of(source: &Path) -> Result<Vec<WorkerInfo>> {
     Ok(workers)
 }
 
-/// A work item a worker is for (`agent.itemId`): what's already active in Piton, and where.
+/// A work item a worker is for (its `workers` row): what's already active in Piton, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerItem {
     pub item_id: String,
     pub worker: PathBuf,
 }
 
-/// The work items `source`'s workers are for, each with its worker, in the workers' order. `source` is a resolved
-/// source checkout (`Workspace::source`), so no Git call is needed to find it.
-pub fn items(source: &Path) -> Result<Vec<WorkerItem>> {
-    Ok(workers_of(source)?
-        .into_iter()
-        .filter_map(|w| {
+/// The work items `source`'s workers are for, each with its worker, in the workers' order, from its recorded rows
+/// (`source` is a resolved source checkout, `Workspace::source`). A row whose folder is gone is skipped.
+pub fn items(rows: &[WorkerRow]) -> Vec<WorkerItem> {
+    rows.iter()
+        .filter(|row| row.path.is_dir())
+        .filter_map(|row| {
             Some(WorkerItem {
-                item_id: w.item_id?,
-                worker: w.path,
+                item_id: row.item.clone()?,
+                worker: row.path.clone(),
             })
         })
-        .collect())
+        .collect()
 }
 
 /// The worker containing `path`: the worker itself, or the worker a folder inside it belongs to. `NotAWorker` when it's
 /// in none, including a checkout whose `agent.source` claim doesn't match the layout. Read from the checkout's Git
-/// config and the layout, as the daemon decides it, so editors never check the layout themselves.
-pub fn containing(path: &Path) -> Result<WorkerInfo> {
+/// config and the layout, as the daemon decides it, so editors never check the layout themselves; its item and base
+/// from `recorded`.
+pub fn containing(path: &Path, recorded: Recorded<'_>) -> Result<WorkerInfo> {
     let canonical = std::fs::canonicalize(path).map_err(|_| WorkerRefusal::NotAWorker { path: path.into() })?;
     match project::resolve(&canonical) {
         Ok(workspace) => match workspace.relation {
-            Relation::Worker { .. } => info(&workspace.checkout),
+            Relation::Worker { .. } => info(&workspace.checkout, recorded),
             Relation::Source => Err(WorkerRefusal::NotAWorker { path: canonical }),
         },
         Err(ProjectError::BadWorker { path, .. }) => Err(WorkerRefusal::NotAWorker { path }),
     }
 }
 
-/// The worker at `path`.
-pub fn info(path: &Path) -> Result<WorkerInfo> {
+/// The worker at `path`: its layout claim and label from its Git config, its item and base from its source's recorded
+/// rows. A worker with no row has no item, and the default branch as its base (`unrecorded`).
+pub fn info(path: &Path, recorded: Recorded<'_>) -> Result<WorkerInfo> {
+    info_with(path, recorded)
+}
+
+fn info_with(path: &Path, recorded: impl Fn(&Path) -> Vec<WorkerRow>) -> Result<WorkerInfo> {
     let path = std::fs::canonicalize(path).map_err(|_| WorkerRefusal::NotAWorker { path: path.into() })?;
     let workspace = project::resolve(&path)?;
     // The worker itself, not a folder inside one: deleting `<worker>/src` mustn't delete the worker.
@@ -787,21 +800,25 @@ pub fn info(path: &Path) -> Result<WorkerInfo> {
         return Err(WorkerRefusal::NotAWorker { path });
     };
     let get = |key: &str| git_ok(&path, &["config", "--local", "--get", key]).ok();
+    let row = recorded(&source).into_iter().find(|row| row.path == path);
+    let (item_id, base) = match row {
+        Some(row) => (row.item, Base::Recorded { branch: row.base }),
+        None => (
+            None,
+            Base::Default {
+                branch: default_branch(&source)?,
+                why: NoRecord::Unrecorded,
+            },
+        ),
+    };
     Ok(WorkerInfo {
         label: get("agent.label").unwrap_or_else(|| {
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         }),
-        item_id: get("agent.itemId"),
-        base: match get("agent.base") {
-            Some(branch) => Base::Recorded { branch },
-            // Reset to the default branch before bases were recorded: that is its base.
-            None => Base::Default {
-                branch: default_branch(&source)?,
-                why: NoRecord::Unrecorded,
-            },
-        },
+        item_id,
+        base,
         source,
         path,
     })
@@ -997,13 +1014,40 @@ mod tests {
         mise: Option<&Mise>,
         paths: &crate::config::Paths,
     ) -> Result<WorkerInfo> {
+        create_found(request, None, mise, paths)
+    }
+
+    /// `create_with_host`, for a work item the relations say starts from `found`.
+    fn create_found(
+        request: &CreateRequest,
+        found: Option<WorkBase>,
+        mise: Option<&Mise>,
+        paths: &crate::config::Paths,
+    ) -> Result<WorkerInfo> {
         create(
             request,
+            found,
             mise,
             paths,
             &crate::config::GrantFilter::All,
             &Recorder::default(),
         )
+    }
+
+    /// No recorded rows: a worker reads as one the relations never saw.
+    fn none(_: &Path) -> Vec<WorkerRow> {
+        Vec::new()
+    }
+
+    /// The row the daemon records for `worker`.
+    fn row(worker: &WorkerInfo) -> WorkerRow {
+        WorkerRow {
+            path: worker.path.clone(),
+            source: worker.source.clone(),
+            item: worker.item_id.clone(),
+            base: worker.base.branch().to_string(),
+            created_at: 1,
+        }
     }
 
     /// Plans and carries out a deletion with Git on the host, the way the daemon does.
@@ -1131,7 +1175,7 @@ mod tests {
         .unwrap();
         assert_eq!(second.source, source);
 
-        let listed: Vec<_> = list(&source).unwrap().into_iter().map(|w| w.path).collect();
+        let listed: Vec<_> = list(&source, &none).unwrap().into_iter().map(|w| w.path).collect();
         assert_eq!(
             listed,
             [container.join("fix-x"), container.join("two")],
@@ -1153,7 +1197,7 @@ mod tests {
         std::fs::write(container.join(".DS_Store"), "").unwrap();
         remove_now(&second, true, None).unwrap();
         assert!(!container.exists(), "removed with the last worker");
-        assert!(list(&source).unwrap().is_empty(), "no container, no workers");
+        assert!(list(&source, &none).unwrap().is_empty(), "no container, no workers");
     }
 
     /// A container with something of the user's in it outlives its last worker.
@@ -1169,7 +1213,7 @@ mod tests {
             container.join("notes.txt").is_file(),
             "the user's file and its folder stay"
         );
-        assert!(list(&source).unwrap().is_empty(), "a file isn't a worker");
+        assert!(list(&source, &none).unwrap().is_empty(), "a file isn't a worker");
     }
 
     /// A `<repo>.workers` that isn't a plain folder refuses creation before anything changes, naming why.
@@ -1211,7 +1255,7 @@ mod tests {
         std::fs::create_dir_all(&container).unwrap();
         git(&container, &["init", "-q"]);
         refused(NotAWorkersDir::Checkout);
-        assert!(list(&source).unwrap().is_empty());
+        assert!(list(&source, &none).unwrap().is_empty());
 
         let json = serde_json::to_value(WorkerRefusal::BadWorkersDir {
             path: container.clone(),
@@ -1287,8 +1331,9 @@ mod tests {
         git_ok(dir, &["rev-parse", "HEAD"]).unwrap()
     }
 
-    /// A worker for an umbrella Epic's Task starts from the umbrella branch the workflow recorded, says so, and records
-    /// it; deleting the worker brings that branch, not the checked-out one, up to the remote in the source.
+    /// A worker for an umbrella Epic's Task starts from the umbrella branch the relations name, says so, and keeps no
+    /// item or base in its Git config (they're its `workers` row); read with its row, it has them, and without one it's
+    /// unrecorded. Deleting the worker brings its base, not the checked-out branch, up to the remote in the source.
     #[test]
     fn a_worker_follows_its_works_base_branch() {
         let (_dir, source) = fixture();
@@ -1307,29 +1352,15 @@ mod tests {
         git(&upstream, &["commit", "-q", "-m", "umbrella"]);
         git(&upstream, &["push", "-q", "origin", "HEAD:10-rollout"]);
         let umbrella = head_of(&upstream);
-        let epic = source.join(SHARED_PATH).join("epics/10-rollout");
-        std::fs::create_dir_all(&epic).unwrap();
-        std::fs::write(
-            epic.join("metadata.json"),
-            serde_json::json!({
-                "entity": "epic",
-                "tracker": {
-                    "provider": "github",
-                    "repository": { "owner": "acme", "repo": "app" },
-                    "external": { "issueNumber": 10 },
-                },
-                "base": "main",
-                "umbrella": { "name": "10-rollout" },
-                "accepted": { "relation": "umbrella", "tasks": [] },
-                "taskIssues": [{ "marker": "#11", "item": { "provider": "github", "issueNumber": 11 } }],
+        let planned = |branch: &str| {
+            Some(WorkBase::PlannedTask {
+                branch: branch.to_string(),
             })
-            .to_string(),
-        )
-        .unwrap();
+        };
 
         let mut task = request(&source, "task", CreateUpdate::Ask);
         task.item_id = Some("github:acme/app#11".into());
-        let worker = create_with_host(&task, None, &p).unwrap();
+        let worker = create_found(&task, planned("10-rollout"), None, &p).unwrap();
         assert_eq!(
             worker.base,
             Base::Work {
@@ -1338,15 +1369,42 @@ mod tests {
             }
         );
         assert_eq!(head_of(&worker.path), umbrella);
+        assert!(git_ok(&worker.path, &["config", "--local", "agent.base"]).is_err());
+        assert!(git_ok(&worker.path, &["config", "--local", "agent.itemId"]).is_err());
+        let recorded = [row(&worker)];
+        let rows = |_: &Path| recorded.to_vec();
+        let read = info(&worker.path, &rows).unwrap();
         assert_eq!(
-            git_ok(&worker.path, &["config", "--local", "agent.base"]).unwrap(),
-            "10-rollout"
+            (read.base, read.item_id.as_deref()),
+            (
+                Base::Recorded {
+                    branch: "10-rollout".into()
+                },
+                Some("github:acme/app#11")
+            )
         );
         assert_eq!(
-            info(&worker.path).unwrap().base,
-            Base::Recorded {
-                branch: "10-rollout".into()
-            }
+            list(&source, &rows).unwrap()[0].item_id.as_deref(),
+            Some("github:acme/app#11")
+        );
+        assert_eq!(
+            items(&recorded),
+            [WorkerItem {
+                item_id: "github:acme/app#11".into(),
+                worker: worker.path.clone()
+            }]
+        );
+        // A worker the relations never saw (made before they kept workers, not migrated): no item, the default branch.
+        let unrecorded = info(&worker.path, &none).unwrap();
+        assert_eq!(
+            (unrecorded.base, unrecorded.item_id),
+            (
+                Base::Default {
+                    branch: "main".into(),
+                    why: NoRecord::Unrecorded
+                },
+                None
+            )
         );
 
         // An item the workflow doesn't know gets the default branch, and says why.
@@ -1363,17 +1421,13 @@ mod tests {
         remove_now(&other, false, None).unwrap();
 
         // A base the remote doesn't have refuses, naming it, and leaves no clone behind.
-        let parent = source.join(SHARED_PATH).join("epics/10-rollout/metadata.json");
-        let recorded = std::fs::read_to_string(&parent).unwrap();
-        std::fs::write(&parent, recorded.replace("\"10-rollout\"", "\"missing\"")).unwrap();
         let mut missing = request(&source, "missing", CreateUpdate::Ask);
         missing.item_id = Some("github:acme/app#11".into());
-        match create_with_host(&missing, None, &p) {
+        match create_found(&missing, planned("missing"), None, &p) {
             Err(WorkerRefusal::Fetch { message, .. }) => assert!(message.contains("missing"), "{message}"),
             other => panic!("expected a fetch refusal, got {other:?}"),
         }
         assert!(!source.parent().unwrap().join("repo.workers/missing").exists());
-        std::fs::write(&parent, recorded).unwrap();
 
         // The work shipped into the umbrella branch; the source, on main, doesn't have it yet: deletion creates it at
         // the remote's commit and leaves main and the working tree alone.
@@ -1382,7 +1436,7 @@ mod tests {
         git(&upstream, &["push", "-q", "origin", "HEAD:10-rollout"]);
         let shipped = head_of(&upstream);
         let main = head_of(&source);
-        let info = info(&worker.path).unwrap();
+        let info = info(&worker.path, &rows).unwrap();
         assert_eq!(remove_now(&info, false, None).unwrap(), None);
         assert_eq!(
             git_ok(&source, &["rev-parse", "refs/heads/10-rollout"]).unwrap(),
@@ -1404,6 +1458,7 @@ mod tests {
         let one = create(
             &request(&source, "one", CreateUpdate::Ask),
             None,
+            None,
             &p,
             &crate::config::GrantFilter::All,
             &git,
@@ -1417,6 +1472,7 @@ mod tests {
         let git = Recorder::default();
         let blocked = match create(
             &request(&source, "two", CreateUpdate::Ask),
+            None,
             None,
             &p,
             &crate::config::GrantFilter::All,
@@ -1444,6 +1500,7 @@ mod tests {
         let approved = CreateUpdate::Approve { target: target.clone() };
         let two = create(
             &request(&source, "two", approved),
+            None,
             None,
             &p,
             &crate::config::GrantFilter::All,
@@ -1477,6 +1534,7 @@ mod tests {
         match create(
             &request(&source, "two", CreateUpdate::Ask),
             None,
+            None,
             &p,
             &crate::config::GrantFilter::All,
             &Recorder::default(),
@@ -1507,6 +1565,7 @@ mod tests {
         let three = create(
             &request(&source, "three", CreateUpdate::Ask),
             None,
+            None,
             &p,
             &crate::config::GrantFilter::All,
             &Recorder::default(),
@@ -1520,6 +1579,7 @@ mod tests {
         assert!(matches!(
             create(
                 &request(&source, "four", CreateUpdate::Ask),
+                None,
                 None,
                 &p,
                 &crate::config::GrantFilter::All,
@@ -1753,16 +1813,19 @@ mod tests {
         let (_dir, source) = fixture();
         let p = paths(source.parent().unwrap());
         let worker = create_with_host(&request(&source, "fix", CreateUpdate::Ask), None, &p).unwrap();
-        assert_eq!(containing(&worker.path).unwrap().path, worker.path);
-        let inner = containing(&worker.path.join("apps/.build/xcode")).unwrap();
+        assert_eq!(containing(&worker.path, &none).unwrap().path, worker.path);
+        let inner = containing(&worker.path.join("apps/.build/xcode"), &none).unwrap();
         assert_eq!((inner.path, inner.source), (worker.path.clone(), source.clone()));
-        assert!(matches!(containing(&source), Err(WorkerRefusal::NotAWorker { .. })));
         assert!(matches!(
-            containing(&source.parent().unwrap().join("repo.workers")),
+            containing(&source, &none),
             Err(WorkerRefusal::NotAWorker { .. })
         ));
         assert!(matches!(
-            containing(&source.join("missing")),
+            containing(&source.parent().unwrap().join("repo.workers"), &none),
+            Err(WorkerRefusal::NotAWorker { .. })
+        ));
+        assert!(matches!(
+            containing(&source.join("missing"), &none),
             Err(WorkerRefusal::NotAWorker { .. })
         ));
         // A claim without the layout is no worker to an editor either, not a failure.
@@ -1770,7 +1833,10 @@ mod tests {
         std::fs::create_dir_all(&stray).unwrap();
         git(&stray, &["init", "-q"]);
         git(&stray, &["config", "--local", "agent.source", source.to_str().unwrap()]);
-        assert!(matches!(containing(&stray), Err(WorkerRefusal::NotAWorker { .. })));
+        assert!(matches!(
+            containing(&stray, &none),
+            Err(WorkerRefusal::NotAWorker { .. })
+        ));
     }
 
     /// A folder inside a worker is part of it: its sandbox settings come from the source, never from the folder, and
@@ -1798,8 +1864,8 @@ mod tests {
         // A repository nested in the worker (a submodule, a vendored checkout) is still the worker's.
         git(&inner, &["init", "-q"]);
         assert_eq!(project::resolve(&inner).unwrap().source(), source);
-        assert!(matches!(info(&inner), Err(WorkerRefusal::NotAWorker { .. })));
-        assert_eq!(info(&worker.path).unwrap().path, worker.path);
+        assert!(matches!(info(&inner, &none), Err(WorkerRefusal::NotAWorker { .. })));
+        assert_eq!(info(&worker.path, &none).unwrap().path, worker.path);
     }
 
     fn git_out(dir: &Path, args: &[&str]) -> String {

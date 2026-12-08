@@ -111,10 +111,8 @@ pub struct Daemon {
     refresh: Mutex<credentials::Refresh>,
     /// The newest rate limits per account, and each live session's accounts (`limits`).
     limits: Mutex<limits::Store>,
-    /// Each live session's context reads: scheduled, watched, and the last tracker and forge answer (`context`).
+    /// Each live session's context reads: scheduled, watched, and its last tracker and forge read (`context`).
     context_reads: Mutex<context::Reads>,
-    /// Each project's Epics and parent Tasks, for the session list's groups (`context`).
-    parents_cache: context::ParentsCache,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -240,7 +238,6 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
         refresh: Mutex::new(credentials::Refresh::default()),
         limits: Mutex::new(limits::Store::default()),
         context_reads: Mutex::new(context::Reads::default()),
-        parents_cache: context::ParentsCache::default(),
     });
     daemon.load_sessions()?;
     daemon.resume_restored();

@@ -452,19 +452,18 @@ impl Daemon {
             .collect()
     }
 
-    /// The session list's groups: each Epic's or parent Task's child sessions, from each project's workflow records
-    /// (`session::groups`). The records are read at most every few seconds per project (`parents_cache`): the list is
-    /// rebuilt on every change, and a parent's Tasks change rarely.
+    /// The session list's groups: each Epic's or parent Task's child sessions, from each project's work relations
+    /// (`session::groups`).
     pub fn session_groups(&self, sessions: &[SessionEntry]) -> Vec<session::groups::SessionGroup> {
         let projects: std::collections::BTreeSet<PathBuf> = sessions
             .iter()
             .filter(|s| s.item.is_some())
             .map(|s| s.project.clone())
             .collect();
-        let parents: BTreeMap<PathBuf, Vec<crate::project::ParentRecord>> = projects
+        let parents: BTreeMap<PathBuf, Vec<crate::relations::ParentRecord>> = projects
             .into_iter()
             .map(|project| {
-                let parents = self.parents_cache.read(&project);
+                let parents = self.parents(&project);
                 (project, parents)
             })
             .collect();
@@ -1353,7 +1352,7 @@ impl Daemon {
             .ok()
             .and_then(|ws| self.trust_state(&ws).ok())
             .is_some_and(|t| t.pi_trusts());
-        let checkouts = super::projects::checkouts_of(project);
+        let checkouts = self.checkouts_of(project);
         let file = file.to_path_buf();
         tokio::task::spawn_blocking(move || {
             checkouts.iter().any(|(_, path)| {

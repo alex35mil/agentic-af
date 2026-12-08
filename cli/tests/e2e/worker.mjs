@@ -200,7 +200,10 @@ await runTests({
         const created = await once;
         assert.equal(created.type, "worker_created", JSON.stringify(created));
         assert.equal(created.worker.item_id, "github:7");
-        assert.equal(git(created.worker.path, "config", "--local", "agent.itemId"), "github:7");
+        // The item is the worker's `workers` row, not its Git config: `piton worker info` reads it without the daemon.
+        assert.throws(() => git(created.worker.path, "config", "--local", "agent.itemId"));
+        const info = await cli(ctx, ["worker", "info", created.worker.path, "--json"]);
+        assert.equal(info.json.worker.item_id, "github:7", info.err);
 
         // A call that stops waiting after the user approved still gets its worker.
         const abandoned = ask({ type: "worker_create", name: "two" }, (sock) => (c.abandon = sock));
@@ -343,12 +346,16 @@ await runTests({
         assert.equal(invalid.type, "refused");
         assert.equal(invalid.why, "invalid");
 
+        // A worker's base comes from the relations: #11 starts from the umbrella branch, which this remote doesn't have.
+        const umbrella = await cli(ctx, ["worker", "create", "umbrella", "--item-id", "github:o/r#11", "--json"]);
+        assert.equal(umbrella.json?.refusal?.kind, "fetch", umbrella.err);
+        assert.match(umbrella.json.refusal.message, /10-e/);
         // A worker the daemon creates and deletes keeps its row in step.
-        const created = await cli(ctx, ["worker", "create", "rel", "--item-id", "github:o/r#11", "--json"]);
+        const created = await cli(ctx, ["worker", "create", "rel", "--item-id", "github:o/r#99", "--json"]);
         assert.equal(created.code, 0, created.err);
         const rows = () =>
             execFileSync("sqlite3", [join(ctx.dir, "state/piton.db"), "SELECT path, item, base FROM workers"], { encoding: "utf8" }).trim();
-        assert.equal(rows(), `${created.json.worker.path}|github:o/r#11|${created.json.worker.base.branch}`);
+        assert.equal(rows(), `${created.json.worker.path}|github:o/r#99|${created.json.worker.base.branch}`);
         const deleted = await cli(ctx, ["worker", "delete", created.json.worker.path, "--json"]);
         assert.equal(deleted.code, 0, deleted.err);
         assert.equal(rows(), "");

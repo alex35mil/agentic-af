@@ -1,9 +1,10 @@
 //! The workers the daemon made (`workers`): each clone by path, with its source, the item it's for, and its base
-//! branch. The daemon writes a row when it creates a worker and removes it when it deletes one.
+//! branch. The daemon writes a row when it creates a worker and removes it when it deletes one; a worker's item and
+//! base are read from here (`project::worker` takes the rows), never from its Git config.
 
 use std::path::Path;
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::{StateError, db::State, sqlite};
 use crate::relations::WorkerRow;
@@ -35,27 +36,29 @@ impl State {
             .map_err(|source| sqlite(self.path(), source))
     }
 
-    /// `source`'s workers, by path. The daemon's worker reads move here with the readers (#631).
-    #[cfg(test)]
+    /// `source`'s workers, by path.
     pub fn workers(&self, source: &Path) -> Result<Vec<WorkerRow>, StateError> {
-        let path = self.path();
-        let mut statement = self
-            .conn()
-            .prepare("SELECT path, source, item, base, created_at FROM workers WHERE source = ?1 ORDER BY path")
-            .map_err(|e| sqlite(path, e))?;
-        statement
-            .query_map(params![source.to_string_lossy()], |row| {
-                Ok(WorkerRow {
-                    path: std::path::PathBuf::from(row.get::<_, String>(0)?),
-                    source: std::path::PathBuf::from(row.get::<_, String>(1)?),
-                    item: row.get(2)?,
-                    base: row.get(3)?,
-                    created_at: row.get::<_, i64>(4)? as u64,
-                })
-            })
-            .and_then(Iterator::collect)
-            .map_err(|e| sqlite(path, e))
+        workers(self.conn(), self.path(), source)
     }
+}
+
+/// `source`'s worker rows on `conn` (the database at `path`), by path.
+pub(super) fn workers(conn: &Connection, path: &Path, source: &Path) -> Result<Vec<WorkerRow>, StateError> {
+    let mut statement = conn
+        .prepare("SELECT path, source, item, base, created_at FROM workers WHERE source = ?1 ORDER BY path")
+        .map_err(|e| sqlite(path, e))?;
+    statement
+        .query_map(params![source.to_string_lossy()], |row| {
+            Ok(WorkerRow {
+                path: std::path::PathBuf::from(row.get::<_, String>(0)?),
+                source: std::path::PathBuf::from(row.get::<_, String>(1)?),
+                item: row.get(2)?,
+                base: row.get(3)?,
+                created_at: row.get::<_, i64>(4)? as u64,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(|e| sqlite(path, e))
 }
 
 #[cfg(test)]
@@ -85,5 +88,16 @@ mod tests {
         assert!(state.delete_worker(Path::new("/p/app.workers/a")).unwrap());
         assert!(!state.delete_worker(Path::new("/p/app.workers/a")).unwrap());
         assert_eq!(state.workers(Path::new("/p/app")).unwrap(), [row("b", None)]);
+        drop(state);
+        assert_eq!(
+            super::super::read_workers(&dir.path().join("piton.db"), Path::new("/p/app")).unwrap(),
+            [row("b", None)],
+            "read-only, as `piton worker info` reads them"
+        );
+        assert_eq!(
+            super::super::read_workers(&dir.path().join("none.db"), Path::new("/p/app")).unwrap(),
+            [],
+            "no database: no rows"
+        );
     }
 }

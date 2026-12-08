@@ -56,7 +56,8 @@ A worker's folder is its name as a slug: letters transliterated to ASCII (`Ünï
 nothing left (only emoji) is refused.
 
 `--item-id` records the stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is
-for, as `agent.itemId` in the worker's Git config.
+for, in the worker's row in the state database, with its base branch. `piton worker info` reads that row without the
+daemon. A worker made before the daemon kept rows has no item and the default branch as its base.
 
 An agent in a session can create, list, and delete its own project's workers too, through the `create_worker`,
 `list_workers`, and `delete_worker` tools (the pi package's `workers` extension). Piton asks you in the session first,

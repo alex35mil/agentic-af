@@ -2098,7 +2098,7 @@ mod tests {
                         id: "github:me/app#10".into(),
                         reference: Some("#10".into()),
                         title: "Login rework".into(),
-                        kind: crate::project::ParentKind::Epic,
+                        kind: crate::relations::ParentKind::Epic,
                     },
                     session: Some(7),
                     children: vec![
@@ -2109,7 +2109,7 @@ mod tests {
                                     id: "github:me/app#13".into(),
                                     reference: Some("#13".into()),
                                     title: "Sessions API".into(),
-                                    kind: crate::project::ParentKind::Task,
+                                    kind: crate::relations::ParentKind::Task,
                                 },
                                 session: Some(9),
                                 children: vec![crate::session::groups::GroupChild::Session { session: 10 }],

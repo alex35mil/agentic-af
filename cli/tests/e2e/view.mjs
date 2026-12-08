@@ -1336,26 +1336,37 @@ const tests = {
         assert.deepEqual(itemSession.checkout, { kind: "worker", name: "12-fix-login-flow" });
         const itemWorker = (await c.req("project.workers", { project: repo })).workers.find((w) => w.name === "12-fix-login-flow");
         assert.equal(itemWorker.item_id, "github:me/repo#12");
-        // Watched, its panel follows the workflow's records: a PR recorded mid-session (as submission records it) shows
-        // in the Work box without a prompt or a settled run. A workflow project has its `.piton/` before it's watched.
-        mkdirSync(join(repo, ".piton"), { recursive: true });
+        // Watched, its panel follows the work relations: a Task and its PR recorded mid-session by a session's workflow
+        // tools (as start and submission record them) show in the Work box without a prompt or a settled run.
         await c.req("session.watch", { session: drafted.key });
         const contextsOf = () => c.lines.filter((m) => m.type === "context" && m.session === drafted.key).map((m) => m.context);
         await c.wait((m) => m.type === "context" && m.session === drafted.key && m.context.work, 20000).catch((e) => {
             throw new Error(`no Work box: ${JSON.stringify(contextsOf()).slice(0, 800)} (${e.message.slice(0, 80)})`);
         });
+        const recorder = (await live(c, repo, { prompt: "env" })).key;
+        await c.req("session.watch", { session: recorder });
+        await c.wait(() => c.model(recorder).items.some((i) => i.type === "tool" && i.status === "done") && c.model(recorder).state?.status === "idle", 20000);
+        const envTool = c.model(recorder).items.find((i) => i.type === "tool");
+        const pi = JSON.parse((await c.req("session.tool_output", { session: recorder, call_id: envTool.call_id })).content[0].text);
         const taskDir = join(repo, ".piton/.local/tasks/12-fix-login-flow");
-        mkdirSync(taskDir, { recursive: true });
-        writeFileSync(
-            join(taskDir, "resource-ids.json"),
-            JSON.stringify({ entity: "12-fix-login-flow", resourceIds: [
-                { scope: { kind: "github-pull-request" }, value: { number: 77, url: "https://github.com/me/repo/pull/77" } },
-            ] }),
-        );
-        writeFileSync(
-            join(taskDir, "metadata.json"),
-            JSON.stringify({ tracker: { provider: "github", repository: { owner: "me", repo: "repo" }, external: { issueNumber: 12 } } }),
-        );
+        const started = await agentRequest(pi.relay, pi.token, {
+            type: "entity_started",
+            directory: taskDir,
+            owner: { kind: "tracked", item },
+            shape: { kind: "task", branch: { name: "12-fix-login-flow", start: "main", target: "main" } },
+            workflow: { kind: "bugfix" },
+        });
+        assert.equal(started.type, "relations", JSON.stringify(started));
+        const pullRecorded = await agentRequest(pi.relay, pi.token, {
+            type: "pull_recorded",
+            directory: taskDir,
+            repository: "me/repo",
+            number: 77,
+            url: "https://github.com/me/repo/pull/77",
+            head: "12-fix-login-flow",
+            target: "main",
+        });
+        assert.equal(pullRecorded.type, "relations", JSON.stringify(pullRecorded));
         const recorded = await c
             .wait(
                 (m) => m.type === "context" && m.session === drafted.key && m.context.work?.pull_requests?.some((p) => p.number === 77),
@@ -1366,7 +1377,8 @@ const tests = {
             });
         assert.equal(recorded.context.work.pull_requests[0].url, "https://github.com/me/repo/pull/77");
         await c.req("session.unwatch", { session: drafted.key });
-        rmSync(join(repo, ".piton"), { recursive: true, force: true });
+        await c.req("session.unwatch", { session: recorder });
+        await c.req("session.stop", { session: recorder });
 
         // A failed first run in a new worker: discarding it removes the session; its worker stays. A trust question at
         // launch fails the launch step: the grant is committed right after the session is created, while its worker

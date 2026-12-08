@@ -102,6 +102,14 @@ pub enum RelationRequest {
     Entities,
 }
 
+/// What a request does to the relations: records something (the source's watched panels and the session list then
+/// read again), or only reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Records,
+    Reads,
+}
+
 /// What a relation request answers.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -174,8 +182,22 @@ impl Checkouts {
     }
 }
 
-/// Answers one request from `session`'s pi.
-pub fn serve(daemon: &Daemon, session: SessionKey, request: RelationRequest) -> RelationAnswer {
+/// Answers one request from `session`'s pi. A request that recorded something has the source's watched panels and the
+/// session list read again.
+pub fn serve(daemon: &std::sync::Arc<Daemon>, session: SessionKey, request: RelationRequest) -> RelationAnswer {
+    let effect = match &request {
+        RelationRequest::EntityStarted(_)
+        | RelationRequest::EntityChanged(_)
+        | RelationRequest::EntityWorkflow { .. }
+        | RelationRequest::PlanPublished { .. }
+        | RelationRequest::ChildrenPlanned { .. }
+        | RelationRequest::PullRecorded { .. }
+        | RelationRequest::PullForgotten { .. }
+        | RelationRequest::ItemStatus { .. }
+        | RelationRequest::ItemPhase { .. }
+        | RelationRequest::PullState { .. } => Effect::Records,
+        RelationRequest::Relations { .. } | RelationRequest::Entities => Effect::Reads,
+    };
     let Some(handle) = daemon.session(session) else {
         return RelationAnswer::Ended;
     };
@@ -187,6 +209,27 @@ pub fn serve(daemon: &Daemon, session: SessionKey, request: RelationRequest) -> 
             FactRelation::Worker { source, .. } => source.clone(),
         },
     };
+    let source = checkouts.source.clone();
+    let answer = answer(daemon, session, &checkouts, request);
+    match (effect, &answer) {
+        (
+            Effect::Records,
+            RelationAnswer::Relations { .. }
+            | RelationAnswer::Entities { .. }
+            | RelationAnswer::Item { .. }
+            | RelationAnswer::Pull { .. },
+        ) => daemon.relations_changed(&source),
+        (
+            Effect::Records,
+            RelationAnswer::RefusedRelation { .. } | RelationAnswer::Failed { .. } | RelationAnswer::Ended,
+        )
+        | (Effect::Reads, _) => {}
+    }
+    answer
+}
+
+/// Answers one request in the session's `checkouts`.
+fn answer(daemon: &Daemon, session: SessionKey, checkouts: &Checkouts, request: RelationRequest) -> RelationAnswer {
     let source = checkouts.source.clone();
     let intent = Source::Intent { session };
     let entity = |view: Result<EntityView, RelationError>| match view {

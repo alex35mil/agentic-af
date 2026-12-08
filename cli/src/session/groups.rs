@@ -1,6 +1,6 @@
 //! The session list's groups: sessions whose work item is an Epic's Task or a parent Task's subtask, under that parent,
-//! with the parent's own session when it has one. The daemon decides them from the workflow's records
-//! (`project::work_parents`) and sends them with the list; the apps draw what it sends.
+//! with the parent's own session when it has one. The daemon decides them from the work relations (`State::parents`)
+//! and sends them with the list; the apps draw what it sends.
 //!
 //! Groups are a tree that mirrors the work: an Epic's group holds its Tasks' sessions, and a parent Task under it is a
 //! group of its own nested in the Epic's (its own session on top, its subtasks' sessions inside). Subtasks are leaves,
@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{SessionEntry, SessionKey};
-use crate::project::{ParentKind, ParentRecord, same_item};
+use crate::relations::{ItemId, ParentKind, ParentRecord};
 
 /// One group of the session list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -61,7 +61,7 @@ pub fn groups(
             sessions: &here,
         };
         // The top: parents that no other parent lists as a child.
-        for parent in records.iter().filter(|p| tree.parent_of(&p.item_id).is_none()) {
+        for parent in records.iter().filter(|p| tree.parent_of(&p.item).is_none()) {
             if let Some(group) = tree.group(parent) {
                 groups.push(group);
             }
@@ -78,11 +78,11 @@ struct Tree<'a> {
 
 impl Tree<'_> {
     /// The nearest parent listing `item` as a child: a parent Task over its Epic.
-    fn parent_of(&self, item: &str) -> Option<&ParentRecord> {
+    fn parent_of(&self, item: &ItemId) -> Option<&ParentRecord> {
         self.records
             .iter()
-            .filter(|p| !same_item(&p.item_id, item))
-            .filter(|p| p.children.iter().any(|child| same_item(child, item)))
+            .filter(|p| &p.item != item)
+            .filter(|p| p.children.contains(item))
             .min_by_key(|p| match p.kind {
                 ParentKind::Task => 0,
                 ParentKind::Epic => 1,
@@ -90,19 +90,15 @@ impl Tree<'_> {
     }
 
     /// The record of the parent that is `item`, when it's one.
-    fn record_of(&self, item: &str) -> Option<&ParentRecord> {
-        self.records.iter().find(|p| same_item(&p.item_id, item))
+    fn record_of(&self, item: &ItemId) -> Option<&ParentRecord> {
+        self.records.iter().find(|p| &p.item == item)
     }
 
     /// `parent`'s own session: its latest for the parent's item, live first.
     fn own_session(&self, parent: &ParentRecord) -> Option<SessionKey> {
         self.sessions
             .iter()
-            .filter(|s| {
-                s.item
-                    .as_ref()
-                    .is_some_and(|item| same_item(&item.id.to_string(), &parent.item_id))
-            })
+            .filter(|s| s.item.as_ref().is_some_and(|item| item.id == parent.item))
             .max_by_key(|s| (is_live(s), s.key))
             .map(|s| s.key)
     }
@@ -113,21 +109,21 @@ impl Tree<'_> {
         let mut children = Vec::new();
         let mut nested = std::collections::BTreeSet::new();
         for session in self.sessions {
-            let Some(item) = session.item.as_ref().map(|item| item.id.to_string()) else {
+            let Some(item) = session.item.as_ref().map(|item| &item.id) else {
                 continue;
             };
             if Some(session.key) == own {
                 continue;
             }
-            match self.parent_of(&item) {
-                Some(nearest) if same_item(&nearest.item_id, &parent.item_id) => {}
+            match self.parent_of(item) {
+                Some(nearest) if nearest.item == parent.item => {}
                 Some(_) | None => continue,
             }
-            match self.record_of(&item) {
+            match self.record_of(item) {
                 // A child that is a parent itself: its group, nested here, once; or, holding nothing but its own
                 // session, that session as an ordinary child.
                 Some(child_parent) => {
-                    if !nested.insert(child_parent.item_id.clone()) {
+                    if !nested.insert(child_parent.item.clone()) {
                         continue;
                     }
                     match self.group(child_parent) {
@@ -144,10 +140,10 @@ impl Tree<'_> {
         }
         // A child parent with no session of its own but sessions under it: its group still nests here.
         for child_parent in self.records.iter().filter(|p| {
-            !nested.contains(&p.item_id)
+            !nested.contains(&p.item)
                 && self
-                    .parent_of(&p.item_id)
-                    .is_some_and(|nearest| same_item(&nearest.item_id, &parent.item_id))
+                    .parent_of(&p.item)
+                    .is_some_and(|nearest| nearest.item == parent.item)
         }) {
             if let Some(group) = self.group(child_parent) {
                 children.push(GroupChild::Group { group: Box::new(group) });
@@ -158,7 +154,7 @@ impl Tree<'_> {
         }
         Some(SessionGroup {
             parent: GroupParent {
-                id: parent.item_id.clone(),
+                id: parent.item.to_string(),
                 reference: parent.reference.clone(),
                 title: parent.title.clone(),
                 kind: parent.kind,
@@ -216,11 +212,11 @@ mod tests {
 
     fn parent(id: &str, kind: ParentKind, children: &[&str]) -> ParentRecord {
         ParentRecord {
-            item_id: id.into(),
+            item: id.parse().unwrap(),
             reference: Some(format!("#{}", id.rsplit('#').next().unwrap())),
             title: format!("parent {id}"),
             kind,
-            children: children.iter().map(|c| c.to_string()).collect(),
+            children: children.iter().map(|c| c.parse().unwrap()).collect(),
         }
     }
 

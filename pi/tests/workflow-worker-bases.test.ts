@@ -9,9 +9,10 @@ import { describe, it } from "node:test"
 import { childBase, readParent } from "../workflows/extensions/__lib/parent.ts"
 import { type EntityStatus, readEntityStatus, startEntity } from "../workflows/extensions/__lib/entity.ts"
 
-// The records piton's core reads to find a worker's base (`cli/src/project/work.rs`, which runs the same fixture's
-// cases until it reads the daemon's relations). Each is an entity status the pi package keeps: it records through the
-// daemon and reads back unchanged, so a change to the entity's shape breaks this test, not workers.
+// The entities a worker's base comes from, and the base each work item gets: piton's core finds it over the relations
+// (`State::work_base` in `cli/src/state/relations.rs`, with the same rules as `childBase`). Each is an entity status the
+// pi package keeps: it records through the daemon and reads back unchanged, so a change to the entity's shape breaks
+// this test, not workers.
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/worker-bases.json", import.meta.url), "utf-8")) as {
     entities: Record<string, EntityStatus>
     cases: { item: string; base: { kind: string; branch: string } | null }[]

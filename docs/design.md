@@ -257,7 +257,7 @@ checkout, trust decision, and pattern until pi's settings, `models.json`, packag
 `.pi/settings.json` or `.pi/extensions/`, change.
 
 **Tracker issues** (`tracker/`): the creation route offers a workspace's open tracker items that no worker of the
-project is for yet (`agent.itemId` of its workers), read by the daemon over HTTPS (`reqwest`), fresh on each request.
+project is for yet (the items of its `workers` rows), read by the daemon over HTTPS (`reqwest`), fresh on each request.
 Nothing is read when the workspace doesn't use workflows or has no `[tracker]`; the reply says which, so the apps show
 the tracker step only when there is one. Open means not the configured Done or Canceled Status and not closed (on
 Linear, no `completed` or `canceled` state type, which also leaves out Duplicate). Items carry their Status (its name
@@ -348,9 +348,10 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
   worker never waits on the source and never changes it (no fetch, stash, or fast-forward there). It clones everything
   except the skip list, `.piton/.local`, and Git's state for an operation in progress there (`rebase-merge`,
   `rebase-apply`, `sequencer`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, the linked `worktrees`, and
-  `index.lock`), one `clonefile(2)` per entry; links `.piton/.local`; and sets `agent.source`, `agent.label`,
-  `agent.itemId` (the stable ID of the work item the worker is for: a tracker issue or Project, an incoming pull
-  request), and `agent.base`, the worker's base branch (see "A worker's base" below). Then it brings the clone to
+  `index.lock`), one `clonefile(2)` per entry; links `.piton/.local`; and sets `agent.source` and `agent.label` in its
+  Git config. The stable ID of the work item the worker is for (a tracker issue or Project, an incoming pull request)
+  and its base branch (see "A worker's base" below) are its `workers` row in the state database, written once the
+  worker exists and removed when it's deleted. Then it brings the clone to
   that branch (see "Updating a checkout" below): fetch, check out the base at the remote's commit with its upstream
   set, delete every other local branch (the source's branches stay in the source; in the worker they'd count as
   unpushed work), and `git clean -fd`. Ignored files, such as build caches, stay. The created worker's `base` says
@@ -366,22 +367,22 @@ A worker is an APFS copy-on-write clone of a source checkout, `<parent>/<repo>.w
 - **`piton worker ls`:** the source's workers with their live sessions: the folders in `<repo>.workers` that resolve
   to it.
 - **`piton worker info [<path>]`:** the worker containing a path (the worker itself or a folder inside it), or
-  `not_a_worker`. Read by the CLI itself with the daemon's own resolver, so it works without the daemon. The Neovim
-  plugin asks it instead of checking the layout itself.
+  `not_a_worker`. Read by the CLI itself with the daemon's own resolver and the worker's row from the state database,
+  opened read-only, so it works without the daemon. The Neovim plugin asks it instead of checking the layout itself.
+- **A worker's item and base** come from its `workers` row. A worker with no row (one made before the daemon kept
+  them) has no item, and the default branch as its base (`unrecorded`).
 - **A worker's base** is the branch its work starts from and ships into. Piton's core decides it; clients send only the
-  work item (`--item-id`), never a branch. The core looks the item up in the workflow's records in the source's
-  `.piton/.local/`, the entities' `metadata.json` (never their Markdown), the way the Task's PR finds its target:
-  - a started Task (matched by its `tracker`): its `branch.start`;
-  - an Epic or a parent Task: its `umbrella.name`, else its `base`;
-  - a planned Task not started yet, listed in a parent's `taskIssues` (`{marker, item}`, with `item` a GitHub
-    `issueNumber` or a Linear `issueId`): the parent's child base, `umbrella.name` when `accepted.relation` is
-    `umbrella`, else `base` (`childBase` in `pi/workflows/extensions/__lib/parent.ts`);
-  - anything else (no item, an item no record names, an incoming PR): the remote's default branch.
+  work item (`--item-id`), never a branch. The core looks the item up in the source's work relations (see
+  "Relations"; `State::work_base`), the way the Task's PR finds its target:
+  - a started Task: its branch's `start`;
+  - an Epic or a parent Task: its umbrella branch, else its base;
+  - a planned Task not started yet (a parent's planned child, from `children_planned`): the parent's child base, its
+    umbrella branch when its relation is `umbrella`, else its base (`childBase` in
+    `pi/workflows/extensions/__lib/parent.ts`); none while an `umbrella` relation's branch isn't recorded;
+  - anything else (no item, an item no relation names, an incoming PR): the remote's default branch.
 
-  The pi package's Task issue processing writes `taskIssues` whenever it completes, so a parent fills it in on its
-  next resume. These fields are a contract with `pi/workflows/extensions/__lib/entity.ts`, read by
-  `cli/src/project/work.rs`; unreadable or unknown records mean "no record", never a refusal. A worker created before
-  `agent.base` existed has the default branch as its base.
+  The pi package's Task issue processing records a parent's planned children whenever it completes, so a parent fills
+  them in on its next resume.
 - **`piton worker delete <path> [--force] [--approve-protected-files <sha> | --skip-source-update]`:** refuses with
   the uncommitted changes and unpushed commits unless forced, and plans the update of the worker's base branch in the
   source, both before changing anything; then stops the worker's sessions, drops mise's trust in the folder, unlinks
@@ -930,9 +931,9 @@ tile on a deeper fill (`tile.nested.background`, `ParentCard`) with the parent's
 (its latest, live first) or, without one, a header with its reference and title that selects nothing, then its
 children's cards, each selected on its own. Groups mirror the work as a tree: a parent Task under an Epic is its own
 group nested in the Epic's tile (its session on top, its subtasks inside), so every session appears once. The daemon
-decides the groups and sends them with the list (`groups`, `session/groups.rs`): from each project's workflow records
-(`project::work_parents`: Epics and parent Tasks with their planned Tasks' issues and the Tasks started under them,
-read at most every 5 s per project), a session goes to its nearest parent (a subtask's parent Task, not that Task's
+decides the groups and sends them with the list (`groups`, `session/groups.rs`): from each project's work relations
+(`State::parents`: started Epics and parent Tasks with their children's items in plan order, planned and started), a
+session goes to its nearest parent (a subtask's parent Task, not that Task's
 Epic), and a parent holding no other session isn't a group (a parent Task without subtask sessions is an ordinary child
 of its Epic). The apps place a top-level group where its first session would be (`ProjectRow`, `GroupedSessions`) and
 decide nothing else; a group is one list row, so a grouped card stops through its context menu (no swipe of its own on
@@ -1147,10 +1148,11 @@ whenever it changes; a session nobody watches costs nothing. Facts come from whe
 Every read follows an event, never a timer:
 
 - a watcher comes, or a run settles;
-- while some app watches, a change to the files the facts come from: the source's workflow records (`.piton/.local/`)
-  and the checkout's Git state (`HEAD` and the index in its Git directory, refs and `packed-refs` in the common one,
-  from `git rev-parse`, so a linked worktree works). Git's lock files are ignored, and the daemon's read-only Git runs
-  with `GIT_OPTIONAL_LOCKS=0`, so its own reads never set the watch off;
+- while some app watches, a change to the checkout's Git state (`HEAD` and the index in its Git directory, refs and
+  `packed-refs` in the common one, from `git rev-parse`, so a linked worktree works). Git's lock files are ignored,
+  and the daemon's read-only Git runs with `GIT_OPTIONAL_LOCKS=0`, so its own reads never set the watch off;
+- a relation a session's workflow tools record (any relation request that writes, on any session of the project): the
+  project's watched sessions read again, and the session list is sent again;
 - a write through the project's tracker or forge MCP server: the pi package's MCP extension sends `changed` with the
   server's name on `agent.sock` after a call to a tool not marked `readOnlyHint` succeeds, and when that server is the
   tracker's or forge's (`tracker::role_servers`), the daemon drops their cached answer and reads again. Writes to other
@@ -1159,16 +1161,18 @@ Every read follows an event, never a timer:
 Reads are debounced 2 s per session and run off the session's task. Changes made elsewhere (CI checks finishing, a
 merge on github.com) show at the next of these events.
 
-- **Local** (on every read): the workflow's
-  records for the item (`project::work_for`: the plan's page, PRs from `resource-ids.json` and a Task's finished parts,
-  and a parent's children's from the folders under its `tasks/`),
-  Git (`project/diff.rs`, with the daemon's read-only Git: no hooks or fsmonitor run), pi's stats, and the
-  session's own state.
+- **Local** (on every read): the work relations for the item (`State::work`: the plan's page, its PRs in the order
+  they were recorded, a Task's parts included, and a parent's children's in plan order, each naming its child), with
+  the item's and each PR's kept state (see "Relations"), Git (`project/diff.rs`, with the daemon's read-only Git: no
+  hooks or fsmonitor run), pi's stats, and the session's own state.
 - **Live** (only while some app watches, with the tracker's and forge's MCP credentials as the creation route reads
-  them, `tracker/live.rs`): the item's Status and Phase, each PR's state and checks. An answer is reused for a minute
-  while it covers every PR listed; a newly listed PR, or a write through the tracker or forge, reads again (a read
-  already running when the write lands doesn't keep its answer). A failed read keeps the last good values and marks the
-  Work box with the problem.
+  them, `tracker/live.rs`): the item's Status and Phase, each PR's state and checks, kept in the relations as a read
+  (a Status or Phase name mapped to the workflow's lifecycle and Phase by the tracker's configuration; a Status it
+  doesn't list is kept by name, a Phase it doesn't list as none). A value that differs from what's kept replaces it
+  and is logged. A session's read is reused for a minute while it covered every PR listed; a newly listed PR, or a
+  write through the tracker or forge, reads again (a read already running when the write lands keeps nothing). A
+  failed role writes nothing, so the kept values stay, and the Work box shows the problem. The panel shows what's
+  kept, named as the tracker names it.
 
 **Limits** come only from the turns sessions already make: the pi package's status extension publishes
 `status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on
@@ -1775,7 +1779,7 @@ JSON sum type; its item, or a local Task's title; its parent; its plan's page; a
 state as opaque JSON and that state's revision), `pulls` (an entity's pull requests, a
 part's order and title, last-known state and checks), `state_changes` (every kept change, with its source and time),
 `session_items` (the items each session took up, in order; the last is its current one), and `workers` (each worker
-the daemon created: path, source, item, base branch). Rows
+the daemon created: path, source, item, base branch; the only record of a worker's item and base). Rows
 decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 
 - `PRAGMA user_version` is the schema version; ordered migrations run at start in one transaction, after a
@@ -2226,7 +2230,9 @@ link included); items are stable IDs. Entity requests answer `{type: "relations"
 refusal: {why, …}, message}` with nothing changed (`outside_shared`, `entity_conflict`, `unknown_entity`,
 `unknown_item`, `unknown_pull`, `unknown_parent`, `parent_is_not_a_parent`, `local_not_task`, `item_elsewhere`,
 `child_missing`, `not_a_part_task`, `pull_elsewhere`, `stale_state`). `entities` answers `{type: "entities",
-entities}`. Until #631, the context panel and worker bases still read the entities' files (`project/work.rs`).
+entities}`. A request that writes has the project's watched panels and the session list read again. The context
+panel, worker bases, and the session list's groups read the relations; the live read keeps what it finds in them
+(`Source::Read`).
 
 **Facts** (`agent/facts.rs`). `facts` answers the session's view in one line, `{"type": "facts", …}`, decided once at
 launch and kept on the session's handle:
