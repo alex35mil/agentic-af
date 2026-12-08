@@ -16,6 +16,7 @@ mod models;
 mod projects;
 mod protocol;
 mod refusals;
+mod relations;
 mod route;
 mod rpc;
 mod socket;

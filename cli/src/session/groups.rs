@@ -98,7 +98,11 @@ impl Tree<'_> {
     fn own_session(&self, parent: &ParentRecord) -> Option<SessionKey> {
         self.sessions
             .iter()
-            .filter(|s| s.item.as_ref().is_some_and(|item| same_item(&item.id, &parent.item_id)))
+            .filter(|s| {
+                s.item
+                    .as_ref()
+                    .is_some_and(|item| same_item(&item.id.to_string(), &parent.item_id))
+            })
             .max_by_key(|s| (is_live(s), s.key))
             .map(|s| s.key)
     }
@@ -109,15 +113,17 @@ impl Tree<'_> {
         let mut children = Vec::new();
         let mut nested = std::collections::BTreeSet::new();
         for session in self.sessions {
-            let Some(item) = session.item.as_ref() else { continue };
+            let Some(item) = session.item.as_ref().map(|item| item.id.to_string()) else {
+                continue;
+            };
             if Some(session.key) == own {
                 continue;
             }
-            match self.parent_of(&item.id) {
+            match self.parent_of(&item) {
                 Some(nearest) if same_item(&nearest.item_id, &parent.item_id) => {}
                 Some(_) | None => continue,
             }
-            match self.record_of(&item.id) {
+            match self.record_of(&item) {
                 // A child that is a parent itself: its group, nested here, once; or, holding nothing but its own
                 // session, that session as an ordinary child.
                 Some(child_parent) => {
@@ -175,9 +181,12 @@ fn is_live(session: &SessionEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{
-        Lifecycle, Placement, Record, TrackerItem,
-        lifecycle::{Run, Step},
+    use crate::{
+        relations::TrackerItem,
+        session::{
+            Lifecycle, Placement, Record,
+            lifecycle::{Run, Step},
+        },
     };
 
     fn session(key: SessionKey, project: &str, item: Option<&str>) -> SessionEntry {
@@ -187,9 +196,10 @@ mod tests {
             mode: crate::launch::LaunchMode::Sandbox,
             title: None,
             item: item.map(|id| TrackerItem {
-                id: id.into(),
+                id: id.parse().unwrap(),
                 reference: None,
                 title: "t".into(),
+                url: None,
             }),
             placement: Placement::Source {
                 lifecycle: Lifecycle::Creating {

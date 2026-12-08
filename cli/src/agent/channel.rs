@@ -484,6 +484,58 @@ pub enum Request {
     /// when it's the project's tracker or forge server, the session's context panel reads its facts again
     /// (`daemon/context.rs`).
     Changed { server: String },
+    /// A workflow entity started in this session (`relations.rs`): the session takes its item up.
+    EntityStarted {
+        directory: std::path::PathBuf,
+        owner: crate::relations::EntityOwner,
+        shape: crate::relations::EntityShape,
+        #[serde(default)]
+        parent: Option<crate::relations::ItemId>,
+    },
+    /// A recorded entity's facts changed: its branch, kind, parent, or directory.
+    EntityChanged {
+        directory: std::path::PathBuf,
+        owner: crate::relations::EntityOwner,
+        shape: crate::relations::EntityShape,
+        #[serde(default)]
+        parent: Option<crate::relations::ItemId>,
+    },
+    /// An entity's plan was published at `url`.
+    PlanPublished { directory: std::path::PathBuf, url: String },
+    /// A parent's planned children, in plan order.
+    ChildrenPlanned {
+        parent: crate::relations::ItemId,
+        children: Vec<crate::relations::TrackerItem>,
+    },
+    /// An entity opened a pull request; a part's carries its title.
+    PullRecorded {
+        directory: std::path::PathBuf,
+        repository: crate::relations::Repository,
+        number: u64,
+        url: String,
+        head: String,
+        target: String,
+        #[serde(default)]
+        part: Option<super::relations::PartRequest>,
+    },
+    /// A workflow tool set an item's lifecycle.
+    ItemStatus {
+        item: crate::relations::ItemId,
+        status: crate::relations::Lifecycle,
+    },
+    /// A workflow tool set an item's Phase, or cleared it (`null`).
+    ItemPhase {
+        item: crate::relations::ItemId,
+        phase: Option<crate::relations::Phase>,
+    },
+    /// A workflow tool set a pull request's state: opened, merged, closed.
+    PullState {
+        repository: crate::relations::Repository,
+        number: u64,
+        state: crate::session::context::PullState,
+    },
+    /// An entity and its relations, by its directory or its item.
+    Relations { by: super::relations::ByRequest },
 }
 
 impl Request {
@@ -501,6 +553,15 @@ impl Request {
             Request::Lift { .. } => "lift",
             Request::Lifts {} => "lifts",
             Request::Changed { .. } => "changed",
+            Request::EntityStarted { .. } => "entity_started",
+            Request::EntityChanged { .. } => "entity_changed",
+            Request::PlanPublished { .. } => "plan_published",
+            Request::ChildrenPlanned { .. } => "children_planned",
+            Request::PullRecorded { .. } => "pull_recorded",
+            Request::ItemStatus { .. } => "item_status",
+            Request::ItemPhase { .. } => "item_phase",
+            Request::PullState { .. } => "pull_state",
+            Request::Relations { .. } => "relations",
         }
     }
 
@@ -525,6 +586,16 @@ impl Request {
             Request::Lift { .. } => Asks::When(super::lift::LiftAnswer::OFFERED),
             Request::Lifts {} => Asks::Never,
             Request::Changed { .. } => Asks::Never,
+            // The workflow tools report what they did; the tracker and forge stay the truth.
+            Request::EntityStarted { .. }
+            | Request::EntityChanged { .. }
+            | Request::PlanPublished { .. }
+            | Request::ChildrenPlanned { .. }
+            | Request::PullRecorded { .. }
+            | Request::ItemStatus { .. }
+            | Request::ItemPhase { .. }
+            | Request::PullState { .. }
+            | Request::Relations { .. } => Asks::Never,
         }
     }
 }
@@ -561,6 +632,10 @@ pub enum Authorized {
     Changed {
         session: SessionKey,
         server: String,
+    },
+    Relation {
+        session: SessionKey,
+        request: super::relations::RelationRequest,
     },
 }
 
@@ -626,6 +701,98 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
         (Request::Lifts {}, Caller::Pi { session }) => Ok(Authorized::Lifts { session }),
         (Request::Changed { server }, Caller::Pi { session }) => Ok(Authorized::Changed { session, server }),
         (
+            Request::EntityStarted {
+                directory,
+                owner,
+                shape,
+                parent,
+            },
+            Caller::Pi { session },
+        ) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::EntityStarted(super::relations::EntityRequest {
+                directory,
+                owner,
+                shape,
+                parent,
+            }),
+        }),
+        (
+            Request::EntityChanged {
+                directory,
+                owner,
+                shape,
+                parent,
+            },
+            Caller::Pi { session },
+        ) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::EntityChanged(super::relations::EntityRequest {
+                directory,
+                owner,
+                shape,
+                parent,
+            }),
+        }),
+        (Request::PlanPublished { directory, url }, Caller::Pi { session }) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::PlanPublished { directory, url },
+        }),
+        (Request::ChildrenPlanned { parent, children }, Caller::Pi { session }) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::ChildrenPlanned { parent, children },
+        }),
+        (
+            Request::PullRecorded {
+                directory,
+                repository,
+                number,
+                url,
+                head,
+                target,
+                part,
+            },
+            Caller::Pi { session },
+        ) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::PullRecorded {
+                directory,
+                repository,
+                number,
+                url,
+                head,
+                target,
+                part,
+            },
+        }),
+        (Request::ItemStatus { item, status }, Caller::Pi { session }) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::ItemStatus { item, status },
+        }),
+        (Request::ItemPhase { item, phase }, Caller::Pi { session }) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::ItemPhase { item, phase },
+        }),
+        (
+            Request::PullState {
+                repository,
+                number,
+                state,
+            },
+            Caller::Pi { session },
+        ) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::PullState {
+                repository,
+                number,
+                state,
+            },
+        }),
+        (Request::Relations { by }, Caller::Pi { session }) => Ok(Authorized::Relation {
+            session,
+            request: super::relations::RelationRequest::Relations { by },
+        }),
+        (
             request @ (Request::Write { .. }
             | Request::Delete { .. }
             | Request::Rename { .. }
@@ -635,7 +802,16 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
             | Request::Changed { .. }
             | Request::WorkerCreate { .. }
             | Request::WorkerList {}
-            | Request::WorkerDelete { .. }),
+            | Request::WorkerDelete { .. }
+            | Request::EntityStarted { .. }
+            | Request::EntityChanged { .. }
+            | Request::PlanPublished { .. }
+            | Request::ChildrenPlanned { .. }
+            | Request::PullRecorded { .. }
+            | Request::ItemStatus { .. }
+            | Request::ItemPhase { .. }
+            | Request::PullState { .. }
+            | Request::Relations { .. }),
             Caller::PiChild { .. } | Caller::Call { .. } | Caller::Launcher { .. },
         ) => Err(not_allowed(&request)),
         (request @ Request::Launched { .. }, Caller::Pi { .. } | Caller::PiChild { .. } | Caller::Call { .. }) => {
@@ -843,6 +1019,15 @@ mod tests {
             r#"{"token":"t","request":{"type":"worker_list"}}"#,
             r#"{"token":"t","request":{"type":"worker_delete","path":"/p/r.workers/x"}}"#,
             r#"{"token":"t","request":{"type":"changed","server":"github"}}"#,
+            r#"{"token":"t","request":{"type":"entity_started","directory":"/p/.piton/.local/tasks/1-x","owner":{"kind":"tracked","item":{"id":"github:o/r#1","title":"X"}},"shape":{"kind":"task","branch":{"name":"1-x","start":"main","target":"main"}}}}"#,
+            r#"{"token":"t","request":{"type":"entity_changed","directory":"/p/.piton/.local/tasks/1-x","owner":{"kind":"local","title":"X"},"shape":{"kind":"parent_task","branches":{"base":"main","relation":"none"}},"parent":"github:o/r#9"}}"#,
+            r#"{"token":"t","request":{"type":"plan_published","directory":"/p/.piton/.local/tasks/1-x","url":"https://u"}}"#,
+            r#"{"token":"t","request":{"type":"children_planned","parent":"linear:project:p","children":[{"id":"linear:issue:i","reference":"ENG-1","title":"T"}]}}"#,
+            r#"{"token":"t","request":{"type":"pull_recorded","directory":"/p/.piton/.local/tasks/1-x","repository":"o/r","number":2,"url":"https://u","head":"1-x","target":"main","part":{"title":"First"}}}"#,
+            r#"{"token":"t","request":{"type":"item_status","item":"github:o/r#1","status":"in_review"}}"#,
+            r#"{"token":"t","request":{"type":"item_phase","item":"github:o/r#1","phase":null}}"#,
+            r#"{"token":"t","request":{"type":"pull_state","repository":"o/r","number":2,"state":"merged"}}"#,
+            r#"{"token":"t","request":{"type":"relations","by":{"kind":"item","item":"github:o/r#1"}}}"#,
         ];
         let allowed = |line: &str, caller| {
             let request = serde_json::from_str::<Envelope>(line).unwrap().request;
@@ -883,8 +1068,25 @@ mod tests {
                 [true, false, false, false],
                 // Only pi's process reports its MCP writes: its MCP calls run there.
                 [true, false, false, false],
+                // Relations: only pi's process, where the workflow tools run, records and reads them.
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
             ]
         );
+        for line in &lines[13..] {
+            assert_eq!(
+                serde_json::from_str::<Envelope>(line).unwrap().request.asks(),
+                Asks::Never,
+                "{line}"
+            );
+        }
         let request = serde_json::from_str::<Envelope>(lines[1]).unwrap().request;
         assert_eq!(
             authorize(request, child).unwrap_err().to_string(),
@@ -965,6 +1167,16 @@ mod tests {
             r#"{"token":"t","request":{"type":"facts","x":1}}"#,
             r#"{"token":"t","request":{"type":"lift","targets":[{"kind":"exec","path":"/x"}],"reason":"r"}}"#,
             r#"{"token":"t","request":{"type":"lifts","x":1}}"#,
+            // Relations: an ID that isn't one, a lifecycle, Phase, or state that doesn't exist, a stray field, a
+            // repository without its owner, a local Epic's shape with a Task's field.
+            r#"{"token":"t","request":{"type":"item_status","item":"pr:12","status":"done"}}"#,
+            r#"{"token":"t","request":{"type":"item_status","item":"github:o/r#1","status":"shipped"}}"#,
+            r#"{"token":"t","request":{"type":"item_phase","item":"github:o/r#1","phase":"testing"}}"#,
+            r#"{"token":"t","request":{"type":"pull_state","repository":"o/r","number":2,"state":"approved"}}"#,
+            r#"{"token":"t","request":{"type":"pull_state","repository":"r","number":2,"state":"open"}}"#,
+            r#"{"token":"t","request":{"type":"relations","by":{"kind":"item","item":"github:o/r#1"},"x":1}}"#,
+            r#"{"token":"t","request":{"type":"entity_started","directory":"/d","owner":{"kind":"local","title":"X"},"shape":{"kind":"epic","branch":{"name":"a","start":"b","target":"c"}}}}"#,
+            r#"{"token":"t","request":{"type":"children_planned","parent":"github:o/r#1","children":[{"id":"x","title":"T"}]}}"#,
         ] {
             assert!(serde_json::from_str::<Envelope>(bad).is_err(), "{bad}");
         }

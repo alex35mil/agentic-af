@@ -1768,7 +1768,13 @@ was given for, when; see "Repository trust"); `sessions` (Piton's sessions: key,
 item, placement and state as a JSON sum type, times; see "Sessions"); `drafts` (every prompt box's unsent text, at
 most 256 KiB, its images' listing as JSON (`images`, migration 4; the files are in the state folder's `attachments/`),
 its target as a JSON sum type, at most one per session); `projects` (canonical source path, last used, for the recent
-list). Rows
+list); and the work relations (migration 6, `relations/`): `items` (an item's stable ID, its reference, title, and
+URL as last seen, and its last-known Status and Phase, each with its source and time), `entities` (an Epic, Task, or
+parent Task per source checkout: planned, with no directory, or started, with its directory and branch contract as a
+JSON sum type; its item, or a local Task's title; its parent; its plan's page), `pulls` (an entity's pull requests, a
+part's order and title, last-known state and checks), `state_changes` (every kept change, with its source and time),
+`session_items` (the items each session took up, in order; the last is its current one), and `workers` (each worker
+the daemon created: path, source, item, base branch). Rows
 decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 
 - `PRAGMA user_version` is the schema version; ordered migrations run at start in one transaction, after a
@@ -2176,11 +2182,37 @@ adds `reason`: `unknown_token`, `wrong_process`, or `not_yet`; `not_allowed` add
 | `worker_create`, `worker_delete` | pi | as `[workers.permissions]` says | once |
 | `worker_list` | pi | no | — |
 | `changed` | pi | no | — |
+| `entity_started`, `entity_changed`, `plan_published`, `children_planned`, `pull_recorded`, `item_status`, `item_phase`, `pull_state`, `relations` | pi | no | — |
 
 The socket server (`agent/socket.rs`) only reads the peer, parses, accepts the token, authorizes the request for its
 caller (`channel::authorize`, exhaustive), and dispatches to the request's handler (`facts.rs`, `write.rs`, `run.rs`,
-`lift.rs`, `workers.rs`, the launch). `lift` and `lifts` are described under "Lifts for pi's live sandbox" below, and
+`lift.rs`, `workers.rs`, `relations.rs`, the launch). `lift` and `lifts` are described under "Lifts for pi's live sandbox" below, and
 `run` from pi's process under "Runs from pi's process".
+
+**Relations** (`agent/relations.rs`, the model in `relations/`, kept in the state database). The workflow tools
+record the work relations as they make them, and read them back, so the daemon knows each one the moment it's made:
+
+- `entity_started {directory, owner, shape, parent?}` records an Epic, Task, or parent Task started in the session's
+  project (a planned child of `parent` becomes started), and the session takes its item up; `entity_changed` updates
+  a recorded one (its branch, kind, parent, or directory). An entity is one row for its life: updates keep it, so its
+  pull requests and children stay linked. `owner` is `{kind: "tracked", item}` or `{kind: "local", title}` (a Task
+  only); `shape` is `{kind: "task", branch: {name, start, target}}`, or `{kind: "epic" | "parent_task", branches:
+  {base, umbrella?, relation}}`.
+- `plan_published {directory, url}`; `children_planned {parent, children}` (a parent's planned Tasks, in plan order;
+  every child planned before must stay listed, a canceled one included); `pull_recorded {directory, repository,
+  number, url, head, target, part?}` (a part's PR takes the next part order).
+- `item_status {item, status}`, `item_phase {item, phase}`, `pull_state {repository, number, state}`: the state a
+  tool just set, kept at once as the tool's intent with the session and time; a live read later confirms or corrects
+  it, and every change is logged (`state_changes`). The tracker and forge stay the truth.
+- `relations {by: {kind: "directory", directory} | {kind: "item", item}}` reads an entity with its item's kept state,
+  its parent, its children in plan order, its pull requests, and the sessions that took it up.
+
+Directories are absolute and must be under the session's source's `.piton/.local/epics/` or `tasks/` (a worker's
+link included); items are stable IDs. Entity requests answer `{type: "relations", entity}`, state requests `{type:
+"item", item}` or `{type: "pull", pull}`, and a request that breaks the relations' rules `{type: "refused_relation",
+refusal: {why, …}, message}` with nothing changed (`outside_shared`, `entity_conflict`, `unknown_entity`,
+`unknown_item`, `unknown_pull`, `unknown_parent`, `parent_is_not_a_parent`, `local_not_task`, `item_elsewhere`,
+`child_missing`, `not_a_part_task`, `pull_elsewhere`).
 
 **Facts** (`agent/facts.rs`). `facts` answers the session's view in one line, `{"type": "facts", …}`, decided once at
 launch and kept on the session's handle:

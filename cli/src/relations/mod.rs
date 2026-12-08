@@ -1,0 +1,36 @@
+//! Work relations: how sessions, tracker items, workflow entities, branches, pull requests, and workers link, and
+//! the last-known state of items and pull requests. The model lives here; `state/relations.rs` keeps it in the state
+//! database, `daemon/relations.rs` runs the operations every caller shares, and `agent/relations.rs` answers a
+//! session's workflow tools over `agent.sock`. Each link is a named, typed relation, never a generic graph.
+//!
+//! - [`item`]: an item's stable ID and its facts as last seen.
+//! - [`entity`]: Epics, Tasks, and parent Tasks: planned or started, their branch contracts, their pull requests.
+//! - [`state`]: last-known Status, Phase, PR state, and checks, with their source and time, and when a new value
+//!   replaces what's kept.
+//! - [`refusal`]: why a request was refused.
+
+pub mod entity;
+mod item;
+mod refusal;
+mod state;
+
+pub use self::{
+    entity::{
+        ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntityView, OwnerView,
+        ParentView, Part, PullFacts, PullView, Repository,
+    },
+    item::{ItemId, ItemView, TrackerItem},
+    refusal::{RelationError, RelationRefusal},
+    state::{Change, ItemStatus, Keeping, Kept, Lifecycle, Phase, Source, keep},
+};
+
+/// A worker as the relations keep it: its folder, its source, the item it's for, and its base branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerRow {
+    pub path: std::path::PathBuf,
+    pub source: std::path::PathBuf,
+    /// The stable ID of what it's for (an incoming pull request's too), as its creation was given it.
+    pub item: Option<String>,
+    pub base: String,
+    pub created_at: u64,
+}

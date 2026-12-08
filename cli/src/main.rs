@@ -9,6 +9,7 @@ mod launch;
 mod logging;
 mod pi;
 mod project;
+mod relations;
 mod session;
 mod setup;
 mod state;

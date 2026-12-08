@@ -9,7 +9,8 @@ use rusqlite::params;
 use super::{StateError, db::State, sqlite};
 use crate::{
     launch::LaunchMode,
-    session::{Draft, DraftKey, Placement, Record, SessionKey, TrackerItem},
+    relations::TrackerItem,
+    session::{Draft, DraftKey, Placement, Record, SessionKey},
 };
 
 /// The longest draft text kept, in bytes.
@@ -84,10 +85,11 @@ impl State {
         rows.into_iter().map(|row| self.decode(row)).collect()
     }
 
-    /// Forgets a session and its draft.
+    /// Forgets a session, its draft, and the items it took up.
     pub fn delete_session(&self, key: SessionKey) -> Result<(), StateError> {
         let conn = self.conn();
         conn.execute("DELETE FROM drafts WHERE session = ?1", params![key as i64])
+            .and_then(|_| conn.execute("DELETE FROM session_items WHERE session = ?1", params![key as i64]))
             .and_then(|_| conn.execute("DELETE FROM sessions WHERE key = ?1", params![key as i64]))
             .map_err(|source| sqlite(self.path(), source))?;
         Ok(())
@@ -281,9 +283,10 @@ mod tests {
             mode: LaunchMode::Host,
             title: Some("Fix login".into()),
             item: Some(TrackerItem {
-                id: "github:o/r#1".into(),
+                id: "github:o/r#1".parse().unwrap(),
                 reference: Some("#1".into()),
                 title: "Fix login".into(),
+                url: None,
             }),
             placement,
             created_at: 5,

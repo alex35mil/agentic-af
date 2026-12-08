@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::SHARED_PATH;
+use crate::relations::ItemId;
 
 /// Where a worker's base came from in the workflow's records, with the branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,53 +22,12 @@ pub enum WorkBase {
     Parent { branch: String },
 }
 
-/// A work item, parsed from the `agent.itemId` form clients send: `github:<owner>/<repo>#<n>`,
-/// `linear:issue:<uuid>`, `linear:project:<uuid>`. Anything else (an incoming PR has a GitHub ID too, and finds no
-/// entity) names no workflow record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Item {
-    GitHub { owner: String, repo: String, number: u64 },
-    LinearIssue { id: String },
-    LinearProject { id: String },
-}
-
-impl Item {
-    /// The same item with GitHub's names lowercased: what equality compares.
-    fn normalized(self) -> Self {
-        match self {
-            Item::GitHub { owner, repo, number } => Item::GitHub {
-                owner: owner.to_lowercase(),
-                repo: repo.to_lowercase(),
-                number,
-            },
-            Item::LinearIssue { .. } | Item::LinearProject { .. } => self,
-        }
-    }
-
-    fn parse(id: &str) -> Option<Self> {
-        if let Some(rest) = id.strip_prefix("github:") {
-            let (repository, number) = rest.rsplit_once('#')?;
-            let (owner, repo) = repository.split_once('/')?;
-            return Some(Item::GitHub {
-                owner: owner.to_string(),
-                repo: repo.to_string(),
-                number: number.parse().ok()?,
-            });
-        }
-        if let Some(id) = id.strip_prefix("linear:issue:") {
-            return Some(Item::LinearIssue { id: id.to_string() });
-        }
-        id.strip_prefix("linear:project:")
-            .map(|id| Item::LinearProject { id: id.to_string() })
-    }
-}
-
 /// The base branch of the work `item_id` names, from the entities' `metadata.json` under `source`'s `.piton/.local/`
 /// (`epics/*`, `tasks/*`, their `tasks/*`, and one subtask level below those). `None` when the item is unknown or
 /// its record has no usable base. A started Task or a parent wins over a parent's list, since its own record is what
 /// its PR targets. Mirrors `childBase` in `pi/workflows/extensions/__lib/parent.ts`.
 pub fn base_for(source: &Path, item_id: &str) -> Option<WorkBase> {
-    let item = Item::parse(item_id)?;
+    let item = ItemId::parse(item_id)?;
     let records: Vec<Metadata> = entity_dirs(&source.join(SHARED_PATH))
         .iter()
         .filter_map(|dir| read_metadata(dir))
@@ -115,7 +75,7 @@ pub struct RecordedPull {
 /// The work record of the entity `item_id` names, from its `metadata.json` and `resource-ids.json` under `source`'s
 /// `.piton/.local/`. `None` when no entity is that item.
 pub fn work_for(source: &Path, item_id: &str) -> Option<WorkRecord> {
-    let item = Item::parse(item_id)?;
+    let item = ItemId::parse(item_id)?;
     entity_dirs(&source.join(SHARED_PATH)).iter().find_map(|dir| {
         let record: Record = serde_json::from_slice(&std::fs::read(dir.join("metadata.json")).ok()?).ok()?;
         if !record.tracker.is(&item) {
@@ -271,8 +231,8 @@ pub fn parents(source: &Path) -> Vec<ParentRecord> {
 
 /// Whether two item IDs name the same item: GitHub's owner and repository compare case-insensitively.
 pub fn same_item(a: &str, b: &str) -> bool {
-    match (Item::parse(a), Item::parse(b)) {
-        (Some(a), Some(b)) => a.normalized() == b.normalized(),
+    match (ItemId::parse(a), ItemId::parse(b)) {
+        (Some(a), Some(b)) => a == b,
         (None, _) | (_, None) => false,
     }
 }
@@ -421,16 +381,16 @@ impl Parent {
     }
 
     /// Whether one of its planned Tasks is `item`.
-    fn lists(&self, item: &Item) -> bool {
+    fn lists(&self, item: &ItemId) -> bool {
         self.task_issues
             .iter()
             .any(|task| match (&task.item, item, &self.tracker) {
                 (
                     TaskItem::Github { issue_number },
-                    Item::GitHub { owner, repo, number },
+                    ItemId::GitHub { owner, repo, number },
                     Tracker::Github { repository, .. },
                 ) => issue_number == number && repository.matches(owner, repo),
-                (TaskItem::Linear { issue_id }, Item::LinearIssue { id }, Tracker::Linear(_)) => issue_id == id,
+                (TaskItem::Linear { issue_id }, ItemId::LinearIssue { id }, Tracker::Linear(_)) => issue_id == id,
                 (TaskItem::Github { .. } | TaskItem::Linear { .. }, _, _) => false,
             })
     }
@@ -519,18 +479,18 @@ impl Tracker {
         }
     }
 
-    fn is(&self, item: &Item) -> bool {
+    fn is(&self, item: &ItemId) -> bool {
         match (self, item) {
             (
                 Tracker::Github {
                     repository, external, ..
                 },
-                Item::GitHub { owner, repo, number },
+                ItemId::GitHub { owner, repo, number },
             ) => external.issue_number == *number && repository.matches(owner, repo),
-            (Tracker::Linear(LinearRecord::Issue { external, .. }), Item::LinearIssue { id }) => {
+            (Tracker::Linear(LinearRecord::Issue { external, .. }), ItemId::LinearIssue { id }) => {
                 &external.issue_id == id
             }
-            (Tracker::Linear(LinearRecord::Project { external, .. }), Item::LinearProject { id }) => {
+            (Tracker::Linear(LinearRecord::Project { external, .. }), ItemId::LinearProject { id }) => {
                 &external.project_id == id
             }
             (Tracker::Github { .. } | Tracker::Linear(_), _) => false,
