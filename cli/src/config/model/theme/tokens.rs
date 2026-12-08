@@ -736,7 +736,12 @@ pub static TOKENS: &[Token] = &[
         "\"{color.accent.fg}\"",
         "The bar at the selected tile's leading edge: its only accent.",
     ),
-    token("tile.selected.indicator.width", Length, "3", "That bar's width."),
+    token(
+        "tile.selected.indicator.width",
+        Length,
+        "\"{marker.width}\"",
+        "That bar's width: the session list's project marker's, so the selected card's bar lines up with it.",
+    ),
     token(
         "meter.normal.color",
         Color,

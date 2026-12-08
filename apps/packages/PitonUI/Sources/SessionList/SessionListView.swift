@@ -68,6 +68,11 @@ struct SessionListView: View {
             // Its bindings while focus is in the list.
             .keymapContext(.sessionList)
             .scrollContentBackground(.hidden)
+            // Room after the last row, so it doesn't sit on the list's bottom edge.
+            .contentMargins(.bottom, theme.space.l, for: .scrollContent)
+            // No scroll bar, as the conversation and the context panel: with a mouse connected the Mac's scroll bars are
+            // always shown and take room.
+            .scrollIndicators(.never)
             .background(GridBackground())
             #if os(macOS)
                 // A click never takes focus from the prompt box, so its caret doesn't blink away and back.

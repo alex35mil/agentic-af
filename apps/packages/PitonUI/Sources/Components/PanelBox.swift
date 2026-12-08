@@ -31,9 +31,11 @@ struct PitonBox<Content: View>: View {
 
     @ViewBuilder
     private var header: some View {
+        // A header that switches the mode takes every click in it: its marks' tooltips show on hover alone on the Mac.
+        let tap: TooltipTap = extended == nil ? .toggles : .containerClicks
         let row = HStack(spacing: theme.space.s) {
             SectionLabel(title)
-            if let problem { ProblemMark(details: problem) }
+            if let problem { ProblemMark(details: problem, tap: tap) }
             Spacer(minLength: theme.space.s)
             if let note {
                 // Ages are relative to now: they tick every minute, not only when the box's facts change.
@@ -43,18 +45,19 @@ struct PitonBox<Content: View>: View {
                         .font(theme.typography.data(.label))
                         .foregroundStyle(theme.dim)
                         .lineLimit(1)
-                        .pitonTooltip(note.details(now: context.date))
+                        .pitonTooltip(note.details(now: context.date), tap: tap)
                 }
             }
             if let extended {
-                // The size of the `chevron.down` symbol it replaced at the label's size: about 0.7 of the size wide,
-                // 0.4 tall, a stroke as light as the label's text beside it (heavier read brighter in the same color).
+                // About as wide as the `chevron.down` symbol it replaced at the label's size (0.7 of the size), and
+                // flatter: 0.3 tall, its arms rising about 41° (the symbol's 46–48° read too sharp at this size); a
+                // stroke as light as the label's text beside it (heavier read brighter in the same color).
                 let size = theme.length("font.label.size")
                 ModeMark(flat: extended.wrappedValue ? 1 : 0)
                     .stroke(
                         theme.dim, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round, lineJoin: .round)
                     )
-                    .frame(width: size * 0.7, height: size * 0.4)
+                    .frame(width: size * 0.7, height: size * 0.3)
                     .frame(width: theme.length("font.body.size"))
             }
         }
@@ -118,13 +121,14 @@ private struct ModeMark: Shape {
 /// A box's warning: a small mark in the warning color whose tooltip holds the details.
 private struct ProblemMark: View {
     let details: String
+    let tap: TooltipTap
     @Environment(\.theme) private var theme
 
     var body: some View {
         Image(systemName: "exclamationmark.triangle.fill")
             .font(theme.typography.data(.label))
             .foregroundStyle(theme.warning.fg)
-            .pitonTooltip(details)
+            .pitonTooltip(details, tap: tap)
             .accessibilityLabel("Out of date: \(details)")
     }
 }
@@ -166,7 +170,7 @@ struct PitonBoxRow<Trailing: View>: View {
             labelView
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .tooltipWhenCut(label.full, tap: link == nil ? .showsFullText : .belongsToRow)
+                .tooltipWhenCut(label.full, tap: link == nil ? .toggles : .containerTaps)
             Spacer(minLength: theme.space.s)
             // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
             trailing()

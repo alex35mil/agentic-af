@@ -27,12 +27,22 @@ struct PitonSelector: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: theme.space.m) {
-                PitonSearchField(
-                    placeholder: model.page.placeholder, text: $model.query, focus: $focused, equals: true)
-                // Hidden while a query is typed: the search covers every tab's rows.
-                if let tabs = model.tabs {
+            ZStack(alignment: .leading) {
+                // Hidden while a query is typed: the search covers every tab's rows. Their height stays, under the
+                // field and taking no width, so the row (the tabs are taller than the field) keeps its height while the
+                // field, and its clear button, take the whole width.
+                if let tabs = model.page.tabs, model.tabs == nil {
                     SelectorTabsView(tabs: tabs)
+                        .hidden()
+                        .frame(width: 0, alignment: .leading)
+                        .accessibilityHidden(true)
+                }
+                HStack(spacing: theme.space.m) {
+                    PitonSearchField(
+                        placeholder: model.page.placeholder, text: $model.query, focus: $focused, equals: true)
+                    if let tabs = model.tabs {
+                        SelectorTabsView(tabs: tabs)
+                    }
                 }
             }
             .onSubmit { model.run(.primary) }

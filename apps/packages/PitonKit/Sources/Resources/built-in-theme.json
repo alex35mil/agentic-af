@@ -71,7 +71,7 @@
     "space.xl": 24.0,
     "space.xs": 4.0,
     "space.xxl": 32.0,
-    "tile.selected.indicator.width": 3.0,
+    "tile.selected.indicator.width": 2.0,
     "tint.opacity": 0.14,
     "toast.duration": 2.4,
     "toggle.height": 20.0,
