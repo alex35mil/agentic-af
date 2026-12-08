@@ -195,7 +195,8 @@ private struct MarkdownTableView: View {
     }
 }
 
-/// A code block: its code plain at once, highlighted when the core answers. Code still streaming stays plain.
+/// A code block: a header with its language and a copy button, then its code, plain at once, highlighted when the core
+/// answers. Code still streaming stays plain.
 private struct MarkdownCodeView: View {
     let code: MarkdownCode
     let highlighter: CodeHighlighter
@@ -203,9 +204,22 @@ private struct MarkdownCodeView: View {
     @State private var highlighted: HighlightedCode?
 
     var body: some View {
-        PitonCode(rows, size: .footnote, height: .whole)
-            .background(theme.base)
-            .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: theme.space.s) {
+                if let language = code.language {
+                    SectionLabel(language)
+                }
+                Spacer(minLength: 0)
+                PitonCopyButton("Copy code") { code.code }
+                    .glyphEdge([.trailing, .vertical])
+            }
+            .padding(.horizontal, theme.space.s)
+            .padding(.vertical, theme.space.xs)
+            PitonDivider()
+            PitonCode(rows, size: .footnote, height: .whole)
+        }
+        .background(theme.base)
+        .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
             .task(id: code) {
                 highlighted = nil
                 guard code.closed else { return }
