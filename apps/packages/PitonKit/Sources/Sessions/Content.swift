@@ -60,6 +60,11 @@ public struct ImageRef: Sendable, Hashable, Identifiable {
     public let id: ImageID
     public let mimeType: String?
 
+    public init(id: ImageID, mimeType: String?) {
+        self.id = id
+        self.mimeType = mimeType
+    }
+
     /// The reference in a content block, or nil when the block isn't one.
     init?(block: JSON) {
         guard block["type"]?.string == "image", case .integer(let id)? = block["image"], id >= 0 else { return nil }

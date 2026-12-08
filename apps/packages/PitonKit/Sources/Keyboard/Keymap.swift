@@ -346,6 +346,9 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.t, [.shift, .command])), .action(.changeThinking)),
                 (KeySequence(KeyChord(.a, [.shift, .command])), .action(.attachImages)),
                 (KeySequence(KeyChord(.i, [.shift, .command])), .action(.focusImages)),
+                // ↩ sends (steering while the agent works), ⌥↩ follows up; ⇧↩ breaks the line.
+                (KeySequence(KeyChord(.return)), .action(.steer)),
+                (KeySequence(KeyChord(.return, [.option])), .action(.followUp)),
             ]),
         // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
@@ -483,9 +486,7 @@ public struct Keymap: Sendable, Hashable {
         if !binding.context.isWithin(action.context) { issues.append(.outsideContext) }
         let first = binding.sequence.first
         if device.reservedChords.contains(first) { issues.append(.reserved) }
-        if !first.hasCommandModifier && !first.key.isFunctionKey && binding.context.acceptsText {
-            issues.append(.plainKey)
-        }
+        if binding.context.takesTyping(first) { issues.append(.plainKey) }
         return issues
     }
 }

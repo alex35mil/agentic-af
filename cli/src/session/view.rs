@@ -35,6 +35,7 @@ use super::{
     compaction::{ActiveCompaction, CompactionTokens, Compactions},
     entries,
     file_change::{Before, FileChange},
+    queue::{Lane, MessageQueue, QueueState},
     runs::{Outcome, Run, Stop, Verbs},
     tool_call::{self, ToolKind},
     tool_view::ToolView,
@@ -125,9 +126,9 @@ pub enum Item {
         timestamp: Option<i64>,
         /// pi's message content: a string or content blocks.
         content: Value,
-        /// How it was queued, when pi took it from its queue and this view saw it.
+        /// How it was queued, when it came from the queue and this view saw it delivered.
         #[serde(skip_serializing_if = "Option::is_none")]
-        delivery: Option<Delivery>,
+        delivery: Option<Lane>,
     },
     Assistant {
         id: ItemId,
@@ -266,7 +267,8 @@ pub struct ViewState {
     /// The model pi answers with, with the thinking levels it supports; none before pi has one.
     pub model: Option<crate::pi::models::ModelOption>,
     pub thinking_level: Option<crate::pi::models::ThinkingLevel>,
-    pub queue: Queue,
+    /// The messages waiting for the agent (`queue.rs`).
+    pub queue: QueueState,
     /// Pending extension dialogs, as pi's `extension_ui_request` records.
     pub dialogs: Vec<Value>,
     /// Pending Piton questions, typed (`agent/question.rs`): answered with `session.decide`.
@@ -283,20 +285,12 @@ pub struct ActiveRun {
     pub verb: String,
 }
 
-/// How a user message was queued before pi took it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    Steer,
-    FollowUp,
-}
-
-/// A user message this view saw pi take from its queue: matched again to its item by time and text when the list is
+/// A user message this view saw delivered from the queue: matched again to its item by time and text when the list is
 /// rebuilt.
 struct Delivered {
     timestamp: Option<i64>,
     text: String,
-    delivery: Delivery,
+    delivery: Lane,
 }
 
 /// A run line this view added: put back after a rebuild where its run ended.
@@ -305,12 +299,6 @@ struct RunLine {
     ended_at: i64,
     outcome: Outcome,
     text: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct Queue {
-    pub steering: Vec<String>,
-    pub follow_up: Vec<String>,
 }
 
 /// What the session task supplies when the view's state is published.
@@ -356,7 +344,8 @@ pub struct View {
     session_name: Option<String>,
     model: Option<crate::pi::models::ModelOption>,
     thinking_level: Option<crate::pi::models::ThinkingLevel>,
-    queue: Queue,
+    /// The messages Piton holds until pi's boundaries (`queue.rs`).
+    queue: MessageQueue,
     state: Option<ViewState>,
     /// A notice about how this pi started (secrets fnox couldn't read), not part of pi's conversation: it follows the
     /// conversation's items, and comes back after it whenever the list is rebuilt.
@@ -364,9 +353,6 @@ pub struct View {
     /// The pairs runs' verbs are picked from (`[verbs]`).
     verbs: Verbs,
     run: Run,
-    /// What the last `queue_update` took out of the queue, until the next `message_start`: pi emits it just before the
-    /// user message it delivers (`docs/pi-findings.md`, "Delivering queued messages").
-    dequeued: Vec<(Delivery, String)>,
     /// What this view saw of the current conversation that pi doesn't persist.
     delivered: Vec<Delivered>,
     run_lines: Vec<RunLine>,
@@ -405,12 +391,11 @@ impl View {
             session_name: None,
             model: None,
             thinking_level: None,
-            queue: Queue::default(),
+            queue: MessageQueue::default(),
             state: None,
             startup_notice: None,
             verbs: Verbs::default(),
             run: Run::Idle,
-            dequeued: Vec::new(),
             delivered: Vec::new(),
             run_lines: Vec::new(),
             held_lines: Vec::new(),
@@ -426,7 +411,6 @@ impl View {
     /// The conversation was replaced (switch, new session, fork, clone): what this view saw of the old one goes, so it
     /// never lands in another conversation, or a copy of this one.
     pub fn forget_conversation(&mut self) {
-        self.dequeued.clear();
         self.delivered.clear();
         self.run_lines.clear();
         self.held_lines.clear();
@@ -532,8 +516,37 @@ impl View {
         Some((FileChange::of_call(name, args)?, before))
     }
 
-    pub fn image(&self, id: ImageId) -> Option<&Image> {
-        self.images.get(&id)
+    /// An image of the conversation, or of a queued message.
+    pub fn image(&self, id: ImageId) -> Option<Image> {
+        if let Some(image) = self.images.get(&id) {
+            return Some(image.clone());
+        }
+        self.queue.image(id).map(|i| Image {
+            mime_type: Some(i.mime_type.clone()),
+            data: i.data.clone(),
+        })
+    }
+
+    /// The messages held until pi's boundaries. A change to them shows once the state is published.
+    pub fn queue_mut(&mut self) -> &mut MessageQueue {
+        &mut self.queue
+    }
+
+    /// A new id for an image served with `session.image` (a queued message's).
+    pub fn next_image_id(&mut self) -> ImageId {
+        let id = self.next_image;
+        self.next_image += 1;
+        id
+    }
+
+    /// The prompt box is sent (`MessageQueue::send`): images new in an edited message get ids this view serves them under.
+    pub fn send_queued(&mut self, content: super::queue::BoxContent) -> super::queue::Sent {
+        let next_image = &mut self.next_image;
+        self.queue.send(content, || {
+            let id = *next_image;
+            *next_image += 1;
+            id
+        })
     }
 
     /// What a client that has view `view` up to `seq` needs to be current: the items changed after `seq` in their final
@@ -609,7 +622,7 @@ impl View {
             title: self.title(),
             model: self.model.clone(),
             thinking_level: self.thinking_level,
-            queue: self.queue.clone(),
+            queue: self.queue.state(),
             dialogs: input.dialogs,
             questions: input.questions,
             run: self.run.active_verb().map(|verb| ActiveRun { verb: verb.to_string() }),
@@ -902,34 +915,14 @@ impl View {
                         .message_stopped(Stop::of(message.get("stopReason").and_then(Value::as_str)));
                 }
             }
-            "queue_update" => {
-                let queue = Queue {
-                    steering: strings(record.get("steering")),
-                    follow_up: strings(record.get("followUp")),
-                };
-                // Only this update's removals: pi emits the one that takes a message just before it starts, and an
-                // earlier one's (a cleared queue) must not tag a later message.
-                self.dequeued = dequeued(Delivery::Steer, &self.queue.steering, &queue.steering);
-                self.dequeued
-                    .extend(dequeued(Delivery::FollowUp, &self.queue.follow_up, &queue.follow_up));
-                self.queue = queue;
-            }
-            // pi takes a message from its queue just before it starts: the next user message is it, or there's none (a
-            // `clear_queue`).
+            // A message the queue handed pi starts: it's delivered, and says how it was queued.
             "message_start" => {
-                let taken = std::mem::take(&mut self.dequeued);
                 let message = record.get("message").and_then(Value::as_object)?;
                 if message.get("role").and_then(Value::as_str) != Some("user") {
                     return None;
                 }
                 let text = text_of(message.get("content").unwrap_or(&Value::Null));
-                // pi appends image hints after the queued text when it resizes the message's images.
-                let (delivery, _) = taken.into_iter().find(|(_, queued)| {
-                    text == *queued
-                        || text
-                            .strip_prefix(queued.as_str())
-                            .is_some_and(|rest| rest.starts_with("\n\n"))
-                })?;
+                let delivery = self.queue.delivered(&text)?;
                 self.delivered.push(Delivered {
                     timestamp: message.get("timestamp").and_then(Value::as_i64),
                     text,
@@ -937,7 +930,6 @@ impl View {
                 });
             }
             "agent_settled" => {
-                self.dequeued.clear();
                 let aborted = record.get("aborted").and_then(Value::as_bool) == Some(true);
                 let settled = self.run.settle(aborted, std::time::Instant::now())?;
                 return Some(RunLine {
@@ -964,7 +956,7 @@ impl View {
     }
 
     /// How the user message with `timestamp` and `content` was queued, when this view saw pi deliver it.
-    fn delivery_of(&self, timestamp: Option<i64>, content: &Value) -> Option<Delivery> {
+    fn delivery_of(&self, timestamp: Option<i64>, content: &Value) -> Option<Lane> {
         let text = text_of(content);
         self.delivered
             .iter()
@@ -1536,29 +1528,6 @@ fn entry_timestamp(entry: &Map<String, Value>) -> Option<i64> {
     entry.get("timestamp").and_then(Value::as_i64)
 }
 
-/// The messages of one queue in `before` that `after` no longer has, each with how it was queued.
-fn dequeued(delivery: Delivery, before: &[String], after: &[String]) -> Vec<(Delivery, String)> {
-    let mut left: Vec<&String> = after.iter().collect();
-    before
-        .iter()
-        .filter(|text| match left.iter().position(|t| t == text) {
-            Some(i) => {
-                left.remove(i);
-                false
-            }
-            None => true,
-        })
-        .map(|text| (delivery, text.clone()))
-        .collect()
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        Some(_) | None => Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1750,8 +1719,16 @@ mod tests {
         json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"timestamp":5,"stopReason":stop}})
     }
 
-    fn queue(steering: &[&str], follow_up: &[&str]) -> Value {
-        json!({"type":"queue_update","steering":steering,"followUp":follow_up})
+    /// Queues `text` in `lane`, as the extension's `add` does.
+    fn queued(view: &mut View, lane: Lane, text: &str) {
+        view.queue_mut().add(lane, text.into(), Vec::new());
+    }
+
+    /// The hand-off at `boundary`, as the extension's `next` asks for it.
+    fn hand_off(view: &mut View, boundary: super::super::queue::Boundary) -> Option<String> {
+        view.queue_mut()
+            .next(boundary, super::super::queue::Ended::Normally)
+            .map(|h| h.content.text)
     }
 
     fn kinds(view: &View) -> Vec<(String, Value)> {
@@ -1841,10 +1818,11 @@ mod tests {
         );
     }
 
-    /// Delivery as pi 1.5.2 orders it (the probe's `delivery` scenario): a queue update just before the user message it
-    /// takes. A direct prompt and a cleared queue tag nothing.
+    /// A message the queue handed pi says how it was queued when it starts; a direct prompt says nothing, and so does a
+    /// queued message's text sent again as a prompt after it was removed.
     #[test]
     fn queued_messages_say_how_they_were_queued() {
+        use super::super::queue::Boundary;
         let mut view = View::new(1);
         apply_all(
             &mut view,
@@ -1852,23 +1830,33 @@ mod tests {
                 json!({"type":"agent_start"}),
                 user_start("slow", 1),
                 user_end("slow", 1),
-                queue(&["steer me"], &[]),
-                queue(&["steer me"], &["follow me"]),
-                queue(&["steer me"], &["follow me", "cleared"]),
-                assistant_end("stop"),
-                queue(&[], &["follow me", "cleared"]),
+            ],
+        );
+        queued(&mut view, Lane::Steer, "steer me");
+        queued(&mut view, Lane::FollowUp, "follow me");
+        queued(&mut view, Lane::FollowUp, "removed");
+        let removed = view.queue_mut().messages()[2].id;
+        view.queue_mut().remove(removed).unwrap();
+        apply_all(&mut view, vec![assistant_end("stop")]);
+        assert_eq!(hand_off(&mut view, Boundary::TurnEnd).as_deref(), Some("steer me"));
+        apply_all(
+            &mut view,
+            vec![
                 user_start("steer me", 2),
                 user_end("steer me", 2),
-                queue(&[], &["cleared"]),
+                assistant_end("stop"),
+            ],
+        );
+        assert_eq!(hand_off(&mut view, Boundary::AgentEnd).as_deref(), Some("follow me"));
+        apply_all(
+            &mut view,
+            vec![
                 user_start("follow me", 2),
                 user_end("follow me", 2),
-                // clear_queue: the queue empties and no user message follows.
-                queue(&[], &[]),
-                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":3}}),
                 assistant_end("stop"),
                 json!({"type":"agent_settled","aborted":false}),
-                user_start("cleared", 4),
-                user_end("cleared", 4),
+                user_start("removed", 4),
+                user_end("removed", 4),
             ],
         );
         let users: Vec<Value> = kinds(&view)
@@ -1880,45 +1868,25 @@ mod tests {
             users,
             vec![Value::Null, json!("steer"), json!("follow_up"), Value::Null]
         );
+        assert!(view.queue_mut().messages().is_empty());
     }
 
-    /// A cleared queue's message, sent again while the same message streams (the probe's `clear_queue` order: nothing
-    /// starts between them), takes the new send's kind; sent again as a prompt after the run, it has none.
+    /// A queued message shows in the state until it's delivered.
     #[test]
-    fn a_cleared_message_sent_again_is_tagged_as_it_was_sent_again() {
+    fn the_state_shows_the_queue() {
+        use super::super::queue::{Boundary, EntryState};
         let mut view = View::new(1);
-        apply_all(
-            &mut view,
-            vec![
-                json!({"type":"agent_start"}),
-                user_start("go", 1),
-                user_end("go", 1),
-                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":2}}),
-                queue(&[], &["fix the tests"]),
-                // clear_queue
-                queue(&[], &[]),
-                queue(&["fix the tests"], &[]),
-                assistant_end("stop"),
-                queue(&[], &[]),
-                user_start("fix the tests", 3),
-                user_end("fix the tests", 3),
-                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":4}}),
-                queue(&[], &["again"]),
-                // clear_queue, then the run ends with nothing after it.
-                queue(&[], &[]),
-                assistant_end("stop"),
-                json!({"type":"agent_settled","aborted":false}),
-                json!({"type":"agent_start"}),
-                user_start("again", 5),
-                user_end("again", 5),
-            ],
+        queued(&mut view, Lane::FollowUp, "later");
+        let state = state_now(&mut view).unwrap();
+        assert_eq!(state.queue.messages.len(), 1);
+        assert_eq!(state.queue.messages[0].state, EntryState::Waiting);
+        hand_off(&mut view, Boundary::Settled);
+        assert_eq!(
+            state_now(&mut view).unwrap().queue.messages[0].state,
+            EntryState::Sending
         );
-        let users: Vec<Value> = kinds(&view)
-            .into_iter()
-            .filter(|(k, _)| k == "user")
-            .map(|(_, d)| d)
-            .collect();
-        assert_eq!(users, vec![Value::Null, json!("steer"), Value::Null]);
+        apply_all(&mut view, vec![user_start("later", 1)]);
+        assert!(state_now(&mut view).unwrap().queue.messages.is_empty());
     }
 
     /// Tags and run lines survive a rebuild of the same conversation (compaction), and none carry over to another one.
@@ -1927,12 +1895,13 @@ mod tests {
         let mut view = View::new(1);
         apply_all(
             &mut view,
+            vec![json!({"type":"agent_start"}), user_start("go", 1), user_end("go", 1)],
+        );
+        queued(&mut view, Lane::Steer, "also");
+        hand_off(&mut view, super::super::queue::Boundary::TurnEnd);
+        apply_all(
+            &mut view,
             vec![
-                json!({"type":"agent_start"}),
-                user_start("go", 1),
-                user_end("go", 1),
-                queue(&["also"], &[]),
-                queue(&[], &[]),
                 user_start("also", 2),
                 user_end("also", 2),
                 json!({"type":"agent_settled","aborted":true}),
@@ -2615,16 +2584,29 @@ mod tests {
         // the user message says how it was queued, and the run's line (aborted) ends it.
         view.set_verbs(Verbs::new(false, &[["Cooking spaghetti".into(), "Cooked".into()]]));
         let steered = [
-            json!({"type":"queue_update","steering":["also this"],"followUp":[]}),
-            json!({"type":"queue_update","steering":[],"followUp":[]}),
             json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"also this"}],"timestamp":5}}),
             json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"also this"}],"timestamp":5}}),
         ];
         let turn = tool_turn().into_iter().filter(|r| r["type"] != "agent_settled");
-        let run = std::iter::once(json!({"type":"agent_start"}))
-            .chain(turn)
-            .chain(steered);
-        for record in run {
+        let run = std::iter::once(json!({"type":"agent_start"})).chain(turn);
+        // Queued in the daemon's queue and handed over at the turn's end; and a follow-up with an image, waiting.
+        view.queue_mut()
+            .add(super::super::queue::Lane::Steer, "also this".into(), Vec::new());
+        let image = view.next_image_id();
+        view.queue_mut().add(
+            super::super::queue::Lane::FollowUp,
+            "and then this".into(),
+            vec![super::super::queue::QueuedImage {
+                id: image,
+                mime_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        );
+        view.queue_mut().next(
+            super::super::queue::Boundary::TurnEnd,
+            super::super::queue::Ended::Normally,
+        );
+        for record in run.chain(steered) {
             let (k, m) = rec(record);
             for change in view.apply(&k, &m) {
                 lines.push(view.commit(change).line.to_string());

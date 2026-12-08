@@ -3,14 +3,106 @@ import Foundation
 // A session view's state: its queue, dialogs, the questions the daemon asks, and their answers.
 // Mirrored from the daemon: see `Protocol.swift`.
 
+/// The messages waiting for the agent: the daemon holds them until pi's boundaries, so each can be edited, removed, or
+/// switched until it's delivered.
 public struct Queue: Codable, Sendable, Hashable {
-    public let steering: [String]
-    public let followUp: [String]
+    public let messages: [QueuedMessage]
+
+    public init(messages: [QueuedMessage] = []) {
+        self.messages = messages
+    }
+}
+
+/// The daemon's id for a queued message.
+public typealias QueuedMessageID = UInt64
+
+public struct QueuedMessage: Codable, Sendable, Hashable, Identifiable {
+    public let id: QueuedMessageID
+    /// How it's delivered: a steer at the next turn boundary, a follow-up when the run would stop.
+    public let lane: Delivery
+    public let text: String
+    public let images: [QueuedImage]
+    public let state: QueuedState
+
+    public init(id: QueuedMessageID, lane: Delivery, text: String, images: [QueuedImage] = [], state: QueuedState) {
+        self.id = id
+        self.lane = lane
+        self.text = text
+        self.images = images
+        self.state = state
+    }
+
+    /// Whether the user can change it: waiting or kept after an abort.
+    public var changeable: Bool {
+        switch state {
+        case .waiting, .paused: true
+        case .editing, .sending: false
+        }
+    }
+}
+
+/// An image of a queued message, fetched as a conversation's are (`session.image`).
+public struct QueuedImage: Codable, Sendable, Hashable {
+    public let image: ImageID
+    public let mimeType: String
 
     enum CodingKeys: String, CodingKey {
-        case steering
-        case followUp = "follow_up"
+        case image
+        case mimeType = "mime_type"
     }
+}
+
+/// A change to a queued message.
+public enum QueueChange: Sendable, Hashable {
+    case remove(QueuedMessageID)
+    /// Moves it to the other lane (steer or follow-up), at that lane's end.
+    case switchLane(QueuedMessageID)
+    /// Sends it now: first at the next boundary while the agent works, a run of its own when idle.
+    case sendNow(QueuedMessageID)
+    /// Opens it in the prompt box whose draft is `draft`: the box shows it, and gets back what it had when the edit ends.
+    case edit(QueuedMessageID, draft: String)
+    /// Leaves the edit: the message stays as it was.
+    case cancelEdit(draft: String)
+}
+
+/// What a sent message became.
+public enum SentMessage: Sendable, Equatable {
+    /// pi has it (a prompt, a steer, or a follow-up the queue holds).
+    case delivered
+    /// The prompt box held a queued message: it was saved as edited, and the box gets back what it had (nil: empty).
+    case edited(box: Draft?)
+}
+
+/// What a queue change did.
+public enum QueueOutcome: Sendable, Equatable {
+    case done
+    /// The prompt box's draft now (the queued message, or what the box had before): nil when the box is empty.
+    case box(Draft?)
+    /// The daemon couldn't: the message was sent or removed, is with the agent, or is being edited.
+    case refused(QueueRefusal, message: String)
+}
+
+/// Why the daemon refused a queue change.
+public enum QueueRefusal: String, Sendable, Equatable {
+    case alreadySent = "already_sent"
+    case sending
+    case beingEdited = "being_edited"
+    case otherEditing = "other_editing"
+    case notEditing = "not_editing"
+    /// A code this app doesn't know.
+    case other
+}
+
+/// Where a queued message is.
+public enum QueuedState: String, Codable, Sendable, Hashable {
+    /// Waiting for its boundary.
+    case waiting
+    /// Kept after an abort until the user sends it.
+    case paused
+    /// Open in the prompt box.
+    case editing
+    /// Given to the agent: it's being delivered.
+    case sending
 }
 
 public struct ViewState: Codable, Sendable, Hashable {

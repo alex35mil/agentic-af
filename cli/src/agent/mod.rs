@@ -17,6 +17,7 @@
 //!   approved.
 //! - [`lift`]: tokens that widen pi's live sandbox, and the addon pi consumes them with.
 //! - [`workers`]: worker operations an agent asks for: `[workers.permissions]`, the user's questions, and the operation.
+//! - [`queue`]: the queue extension's requests: a message pi would have queued, and the one to hand pi at a boundary.
 
 pub mod answer;
 pub mod block;
@@ -30,6 +31,7 @@ pub mod lift;
 pub mod open;
 mod protected;
 pub mod question;
+pub mod queue;
 pub mod run;
 mod socket;
 pub mod workers;

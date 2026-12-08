@@ -5,6 +5,7 @@ mod asking;
 mod bash_runs;
 mod clients;
 mod context;
+mod handover;
 mod pi_io;
 mod protected_writes;
 mod sandbox_events;
@@ -208,6 +209,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
             ..Default::default()
         },
         context_sent: None,
+        queue_sent: None,
     };
     tokio::spawn(task.run(
         child,
@@ -317,6 +319,8 @@ struct SessionTask {
     context_sent: Option<Arc<str>>,
     /// `[zones.window]` as last handed (`WindowZones`): the task's `config` is the one it started with.
     window_zones: crate::config::Zones,
+    /// The queue as attached clients last got it (pi's `queue_update`, made from the daemon's queue).
+    queue_sent: Option<Value>,
 }
 
 struct Watcher {
@@ -660,6 +664,12 @@ impl SessionTask {
             SessionCmd::NetworkEntrySaved { target, file } => self.network_entry_saved(target, file),
             SessionCmd::Lift { request, reply } => self.lift(request, reply),
             SessionCmd::Lifts(event) => self.lifts_event(event),
+            SessionCmd::Queue { op, reply } => {
+                let _ = reply.send(self.queue_request(op));
+            }
+            SessionCmd::QueueChange { command, reply } => {
+                let _ = reply.send(self.queue_change(command));
+            }
             SessionCmd::Stop { .. } => unreachable!("handled in run"),
         }
     }

@@ -369,15 +369,30 @@ public actor Connection {
     }
 
     /// Sends a message. Repeating it with the same `id` (after a lost reply) reaches pi only once.
+    @discardableResult
     public func sendMessage(
         _ session: SessionKey, text: String, mode: SendMode = .prompt, id: String = UUID().uuidString,
         draft: String? = nil
-    ) async throws {
-        try await send(.sessionSend(session, messageID: id, text: text, mode: mode, draft: draft))
+    ) async throws -> SentMessage {
+        let reply = try await send(.sessionSend(session, messageID: id, text: text, mode: mode, draft: draft))
+        guard reply["disposition"]?.string == "edited" else { return .delivered }
+        let box = reply["draft"]
+        return .edited(box: box == nil || box == .null ? nil : try decode(box, as: Draft.self))
     }
 
     public func abort(_ session: SessionKey) async throws {
         try await send(.sessionAbort(session))
+    }
+
+    /// Changes a queued message. A refusal (it was sent or removed meanwhile) is an outcome, not an error.
+    public func changeQueue(_ session: SessionKey, _ change: QueueChange) async throws -> QueueOutcome {
+        let reply = try await send(.queue(session, change))
+        if let refused = reply["refused"] {
+            let code = QueueRefusal(rawValue: refused["code"]?.string ?? "") ?? .other
+            return .refused(code, message: reply["message"]?.string ?? "refused")
+        }
+        guard let draft = reply["draft"] else { return .done }
+        return .box(draft == .null ? nil : try decode(draft, as: Draft.self))
     }
 
     public func answer(_ session: SessionKey, dialog: String, with answer: DialogAnswer) async throws {

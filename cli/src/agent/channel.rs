@@ -484,6 +484,9 @@ pub enum Request {
     /// when it's the project's tracker or forge server, the session's context panel reads its facts again
     /// (`daemon/context.rs`).
     Changed { server: String },
+    /// The pi package's queue extension: a message pi would have queued, or the one to hand pi at a boundary
+    /// (`queue.rs`).
+    Queue { op: super::queue::QueueOp },
 }
 
 impl Request {
@@ -501,6 +504,7 @@ impl Request {
             Request::Lift { .. } => "lift",
             Request::Lifts {} => "lifts",
             Request::Changed { .. } => "changed",
+            Request::Queue { .. } => "queue",
         }
     }
 
@@ -525,6 +529,7 @@ impl Request {
             Request::Lift { .. } => Asks::When(super::lift::LiftAnswer::OFFERED),
             Request::Lifts {} => Asks::Never,
             Request::Changed { .. } => Asks::Never,
+            Request::Queue { .. } => Asks::Never,
         }
     }
 }
@@ -561,6 +566,10 @@ pub enum Authorized {
     Changed {
         session: SessionKey,
         server: String,
+    },
+    Queue {
+        session: SessionKey,
+        op: super::queue::QueueOp,
     },
 }
 
@@ -625,6 +634,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
         }),
         (Request::Lifts {}, Caller::Pi { session }) => Ok(Authorized::Lifts { session }),
         (Request::Changed { server }, Caller::Pi { session }) => Ok(Authorized::Changed { session, server }),
+        (Request::Queue { op }, Caller::Pi { session }) => Ok(Authorized::Queue { session, op }),
         (
             request @ (Request::Write { .. }
             | Request::Delete { .. }
@@ -633,6 +643,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
             | Request::Lift { .. }
             | Request::Lifts {}
             | Request::Changed { .. }
+            | Request::Queue { .. }
             | Request::WorkerCreate { .. }
             | Request::WorkerList {}
             | Request::WorkerDelete { .. }),

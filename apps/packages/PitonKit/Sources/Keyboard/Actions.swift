@@ -47,6 +47,17 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     /// Whether `self` is `other` or inside it.
     public func isWithin(_ other: KeymapContext) -> Bool { path.contains(other) }
 
+    /// Whether a binding starting with `chord` here would take a key the focused text field types: one without ⌘, ⌃, or
+    /// ⌥ that isn't a function key, where a field can have focus. Return in the prompt box types nothing (it sends;
+    /// ⇧↩ breaks the line), so it can be bound there.
+    public func takesTyping(_ chord: KeyChord) -> Bool {
+        guard !chord.hasCommandModifier, !chord.key.isFunctionKey, acceptsText else { return false }
+        switch self {
+        case .prompt: return chord != KeyChord(.return)
+        case .app, .sessionList, .conversation, .selector: return true
+        }
+    }
+
     public var title: String {
         switch self {
         case .app: "Everywhere"
@@ -101,6 +112,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case attachImages = "attach_images"
     /// The prompt box's images, by keyboard: the first one selected, to move over and delete.
     case focusImages = "focus_images"
+    /// Sends the prompt box: a steer while the agent works, a message when it's idle.
+    case steer
+    /// Sends the prompt box as a follow-up while the agent works (after its run), a message when it's idle.
+    case followUp = "follow_up"
     /// The conversation on screen, up or down by one line (`ConversationMove`).
     case scrollLineUp = "scroll_line_up"
     case scrollLineDown = "scroll_line_down"
@@ -141,6 +156,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .changeThinking: "Change Thinking Level…"
         case .attachImages: "Attach Images…"
         case .focusImages: "Select Images"
+        case .steer: "Send or Steer"
+        case .followUp: "Send or Follow Up"
         case .scrollLineUp: "Scroll Up a Line"
         case .scrollLineDown: "Scroll Down a Line"
         case .scrollLinesUp: "Scroll Up \(Self.scrollStep) Lines"
@@ -160,7 +177,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionExistingWorker, .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions,
             .selectorMenu:
             .selector
-        case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt
+        case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp: .prompt
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
             .scrollToLastResponse:
             .conversation
@@ -175,8 +192,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .newSessionExistingWorker,
             .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
             .changeThinking,
-            .attachImages, .focusImages, .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown,
-            .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
+            .attachImages, .focusImages, .steer, .followUp, .scrollLineUp, .scrollLineDown, .scrollLinesUp,
+            .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
             Set(ClientDevice.allCases)
         }
     }

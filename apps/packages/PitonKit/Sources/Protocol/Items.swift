@@ -196,8 +196,8 @@ public enum NoticeLevel: String, Codable, Sendable {
     case error
 }
 
-/// How a user message was queued before pi took it.
-public enum Delivery: String, Codable, Sendable {
+/// How a message is queued: a steer at the next turn boundary, a follow-up when the run would stop.
+public enum Delivery: String, Codable, Sendable, Hashable {
     case steer
     case followUp = "follow_up"
 }
@@ -207,7 +207,7 @@ public struct UserItem: Codable, Sendable, Hashable {
     public let timestamp: Int64?
     /// pi's content: a string or content blocks.
     public let content: JSON
-    /// How it was queued, when the core saw pi take it from its queue (it can't tell after pi or the daemon restarts).
+    /// How it was queued, when the core saw it delivered from the queue (it can't tell after pi or the daemon restarts).
     public let delivery: Delivery?
 
     public var blocks: [ContentBlock] { ContentBlock.blocks(of: content) }

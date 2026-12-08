@@ -366,6 +366,29 @@ public final class Store {
         await attempt { try await self.require().abort(session) }
     }
 
+    /// Saves the queued message open in `session`'s prompt box as edited (`text`; the box's images, under `draft`, go
+    /// with it): it keeps its place and lane. The box's content as it is after (what it had before the edit), or nil when
+    /// the request failed (`lastError` says why). Not through the outbox: the edit is this box's, now.
+    public func saveEdit(_ session: SessionKey, text: String, draft: String) async -> SentMessage? {
+        do {
+            return try await require().sendMessage(session, text: text, draft: draft)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+
+    /// Changes a queued message: nil when the request failed (`lastError` says why). A refusal (the message was sent or
+    /// removed meanwhile) is an outcome to show.
+    public func changeQueue(_ session: SessionKey, _ change: QueueChange) async -> QueueOutcome? {
+        do {
+            return try await require().changeQueue(session, change)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+
     public func answer(_ session: SessionKey, dialog: String, with answer: DialogAnswer) async -> Bool {
         await attempt { try await self.require().answer(session, dialog: dialog, with: answer) }
     }

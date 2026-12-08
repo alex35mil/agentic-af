@@ -591,3 +591,64 @@ export function run(
         signal,
     )
 }
+
+/** How a queued message is delivered: a steer at the next turn boundary, a follow-up when the run would stop. */
+export type QueueLane = "steer" | "follow_up"
+
+/** One of pi's boundaries: a turn ended, the run would stop, or the run settled. */
+export type QueueBoundary = "turn_end" | "agent_end" | "settled"
+
+/** How the turn or run before a boundary ended. */
+export type QueueEnded = "normally" | "aborted" | "error" | "length"
+
+/** An image block as pi takes it. */
+export interface PiImage {
+    type: "image"
+    data: string
+    mimeType: string
+}
+
+/** The one message to hand pi at a boundary: `deliverAs` is pi's (`steer` or `followUp`). */
+export interface QueueHandover {
+    deliver_as: "steer" | "followUp"
+    text: string
+    images: PiImage[]
+}
+
+type QueueLine = { type: "added" } | { type: "next"; handover: QueueHandover | null } | { type: "ended" }
+
+/** Hands the daemon a message pi would have queued: the daemon holds it until its boundary. */
+export function queueAdd(session: SessionChannel, lane: QueueLane, text: string, images: PiImage[]): Promise<void> {
+    return send<QueueLine, void>(session, { type: "queue", op: { kind: "add", lane, text, images } }, (line) => {
+        switch (line.type) {
+            case "added":
+                return { done: undefined }
+            case "next":
+                throw new Error("piton's daemon answered an add with a hand-off")
+            case "ended":
+                throw new Error("the session ended")
+        }
+    })
+}
+
+/** Asks the daemon for the message to hand pi at `boundary`, after a turn or run that `ended` so. */
+export function queueNext(
+    session: SessionChannel,
+    boundary: QueueBoundary,
+    ended: QueueEnded,
+): Promise<QueueHandover | undefined> {
+    return send<QueueLine, QueueHandover | undefined>(
+        session,
+        { type: "queue", op: { kind: "next", boundary, ended } },
+        (line) => {
+            switch (line.type) {
+                case "next":
+                    return { done: line.handover ?? undefined }
+                case "added":
+                    throw new Error("piton's daemon answered a boundary with an add")
+                case "ended":
+                    return { done: undefined }
+            }
+        },
+    )
+}

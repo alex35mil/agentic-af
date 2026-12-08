@@ -18,8 +18,15 @@ enum PromptState: Equatable {
 enum PromptSend {
     /// The first prompt: a new session's submit, or a failed first run's retry.
     case first((String) -> Void)
-    /// A live session's message: `working` shows Steer (Follow up in its menu) and Abort instead of Send.
-    case live(working: Bool, send: (SendMode, String) -> Void, abort: () -> Void)
+    /// A live session's message: `working` shows Steer (Follow up in its menu) and Abort instead of Send. `editing` is
+    /// the queued message open in the box, sent back to the queue as edited.
+    case live(working: Bool, send: (SendMode, String) -> Void, abort: () -> Void, editing: QueueEditing?)
+}
+
+/// A queued message open in the prompt box: shown above its text with Cancel, which leaves it as it was.
+struct QueueEditing {
+    let lane: Delivery
+    let cancel: () -> Void
 }
 
 /// Every session screen's prompt box: one surface with its images (thumbnails, `AttachmentsRow`) and its text, which
@@ -73,6 +80,9 @@ struct PromptBox<Leading: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
+            if case .live(_, _, _, let editing?) = send {
+                EditingBar(editing: editing)
+            }
             if !images.isEmpty {
                 AttachmentsRow(
                     images: images, library: library, enabled: state == .enabled, selection: imageSelection,
@@ -94,6 +104,10 @@ struct PromptBox<Leading: View>: View {
         .contentShape(Rectangle())
         // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A, ⇧⌘I by default) while focus is in it.
         .keymapContext(.prompt)
+        // ↩ and ⌥↩ (the keymap's `steer` and `follow_up`) while focus is in it.
+        .onChange(of: actions.promptRequests.send) { _, request in
+            if focused { submit(request.mode) }
+        }
         // ⇧⌘I: the first image selected; the selection takes the keys until it ends.
         .onChange(of: actions.promptRequests.focusImages) {
             guard state == .enabled else { return }
@@ -234,9 +248,10 @@ struct PromptBox<Leading: View>: View {
         .foregroundStyle(state == .enabled ? theme.text : theme.dim)
         .focused($focused)
         .disabled(state == .disabled)
-        // Return on a hardware keyboard (Mac, iPad) sends; Option+Return breaks the line. The on-screen
-        // keyboard's Return keeps inserting a newline.
-        .onSubmit { submit(.prompt) }
+        // Return on a hardware keyboard (Mac, iPad) sends: the keymap's `steer` (↩) and `follow_up` (⌥↩) take it first
+        // (`promptRequests.send`); this is the field's own submit, for a Return no binding took. The on-screen keyboard's
+        // Return keeps inserting a newline.
+        .onSubmit { submit(.steer) }
         // Shift+Return also breaks the line, as in chat apps. Lock and keypad state aren't held modifiers.
         .onKeyPress(keys: [.return]) { press in
             press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
@@ -287,7 +302,7 @@ struct PromptBox<Leading: View>: View {
             Button("Send", systemImage: "arrow.up") { submit(.prompt) }
                 .buttonStyle(PromptControl(kind: .icon, primary: true))
                 .disabled(empty)
-        case .live(let working, _, let abort):
+        case .live(let working, _, let abort, _):
             if working {
                 Button("Abort", systemImage: "stop.fill", action: abort)
                     .buttonStyle(PromptControl(kind: .icon, role: .danger))
@@ -347,6 +362,7 @@ struct PromptBox<Leading: View>: View {
         Task { await draft.commit() }
     }
 
+    /// Sends the box: while the agent works as `mode` (a steer or a follow-up); when it's idle, as a message.
     private func submit(_ mode: SendMode) {
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard state == .enabled, !empty else { return }
@@ -354,9 +370,7 @@ struct PromptBox<Leading: View>: View {
         saving = nil
         switch send {
         case .first(let first): first(draft.text)
-        case .live(let working, let live, _):
-            // Return while the agent works steers it, as the Steer button does.
-            live(working && mode == .prompt ? .steer : mode, text)
+        case .live(let working, let live, _, _): live(working ? mode : .prompt, text)
         }
     }
 
@@ -421,5 +435,26 @@ private struct SteerButton: View {
                 MenuEntry(id: "follow", title: "Follow up after", systemImage: "text.append") { send(.followUp) },
             ], close: { actions.menu = nil })
         actions.menu = WindowMenu(anchor: frame, content: AnyView(list))
+    }
+}
+
+/// Above an edited queued message's text: what it is (it isn't sent while it's here, nor what's after it in its lane),
+/// and Cancel. Sending the box (↩ or ⌥↩) saves it in its place and lane.
+private struct EditingBar: View {
+    let editing: QueueEditing
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.space.s) {
+            Image(systemName: "pencil").foregroundStyle(theme.dim)
+            Text(editing.lane == .steer ? "Editing a queued steer" : "Editing a queued follow-up")
+                .font(theme.typography.data(.caption))
+                .foregroundStyle(theme.secondary)
+                .lineLimit(1)
+            Spacer(minLength: theme.space.s)
+            Button("Cancel", action: editing.cancel)
+                .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
+                .help("Leave the queued message as it was")
+        }
     }
 }

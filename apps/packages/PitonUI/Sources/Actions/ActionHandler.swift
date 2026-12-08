@@ -121,6 +121,8 @@ public final class ActionHandler {
             return activeSelector?.model.action(for: action) != nil
         // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
+        // The box on the focus path sends, unless a menu or a modal is open.
+        case .steer, .followUp: return modals.isEmpty && menu == nil
         // The conversation on screen: a live session's, with no modal over it.
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom,
             .scrollToFirstResponse, .scrollToLastResponse:
@@ -151,6 +153,9 @@ public final class ActionHandler {
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
         case .focusImages: promptRequests.focusImages += 1
+        case .steer: promptRequests.send = PromptRequests.Send(mode: .steer, count: promptRequests.send.count + 1)
+        case .followUp:
+            promptRequests.send = PromptRequests.Send(mode: .followUp, count: promptRequests.send.count + 1)
         case .scrollLineUp: scroll(.lines(-1))
         case .scrollLineDown: scroll(.lines(1))
         case .scrollLinesUp: scroll(.lines(-AppAction.scrollStep))
@@ -410,6 +415,13 @@ struct PromptRequests: Equatable {
     var thinking = 0
     var images = 0
     var focusImages = 0
+    /// The box sends: as a steer or a follow-up while the agent works, a message when it's idle.
+    var send = Send(mode: .steer, count: 0)
+
+    struct Send: Equatable {
+        let mode: SendMode
+        let count: Int
+    }
 }
 
 /// The new-session flow opening: how it was entered, and the project on screen, if any.

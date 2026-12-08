@@ -91,6 +91,8 @@ public enum Request: Sendable, Hashable {
     /// A message; `draft` is the prompt box's draft, whose images go with it.
     case sessionSend(SessionKey, messageID: String, text: String, mode: SendMode, draft: String?)
     case sessionAbort(SessionKey)
+    /// A change to a queued message (the state's `queue`).
+    case queue(SessionKey, QueueChange)
     case sessionAnswer(SessionKey, requestID: String, answer: DialogAnswer)
     case sessionDecide(SessionKey, question: String, decision: Decision)
     /// The secrets the live sessions' fnox proxies use.
@@ -301,6 +303,26 @@ public enum Request: Sendable, Hashable {
         case .sessionAbort(let key):
             fields["type"] = .string("session.abort")
             session(key)
+        case .queue(let key, let change):
+            session(key)
+            switch change {
+            case .remove(let message):
+                fields["type"] = .string("queue.remove")
+                fields["message"] = .integer(Int64(message))
+            case .switchLane(let message):
+                fields["type"] = .string("queue.switch")
+                fields["message"] = .integer(Int64(message))
+            case .sendNow(let message):
+                fields["type"] = .string("queue.send")
+                fields["message"] = .integer(Int64(message))
+            case .edit(let message, let draft):
+                fields["type"] = .string("queue.edit")
+                fields["message"] = .integer(Int64(message))
+                fields["draft"] = .string(draft)
+            case .cancelEdit(let draft):
+                fields["type"] = .string("queue.cancel_edit")
+                fields["draft"] = .string(draft)
+            }
         case .sessionAnswer(let key, let requestID, let answer):
             fields["type"] = .string("session.answer")
             session(key)
