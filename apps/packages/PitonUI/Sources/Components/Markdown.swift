@@ -95,8 +95,11 @@ private struct MarkdownBlockView: View {
 }
 
 /// Inline text in the content font: inline code in the code font on its fill (`markdown.code.background`, translucent so
-/// a selection shows through it), links in the accent color. Emphasis, strong, and strikethrough come from the text's own
-/// inline intents.
+/// a selection shows through it, in the theme's small corners, with room on its sides), links in the accent color.
+/// Emphasis, strong, and strikethrough come from the text's own inline intents.
+///
+/// The room around inline code is kerning on the characters on either side of it, not added characters, so a copy has
+/// the text as written. Its fill is drawn by `InlineCodeFills` behind the runs marked `InlineCode`.
 private struct InlineText: View {
     let text: AttributedString
     var size: TextSize = .body
@@ -104,23 +107,82 @@ private struct InlineText: View {
     @Environment(\.typography) private var typography
 
     var body: some View {
-        Text(styled)
+        styled
             .font(typography.content(size))
             .foregroundStyle(theme.text)
             .tint(theme.accent.fg)
+            .textRenderer(
+                InlineCodeFills(
+                    fill: theme.color("markdown.code.background"), room: room,
+                    shape: PitonShape(radius: theme.corner(.s) * 0.75, in: theme))
+            )
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var styled: AttributedString {
+    /// The room on each side of inline code.
+    private var room: CGFloat { theme.space.xs }
+
+    /// The text as one `Text`, its code runs in the code font, marked, and roomed.
+    private var styled: Text {
         var text = text
         let code = typography.data(size)
-        let fill = theme.color("markdown.code.background")
-        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            text[run.range].font = code
-            text[run.range].backgroundColor = fill
+        let ranges = text.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }.map(\.range)
+        for range in ranges {
+            text[range].font = code
+            // Room after it: its last character's kern. Room before it: the character before's.
+            let last = text.index(beforeCharacter: range.upperBound)
+            text[last..<range.upperBound].kern = room * 2
+            if range.lowerBound > text.startIndex {
+                let before = text.index(beforeCharacter: range.lowerBound)
+                text[before..<range.lowerBound].kern = room * 2
+            }
         }
-        return text
+        guard !ranges.isEmpty else { return Text(text) }
+        var result = Text("")
+        for run in text.runs {
+            let part = Text(AttributedString(text[run.range]))
+            let marked =
+                run.inlinePresentationIntent?.contains(.code) == true ? part.customAttribute(InlineCode()) : part
+            result = Text("\(result)\(marked)")
+        }
+        return result
+    }
+}
+
+/// Marks inline code's runs for `InlineCodeFills`.
+private struct InlineCode: TextAttribute {}
+
+/// Draws inline code's fill behind its runs: one shape per stretch of code on a line (a run splits where its kerning
+/// changes), from half the room before it to half the room after it, then the text over it.
+private struct InlineCodeFills: TextRenderer {
+    let fill: Color
+    let room: CGFloat
+    let shape: PitonShape
+
+    var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: room, bottom: 0, trailing: room) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            var stretch: CGRect?
+            for run in line {
+                if run[InlineCode.self] != nil {
+                    stretch = stretch.map { $0.union(run.typographicBounds.rect) } ?? run.typographicBounds.rect
+                } else if let code = stretch {
+                    fill(code, in: &context)
+                    stretch = nil
+                }
+            }
+            if let code = stretch { fill(code, in: &context) }
+        }
+        for line in layout { context.draw(line) }
+    }
+
+    /// The stretch's bounds take its last character's kern (the room after it, `2 room`); the room before it is the
+    /// character before's. The fill reaches half of each.
+    private func fill(_ code: CGRect, in context: inout GraphicsContext) {
+        let rect = CGRect(x: code.minX - room, y: code.minY, width: code.width, height: code.height)
+        context.fill(shape.path(in: rect), with: .color(fill))
     }
 }
 
@@ -173,7 +235,11 @@ private struct MarkdownTableView: View {
                     GridRow { cells(row) }
                 }
             }
-            .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+            // The theme's panel corners, as the code blocks'.
+            .clipShape(PitonShape(.m, in: theme))
+            .overlay(
+                PitonShape(.m, in: theme).inset(by: theme.borderWidth / 2).stroke(
+                    theme.hairline, lineWidth: theme.borderWidth))
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
@@ -214,13 +280,14 @@ private struct MarkdownCodeView: View {
                 PitonCopyButton("Copy code") { code.code }
                     .glyphEdge([.trailing, .vertical])
             }
-            .padding(.horizontal, theme.space.s)
+            .padding(.horizontal, theme.space.m)
             .padding(.vertical, theme.space.xs)
             PitonDivider()
-            PitonCode(rows, size: .footnote, height: .whole)
+            PitonCode(rows, size: .footnote, height: .whole, inset: .roomy)
         }
-        .background(theme.base)
-        .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+        // The theme's panel corners (rounded or chamfered), as cards have.
+        .pitonShape(.m, fill: theme.base, border: theme.hairline)
+        .clipShape(PitonShape(.m, in: theme))
         .task(id: code) {
             highlighted = nil
             guard code.closed else { return }

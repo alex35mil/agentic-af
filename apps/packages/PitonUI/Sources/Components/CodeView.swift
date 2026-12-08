@@ -15,16 +15,38 @@ struct PitonCode: View {
         case bounded, whole
     }
 
+    /// The room around the code: `.tight` for a diff or a file, whose line bands run to the edges; `.roomy` for a
+    /// message's code block, which reads as a block of its own.
+    enum Inset {
+        case tight, roomy
+    }
+
     let rows: [CodeRow]
     var size: TextSize = .footnote
     var height: Height = .bounded
+    var inset: Inset = .tight
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var typography
 
-    init(_ rows: [CodeRow], size: TextSize = .footnote, height: Height = .bounded) {
+    init(_ rows: [CodeRow], size: TextSize = .footnote, height: Height = .bounded, inset: Inset = .tight) {
         self.rows = rows
         self.size = size
         self.height = height
+        self.inset = inset
+    }
+
+    private var horizontal: CGFloat {
+        switch inset {
+        case .tight: theme.space.s
+        case .roomy: theme.space.m
+        }
+    }
+
+    private var vertical: CGFloat {
+        switch inset {
+        case .tight: theme.space.xs
+        case .roomy: theme.space.m
+        }
     }
 
     /// The most lines a `.bounded` stretch holds.
@@ -56,7 +78,7 @@ struct PitonCode: View {
         }
     }
 
-    private var style: CodeStyle { CodeStyle(font: typography.data(size), padding: theme.space.xs) }
+    private var style: CodeStyle { CodeStyle(font: typography.data(size), padding: vertical) }
 
     /// Lines as columns of one text each: the gutters' numbers, the diff markers, and the code. Every line is one line
     /// of each (nothing wraps), so they line up; a diff line's background is a band of that line's height.
@@ -67,7 +89,7 @@ struct PitonCode: View {
             if gutters.markers { Text(markers(lines)).textSelection(.disabled) }
             Text(text(lines, colors: colors)).fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, theme.space.s)
+        .padding(.horizontal, horizontal)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if lines.contains(where: { $0.change != .none }) {
@@ -83,7 +105,7 @@ struct PitonCode: View {
     private func gap(_ lines: Int) -> some View {
         Text(lines > 0 ? "⋯ \(lines) unchanged \(lines == 1 ? "line" : "lines")" : "⋯")
             .foregroundStyle(theme.dim)
-            .padding(.horizontal, theme.space.s)
+            .padding(.horizontal, horizontal)
             .padding(.vertical, theme.space.xs / 2)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
