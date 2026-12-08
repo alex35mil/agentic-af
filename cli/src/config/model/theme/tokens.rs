@@ -967,6 +967,13 @@ pub static TOKENS: &[Token] = &[
         "\"{color.warning.fg}\"",
         "The queue's divider after an abort, while what waits is kept.",
     ),
+    // Markdown in messages.
+    token(
+        "markdown.code.background",
+        Color,
+        "\"{color.ink} @ 0.12\"",
+        "Inline code's fill: a wash of the ink, so it stands out on every surface and a selection shows through it.",
+    ),
     token(
         "layout.panel.width",
         Length,

@@ -94,8 +94,9 @@ private struct MarkdownBlockView: View {
     }
 }
 
-/// Inline text in the content font: inline code in the code font on a faint fill, links in the accent color. Emphasis,
-/// strong, and strikethrough come from the text's own inline intents.
+/// Inline text in the content font: inline code in the code font on its fill (`markdown.code.background`, translucent so
+/// a selection shows through it), links in the accent color. Emphasis, strong, and strikethrough come from the text's own
+/// inline intents.
 private struct InlineText: View {
     let text: AttributedString
     var size: TextSize = .body
@@ -114,7 +115,7 @@ private struct InlineText: View {
     private var styled: AttributedString {
         var text = text
         let code = typography.data(size)
-        let fill = theme.raised
+        let fill = theme.color("markdown.code.background")
         for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
             text[run.range].font = code
             text[run.range].backgroundColor = fill
