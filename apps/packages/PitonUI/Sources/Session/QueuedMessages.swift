@@ -106,15 +106,17 @@ private struct QueuedMessageView: View {
                 .help("Being edited in the prompt box")
                 .accessibilityLabel("Being edited")
         case .waiting, .paused:
+            // Its hit room reaches into the card's padding: the symbol sits at the padding's edge, as the badge does.
             Button("Actions", systemImage: "ellipsis") { openMenu() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
+                .buttonStyle(PitonButton(.glyph, role: .quiet))
                 .help(message.sendable ? "Edit, send now, switch, or remove" : "Edit, switch, or remove")
+                .fixedSize()
                 .onGeometryChange(for: CGRect.self) {
                     $0.frame(in: .global)
                 } action: {
                     frame = $0
                 }
+                .glyphEdge([.trailing, .vertical])
         case .sending:
             EmptyView()
         }
