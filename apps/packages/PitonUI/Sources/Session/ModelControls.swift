@@ -48,12 +48,12 @@ struct ModelControls: View {
         HStack(spacing: theme.space.xs) {
             PitonPicker(
                 selection: Binding(get: { model?.ref }, set: { ref in pick(model: ref) }),
-                options: modelOptions, label: model?.name ?? "Default model", systemImage: "cpu",
+                options: modelOptions, label: model?.name ?? "Default model", icon: .robot,
                 title: "Model", opening: actions.promptRequests.model, open: load)
             PitonPicker(
                 selection: Binding(get: { thinking }, set: { level in pick(thinking: level) }),
                 options: .given(levels.map { PickerOption(value: $0, title: Self.title($0)) }),
-                label: Self.title(thinking), systemImage: "ellipsis.bubble", title: "Thinking",
+                label: Self.title(thinking), icon: .symbol("ellipsis.bubble"), title: "Thinking",
                 opening: actions.promptRequests.thinking
             )
             .disabled(levels.count < 2)
