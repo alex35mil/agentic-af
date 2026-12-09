@@ -115,6 +115,7 @@ struct UserView: View {
                     PitonCopyButton("Copy message", edges: [.trailing, .vertical], reveal: .onHover) { text }
                 }
             }
+            .cardHeading()
             if let markdown {
                 PitonMarkdown(document: markdown, highlighter: highlighter)
             }

@@ -68,6 +68,7 @@ struct ToolRunView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .cardHeading()
     }
 
     /// The second line, collapsed: the call running, or how it ended. A tap expands the block.
