@@ -4,8 +4,10 @@ import SwiftUI
 /// The context panel's boxes, one view each. Each takes its slice of the session's context and whether it's extended;
 /// the panel (`ContextPanel`) orders them and hides the ones with nothing to show.
 
-/// The work item, its Phase, its pull requests (one flat, several as a sublist), and its branch; extended, its plan and
-/// each pull request's checks.
+/// What the session works on: its current item (reference, Status, Phase; extended, its plan), its own pull requests
+/// (one flat, several as a sublist), a parent's children with how many are done, Work › History when it took up more
+/// than one item, and its branch row (a working branch into its target, or the base). Extended adds each pull
+/// request's checks and lists every child and History item.
 struct WorkBox: View {
     let work: SessionContext.Work
     let checkedAt: UInt64?
@@ -18,71 +20,111 @@ struct WorkBox: View {
             title: "Work", note: checkedAt.map { PitonBoxNote(updated: date($0)) }, problem: problem,
             extended: $extended
         ) {
-            PitonBoxRow(
-                work.item.reference ?? work.item.title, detail: work.item.reference == nil ? nil : work.item.title,
-                systemImage: "smallcircle.filled.circle", link: work.item.url
-            ) {
-                if let status = work.item.status { PitonChip(status, role: .accent) }
+            if let current = work.current {
+                currentRows(current)
             }
-            if let phase = work.item.phase {
-                PitonBoxDivider()
-                PitonBoxRow("Phase", systemImage: "circle.lefthalf.filled") { PitonChip(phase) }
-            }
-            if extended, let plan = work.plan {
-                PitonBoxDivider()
-                PitonBoxRow("Plan", systemImage: "list.bullet", link: plan) {
-                    Image(systemName: "arrow.up.right").font(.caption)
-                }
-            }
-            switch work.pullRequests.count {
-            case 0:
-                EmptyView()
-            case 1:
-                PitonBoxDivider()
-                pull(work.pullRequests[0], systemImage: "arrow.triangle.pull", indent: false)
-            default:
-                PitonBoxDivider()
-                PitonBoxRow("Pull requests", systemImage: "arrow.triangle.pull") {
-                    Text(countLabel).font(.caption).monospacedDigit()
-                }
-                ForEach(listedPulls) { pull($0, systemImage: nil, indent: true) }
+            if let history = work.history {
+                WorkHistoryRows(history: history, extended: extended)
             }
             if let branch = work.branch {
-                PitonBoxDivider()
-                PitonBoxRow(.flow(from: branch.name, to: branch.target), systemImage: "arrow.branch")
+                if work.current != nil || work.history != nil { PitonBoxDivider() }
+                switch branch {
+                case .working(let name, let target):
+                    PitonBoxRow(.flow(from: name, to: target), systemImage: "arrow.branch")
+                case .base(let name):
+                    PitonBoxRow("Base", systemImage: "arrow.branch") { PitonBadge(name, lettering: .verbatim) }
+                }
             }
         }
     }
 
-    /// The sublist's rows: all of them when extended; otherwise the open ones (open or draft, or not read yet), since a
-    /// parent's finished children's PRs can be many.
-    private var listedPulls: [SessionContext.PullRequest] {
-        guard !extended else { return work.pullRequests }
-        return work.pullRequests.filter { pull in
-            switch pull.state {
-            case .open?, .draft?, nil: true
-            case .merged?, .closed?: false
+    @ViewBuilder
+    private func currentRows(_ current: SessionContext.CurrentItem) -> some View {
+        PitonBoxRow(
+            current.item.reference ?? current.item.title,
+            detail: current.item.reference == nil ? nil : current.item.title,
+            systemImage: "smallcircle.filled.circle", link: current.item.url
+        ) {
+            if let status = current.item.status { PitonChip(status, role: .accent) }
+        }
+        if let phase = current.item.phase {
+            PitonBoxDivider()
+            PitonBoxRow("Phase", systemImage: "circle.lefthalf.filled") { PitonChip(phase) }
+        }
+        if extended, let plan = current.plan {
+            PitonBoxDivider()
+            PitonBoxRow("Plan", systemImage: "list.bullet", link: plan) {
+                Image(systemName: "arrow.up.right").font(.caption)
+            }
+        }
+        switch current.pullRequests.count {
+        case 0:
+            EmptyView()
+        case 1:
+            PitonBoxDivider()
+            pull(current.pullRequests[0], systemImage: "arrow.triangle.pull", indent: false)
+        default:
+            PitonBoxDivider()
+            PitonBoxRow("Pull requests", systemImage: "arrow.triangle.pull")
+            ForEach(current.pullRequests) { pull($0, systemImage: nil, indent: true) }
+        }
+        if !current.children.isEmpty {
+            PitonBoxDivider()
+            PitonBoxRow("Tasks", systemImage: "checklist") {
+                Text(doneLabel(current.children)).font(.caption).monospacedDigit()
+            }
+            ForEach(Array(listedChildren(current.children).enumerated()), id: \.offset) { _, child in
+                childRow(child)
             }
         }
     }
 
-    /// How many are merged of all: what's finished, so a parent whose children all shipped reads `10/10 merged`
-    /// (`0 open of 10` read as nothing done). A closed one counts in the total, not as merged.
-    private var countLabel: String {
-        let merged = work.pullRequests.filter { pull in
-            switch pull.state {
-            case .merged?: true
-            case .open?, .draft?, .closed?, nil: false
+    /// The children's rows: all of them when extended; otherwise the open ones, since a parent's finished children can
+    /// be many.
+    private func listedChildren(_ children: [SessionContext.WorkChild]) -> [SessionContext.WorkChild] {
+        guard !extended else { return children }
+        return children.filter { child in
+            switch child.progress {
+            case .open: true
+            case .done, .canceled: false
             }
         }
-        return "\(merged.count)/\(work.pullRequests.count) merged"
+    }
+
+    /// How many are done of all, canceled ones left out of both: `3/5 done`.
+    private func doneLabel(_ children: [SessionContext.WorkChild]) -> String {
+        let counted = children.filter { child in
+            switch child.progress {
+            case .open, .done: true
+            case .canceled: false
+            }
+        }
+        let done = counted.filter { child in
+            switch child.progress {
+            case .done: true
+            case .open, .canceled: false
+            }
+        }
+        return "\(done.count)/\(counted.count) done"
+    }
+
+    /// A child: its reference and title, its PR in the detail (`#570 merged`), its Status as a chip.
+    private func childRow(_ child: SessionContext.WorkChild) -> some View {
+        let pull = child.pullRequest.map { pull in
+            ["#\(pull.number)", pull.state.map { $0.label.lowercased() }].compactMap { $0 }.joined(separator: " ")
+        }
+        let detail = [child.reference == nil ? nil : child.title, pull].compactMap { $0 }.joined(separator: " · ")
+        return PitonBoxRow(
+            child.reference ?? child.title, detail: detail.isEmpty ? nil : detail, link: child.url, indent: true
+        ) {
+            if let status = child.status { PitonChip(status) }
+        }
     }
 
     private func pull(_ pull: SessionContext.PullRequest, systemImage: String?, indent: Bool) -> some View {
-        let detail = [pull.child, extended ? pull.checks.map(checks) : nil].compactMap { $0 }.joined(separator: " · ")
+        let detail = extended ? pull.checks.map(checks) : nil
         return PitonBoxRow(
-            "#\(pull.number)", detail: detail.isEmpty ? nil : detail, systemImage: systemImage,
-            link: pull.url, indent: indent
+            "#\(pull.number)", detail: detail, systemImage: systemImage, link: pull.url, indent: indent
         ) {
             if let state = pull.state { PitonChip(state.label, role: state.role) }
         }
@@ -135,14 +177,15 @@ extension SessionContext.PullState {
     }
 }
 
-/// The total diff against the base; extended, the biggest files and how many are uncommitted.
+/// The total diff against the base (the Work box's branch row names it, right above); extended, the biggest files and
+/// how many are uncommitted.
 struct DiffBox: View {
     let diff: SessionContext.Diff
     @Binding var extended: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(title: "Diff vs \(diff.base)", extended: $extended) {
+        PitonBox(title: "Diff", extended: $extended) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space.m) {
                 Text("+\(diff.added)").foregroundStyle(theme.success.fg)
                 Text("−\(diff.removed)").foregroundStyle(theme.danger.fg)

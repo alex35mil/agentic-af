@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use super::{StateError, db::State, sqlite};
 use crate::{
     relations::{
-        Change, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntitySummary,
-        EntityView, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentKind, ParentRecord, ParentView, Part,
-        Phase, PhaseRead, PullFacts, PullView, RecordedPull, RelationError, RelationRefusal, Repository, Source,
-        TrackerItem, WorkBase, WorkRecord, WorkflowState, entity::BranchRelation, keep,
+        Change, ChildRecord, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState,
+        EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentKind, ParentRecord,
+        ParentView, Part, Phase, PhaseRead, PullFacts, PullView, RecordedPull, RelationError, RelationRefusal,
+        Repository, Source, TakenItem, TrackerItem, WorkBase, WorkRecord, WorkflowState, entity::BranchRelation, keep,
     },
     session::{
         SessionKey,
@@ -32,6 +32,24 @@ type Result<T> = std::result::Result<T, RelationError>;
 enum Subject {
     Item { id: ItemId },
     Pull { repository: Repository, number: u64 },
+}
+
+/// Which kind of change [`Tx::last_change_at`] looks for.
+#[derive(Debug, Clone, Copy)]
+enum ChangeKind {
+    Status,
+    PullState,
+}
+
+/// A pull request as the panel's readers take it.
+fn recorded(pull: PullView) -> RecordedPull {
+    RecordedPull {
+        repository: pull.repository,
+        number: pull.number,
+        url: pull.url,
+        state: pull.state,
+        checks: pull.checks,
+    }
 }
 
 /// An `entities` row as stored.
@@ -177,14 +195,6 @@ impl Tx<'_> {
             .query_map(params![parent], EntityRow::read)
             .and_then(Iterator::collect)
             .map_err(|e| self.sql(e))
-    }
-
-    /// An entity's item's reference (`#12`, `ENG-12`), as last seen; none for a local Task or a Linear Project.
-    fn reference(&self, row: &EntityRow) -> Result<Option<String>> {
-        match row.item.as_deref() {
-            Some(item) => Ok(self.item_view(item)?.item.reference),
-            None => Ok(None),
-        }
     }
 
     /// Keeps `new` in an item's `column` (`status`, `phase`) when [`keep`] says so, logging a change.
@@ -408,6 +418,30 @@ impl Tx<'_> {
             )
             .map_err(|e| self.sql(e))?;
         Ok(())
+    }
+
+    /// An entity's latest recorded pull request.
+    fn latest_pull(&self, entity: i64) -> Result<Option<RecordedPull>> {
+        Ok(self.pull_views(entity)?.pop().map(recorded))
+    }
+
+    /// When `subject`'s `kind` of value last changed (Unix ms), from the change log.
+    fn last_change_at(&self, subject: &Subject, kind: ChangeKind) -> Result<Option<u64>> {
+        let kind = match kind {
+            ChangeKind::Status => "status",
+            ChangeKind::PullState => "pull_state",
+        };
+        let at: Option<i64> = self
+            .tx
+            .query_row(
+                "SELECT at FROM state_changes WHERE subject = ?1 AND json_extract(change, '$.kind') = ?2 \
+                 ORDER BY id DESC LIMIT 1",
+                params![self.json(subject)?, kind],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| self.sql(e))?;
+        Ok(at.map(|at| at as u64))
     }
 
     fn log(&self, subject: &Subject, change: &Change, source: Source, at: u64) -> Result<()> {
@@ -1036,37 +1070,99 @@ impl State {
         let Some(row) = tx.entity_by_item(source, item)? else {
             return Ok(None);
         };
-        let mut pull_requests: Vec<RecordedPull> = Vec::new();
-        let mut add = |pulls: Vec<PullView>, child: Option<String>| {
-            for pull in pulls {
-                let listed = pull_requests
-                    .iter()
-                    .any(|p| p.repository == pull.repository && p.number == pull.number);
-                if !listed {
-                    pull_requests.push(RecordedPull {
-                        repository: pull.repository,
-                        number: pull.number,
-                        url: pull.url,
-                        child: child.clone(),
-                        state: pull.state,
-                        checks: pull.checks,
-                    });
-                }
-            }
-        };
-        add(tx.pull_views(row.id)?, None);
+        let pull_requests = tx.pull_views(row.id)?.into_iter().map(recorded).collect();
+        let mut children = Vec::new();
         for child in tx.children(row.id)? {
-            let reference = tx.reference(&child)?;
-            add(tx.pull_views(child.id)?, reference);
-            for grandchild in tx.children(child.id)? {
-                let reference = tx.reference(&grandchild)?;
-                add(tx.pull_views(grandchild.id)?, reference);
-            }
+            let Some(item) = child.item.as_deref() else { continue };
+            children.push(ChildRecord {
+                item: tx.item_view(item)?,
+                pull: tx.latest_pull(child.id)?,
+            });
         }
         Ok(Some(WorkRecord {
             plan: row.plan,
             pull_requests,
+            children,
         }))
+    }
+
+    /// The items `session` took up, in order (the last is its current one), each with its kept state, its entity's
+    /// latest pull request in `source`, and when what it shows last changed.
+    pub fn session_items(&self, source: &Path, session: SessionKey) -> Result<Vec<TakenItem>> {
+        let tx = self.transaction()?;
+        let ids: Vec<String> = {
+            let mut statement = tx
+                .tx
+                .prepare("SELECT item FROM session_items WHERE session = ?1 ORDER BY position")
+                .map_err(|e| tx.sql(e))?;
+            statement
+                .query_map(params![session as i64], |r| r.get(0))
+                .and_then(Iterator::collect)
+                .map_err(|e| tx.sql(e))?
+        };
+        ids.iter()
+            .map(|id| {
+                let item = tx.item_view(id)?;
+                let pull = match tx.entity_by_item(source, &item.item.id)? {
+                    Some(row) => tx.latest_pull(row.id)?,
+                    None => None,
+                };
+                // The PR's state change, else the item's Status change (a PR with no state logged too).
+                let pull_changed = match &pull {
+                    Some(pull) => tx.last_change_at(
+                        &Subject::Pull {
+                            repository: pull.repository.clone(),
+                            number: pull.number,
+                        },
+                        ChangeKind::PullState,
+                    )?,
+                    None => None,
+                };
+                let changed_at = match pull_changed {
+                    Some(at) => Some(at),
+                    None => tx.last_change_at(
+                        &Subject::Item {
+                            id: item.item.id.clone(),
+                        },
+                        ChangeKind::Status,
+                    )?,
+                };
+                Ok(TakenItem { item, pull, changed_at })
+            })
+            .collect()
+    }
+
+    /// Every session's current item: the last one it took up, with its facts as last seen.
+    pub fn current_items(&self) -> Result<std::collections::BTreeMap<SessionKey, TrackerItem>> {
+        let tx = self.transaction()?;
+        type Row = (i64, String, Option<String>, String, Option<String>);
+        let rows: Vec<Row> = {
+            let mut statement = tx
+                .tx
+                .prepare(
+                    "SELECT s.session, i.id, i.reference, i.title, i.url FROM session_items s \
+                     JOIN items i ON i.id = s.item \
+                     WHERE s.position = (SELECT MAX(position) FROM session_items WHERE session = s.session)",
+                )
+                .map_err(|e| tx.sql(e))?;
+            statement
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                .and_then(Iterator::collect)
+                .map_err(|e| tx.sql(e))?
+        };
+        rows.into_iter()
+            .map(|(session, id, reference, title, url)| {
+                Ok((
+                    session as SessionKey,
+                    TrackerItem {
+                        id: tx.item_id(&id)?,
+                        reference,
+                        title,
+                        url,
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Every started Epic and parent Task in `source` with a tracker item, by directory, each with its children's items
@@ -1125,19 +1221,6 @@ impl State {
         tx.put_item(item)?;
         tx.take_up(session, &item.id, at)?;
         tx.commit()
-    }
-
-    /// The items `session` took up, in order: the last is its current one.
-    #[cfg(test)]
-    pub fn session_items(&self, session: SessionKey) -> std::result::Result<Vec<String>, StateError> {
-        let mut statement = self
-            .conn()
-            .prepare("SELECT item FROM session_items WHERE session = ?1 ORDER BY position")
-            .map_err(|e| sqlite(self.path(), e))?;
-        statement
-            .query_map(params![session as i64], |r| r.get(0))
-            .and_then(Iterator::collect)
-            .map_err(|e| sqlite(self.path(), e))
     }
 
     /// The kept changes of `item`, oldest first, as `(change, source)` JSON.
@@ -1259,6 +1342,16 @@ mod tests {
         }
     }
 
+    /// The item IDs `session` took up, in order.
+    fn taken(state: &State, session: SessionKey) -> Vec<String> {
+        state
+            .session_items(Path::new(SOURCE), session)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.item.item.id.to_string())
+            .collect()
+    }
+
     fn refusal<T: std::fmt::Debug>(result: Result<T>) -> RelationRefusal {
         match result {
             Err(RelationError::Refused(refusal)) => refusal,
@@ -1281,7 +1374,7 @@ mod tests {
         let source = Path::new(SOURCE);
         let view = state.start_entity(source, &epic(10), 1, 100).unwrap();
         assert!(matches!(view.state, EntityState::Started { ref shape, .. } if shape.kind() == EntityKind::Epic));
-        assert_eq!(state.session_items(1).unwrap(), ["github:o/r#10"]);
+        assert_eq!(taken(&state, 1), ["github:o/r#10"]);
 
         let planned = state.plan_children(source, &id(10), &[item(12), item(11)]).unwrap();
         assert_eq!(
@@ -1331,11 +1424,7 @@ mod tests {
         // The Epic started again keeps its children.
         let epic_again = state.start_entity(source, &current(&state, epic(10)), 1, 500).unwrap();
         assert_eq!(epic_again.children.len(), 3);
-        assert_eq!(
-            state.session_items(1).unwrap(),
-            ["github:o/r#10"],
-            "already its current item"
-        );
+        assert_eq!(taken(&state, 1), ["github:o/r#10"], "already its current item");
     }
 
     #[test]
@@ -1815,10 +1904,7 @@ mod tests {
         state.take_up_item(9, &item(2), 3).unwrap();
         state.take_up_item(9, &item(1), 4).unwrap();
         state.take_up_item(8, &item(2), 5).unwrap();
-        assert_eq!(
-            state.session_items(9).unwrap(),
-            ["github:o/r#1", "github:o/r#2", "github:o/r#1"]
-        );
+        assert_eq!(taken(&state, 9), ["github:o/r#1", "github:o/r#2", "github:o/r#1"]);
         // The item's facts as last seen: a mention with a URL keeps it, a later one without it keeps it too.
         state
             .take_up_item(
@@ -1841,8 +1927,8 @@ mod tests {
         );
         drop(tx);
         state.delete_session(9).unwrap();
-        assert!(state.session_items(9).unwrap().is_empty());
-        assert_eq!(state.session_items(8).unwrap().len(), 3);
+        assert!(taken(&state, 9).is_empty());
+        assert_eq!(taken(&state, 8).len(), 3);
     }
 
     /// An Epic with an umbrella, its started Task, a planned Task, and a parent Task with a subtask: each item's base
@@ -1928,8 +2014,8 @@ mod tests {
         assert_eq!(base(10), Some(WorkBase::Parent { branch: "main".into() }));
     }
 
-    /// A Task's PRs in recorded order (parts first as recorded); a parent's own, then its children's and grandchildren's
-    /// in plan order, each naming its child, each once; the plan's page.
+    /// A Task's PRs in recorded order (parts first as recorded) and the plan's page; a parent's own PRs, and its direct
+    /// children in plan order, planned and started, each with its latest PR (a grandchild's isn't the Epic's).
     #[test]
     fn a_work_items_plan_and_pull_requests_come_from_the_relations() {
         let dir = tempfile::tempdir().unwrap();
@@ -1964,26 +2050,123 @@ mod tests {
             Some("https://github.com/o/r/issues/12#issuecomment-7")
         );
         assert_eq!(
-            work.pull_requests
-                .iter()
-                .map(|p| (p.number, p.child.clone()))
-                .collect::<Vec<_>>(),
-            [(40, None), (45, None)]
+            work.pull_requests.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [40, 45]
         );
+        assert!(work.children.is_empty());
         let epic = state.work(source, &id(10)).unwrap().unwrap();
         assert_eq!(epic.plan, None);
+        assert!(epic.pull_requests.is_empty(), "its own: none");
         assert_eq!(
-            epic.pull_requests
+            epic.children
                 .iter()
-                .map(|p| (p.number, p.child.clone()))
+                .map(|c| (
+                    c.item.item.reference.clone().unwrap(),
+                    c.pull.as_ref().map(|p| p.number)
+                ))
                 .collect::<Vec<_>>(),
-            [
-                (40, Some("#12".into())),
-                (45, Some("#12".into())),
-                (50, Some("#14".into()))
-            ]
+            [("#11".into(), None), ("#12".into(), Some(45)), ("#13".into(), None)]
+        );
+        let parent_task = state.work(source, &id(13)).unwrap().unwrap();
+        assert_eq!(
+            parent_task
+                .children
+                .iter()
+                .map(|c| c.pull.as_ref().map(|p| p.number))
+                .collect::<Vec<_>>(),
+            [Some(50)]
         );
         assert_eq!(state.work(source, &id(99)).unwrap(), None);
+    }
+
+    /// A session's items with what History shows: each item's latest PR in the source and when its state last changed,
+    /// else when the item's Status did; the current items across sessions.
+    #[test]
+    fn a_sessions_items_carry_their_latest_pull_and_its_last_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        let source = Path::new(SOURCE);
+        state.start_entity(source, &task(1, None), 7, 10).unwrap();
+        state
+            .record_pull(source, Path::new("tasks/1-t"), &pull(5, None), 11)
+            .unwrap();
+        let repository = Repository::try_from("o/r".to_string()).unwrap();
+        let intent = Source::Intent { session: 7 };
+        state
+            .set_pull_state(
+                &repository,
+                5,
+                Kept {
+                    value: PullState::Open,
+                    source: intent,
+                    at: 12,
+                },
+            )
+            .unwrap();
+        state
+            .set_pull_state(
+                &repository,
+                5,
+                Kept {
+                    value: PullState::Merged,
+                    source: Source::Read,
+                    at: 20,
+                },
+            )
+            .unwrap();
+        state.start_entity(source, &task(2, None), 7, 30).unwrap();
+        state
+            .set_item_status(
+                &id(2),
+                Kept {
+                    value: ItemStatus::Lifecycle {
+                        lifecycle: Lifecycle::InProgress,
+                    },
+                    source: intent,
+                    at: 31,
+                },
+            )
+            .unwrap();
+        // #2's PR was recorded with no state ever logged: its Status change is the time.
+        state
+            .record_pull(source, Path::new("tasks/2-t"), &pull(6, None), 32)
+            .unwrap();
+        state.take_up_item(7, &item(3), 40).unwrap();
+        state.take_up_item(8, &item(2), 50).unwrap();
+
+        let items = state.session_items(source, 7).unwrap();
+        let shown: Vec<_> = items
+            .iter()
+            .map(|t| {
+                (
+                    t.item.item.id.to_string(),
+                    t.pull.as_ref().map(|p| p.number),
+                    t.changed_at,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("github:o/r#1".to_string(), Some(5), Some(20)),
+                ("github:o/r#2".to_string(), Some(6), Some(31)),
+                ("github:o/r#3".to_string(), None, None),
+            ]
+        );
+        assert_eq!(
+            items[0].pull.as_ref().and_then(|p| p.state.as_ref()).map(|k| k.value),
+            Some(PullState::Merged)
+        );
+        assert!(
+            state.session_items(Path::new("/p/other"), 7).unwrap()[0].pull.is_none(),
+            "another source"
+        );
+
+        let current = state.current_items().unwrap();
+        assert_eq!(
+            current.iter().map(|(k, i)| (*k, i.id.to_string())).collect::<Vec<_>>(),
+            [(7, "github:o/r#3".to_string()), (8, "github:o/r#2".to_string())]
+        );
     }
 
     /// Every started Epic and parent Task with its children's items in plan order, planned and started; a standalone

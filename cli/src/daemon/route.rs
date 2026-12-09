@@ -432,12 +432,13 @@ impl Daemon {
         Ok(())
     }
 
-    /// The session list: every record but archived ones.
+    /// The session list: every record but archived ones, each with its current item (the latest it took up).
     pub fn session_entries(&self) -> Vec<SessionEntry> {
         let live: BTreeMap<SessionKey, session::LiveInfo> = lock(&self.sessions)
             .iter()
             .map(|(key, handle)| (*key, handle.snapshot().info()))
             .collect();
+        let current = self.current_items();
         let records = lock(&self.records.records);
         let drafts = self.drafts.all();
         let draft_of = |key: SessionKey| {
@@ -448,7 +449,14 @@ impl Daemon {
         };
         records
             .values()
-            .filter_map(|r| SessionEntry::of(r, live.get(&r.key).cloned(), draft_of(r.key)))
+            .filter_map(|r| {
+                SessionEntry::of(
+                    r,
+                    current.get(&r.key).cloned(),
+                    live.get(&r.key).cloned(),
+                    draft_of(r.key),
+                )
+            })
             .collect()
     }
 

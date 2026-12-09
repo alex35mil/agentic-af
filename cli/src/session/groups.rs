@@ -207,7 +207,7 @@ mod tests {
             updated_at: 0,
             message_at: None,
         };
-        SessionEntry::of(&record, None, None).unwrap()
+        SessionEntry::of(&record, None, None, None).unwrap()
     }
 
     fn parent(id: &str, kind: ParentKind, children: &[&str]) -> ParentRecord {

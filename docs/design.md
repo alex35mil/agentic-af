@@ -853,7 +853,7 @@ arrive out of request order.
 
 | Request | Data |
 | --- | --- |
-| `sessions.list` | `{sessions, drafts, groups}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `message_at` is Unix ms of its conversation's newest message, absent until it has one. `groups` is `[{parent: {id, reference?, title, kind: "epic" \| "task"}, session?, children}]`, each child `{kind: "session", session}` or `{kind: "group", group}` (a parent Task's group nested in its Epic's): sessions under their Epic or parent Task, each session once (see the session list). See "Sessions" |
+| `sessions.list` | `{sessions, drafts, groups}`: every session the host keeps but archived ones: `{key, project, checkout, workspace?, mode, title?, item?, state, ..., draft?, updated_at, message_at?}`; and the drafts of sessions not created yet (newest first). `checkout` is `{kind: "source"}`, `{kind: "new_worker"}` (a pending worker), or `{kind: "worker", name}`. `state` is `creating` (`run`, `step`), `live` (`status`, `active_at`: Unix ms of the status's last change or the launch, `clients`, `pid?`, `pi_id?`, `pi_file?`), `failed` (`run`, `step`, `error`, `message`), or `stopped` (resumes any time). `draft` is its prompt box's `{key, text, updated_at}`. `choice` is a first run's model and thinking level until it launches, absent when nothing was chosen. `workspace` is absent until a new worker is created. `item` is the session's current item: the latest it took up (`session_items`), else the one it was created for. `message_at` is Unix ms of its conversation's newest message, absent until it has one. `groups` is `[{parent: {id, reference?, title, kind: "epic" \| "task"}, session?, children}]`, each child `{kind: "session", session}` or `{kind: "group", group}` (a parent Task's group nested in its Epic's): sessions under their Epic or parent Task, each session once (see the session list). See "Sessions" |
 | `sessions.subscribe` | `{}`; then pushes `sessions` and `daemon {state}` lines on change |
 | `daemon.state` | `{state}`: `host_id`, `keep_awake` (enabled), `awake` (held now), `sessions` (live count), `logging` (`policy`, `default`), `credential_refresh` (`state`: `none`, `waiting` with `secrets` and `sessions` (`session`, `title?`, `status`), `restarting`, `ended` with `restarted` and `failed` (`session`, `message`), or `canceled`; see "Credential proxy"), `settings` (each with `key`, `scope` (`host`, `client`, `project`), `value` (a client setting's on this connection's device), `location` (`file` with `placement` `shared`, `local`, or null; or, for a client setting, `devices` with `sections`, the value of each section the file sets, and `section`, the one in effect on this device or null), `value_type` (`bool`, `text`, `text_list`, `integer`, `duration` with `never`, `choice` and `choice_list` with `options`, `map` with `values`), `applies` (`live`, or `restart` with `pending`), `editable`), `settings_error` |
 | `settings.set {scope, key, value, local?, section?}` | `{state}`; the key in the global file of `scope`; `value: null` resets. `host`, `project`: `local` moves the key between the shared and `.local` file; `section` is refused. `client`: `section` (`default`, `mac`, `mobile`, `iphone`, `ipad`) is required and `local` refused; a value sets that section and removes the narrower sections that apply to this connection's device, so it's the one in effect there; `null` removes only that section |
@@ -916,7 +916,7 @@ card's height (some symbols are taller than the text in some fonts). Their densi
 device; Settings > Appearance > Layout):
 
 - **Normal:** `SOURCE` or the worker's name, uppercase, at top left and the state at top right; the title; then the
-  item's reference, a shield in the warning color when it runs on the host (sandbox, the default, shows nothing), and
+  current item's reference (the latest item it took up; no other marks), a shield in the warning color when it runs on the host (sandbox, the default, shows nothing), and
   the devices symbol and the count of attached clients; at the trailing end, `square.and.pencil` when the session's
   prompt box holds an unsent draft (the host's, so every device shows it), then when the conversation last moved
   (`now`, `4m`, `2h`, `3d`, `5w`: `RelativeAge`): its newest message's time, the entry's `message_at`, kept in the session's record as its live
@@ -1104,12 +1104,23 @@ the ones `[context] panels` lists for the device, in that order (unset: all five
 `[context] extended` says (unset: none). A box's header button switches its mode in that session alone, kept in the
 app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
 
-- **Work:** the session's tracker item (reference, Status; a click opens it), its Phase, its pull requests (one as a
-  row, several as a sublist), each with its state, and its branch with its target (two badges, names as written; no row
-  on a detached HEAD or for a branch that is its own target, such as a worker back on `main` after shipping). An Epic's or
-  parent Task's list is its children's PRs (its Tasks', and their subtasks'), each naming its child, after its own;
-  with several, the default shows the open ones, and the count says how many are merged (`8/10 merged`). Extended shows them all, and adds the
-  published plan and each PR's checks.
+- **Work:** what the session works on.
+  - **Current item:** the latest item the session took up (`session_items`: the one it was created for, then each
+    Task its workflow tools start or resume), until it takes up another; a shipped item stays current, Done with its
+    PR merged. Its reference and Status (a click opens it), its Phase, and its own pull requests (one as a row,
+    several as a sublist), each with its state. Extended adds the published plan and each PR's checks.
+  - **A parent's children:** an Epic's or parent Task's Work lists its children in plan order, planned and started,
+    each with its Status and its latest PR's number and state; the `Tasks` row counts them (`3/5 done`, canceled ones
+    left out of both). The default shows the open ones; extended shows them all. A grandchild shows under its own
+    parent Task, not the Epic.
+  - **History** (`WorkHistory`), only when the session took up more than one item: one flat list in the order it took
+    them up, the first its main item, the last its current one (`Now`). An earlier finished one (Done or Canceled)
+    shows its latest PR's state and when it changed, from the change log (`#571 Merged 14:15`); an open one its
+    Status. A click opens the issue. The default shows one row, `#514 · +2 follow-ups`; extended shows every item.
+    History rows show what's kept; the live read doesn't cover them.
+  - **Branch row:** the checked-out branch flowing into its base (two badges, names as written), or `Base main` on the
+    base itself (a worker back on `main` after shipping) or a detached HEAD. With no item, Work shows only the base;
+    with no item and no base, there's no Work box.
 - **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
   recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
   `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
@@ -1161,16 +1172,23 @@ Every read follows an event, never a timer:
 Reads are debounced 2 s per session and run off the session's task. Changes made elsewhere (CI checks finishing, a
 merge on github.com) show at the next of these events.
 
-- **Local** (on every read): the work relations for the item (`State::work`: the plan's page, its PRs in the order
-  they were recorded, a Task's parts included, and a parent's children's in plan order, each naming its child), with
-  the item's and each PR's kept state (see "Relations"), Git (`project/diff.rs`, with the daemon's read-only Git: no
+- **Database first:** when a watcher comes and when a relation is recorded, the daemon first sends the panel from
+  what's kept (the relations and Git, no live read), then reads live after the debounce. Each build is numbered before
+  it reads, and an older one is never sent over a newer one. The Work header's age (`checked_at`) is the newest live
+  read that confirmed the current item's Status or Phase or its own PRs' state or checks; while only workflow tools
+  reported them, there's none.
+- **Local** (on every read): the session's items (`State::session_items`), and the work relations for its current item
+  (`State::work`: the plan's page, its PRs in the order they were recorded, a Task's parts included, and a parent's
+  children in plan order, each with its latest PR), with each item's and PR's kept state (see "Relations"), Git (`project/diff.rs`, with the daemon's read-only Git: no
   hooks or fsmonitor run), pi's stats, and the session's own state.
 - **Live** (only while some app watches, with the tracker's and forge's MCP credentials as the creation route reads
-  them, `tracker/live.rs`): the item's Status and Phase, each PR's state and checks, kept in the relations as a read
+  them, `tracker/live.rs`): the current item's and its children's Status and Phase (one query per tracker, an alias
+  per item; a child the tracker answers as missing, deleted or transferred, is left out and logged, while the current
+  item missing fails the read), the current item's own PRs' and each child's latest PR's state and checks, kept in the relations as a read
   (a Status or Phase name mapped to the workflow's lifecycle and Phase by the tracker's configuration; a Status it
   doesn't list is kept by name, a Phase it doesn't list as none). A value that differs from what's kept replaces it
-  and is logged. A session's read is reused for a minute while it covered every PR listed; a newly listed PR, or a
-  write through the tracker or forge, reads again (a read already running when the write lands keeps nothing). A
+  and is logged. A session's read is reused for a minute while it covered every item and PR listed; a newly listed
+  item or PR, or a write through the tracker or forge, reads again (a read already running when the write lands keeps nothing). A
   failed role writes nothing, so the kept values stay, and the Work box shows the problem. The panel shows what's
   kept, named as the tracker names it.
 
@@ -1778,7 +1796,8 @@ parent Task per source checkout: planned, with no directory, or started, with it
 JSON sum type; its item, or a local Task's title; its parent; its plan's page; and, from migration 7, its workflow
 state as opaque JSON and that state's revision), `pulls` (an entity's pull requests, a
 part's order and title, last-known state and checks), `state_changes` (every kept change, with its source and time),
-`session_items` (the items each session took up, in order; the last is its current one), and `workers` (each worker
+`session_items` (the items each session took up, in order; the last is its current one, which the context panel's
+Work box and the session list follow), and `workers` (each worker
 the daemon created: path, source, item, base branch; the only record of a worker's item and base). Rows
 decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 

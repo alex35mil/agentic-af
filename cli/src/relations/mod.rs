@@ -8,7 +8,8 @@
 //! - [`state`]: last-known Status, Phase, PR state, and checks, with their source and time, and when a new value
 //!   replaces what's kept.
 //! - [`refusal`]: why a request was refused.
-//! - [`work`]: what the daemon's readers take from them: a work item's base, its plan and pull requests, the parents.
+//! - [`work`]: what the daemon's readers take from them: a work item's base, its plan, pull requests, and children,
+//!   the items a session took up, the parents.
 
 pub mod entity;
 mod item;
@@ -24,7 +25,7 @@ pub use self::{
     item::{ItemId, ItemView, TrackerItem},
     refusal::{RelationError, RelationRefusal},
     state::{Change, ItemStatus, Keeping, Kept, Lifecycle, Phase, PhaseRead, Source, keep},
-    work::{ParentKind, ParentRecord, RecordedPull, WorkBase, WorkRecord},
+    work::{ChildRecord, ParentKind, ParentRecord, RecordedPull, TakenItem, WorkBase, WorkRecord},
 };
 
 /// A worker as the relations keep it: its folder, its source, the item it's for, and its base branch.

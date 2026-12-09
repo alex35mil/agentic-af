@@ -1,6 +1,6 @@
-//! A session's work item and pull requests as they are now, for its context panel: the item's tracker Status (and
+//! A session's work items and pull requests as they are now, for its context panel: each item's tracker Status (and
 //! Phase, on a GitHub Project that has the field), and each pull request's state and checks on the forge. One round
-//! trip per role, read with the role's MCP credential as the lists are; a role that's off is skipped, and one that
+//! trip per role (a missing item can take a Linear read one more), read with the role's MCP credential as the lists are; a role that's off is skipped, and one that
 //! fails is a problem next to the other's facts. A Status or Phase name is mapped to the workflow's lifecycle and Phase
 //! by the tracker's configuration, which the daemon keeps ([`Names`] maps them back for display).
 
@@ -33,11 +33,11 @@ pub struct PullStateNow {
     pub checks: Option<Checks>,
 }
 
-/// Both roles' answers, each read on its own. `item` is none when the tracker wasn't read, or doesn't know the item;
-/// `pulls` names the forge's repository when it was read.
+/// Both roles' answers, each read on its own. `items` holds the items the tracker answered for (none when it wasn't
+/// read); `pulls` names the forge's repository when it was read.
 #[derive(Debug, Default)]
 pub struct Live {
-    pub item: Option<ItemState>,
+    pub items: Vec<(ItemId, ItemState)>,
     pub pulls: Option<(Repository, Vec<PullStateNow>)>,
     pub problems: Vec<(ListedRole, String)>,
 }
@@ -144,9 +144,9 @@ fn phase_of(values: &PhaseValues, name: Option<&str>) -> Option<Phase> {
         .find(|phase| phase_name(values, *phase) == name)
 }
 
-/// The item `item_id` names and the pull requests `pulls` (numbers in the forge's repository), as `workspace`'s tracker
-/// and forge say now.
-pub async fn read(context: &Context<'_>, workspace: &std::path::Path, item_id: Option<&str>, pulls: &[u64]) -> Live {
+/// The items `items` names (the session's current item first, then its children) and the pull requests `pulls` (numbers
+/// in the forge's repository), as `workspace`'s tracker and forge say now.
+pub async fn read(context: &Context<'_>, workspace: &std::path::Path, items: &[ItemId], pulls: &[u64]) -> Live {
     let mut timings = super::Timings::default();
     let mut live = Live::default();
     let roles = match super::target(context, workspace, &mut timings).await {
@@ -157,10 +157,10 @@ pub async fn read(context: &Context<'_>, workspace: &std::path::Path, item_id: O
             return live;
         }
     };
-    if let (Some(tracker), Some(item_id)) = (roles.tracker, item_id) {
+    if let (Some(tracker), false) = (roles.tracker, items.is_empty()) {
         match tracker {
-            Ok(connection) => match item_state(&connection.client, &connection.tracker, item_id).await {
-                Ok(state) => live.item = state,
+            Ok(connection) => match item_states(&connection.client, &connection.tracker, items).await {
+                Ok(states) => live.items = states,
                 Err(e) => live.problems.push((ListedRole::Tracker, e.to_string())),
             },
             Err(e) => live.problems.push((ListedRole::Tracker, e.to_string())),
@@ -188,76 +188,157 @@ pub async fn read(context: &Context<'_>, workspace: &std::path::Path, item_id: O
     live
 }
 
-/// The item's Status (and Phase) from the tracker. `None` when the tracker doesn't know it (another repository's issue).
-async fn item_state(
+/// The items' Status (and Phase) from the tracker, in one query (each item an alias, `i<n>`). Items this tracker can't
+/// hold (another repository's issue, another provider's) are skipped. One the tracker answers as missing (deleted,
+/// transferred, not visible) is left out and logged, unless it's the first (the session's current item): that fails the
+/// read.
+pub(super) async fn item_states(
     client: &Client,
     tracker: &TrackerProvider,
-    item_id: &str,
-) -> Result<Option<ItemState>, TrackerError> {
+    items: &[ItemId],
+) -> Result<Vec<(ItemId, ItemState)>, TrackerError> {
+    let mut asked: Vec<(usize, &ItemId)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| holds(tracker, item))
+        .collect();
+    // A missing item can null a Linear answer whole (its fields aren't nullable): ask again without it.
+    for _ in 0..=items.len() {
+        if asked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = aliased_read(client, tracker, &asked).await?;
+        for (alias, message) in &read.missing {
+            let index = alias.strip_prefix('i').and_then(|n| n.parse::<usize>().ok());
+            match index {
+                Some(0) => return Err(TrackerError::NotFound(format!("{}: {message}", items[0]))),
+                Some(n) => crate::debug!(
+                    "live read: {} is missing: {message}",
+                    items.get(n).map_or(alias.clone(), ToString::to_string)
+                ),
+                None => {}
+            }
+            asked.retain(|(i, _)| format!("i{i}") != *alias);
+        }
+        if read.data.is_null() {
+            continue;
+        }
+        return Ok(asked
+            .iter()
+            .filter_map(|(index, item)| {
+                let node = aliased(tracker, &read.data, *index)?;
+                Some(((*item).clone(), item_state(tracker, item, node)))
+            })
+            .collect());
+    }
+    Ok(Vec::new())
+}
+
+/// Whether `item` is one `tracker` can read: an issue in its repository, or a Linear issue or Project.
+fn holds(tracker: &TrackerProvider, item: &ItemId) -> bool {
+    match (tracker, item) {
+        (TrackerProvider::GitHub(config), ItemId::GitHub { owner, repo, .. }) => {
+            format!("{owner}/{repo}").eq_ignore_ascii_case(&super::github::repository(config))
+        }
+        (TrackerProvider::Linear(_), ItemId::LinearIssue { .. } | ItemId::LinearProject { .. }) => true,
+        (TrackerProvider::GitHub(_), ItemId::LinearIssue { .. } | ItemId::LinearProject { .. })
+        | (TrackerProvider::Linear(_), ItemId::GitHub { .. }) => false,
+    }
+}
+
+/// The alias `i<index>`'s node in a by-alias answer; none when it's null.
+fn aliased<'a>(tracker: &TrackerProvider, data: &'a Value, index: usize) -> Option<&'a Value> {
+    let pointer = match tracker {
+        TrackerProvider::GitHub(_) => format!("/repository/i{index}"),
+        TrackerProvider::Linear(_) => format!("/i{index}"),
+    };
+    data.pointer(&pointer).filter(|node| !node.is_null())
+}
+
+/// One query for `asked` (each `(index, item)` as alias `i<index>`), read by alias.
+async fn aliased_read(
+    client: &Client,
+    tracker: &TrackerProvider,
+    asked: &[(usize, &ItemId)],
+) -> Result<super::http::AliasedData, TrackerError> {
     match tracker {
         TrackerProvider::GitHub(config) => {
-            let Some((repository, number)) = item_id
-                .strip_prefix("github:")
-                .and_then(|rest| rest.rsplit_once('#'))
-                .and_then(|(repo, n)| Some((repo, n.parse::<u64>().ok()?)))
-            else {
-                return Ok(None);
-            };
-            if !repository.eq_ignore_ascii_case(&super::github::repository(config)) {
-                return Ok(None);
-            }
             let phase = config
                 .fields
                 .phase
                 .as_ref()
                 .map_or("", |p| p.field.as_str())
                 .to_string();
-            let query = "query($owner: String!, $repo: String!, $number: Int!, $status: String!, $phase: String!) { \
-                repository(owner: $owner, name: $repo) { issue(number: $number) { url projectItems(first: 20) { nodes { \
-                project { number owner { ... on User { login } ... on Organization { login } } } \
-                status: fieldValueByName(name: $status) { ... on ProjectV2ItemFieldSingleSelectValue { name } } \
-                phase: fieldValueByName(name: $phase) { ... on ProjectV2ItemFieldSingleSelectValue { name } } \
-                } } } } }";
-            let data = client
-                .data(
+            let fields: String = asked
+                .iter()
+                .filter_map(|(index, item)| match item {
+                    ItemId::GitHub { number, .. } => Some(format!(
+                        "i{index}: issue(number: {number}) {{ url projectItems(first: 20) {{ nodes {{ \
+                         project {{ number owner {{ ... on User {{ login }} ... on Organization {{ login }} }} }} \
+                         status: fieldValueByName(name: $status) {{ ... on ProjectV2ItemFieldSingleSelectValue {{ name }} }} \
+                         phase: fieldValueByName(name: $phase) {{ ... on ProjectV2ItemFieldSingleSelectValue {{ name }} }} \
+                         }} }} }} "
+                    )),
+                    ItemId::LinearIssue { .. } | ItemId::LinearProject { .. } => None,
+                })
+                .collect();
+            let query = format!(
+                "query($owner: String!, $repo: String!, $status: String!, $phase: String!) {{ \
+                 repository(owner: $owner, name: $repo) {{ {fields}}} }}"
+            );
+            Ok(client
+                .data_by_alias(
                     client.endpoints().github.as_str(),
                     Authorization::Bearer,
-                    query,
+                    &query,
                     json!({
                         "owner": config.repository.owner.as_str(),
                         "repo": config.repository.repo.as_str(),
-                        "number": number,
                         "status": config.fields.status.field.as_str(),
                         "phase": phase,
                     }),
+                    &["repository"],
                 )
-                .await?;
-            Ok(github_item(&data, config))
+                .await?)
         }
-        TrackerProvider::Linear(linear) => {
-            let (id, query, values) = match ItemId::parse(item_id) {
-                Some(ItemId::LinearIssue { id }) => (
-                    id,
-                    "query($id: String!) { node: issue(id: $id) { url state { name } } }",
-                    &linear.statuses.issues,
-                ),
-                Some(ItemId::LinearProject { id }) => (
-                    id,
-                    "query($id: String!) { node: project(id: $id) { url status { name } } }",
-                    &linear.statuses.projects,
-                ),
-                Some(ItemId::GitHub { .. }) | None => return Ok(None),
-            };
-            let data = client
-                .data(
+        TrackerProvider::Linear(_) => {
+            let mut variables = serde_json::Map::new();
+            let mut params = Vec::new();
+            let mut fields = String::new();
+            for (index, item) in asked {
+                let (id, field) = match item {
+                    ItemId::LinearIssue { id } => (id, "issue(id: $v) { url state { name } }"),
+                    ItemId::LinearProject { id } => (id, "project(id: $v) { url status { name } }"),
+                    ItemId::GitHub { .. } => continue,
+                };
+                params.push(format!("$v{index}: String!"));
+                variables.insert(format!("v{index}"), Value::String(id.clone()));
+                fields.push_str(&format!("i{index}: {} ", field.replace("$v", &format!("$v{index}"))));
+            }
+            let query = format!("query({}) {{ {fields}}}", params.join(", "));
+            Ok(client
+                .data_by_alias(
                     client.endpoints().linear.as_str(),
                     Authorization::Key,
-                    query,
-                    json!({"id": id}),
+                    &query,
+                    Value::Object(variables),
+                    &[],
                 )
-                .await?;
-            let node = data.get("node").filter(|n| !n.is_null());
-            Ok(node.map(|node| ItemState {
+                .await?)
+        }
+    }
+}
+
+/// An item's state from its node in the answer.
+fn item_state(tracker: &TrackerProvider, item: &ItemId, node: &Value) -> ItemState {
+    match tracker {
+        TrackerProvider::GitHub(config) => github_item(node, config),
+        TrackerProvider::Linear(linear) => {
+            let values = match item {
+                ItemId::LinearProject { .. } => &linear.statuses.projects,
+                ItemId::LinearIssue { .. } | ItemId::GitHub { .. } => &linear.statuses.issues,
+            };
+            ItemState {
                 url: node.get("url").and_then(Value::as_str).map(str::to_string),
                 status: node
                     .pointer("/state/name")
@@ -265,14 +346,13 @@ async fn item_state(
                     .and_then(Value::as_str)
                     .map(|name| status_of(values, name.to_string())),
                 phase: PhaseRead::Unread,
-            }))
+            }
         }
     }
 }
 
 /// The issue's URL and its item on the configured Project board: its Status and Phase there.
-fn github_item(data: &Value, config: &crate::config::tables::tracker::GitHubTracker) -> Option<ItemState> {
-    let issue = data.pointer("/repository/issue").filter(|i| !i.is_null())?;
+fn github_item(issue: &Value, config: &crate::config::tables::tracker::GitHubTracker) -> ItemState {
     let item = issue
         .pointer("/projectItems/nodes")
         .and_then(Value::as_array)
@@ -290,7 +370,7 @@ fn github_item(data: &Value, config: &crate::config::tables::tracker::GitHubTrac
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    Some(ItemState {
+    ItemState {
         url: issue.get("url").and_then(Value::as_str).map(str::to_string),
         status: name("status").map(|name| status_of(&config.fields.status.values, name)),
         phase: match &config.fields.phase {
@@ -298,7 +378,7 @@ fn github_item(data: &Value, config: &crate::config::tables::tracker::GitHubTrac
             Some(field) => PhaseRead::Read(phase_of(&field.values, name("phase").as_deref())),
             None => PhaseRead::Unread,
         },
-    })
+    }
 }
 
 /// Each pull request's state and its head commit's checks, in one query.
@@ -434,31 +514,26 @@ pub(crate) mod tests {
             }
         }))
         .unwrap();
-        let on_board = json!({"repository": {"issue": {"url": "https://u", "projectItems": {"nodes": [
+        let on_board = json!({"url": "https://u", "projectItems": {"nodes": [
             {"project": {"number": 2, "owner": {"login": "O"}},
              "status": {"name": "In Review"}, "phase": {"name": "Execution"}}
-        ]}}}});
+        ]}});
         assert_eq!(
             github_item(&on_board, &config),
-            Some(ItemState {
+            ItemState {
                 url: Some("https://u".into()),
                 status: Some(ItemStatus::Lifecycle {
                     lifecycle: Lifecycle::InReview
                 }),
                 phase: PhaseRead::Read(Some(Phase::Execution)),
-            })
+            }
         );
-        let off_board = json!({"repository": {"issue": {"url": "https://u", "projectItems": {"nodes": []}}}});
-        assert_eq!(
-            github_item(&off_board, &config).map(|s| (s.status, s.phase)),
-            Some((None, PhaseRead::Read(None)))
-        );
+        let off_board = json!({"url": "https://u", "projectItems": {"nodes": []}});
+        let state = github_item(&off_board, &config);
+        assert_eq!((state.status, state.phase), (None, PhaseRead::Read(None)));
         let mut no_phase = config.clone();
         no_phase.fields.phase = None;
-        assert_eq!(
-            github_item(&on_board, &no_phase).map(|s| s.phase),
-            Some(PhaseRead::Unread)
-        );
+        assert_eq!(github_item(&on_board, &no_phase).phase, PhaseRead::Unread);
     }
 
     #[test]

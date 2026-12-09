@@ -8,8 +8,8 @@ use std::path::Path;
 use crate::{
     relations::{
         EntityFacts, EntityRef, EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Kept, ParentRecord, Phase,
-        PhaseRead, PullFacts, PullView, RelationError, Repository, Source, TrackerItem, WorkBase, WorkRecord,
-        WorkerRow, WorkflowState,
+        PhaseRead, PullFacts, PullView, RelationError, Repository, Source, TakenItem, TrackerItem, WorkBase,
+        WorkRecord, WorkerRow, WorkflowState,
     },
     session::{
         SessionKey,
@@ -103,6 +103,27 @@ impl super::Daemon {
     /// What the relations say about `item` in `source`, for its session's panel.
     pub(super) fn work(&self, source: &Path, item: &ItemId) -> Option<WorkRecord> {
         logged(source, "work", lock(&self.state).work(source, item))
+    }
+
+    /// The items `session` took up, in order, with what its panel's History shows.
+    pub(super) fn session_items(&self, source: &Path, session: SessionKey) -> Vec<TakenItem> {
+        logged(
+            source,
+            "session items",
+            lock(&self.state).session_items(source, session).map(Some),
+        )
+        .unwrap_or_default()
+    }
+
+    /// Every session's current item, for the session list.
+    pub(super) fn current_items(&self) -> std::collections::BTreeMap<SessionKey, TrackerItem> {
+        match lock(&self.state).current_items() {
+            Ok(items) => items,
+            Err(e) => {
+                crate::log!("relations: can't read the sessions' current items: {e}");
+                std::collections::BTreeMap::new()
+            }
+        }
     }
 
     /// An item with its kept Status and Phase.

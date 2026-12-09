@@ -96,6 +96,33 @@ impl Client {
         query: &str,
         variables: Value,
     ) -> Result<Posted, HttpError> {
+        let (status, body) = self.send(url, authorization, query, variables).await?;
+        read(url, status, body)
+    }
+
+    /// POSTs a query whose top-level fields under `under` are aliases (`i0`, `i1`, …), one per thing read, and takes a
+    /// partial answer: an alias that came back null with an error whose `path` names it is `missing` (deleted,
+    /// transferred, or not visible), and the others' data is kept. Any other error fails the whole read, as
+    /// [`Client::data`] does.
+    pub async fn data_by_alias(
+        &self,
+        url: &str,
+        authorization: Authorization,
+        query: &str,
+        variables: Value,
+        under: &[&str],
+    ) -> Result<AliasedData, HttpError> {
+        let (status, body) = self.send(url, authorization, query, variables).await?;
+        read_aliased(url, status, body, under)
+    }
+
+    async fn send(
+        &self,
+        url: &str,
+        authorization: Authorization,
+        query: &str,
+        variables: Value,
+    ) -> Result<(u16, Value), HttpError> {
         let header = match authorization {
             Authorization::Bearer => format!("Bearer {}", self.secret.expose()),
             Authorization::Key => self.secret.expose().to_string(),
@@ -128,7 +155,7 @@ impl Client {
                 });
             }
         };
-        read(url, status, body)
+        Ok((status, body))
     }
 
     /// Like [`Client::post`], with an unauthorized reply as an error: the `data` of a successful response.
@@ -227,6 +254,70 @@ fn read(url: &str, status: u16, body: Value) -> Result<Posted, HttpError> {
     }
 }
 
+/// A partial answer by alias: the response's `data` (null when an error nulled it all), and the aliases that came back
+/// null with an error naming them, each with its message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AliasedData {
+    pub data: Value,
+    pub missing: Vec<(String, String)>,
+}
+
+/// A response read by alias ([`Client::data_by_alias`]): every error must name an alias under `under` whose value is
+/// null (or whose data was nulled whole); anything else is an error.
+fn read_aliased(url: &str, status: u16, body: Value, under: &[&str]) -> Result<AliasedData, HttpError> {
+    let message = errors(&body);
+    match status {
+        200 => {}
+        _ => {
+            return Err(HttpError::Status {
+                url: url.into(),
+                status,
+                message,
+            });
+        }
+    }
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    let listed = body
+        .get("errors")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let failed = || HttpError::GraphQl {
+        url: url.into(),
+        message: message.clone(),
+    };
+    let mut missing: Vec<(String, String)> = Vec::new();
+    for error in &listed {
+        let path: Vec<&str> = error
+            .get("path")
+            .and_then(Value::as_array)
+            .map(|p| p.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let alias = match path.split_at_checked(under.len()) {
+            Some((prefix, [alias, ..])) if prefix == under => *alias,
+            Some(_) | None => return Err(failed()),
+        };
+        let mut value = &data;
+        for key in under.iter().chain([&alias]) {
+            value = value.get(key).unwrap_or(&Value::Null);
+        }
+        if !value.is_null() {
+            return Err(failed());
+        }
+        if !missing.iter().any(|(a, _)| a == alias) {
+            let text = error.get("message").and_then(Value::as_str).unwrap_or("not found");
+            missing.push((alias.to_string(), text.to_string()));
+        }
+    }
+    match (&data, missing.is_empty()) {
+        (Value::Object(_), _) | (Value::Null, false) => Ok(AliasedData { data, missing }),
+        _ => Err(HttpError::Shape {
+            url: url.into(),
+            message: "no data".into(),
+        }),
+    }
+}
+
 /// The error messages of a response, or its body's start.
 fn errors(body: &Value) -> String {
     let messages: Vec<String> = body
@@ -298,6 +389,49 @@ mod tests {
         assert!(matches!(
             read(url, 200, serde_json::json!({})),
             Err(HttpError::Shape { .. })
+        ));
+    }
+
+    /// An alias nulled with an error naming it is missing and the others are kept; an error elsewhere, or on an alias
+    /// that has data, fails the read; data nulled whole by an alias's error names it with nothing kept.
+    #[test]
+    fn reads_partial_answers_by_alias() {
+        let url = "u";
+        let under = ["repository"];
+        let partial = serde_json::json!({
+            "data": {"repository": {"i0": {"url": "a"}, "i1": null}},
+            "errors": [{"type": "NOT_FOUND", "path": ["repository", "i1"], "message": "Could not resolve"}]
+        });
+        let read = read_aliased(url, 200, partial, &under).unwrap();
+        assert_eq!(read.missing, [("i1".to_string(), "Could not resolve".to_string())]);
+        assert_eq!(read.data["repository"]["i0"]["url"], "a");
+
+        let whole = serde_json::json!({"data": {"repository": {"i0": {}}}});
+        assert!(read_aliased(url, 200, whole, &under).unwrap().missing.is_empty());
+
+        let elsewhere = serde_json::json!({
+            "data": {"repository": {"i0": {}}},
+            "errors": [{"message": "rate limited"}]
+        });
+        assert!(matches!(
+            read_aliased(url, 200, elsewhere, &under),
+            Err(HttpError::GraphQl { .. })
+        ));
+        let has_data = serde_json::json!({
+            "data": {"repository": {"i0": {"url": "a"}}},
+            "errors": [{"path": ["repository", "i0", "projectItems"], "message": "no access"}]
+        });
+        assert!(matches!(
+            read_aliased(url, 200, has_data, &under),
+            Err(HttpError::GraphQl { .. })
+        ));
+
+        let nulled = serde_json::json!({"data": null, "errors": [{"path": ["i1"], "message": "Entity not found"}]});
+        let read = read_aliased(url, 200, nulled, &[]).unwrap();
+        assert_eq!((read.data, read.missing.len()), (Value::Null, 1));
+        assert!(matches!(
+            read_aliased(url, 401, serde_json::json!({"message": "no"}), &[]),
+            Err(HttpError::Status { status: 401, .. })
         ));
     }
 
