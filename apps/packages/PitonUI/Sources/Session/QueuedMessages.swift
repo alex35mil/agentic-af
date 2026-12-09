@@ -7,8 +7,11 @@ import SwiftUI
 /// shows `bubble.and.pencil` in the menu's place.
 struct QueuedMessagesView: View {
     let queue: Queue
+    /// Each message's text as Markdown (`SessionModel.queuedMarkdown`).
+    let markdown: [QueuedMessageID: MarkdownDocument]
     let session: SessionKey
     let images: ImageLibrary
+    let highlighter: CodeHighlighter
     /// Runs a change; its outcome (a refusal) is the caller's to show.
     let change: (QueueChange) -> Void
     /// Opens a message in the prompt box.
@@ -21,7 +24,9 @@ struct QueuedMessagesView: View {
     var body: some View {
         QueueDivider(text: "\(paused ? "Paused" : "Queued") · \(queue.messages.count)", paused: paused)
         ForEach(queue.messages) { message in
-            QueuedMessageView(message: message, session: session, images: images, change: change, edit: edit)
+            QueuedMessageView(
+                message: message, markdown: markdown[message.id], session: session, images: images,
+                highlighter: highlighter, change: change, edit: edit)
         }
     }
 }
@@ -42,13 +47,14 @@ private struct QueueDivider: View {
 
 private struct QueuedMessageView: View {
     let message: QueuedMessage
+    let markdown: MarkdownDocument?
     let session: SessionKey
     let images: ImageLibrary
+    let highlighter: CodeHighlighter
     let change: (QueueChange) -> Void
     let edit: (QueuedMessage) -> Void
     @State private var frame: CGRect = .zero
     @Environment(\.theme) private var theme
-    @Environment(\.typography) private var typography
     @Environment(ActionHandler.self) private var actions
 
     var body: some View {
@@ -62,11 +68,9 @@ private struct QueuedMessageView: View {
                 Spacer(minLength: theme.space.s)
                 trailing
             }
-            if !message.text.isEmpty {
-                Text(message.text)
-                    .font(typography.content())
-                    .foregroundStyle(theme.color("queued.text.color"))
-                    .textSelection(.enabled)
+            if let markdown {
+                // Its Markdown as a sent message shows it, dimmed while it waits.
+                PitonMarkdown(document: markdown, highlighter: highlighter, tone: .pending)
             }
             if !message.images.isEmpty {
                 ImageStrip(

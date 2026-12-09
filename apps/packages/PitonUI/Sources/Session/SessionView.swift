@@ -163,7 +163,7 @@ struct ConversationView: View {
 
     private var conversation: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: Self.entrySpacing) {
                 if let model {
                     ForEach(model.entries) { entry in
                         EntryView(
@@ -194,8 +194,8 @@ struct ConversationView: View {
                 // What waits for the agent, until it's delivered: editable, removable, switchable.
                 if let queue = model?.state?.queue, !queue.messages.isEmpty {
                     QueuedMessagesView(
-                        queue: queue, session: session, images: images, change: { change($0) },
-                        edit: { open($0) })
+                        queue: queue, markdown: model?.queuedMarkdown ?? [:], session: session, images: images,
+                        highlighter: CodeHighlighter(store), change: { change($0) }, edit: { open($0) })
                 }
                 // What pi is doing now: a compaction (also one inside a run) says so over the run's verb.
                 if let compaction = model?.state?.compaction {
@@ -439,6 +439,9 @@ struct ConversationView: View {
     /// The conversation's content coordinate space.
     /// A constant, so the geometry closures (which aren't on the main actor) can read it.
     nonisolated private static let content = "conversation.content"
+
+    /// The room between the conversation's entries.
+    static let entrySpacing: CGFloat = 14
 
     private var box: some View {
         VStack(spacing: 8) {

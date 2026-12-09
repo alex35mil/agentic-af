@@ -146,8 +146,11 @@ struct RunLineView: View {
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // It closes the turn above it: closer to that than to what comes next, eating into the conversation's gap.
-        .padding(.top, -theme.space.s + theme.space.xs / 2)
+        // It closes the turn above it: as far below its message as a paragraph is from the one before (the paragraph gap
+        // and the line spacing TextKit puts above a line), and further from what comes next. Both from the
+        // conversation's gap between entries.
+        .padding(.top, theme.space.s + theme.lineSpacing - ConversationView.entrySpacing)
+        .padding(.bottom, theme.space.xl - ConversationView.entrySpacing)
     }
 
     private var color: Color {
@@ -291,7 +294,8 @@ struct AssistantView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             MessageHeader(label: "Agent", timestamp: timestamp) {
-                RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.accent.fg)
+                // Muted, as the header's label: the user's messages carry the accent.
+                RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.dim)
             } trailing: {
                 EmptyView()
             }

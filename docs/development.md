@@ -298,6 +298,27 @@ bench). A returning conversation's scroll view starts at the spot's entry instea
 
 A return to a spot moved what was shown by 900 points before (out of view) and 0 after.
 
+**Each message one native text view** (#651, same machine, median of 5; before: main at `3e53763`). Every message's
+Markdown is one TextKit 2 text view, inline code's fill drawn by it (before: a SwiftUI text renderer, #620); code
+blocks are native views inside it, made only once they come near the screen.
+
+| Phase | Before: M instructions/s | After: M instructions/s |
+| --- | --- | --- |
+| thinking | 0 | 0 |
+| streaming | 2,352 | 696 |
+| scrolling | 5,301 | 5,287 |
+| returning | 1,492 | 758 |
+| switching | 4,708 | 4,283 |
+| loading | 9,229 | 9,649 |
+| opening | 6,747 | 6,575 |
+| restoring | 7,823 | 7,967 |
+
+The code blocks were first hosted SwiftUI views (`NSHostingView`) inside the text: loading cost 13,002, and still
+10,602 with the views made only near the screen. Drawn natively, 9,436 (9,649 in the final run, with table column
+lines and the fixes from review). A TextKit 2 attachment's own view provider
+loads its view but doesn't show it in a read-only text view (macOS 27), so the text view places its blocks' views
+itself.
+
 ## Getting the app on the iPhone and iPad
 
 Two ways to install the same app, both host-only (signing uses the login keychain; installs and uploads need the

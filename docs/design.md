@@ -1409,9 +1409,11 @@ meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonU
   did (`done`), an edit is taken back out of the file (each `newText` found once, none overlapping, replaced by its
   `oldText`), so the diff keeps the file's own line numbers; when that fails (the text changed since, or the edit
   deleted it), `hunks`. A finished write's earlier content is gone: every line shows as added.
-- **The apps** draw every piece of code with one PitonUI component, `PitonCode`: lines of runs in the code font, with
-  optional line numbers (one, or a diff's old and new), diff markers and backgrounds, folded gaps, and sideways
-  scrolling, rows built lazily. PitonKit's `CodeRow` turns a `code.highlight` reply or a review's diff into its rows.
+- **The apps** draw every piece of code from the same text (`CodeText`): lines of runs in the code font in one native
+  text view (TextKit 2), with optional line numbers (one, or a diff's old and new), diff markers and backgrounds drawn
+  beside the text, folded gaps, and sideways scrolling. A selection spans the whole file or diff; numbers, markers, and
+  gaps are never part of it or of a copy. Tool diffs and the file review card use PitonUI's `PitonCode`; a message's
+  code block is drawn natively inside the message's text (`CodeBlockView`). PitonKit's `CodeRow` turns a `code.highlight` reply or a review's diff into its rows.
   The file review card shows the path at once and the diff when it arrives; Accept and Reject work while it loads or
   when it fails.
 
@@ -1539,20 +1541,27 @@ session or section. Each keeps its selection while the other is shown, and the s
 window (Slide Over, a narrow Split View) gets the phone's tabs. Settings use the system's
 type, and each row carries its description under its title, as System Settings does, instead of section footers.
 
-Conversation: an assistant message shows its text, never its thinking. Its text renders as Markdown blocks
-(`PitonMarkdown`): headings, paragraphs, lists and task lists, quotes, tables that scroll sideways, rules, and code
-blocks highlighted by the core once they're complete (code still streaming stays plain), each with its language and a
-copy button. Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. Inline
-code sits on `markdown.code.background`, a translucent wash a selection shows through. A selection spans the lines of
-a code block (gutters and diff markers left out); it doesn't span a message's blocks, since SwiftUI selects within one
-`Text` (#651), so the agent message that ends a turn (the last before the next user message) offers a copy of its whole
+Conversation: an assistant message shows its text, never its thinking. Its text renders as Markdown (`PitonMarkdown`)
+in one native text view per message (TextKit 2: `NSTextView` on the Mac, `UITextView` on iOS), so the system's drag,
+⌘A, and copy span the whole message and never cross into the next: SwiftUI selects within one `Text` only. Headings,
+paragraphs, lists and task lists, quotes, rules, and tables that fit the message's width are its text; list markers,
+task boxes, quote bars, rules, table lines (an outline, a line under each row, and lines between columns, each drawn
+once), and inline code's rounded fill (`markdown.code.background`, room on its sides, a selection showing through) are
+drawn around it, so a copy has only the text as written (table cells tab-separated). On the Mac, a message's text view
+takes the keyboard only once some of its text is selected (a drag, a double-click), so a plain click leaves the prompt
+box's focus and scroll alone; the prompt box keeps only its own field editor's caret, since a window's text views'
+selection changes all reach it. Code blocks and tables too wide for the message keep their own views inside the text and scroll
+sideways: a selection that crosses one takes it whole, and its copy has the block's code or rows. Code blocks are
+highlighted by the core once they're complete (code still streaming stays plain), each with its language and a copy
+button. Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. The agent
+message that ends a turn (the last before the next user message) offers a copy of its whole
 text, on the turn's footer: leading the run's line after it ("⧉ Cooked in 1m 3s"), else under the message
 (`SessionModel.turnCopies`). On the Mac it shows while the pointer is over the footer or the message, the latest turn's
 always; on touch, always. A user message's card has a copy of its text as typed in its top-right corner, revealed the
 same way. The app parses a message when its
 text changes, one top-level segment at a time, so a streaming delta parses only the last segment. A user message
 renders as Markdown too, each newline a line break (CommonMark's hard break), where the agent's single newline is a
-space. The agent's header is pi.nvim's robot (Material Design Icons' `robot`, Apache 2.0, its notice shipped beside it),
+space; so does a queued message, dimmed while it waits. The agent's header is pi.nvim's robot (Material Design Icons' `robot`, Apache 2.0, its notice shipped beside it),
 "Agent", and the time; nothing in it animates. The run's line at the conversation's end carries the one live
 indicator: its spinner, the verb, and "· thinking", muted, while the model thinks ("Cooking spaghetti… · thinking");
 text being written and a tool running show right above it, so it doesn't repeat them. Notices and an agent message's error are rows by level (`PitonBanner`'s `.row`): the level's icon, the
