@@ -18,8 +18,8 @@ pub struct SessionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<LimitsBox>,
     pub environment: Environment,
-    /// Unix ms of the tracker and forge read the live facts (status, Phase, pull request states) come from; absent
-    /// before one finished.
+    /// Unix ms of the newest live read that confirmed the current item's kept Status, Phase, or its pull requests'
+    /// state; absent while only workflow tools reported them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<u64>,
     /// Reads that failed, each with its role and message: what's shown stays the last good values.
@@ -27,19 +27,98 @@ pub struct SessionContext {
     pub problems: Vec<Problem>,
 }
 
-/// The session's work item, from the workflow's records and its tracker.
+/// What the session works on: its current item (the latest it took up), its checkout's branch, and the items it took
+/// up before. Sent with a current item or a branch row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Work {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<CurrentItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<BranchRow>,
+    /// Only when the session took up more than one item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<WorkHistory>,
+}
+
+/// The session's current item in full, from the relations' kept state.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CurrentItem {
     pub item: WorkItem,
     /// The published plan's page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    /// Its pull requests, in the order they were opened.
+    /// Its own pull requests, in the order they were recorded.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<PullRequest>,
-    /// The checkout's branch and the one it targets.
+    /// An Epic's or a parent Task's children, planned and started, in plan order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<WorkChild>,
+}
+
+/// One of a parent's children.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkChild {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<BranchInfo>,
+    pub reference: Option<String>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The tracker's Status name, as last known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    pub progress: ChildProgress,
+    /// Its latest pull request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequest>,
+}
+
+/// Where a child stands, for the parent's count (`3/5 done`, canceled ones left out) and which children the default
+/// form lists (the open ones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildProgress {
+    Open,
+    Done,
+    Canceled,
+}
+
+/// The items the session took up, in order: the first is its main one, the last its current one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkHistory {
+    pub items: Vec<HistoryItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HistoryItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(flatten)]
+    pub state: HistoryState,
+}
+
+/// What a History row shows besides the item.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HistoryState {
+    /// The session's current item, lit; Work shows it in full.
+    Current,
+    /// Not finished: its Status as last known.
+    Open {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
+    /// Done or canceled: its Status, its latest PR's state, and when that last changed (Unix ms).
+    Finished {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pull_request: Option<PullState>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        changed_at: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -62,10 +141,7 @@ pub struct WorkItem {
 pub struct PullRequest {
     pub number: u64,
     pub url: String,
-    /// The child item whose PR it is (`#531`), in a parent's list; absent for the item's own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub child: Option<String>,
-    /// Live; absent until the forge was read.
+    /// As last known; absent until the forge was read or a tool reported it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<PullState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,10 +165,12 @@ pub enum Checks {
     Pending,
 }
 
+/// The checkout's branch row: a working branch flowing into its target, or the base it's on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BranchInfo {
-    pub name: String,
-    pub target: String,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BranchRow {
+    Working { name: String, target: String },
+    Base { name: String },
 }
 
 /// The context window's use and the session's totals, as pi's `get_session_stats` reports them.

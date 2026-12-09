@@ -1,10 +1,11 @@
 //! What the daemon's readers take from the relations: a work item's base branch, for a new worker ([`WorkBase`]); its
-//! published plan and pull requests, for its session's context panel ([`WorkRecord`]); and each parent's children, for
-//! the session list's groups ([`ParentRecord`]). `state/relations.rs` answers them.
+//! published plan, pull requests, and children, for its session's context panel ([`WorkRecord`]); the items a session
+//! took up, for its panel's History and the session list ([`TakenItem`]); and each parent's children, for the session
+//! list's groups ([`ParentRecord`]). `state/relations.rs` answers them.
 
 use serde::Serialize;
 
-use super::{ItemId, Kept};
+use super::{ItemId, ItemView, Kept};
 use crate::session::context::{Checks, PullState};
 
 /// Where a work item's base came from in the relations, with the branch.
@@ -23,9 +24,26 @@ pub enum WorkBase {
 pub struct WorkRecord {
     /// The published plan's page (a GitHub issue comment, a Linear document).
     pub plan: Option<String>,
-    /// Its pull requests: its own in the order they were recorded; for an Epic or a parent Task, then each child's in
-    /// plan order (a child followed by its own children's), each naming its child. Each once.
+    /// Its own pull requests, in the order they were recorded.
     pub pull_requests: Vec<RecordedPull>,
+    /// An Epic's or a parent Task's children, planned and started, in plan order; none for a Task.
+    pub children: Vec<ChildRecord>,
+}
+
+/// One of a parent's children, for its Work: its item with its kept state, and its latest pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRecord {
+    pub item: ItemView,
+    pub pull: Option<RecordedPull>,
+}
+
+/// An item a session took up, in the order it did: its item with its kept state, its latest pull request, and when what
+/// it shows last changed (the PR's state, else the item's Status; Unix ms), from the change log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenItem {
+    pub item: ItemView,
+    pub pull: Option<RecordedPull>,
+    pub changed_at: Option<u64>,
 }
 
 /// A pull request the relations record, with its last-known state and checks.
@@ -34,8 +52,6 @@ pub struct RecordedPull {
     pub repository: super::Repository,
     pub number: u64,
     pub url: String,
-    /// The child whose PR it is (`#531`), for a parent's list; none for the entity's own.
-    pub child: Option<String>,
     pub state: Option<Kept<PullState>>,
     pub checks: Option<Kept<Option<Checks>>>,
 }

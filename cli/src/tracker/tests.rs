@@ -1248,3 +1248,122 @@ async fn linear_links_to_another_team_are_refused() {
         .to_string();
     assert!(theirs.contains("ENG's") && theirs.contains("(ALE)"), "{theirs}");
 }
+
+/// The panel's live read asks for the current item and its children in one query. A child the tracker answers as
+/// missing (GitHub: an error and a null alias; Linear: an error that nulls the whole answer) is left out and the others
+/// are kept; the current item missing fails the read.
+#[tokio::test]
+async fn the_live_read_keeps_the_items_a_partial_answer_has() {
+    use crate::relations::{ItemId, ItemStatus, Lifecycle};
+    let issue = |status: &str| {
+        json!({"url": "https://u", "projectItems": {"nodes": [
+            {"project": {"number": 2, "owner": {"login": "o"}}, "status": {"name": status}, "phase": null}
+        ]}})
+    };
+    // Issue #2 is gone; #1 is In Progress, #3 Done. Each alias answers by its number.
+    let (url, seen) = graphql_server(move |_, body| {
+        let query = body["query"].as_str().unwrap_or("");
+        let mut repository = serde_json::Map::new();
+        let mut errors = Vec::new();
+        for (alias, number) in query
+            .split(": issue(number: ")
+            .zip(query.split(": issue(number: ").skip(1))
+            .map(|(before, after)| {
+                let alias = before.rsplit(' ').next().unwrap_or("").to_string();
+                let number: u64 = after.split(')').next().unwrap_or("0").parse().unwrap_or(0);
+                (alias, number)
+            })
+        {
+            let value = match number {
+                1 => issue("In Progress"),
+                3 => issue("Done"),
+                _ => {
+                    errors.push(json!({"type": "NOT_FOUND", "path": ["repository", alias], "message": "Could not resolve to an Issue"}));
+                    Value::Null
+                }
+            };
+            repository.insert(alias, value);
+        }
+        (200, json!({"data": {"repository": repository}, "errors": errors}))
+    })
+    .await;
+    let github = TrackerProvider::GitHub(Box::new(github_config(false)));
+    let ids: Vec<ItemId> = [
+        "github:o/r#1",
+        "github:o/r#2",
+        "github:o/r#3",
+        "github:other/r#4",
+        "linear:issue:x",
+    ]
+    .iter()
+    .map(|id| id.parse().unwrap())
+    .collect();
+    let states = live::item_states(&client(&url, "http://unused"), &github, &ids)
+        .await
+        .unwrap();
+    let statuses: Vec<_> = states
+        .iter()
+        .map(|(id, s)| (id.to_string(), s.status.clone()))
+        .collect();
+    let lifecycle = |lifecycle| Some(ItemStatus::Lifecycle { lifecycle });
+    assert_eq!(
+        statuses,
+        [
+            ("github:o/r#1".to_string(), lifecycle(Lifecycle::InProgress)),
+            ("github:o/r#3".to_string(), lifecycle(Lifecycle::Done)),
+        ]
+    );
+    {
+        let seen = seen.lock().unwrap();
+        let query = seen[0].1["query"].as_str().unwrap();
+        assert_eq!(seen.len(), 1, "one query");
+        assert!(
+            query.contains("i0: issue(number: 1)") && query.contains("i2: issue(number: 3)"),
+            "{query}"
+        );
+        assert!(
+            !query.contains("i3:") && !query.contains("i4:"),
+            "other repositories' and providers' items aren't asked"
+        );
+    }
+
+    // The current item missing fails the read.
+    let first = live::item_states(&client(&url, "http://unused"), &github, &ids[1..2]).await;
+    assert!(matches!(first, Err(TrackerError::NotFound(_))), "{first:?}");
+
+    // Linear nulls the whole answer for a missing issue: asked again without it.
+    let (url, seen) = graphql_server(|_, body| {
+        let query = body["query"].as_str().unwrap_or("");
+        match query.contains("i1:") {
+            true => (
+                200,
+                json!({"data": null, "errors": [{"path": ["i1"], "message": "Entity not found: Issue"}]}),
+            ),
+            false => (
+                200,
+                json!({"data": {"i0": {"url": "https://l", "state": {"name": "In Review"}}}}),
+            ),
+        }
+    })
+    .await;
+    let linear = TrackerProvider::Linear(Box::new(linear_config()));
+    let ids: Vec<ItemId> = ["linear:issue:a", "linear:issue:gone"]
+        .iter()
+        .map(|id| id.parse().unwrap())
+        .collect();
+    let states = live::item_states(&client("http://unused", &url), &linear, &ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        states
+            .iter()
+            .map(|(id, s)| (id.to_string(), s.status.clone()))
+            .collect::<Vec<_>>(),
+        [("linear:issue:a".to_string(), lifecycle(Lifecycle::InReview))]
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "asked, then asked again without the missing issue"
+    );
+}

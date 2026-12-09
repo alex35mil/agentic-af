@@ -16,12 +16,19 @@ import Testing
     }
     #expect(full.session == 7)
     let context = full.context
-    #expect(context.work?.item.reference == "#514")
-    #expect(context.work?.item.status == "In Progress")
-    #expect(context.work?.pullRequests.map(\.number) == [560, 563])
-    #expect(context.work?.pullRequests.last?.checks == .passing)
-    #expect(context.work?.pullRequests.map(\.child) == [nil, "#531"], "a child's PR names its child")
-    #expect(context.work?.branch?.target == "main")
+    let current = context.work?.current
+    #expect(current?.item.reference == "#514")
+    #expect(current?.item.status == "In Progress")
+    #expect(current?.pullRequests.map(\.number) == [560, 563])
+    #expect(current?.pullRequests.last?.checks == .passing)
+    #expect(current?.children.map(\.progress) == [.done, .open])
+    #expect(current?.children.first?.pullRequest?.state == .merged, "a child carries its latest PR")
+    #expect(context.work?.branch == .working(name: "514-context", target: "main"))
+    #expect(
+        context.work?.history?.items.map(\.state) == [
+            .finished(status: "Done", pullRequest: .merged, changedAt: 1_793_000_000_000),
+            .open(status: "In Review"), .current,
+        ])
     #expect(context.diff?.added == 412)
     #expect(context.diff?.listed.first?.path == "src/a.rs")
     #expect(context.context?.percent == 41.2)

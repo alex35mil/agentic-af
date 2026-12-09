@@ -1337,12 +1337,17 @@ const tests = {
         const itemWorker = (await c.req("project.workers", { project: repo })).workers.find((w) => w.name === "12-fix-login-flow");
         assert.equal(itemWorker.item_id, "github:me/repo#12");
         // Watched, its panel follows the work relations: a Task and its PR recorded mid-session by a session's workflow
-        // tools (as start and submission record them) show in the Work box without a prompt or a settled run.
+        // tools (as start and submission record them) show in the Work box without a prompt or a settled run. The box
+        // comes from what's kept at once, before the live read's 2 s debounce.
+        const watchedAt = Date.now();
         await c.req("session.watch", { session: drafted.key });
         const contextsOf = () => c.lines.filter((m) => m.type === "context" && m.session === drafted.key).map((m) => m.context);
-        await c.wait((m) => m.type === "context" && m.session === drafted.key && m.context.work, 20000).catch((e) => {
+        const first = await c.wait((m) => m.type === "context" && m.session === drafted.key && m.context.work, 20000).catch((e) => {
             throw new Error(`no Work box: ${JSON.stringify(contextsOf()).slice(0, 800)} (${e.message.slice(0, 80)})`);
         });
+        assert.ok(Date.now() - watchedAt < 1900, `the Work box came after ${Date.now() - watchedAt} ms: not before the live read`);
+        assert.equal(first.context.work.current.item.reference, "#12");
+        assert.deepEqual(first.context.work.branch, { kind: "base", name: "main" }, "on its base: the base row");
         const recorder = (await live(c, repo, { prompt: "env" })).key;
         await c.req("session.watch", { session: recorder });
         await c.wait(() => c.model(recorder).items.some((i) => i.type === "tool" && i.status === "done") && c.model(recorder).state?.status === "idle", 20000);
@@ -1369,13 +1374,22 @@ const tests = {
         assert.equal(pullRecorded.type, "relations", JSON.stringify(pullRecorded));
         const recorded = await c
             .wait(
-                (m) => m.type === "context" && m.session === drafted.key && m.context.work?.pull_requests?.some((p) => p.number === 77),
+                (m) => m.type === "context" && m.session === drafted.key && m.context.work?.current?.pull_requests?.some((p) => p.number === 77),
                 10000,
             )
             .catch((e) => {
                 throw new Error(`no recorded PR: ${JSON.stringify(contextsOf().at(-1)?.work).slice(0, 600)} (${e.message.slice(0, 80)})`);
             });
-        assert.equal(recorded.context.work.pull_requests[0].url, "https://github.com/me/repo/pull/77");
+        assert.equal(recorded.context.work.current.pull_requests[0].url, "https://github.com/me/repo/pull/77");
+        // The recorder started no item; its tools starting #12 make it its current item: in its panel and in the list.
+        const taken = await c
+            .wait((m) => m.type === "context" && m.session === recorder && m.context.work?.current?.item?.reference === "#12", 10000)
+            .catch((e) => {
+                throw new Error(`the recorder's panel didn't follow its item (${e.message.slice(0, 80)})`);
+            });
+        assert.equal(taken.context.work.history, undefined, "one item: no History");
+        const recorderEntry = (await c.req("sessions.list")).sessions.find((s) => s.key === recorder);
+        assert.equal(recorderEntry.item?.id, "github:me/repo#12", "the list shows its current item");
         await c.req("session.unwatch", { session: drafted.key });
         await c.req("session.unwatch", { session: recorder });
         await c.req("session.stop", { session: recorder });
