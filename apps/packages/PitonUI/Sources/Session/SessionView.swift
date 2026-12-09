@@ -455,38 +455,22 @@ struct ConversationView: View {
                     Task { await store.answer(session, dialog: dialog.id, with: answer) }
                 }
             }
-            PromptBox(
-                store: store, draft: draft, images: attachments,
-                placeholder: isWorking ? "Steer or follow up…" : "Message",
-                send: .live(
-                    working: isWorking, send: { mode, text in send(mode, text) },
-                    abort: { Task { await store.abort(session) } },
-                    editing: editing.map { message in
-                        QueueEditing(lane: message.lane) { change(.cancelEdit(draft: draft.key)) }
-                    },
-                    // The queued message closest to the box: the last one shown that can still change.
-                    editLast: model?.state?.queue.messages.last(where: \.changeable).map { message in
-                        { open(message) }
-                    })
-            ) {
-                ModelControls(
-                    store: store, source: .live(session), choice: .defaults,
-                    current: (model?.state?.model, model?.state?.thinkingLevel)
-                ) { choice in change(choice) }
-            }
-            // Above the box, as far above it as the send button is inside it (`prompt.padding`): shown while the user
-            // reads away from the end. On the box's own surface and outline, quieter than the conversation's buttons. An
-            // overlay of the box, so it takes no room.
-            .overlay(alignment: bottomButton.alignment) {
-                if scroll.offersBottom {
-                    let pad = theme.length("prompt.padding")
-                    Button("Scroll to Bottom", systemImage: "arrow.down") { handle(.follow) }
-                        .buttonStyle(PromptControl(kind: .floatingIcon))
-                        .help("Scroll to the bottom")
-                        .offset(x: bottomButton.inset(pad), y: -(theme.length("prompt.control.height") + pad))
-                        .transition(.opacity)
+            // Its own view, its inputs the session and its draft: this view redraws as the conversation scrolls (the
+            // scroll state is its), and the box's text field was laid out again each time (`piton-bench --draft`).
+            LiveBox(store: store, session: session, draft: draft, attachments: attachments)
+                // Above the box, as far above it as the send button is inside it (`prompt.padding`): shown while the user
+                // reads away from the end. On the box's own surface and outline, quieter than the conversation's buttons. An
+                // overlay of the box, so it takes no room.
+                .overlay(alignment: bottomButton.alignment) {
+                    if scroll.offersBottom {
+                        let pad = theme.length("prompt.padding")
+                        Button("Scroll to Bottom", systemImage: "arrow.down") { handle(.follow) }
+                            .buttonStyle(PromptControl(kind: .floatingIcon))
+                            .help("Scroll to the bottom")
+                            .offset(x: bottomButton.inset(pad), y: -(theme.length("prompt.control.height") + pad))
+                            .transition(.opacity)
+                    }
                 }
-            }
         }
         .padding(.horizontal, theme.space.l)
         // Lined up with the conversation's cards: the same column in the same area.
@@ -536,41 +520,62 @@ struct ConversationView: View {
         }
     }
 
+    private var queue: QueueActions {
+        QueueActions(store: store, session: session, draft: draft, attachments: attachments)
+    }
+
+    private func open(_ message: QueuedMessage) { queue.open(message) }
+
+    private func change(_ change: QueueChange) { queue.change(change) }
+}
+
+/// A live session's prompt box: its text and images, sending, the queued message open in it, and its model controls.
+/// A view of its own, so what it reads is the session's state and its draft, never the conversation's scroll state: the
+/// conversation's view redraws as it scrolls, and the box's text field, built again each time, laid out again
+/// (`piton-bench --draft`). Its height still reaches the conversation, through the safe-area inset it sits in.
+private struct LiveBox: View {
+    let store: Store
+    let session: SessionKey
+    let draft: PromptDraft
+    let attachments: DraftImages
+
+    private var model: SessionModel? { store.models[session] }
+    private var queue: QueueActions {
+        QueueActions(store: store, session: session, draft: draft, attachments: attachments)
+    }
+
+    var body: some View {
+        PromptBox(
+            store: store, draft: draft, images: attachments,
+            placeholder: isWorking ? "Steer or follow up…" : "Message",
+            send: .live(
+                working: isWorking, send: { mode, text in send(mode, text) },
+                abort: { Task { await store.abort(session) } },
+                editing: editing.map { message in
+                    QueueEditing(lane: message.lane) { queue.change(.cancelEdit(draft: draft.key)) }
+                },
+                // The queued message closest to the box: the last one shown that can still change.
+                editLast: model?.state?.queue.messages.last(where: \.changeable).map { message in
+                    { queue.open(message) }
+                })
+        ) {
+            ModelControls(
+                store: store, source: .live(session), choice: .defaults,
+                current: (model?.state?.model, model?.state?.thinkingLevel)
+            ) { choice in change(choice) }
+        }
+    }
+
     /// The queued message open in the prompt box, as the state shows it.
     private var editing: QueuedMessage? {
         model?.state?.queue.messages.first { $0.state == .editing }
     }
 
-    /// Opens a queued message in the prompt box: what the box had comes back when the edit ends. Text typed here and not
-    /// saved yet is saved first, so it's what comes back.
-    private func open(_ message: QueuedMessage) {
-        Task {
-            await draft.commit()
-            await apply(store.changeQueue(session, .edit(message.id, draft: draft.key)))
-        }
-    }
-
-    private func change(_ change: QueueChange) {
-        Task { await apply(store.changeQueue(session, change)) }
-    }
-
-    /// A queue change's outcome: the box shows what the daemon put in it, or the refusal.
-    private func apply(_ outcome: QueueOutcome?) async {
-        switch outcome {
-        case .box(let host)?:
-            draft.follow(session: host.map { HostDraft(key: $0.key, text: $0.text) })
-            attachments.follow(host?.images)
-        case .refused(_, let message)?:
-            store.lastError = message
-        case .done?, nil:
-            break
-        }
-    }
-
     private var isWorking: Bool {
+        let live = store.sessions.first { $0.key == session }?.live
         switch model?.state?.status ?? live?.status ?? .idle {
-        case .working, .needsInput: true
-        case .idle, .stopping: false
+        case .working, .needsInput: return true
+        case .idle, .stopping: return false
         }
     }
 
@@ -590,10 +595,11 @@ struct ConversationView: View {
         // A queued message open in the box is saved as edited, in its place and lane; the box gets back what it had.
         if editing != nil {
             let draft = draft
+            let queue = queue
             Task {
                 await draft.commit()
                 switch await store.saveEdit(session, text: text, draft: draft.key) {
-                case .edited(let box)?: await apply(.box(box))
+                case .edited(let box)?: await queue.apply(.box(box))
                 case .delivered?, nil: break
                 }
             }
@@ -611,6 +617,42 @@ struct ConversationView: View {
         guard images == 0 else { return }
         let draft = draft
         Task { await draft.commit() }
+    }
+}
+
+/// Changes to a session's queue from its conversation (a queued message's menu) and its prompt box (Esc, ↑, Cancel):
+/// opening one in the box, a change, and putting what the daemon answers in the box.
+@MainActor
+private struct QueueActions {
+    let store: Store
+    let session: SessionKey
+    let draft: PromptDraft
+    let attachments: DraftImages
+
+    /// Opens a queued message in the prompt box: what the box had comes back when the edit ends. Text typed here and not
+    /// saved yet is saved first, so it's what comes back.
+    func open(_ message: QueuedMessage) {
+        Task {
+            await draft.commit()
+            await apply(store.changeQueue(session, .edit(message.id, draft: draft.key)))
+        }
+    }
+
+    func change(_ change: QueueChange) {
+        Task { await apply(store.changeQueue(session, change)) }
+    }
+
+    /// A queue change's outcome: the box shows what the daemon put in it, or the refusal.
+    func apply(_ outcome: QueueOutcome?) async {
+        switch outcome {
+        case .box(let host)?:
+            draft.follow(session: host.map { HostDraft(key: $0.key, text: $0.text) })
+            attachments.follow(host?.images)
+        case .refused(_, let message)?:
+            store.lastError = message
+        case .done?, nil:
+            break
+        }
     }
 }
 
