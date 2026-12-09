@@ -14,10 +14,12 @@ struct PitonCard: ViewModifier {
 
     func body(content: Content) -> some View {
         let height = theme.space.l
+        // Read here, on the main actor: the alignment closure isn't.
+        let firstLine = theme.space.m + height / 2
         content
             .padding(theme.space.m)
             // The heading's center, or the first line's when the content marks none.
-            .alignmentGuide(.cardHeading) { d in d[explicit: .cardHeading] ?? theme.space.m + height / 2 }
+            .alignmentGuide(.cardHeading) { d in d[explicit: .cardHeading] ?? firstLine }
             .frame(maxWidth: .infinity, alignment: .leading)
             .pitonShape(.l, fill: fill ?? theme.raised, border: border)
             .overlay(alignment: Alignment(horizontal: .leading, vertical: .cardHeading)) {
