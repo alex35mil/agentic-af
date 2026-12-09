@@ -221,18 +221,12 @@ private let decoder = JSONDecoder()
     #expect(ImageFit.verticalAnchor(height: 1000, available: 1000) == 0.5)
 }
 
-@Test func activityFollowsTheNewestBlock() throws {
-    func message(_ blocks: [String], streaming: Bool) throws -> AssistantItem {
-        let content = blocks.map { #"{"type":"\#($0)","\#($0)":"x"}"# }.joined(separator: ",")
-        let json = #"{"id":1,"content":[\#(content)],"streaming":\#(streaming)}"#
-        return try decoder.decode(AssistantItem.self, from: Data(json.utf8))
-    }
-    #expect(try message([], streaming: true).activity == .responding)
-    #expect(try message(["thinking"], streaming: true).activity == .thinking)
-    #expect(try message(["thinking", "text"], streaming: true).activity == .responding)
-    #expect(try message(["text", "thinking"], streaming: true).activity == .thinking)
-    #expect(try message(["thinking"], streaming: false).activity == .finished)
-    #expect(try message(["thinking", "text", "text"], streaming: false).text == "x\n\nx")
+/// A message's text joins its text blocks, leaving thinking out.
+@Test func textJoinsTheTextBlocks() throws {
+    let json =
+        #"{"id":1,"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"x"},"#
+        + #"{"type":"text","text":"x"}],"streaming":false}"#
+    #expect(try decoder.decode(AssistantItem.self, from: Data(json.utf8)).text == "x\n\nx")
 }
 
 @Test func toolsLinkToTheirMessage() throws {
@@ -862,6 +856,37 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
     #expect(Diagnostics.failure(Connection.RequestError.disconnected) == "disconnected")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.refused("secret URL")) == "websocket_open_failed")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.closed) == "websocket_closed")
+}
+
+/// A line that didn't decode logs its type and where it failed: array positions and field names, never a value or a key
+/// the daemon made up.
+@Test func decodeFailuresNameWhereTheyFailedWithoutContent() throws {
+    struct Call: Decodable { let actions: [String] }
+    struct Line: Decodable {
+        let type: String
+        let items: [Call]
+        let colors: [String: Int]?
+    }
+    let decode = { (json: String) -> String in
+        let line = Data(json.utf8)
+        do {
+            _ = try JSONDecoder().decode(Line.self, from: line)
+            return "decoded"
+        } catch {
+            return Diagnostics.decoding(error, line: line)
+        }
+    }
+    #expect(
+        decode(#"{"type":"snapshot","items":[{"actions":[]},{"secret":"text"}]}"#)
+            == "type=snapshot missing items[1].actions")
+    #expect(
+        decode(#"{"type":"snapshot","items":[{"actions":["a", 7]}]}"#)
+            == "type=snapshot type_mismatch items[0].actions[1]")
+    #expect(
+        decode(#"{"type":"snapshot","items":[],"colors":{"my secret.md":"x"}}"#)
+            == "type=snapshot type_mismatch colors.?")
+    #expect(decode(#"{"type":"a secret","items":[1]}"#) == "type=? type_mismatch items[0]")
+    #expect(decode("not json") == "type=? invalid")
 }
 
 @Test func decodesTrackerReplies() throws {

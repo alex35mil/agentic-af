@@ -31,7 +31,9 @@ let package = Package(
         .target(
             name: "PitonUI",
             dependencies: ["PitonKit"],
-            path: "packages/PitonUI/Sources"
+            path: "packages/PitonUI/Sources",
+            // The agent's robot icon's Apache 2.0 notice (Material Design Icons), shipped with it.
+            resources: [.copy("Components/Robot-LICENSE.md")]
         ),
         // The conversation bench (`mise run apps:bench`, docs/development.md): never part of an app.
         // The fixed long conversation it serves, also applied by PitonKit's performance tests.

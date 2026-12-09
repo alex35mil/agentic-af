@@ -5,6 +5,14 @@ import Foundation
 /// by a delta parses only the segments that changed: the last one, as a rule. Foundation's parser
 /// (`AttributedString(markdown:)`, full syntax) reads each segment; fenced code at the top level never goes through it.
 public struct MarkdownDocument: Sendable, Hashable {
+    /// What a single newline inside a paragraph is.
+    public enum Breaks: Sendable, Hashable {
+        /// A space, as CommonMark reads it: the agent's text.
+        case soft
+        /// A line break: a user's prompt, typed with Enter as a new line.
+        case hard
+    }
+
     /// The blocks, in order.
     public let blocks: [MarkdownBlock]
     private let parsed: [Parsed]
@@ -31,7 +39,7 @@ public struct MarkdownDocument: Sendable, Hashable {
     /// fence whose closing fence arrived; everything else is closed, a fence never closed in a finished message too
     /// (CommonMark ends it with the text). `previous`, the same message's document before its text grew, lends the blocks
     /// of every segment that's unchanged.
-    public init(_ text: String, streaming: Bool, reusing previous: MarkdownDocument? = nil) {
+    public init(_ text: String, streaming: Bool, breaks: Breaks = .soft, reusing previous: MarkdownDocument? = nil) {
         let segments = MarkdownSegment.split(text)
         var reusable: [MarkdownSegment: Parsed] = [:]
         for parsed in previous?.parsed ?? [] { reusable[parsed.segment] = parsed }
@@ -44,7 +52,8 @@ public struct MarkdownDocument: Sendable, Hashable {
                 parsed.append(kept.open == open ? kept : kept.reopened(open))
             } else {
                 count += 1
-                parsed.append(Parsed(segment: segment, open: open, blocks: Self.parse(segment, open: open)))
+                parsed.append(
+                    Parsed(segment: segment, open: open, blocks: Self.parse(segment, open: open, breaks: breaks)))
             }
         }
         self.parsed = parsed
@@ -61,15 +70,46 @@ public struct MarkdownDocument: Sendable, Hashable {
         hasher.combine(parsed)
     }
 
-    private static func parse(_ segment: MarkdownSegment, open: Bool) -> [MarkdownBlock] {
+    private static func parse(_ segment: MarkdownSegment, open: Bool, breaks: Breaks) -> [MarkdownBlock] {
         switch segment {
         case .fence(let language, let code, let closed):
             return [.code(MarkdownCode(language: language, code: code, closed: closed || !open))]
         case .markdown(let text):
-            guard let attributed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full))
+            let source =
+                switch breaks {
+                case .soft: text
+                case .hard: hardBreaks(text)
+                }
+            guard let attributed = try? AttributedString(markdown: source, options: .init(interpretedSyntax: .full))
             else { return [.paragraph(AttributedString(text))] }
             return MarkdownTree(attributed).blocks(closed: !open)
         }
+    }
+
+    /// `text` with CommonMark's hard break (two trailing spaces) on every line, so each newline breaks the line. The
+    /// parser drops them where a line ends a block (a heading, a table row, a paragraph's last line). Code keeps its
+    /// lines as written: an indented code line (four spaces or a tab), and a fence inside a list or a quote, from its
+    /// opening line to its closing one (a top-level fence never gets here: it's its own segment).
+    private static func hardBreaks(_ text: String) -> String {
+        var fence: (character: Character, length: Int)?
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            // The line past its quote markers and indentation: where a nested fence's marker would be.
+            let content = line.drop { $0 == " " || $0 == ">" || $0 == "\t" }
+            let mark = content.first.flatMap { $0 == "`" || $0 == "~" ? $0 : nil }
+            let run = mark.map { mark in content.prefix { $0 == mark }.count } ?? 0
+            if let open = fence {
+                if mark == open.character, run >= open.length, content.dropFirst(run).allSatisfy(\.isWhitespace) {
+                    fence = nil
+                }
+                return String(line)
+            }
+            if let mark, run >= 3 {
+                fence = (mark, run)
+                return String(line)
+            }
+            if line.hasPrefix("    ") || line.hasPrefix("\t") || line.allSatisfy(\.isWhitespace) { return String(line) }
+            return line + "  "
+        }.joined(separator: "\n")
     }
 }
 

@@ -117,8 +117,13 @@ impl SessionTask {
             let _ = tx.send(Frame::Record(line.clone()));
         }
         let queued = self.view.queue_mut().messages().len();
+        let doing = self.view.run_activity();
         let changes = self.view.apply(&kind, &record);
         self.broadcast(changes);
+        if self.view.run_activity() != doing {
+            // What the run is doing changed (thinking, writing, a tool): the state says it.
+            self.publish_view_state();
+        }
         if self.view.queue_mut().messages().len() != queued {
             // pi delivered a hand-off.
             self.queue_changed();

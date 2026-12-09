@@ -32,14 +32,26 @@ private func thinking(_ id: ItemID) throws -> Item {
 
 private func tool(
     _ id: ItemID, _ status: ToolStatus = .done, message: ItemID? = nil,
-    kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null
+    kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null,
+    started: Int64? = nil, duration: Int64? = nil, actions: [JSON]? = nil
 ) throws -> Item {
-    try JSON.object([
+    // The core's action for the kind, unless given.
+    let defaultAction: JSON =
+        switch kind["type"]?.string {
+        case "read": .object(["type": .string("read")])
+        case "bash": .object(["type": .string("ran")])
+        case "edit", "write": .object(["type": .string("edited"), "file": kind["path"] ?? .string("f")])
+        default: .object(["type": .string("used"), "tool": kind["type"] ?? .string("tool")])
+        }
+    var fields: [String: JSON] = [
         "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string("c\(id)"),
         "message": message.map { .integer(Int64($0)) } ?? .null, "name": kind["type"] ?? .string("bash"),
         "kind": kind, "view": view, "status": .string(status.rawValue), "preview": .null,
-        "truncated": .bool(false),
-    ]).decode(Item.self)
+        "truncated": .bool(false), "actions": .array(actions ?? [defaultAction]),
+    ]
+    if let started { fields["started_at"] = .integer(started) }
+    if let duration { fields["duration_ms"] = .integer(duration) }
+    return try JSON.object(fields).decode(Item.self)
 }
 
 private func read(_ id: ItemID, lines: Int64 = 3) throws -> Item {
@@ -127,19 +139,16 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(shape(model) == ["u1", "a2"])
     try model.apply(.append(try tool(3, .pending, message: 2)))
     #expect(shape(model) == ["u1", "t3[3|2]"])
-    #expect(try run(model, 1).activity == .thinking)
 }
 
-/// A silent message after a block joins it, and the block shows what it's doing.
+/// A silent message after a block joins it.
 @Test func silentMessageAfterARunJoinsIt() throws {
     var model = try conversation([try user(1), try tool(2)])
     try model.apply(.append(try thinking(3)))
     #expect(shape(model) == ["u1", "t2[2|3]"])
-    #expect(try run(model, 1).activity == .thinking)
     // It writes text: it's its own entry, after the block.
     try model.apply(.delta(item: 3, index: 1, field: .text, text: "Done"))
     #expect(shape(model) == ["u1", "t2[2|]", "a3"])
-    #expect(try run(model, 1).activity == .finished)
 }
 
 /// The failure count, and the call a collapsed block shows: the newest running one, else the last.
@@ -209,6 +218,26 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(model.entries.isEmpty)
 }
 
+/// A turn ends with its last agent message with something of its own: before the next user message, or at the end. A turn
+/// with only tool calls has none. Its copy shows on the run's line right after it (the turn's footer), else on the
+/// message. While a run is on, the latest turn isn't settled and offers none.
+@Test func turnCopiesSitOnEachSettledTurnsFooter() throws {
+    let entries = try conversation([
+        try user(1), try agent(2, text: "looking"), try tool(3), try agent(4, text: "done"), try runLine(5),
+        try user(6), try tool(7), try user(8), try agent(9, text: "a"), try notice(10),
+    ]).entries
+    #expect(entries.turnCopies(running: false) == [5: TurnCopy(message: 4), 9: TurnCopy(message: 9)])
+    #expect(entries.turnCopies(running: true) == [5: TurnCopy(message: 4)])
+}
+
+private func runLine(_ id: ItemID) throws -> Item {
+    try JSON.object([
+        "type": .string("run"), "id": .integer(Int64(id)), "outcome": .string("done"),
+        "text": .string("Cooked in 4s"),
+    ])
+    .decode(Item.self)
+}
+
 /// The latest turn's responses are its agent messages with something of their own, after the last user message: a
 /// silent one is part of a tool block. Before any, there are none; a conversation without a user message has its all.
 @Test func latestResponses() throws {
@@ -220,22 +249,6 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(try conversation([try user(1), try agent(2), try tool(3)]).entries.latestResponses.isEmpty)
     #expect(try conversation([try agent(1, text: "a"), try user(2)]).entries.latestResponses.isEmpty)
     #expect(try conversation([try agent(1, text: "a")]).entries.latestResponses == [1])
-}
-
-/// An expanded block lists consecutive one-line calls (`read`) together, and every other call on its own; a group keeps
-/// its first call's id as calls join it.
-@Test func groupsJoinConsecutiveOneLineCalls() throws {
-    var model = try conversation([try read(1), try read(2), try tool(3), try read(4)])
-    guard case .tools(let run) = model.entries.first else { throw Unexpected() }
-    #expect(run.groups.map(\.id) == [1, 3, 4])
-    guard case .lines(let lines) = run.groups[0] else { throw Unexpected() }
-    #expect(lines.map(\.id) == [1, 2])
-    try model.apply(.append(try read(5)))
-    guard case .tools(let grown) = model.entries.first, case .lines(let last) = grown.groups.last else {
-        throw Unexpected()
-    }
-    #expect(grown.groups.map(\.id) == [1, 3, 4])
-    #expect(last.map(\.id) == [4, 5])
 }
 
 /// Only errors count as failed: a rejected or aborted call is its own status.
@@ -303,8 +316,77 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(findings.first?.useCase == "U" && findings.first?.userDecision == nil)
     let model = try conversation([try read(1), item, try read(3)])
     guard case .tools(let run) = model.entries.first else { throw Unexpected() }
-    #expect(run.groups.map(\.id) == [1, 2, 3])
-    guard case .block = run.groups[1] else { throw Unexpected() }
+    #expect(run.calls.map(\.id) == [1, 2, 3])
+}
+
+/// A block runs while its current call runs, from that call's start; once every call ended it's finished (or stopped,
+/// when the last was aborted), saying what its calls did.
+@Test func aToolRunsProgressFollowsItsCalls() throws {
+    let running = try conversation([
+        tool(1, started: 1_000, duration: 500), tool(2, .running, started: 2_000),
+    ])
+    #expect(try run(running, 0).progress == .running(started: 2_000))
+    let finished = try conversation([try tool(1), try tool(2, .error)])
+    guard case .finished(let summary) = try run(finished, 0).progress else { throw Unexpected() }
+    #expect(summary.text == "Ran 2 commands")
+    let stopped = try conversation([try tool(1), try tool(2, .aborted)])
+    guard case .stopped = try run(stopped, 0).progress else { throw Unexpected() }
+}
+
+/// An ended block's time is its calls' times added up; without any, it has none.
+@Test func aToolRunsDurationAddsItsCalls() throws {
+    let timed = try conversation([
+        try tool(1, started: 1_000, duration: 500), try tool(2, started: 2_000, duration: 1_250), try tool(3),
+    ])
+    guard case .finished(let summary) = try run(timed, 0).progress else { throw Unexpected() }
+    #expect(summary.duration == 1_750)
+    let untimed = try conversation([try tool(1)])
+    guard case .finished(let none) = try run(untimed, 0).progress else { throw Unexpected() }
+    #expect(none.duration == nil)
+}
+
+/// A block's line: a clause per action in the order each first shows, edits by their files (three, then how many more),
+/// other tools by name.
+@Test func aToolRunsSummaryNamesWhatItDid() throws {
+    let edit = { (id: ItemID, path: String) in
+        try tool(id, kind: .object(["type": .string("edit"), "path": .string(path)]))
+    }
+    let action = { (fields: [String: JSON]) in JSON.object(fields) }
+    // A codemode call: the calls its script made, never "codemode".
+    let script = try tool(
+        9, kind: .object(["type": .string("codemode"), "code": .string("x"), "calls": .array([])]),
+        actions: [
+            action(["type": .string("called"), "server": .string("GitHub")]),
+            action(["type": .string("called"), "server": .string("GitHub")]),
+            action(["type": .string("used"), "tool": .string("publish_plan")]),
+            action(["type": .string("fetched")]),
+        ])
+    let search = try tool(
+        10, kind: .object(["type": .string("other")]), actions: [action(["type": .string("searched")])])
+    let review = try tool(
+        11, kind: .object(["type": .string("other")]),
+        actions: [action(["type": .string("reviewed"), "signoff": .string("approved")])])
+    let model = try conversation([
+        try read(1), try tool(2), try read(3), try edit(4, "a.rs"), try edit(5, "b.rs"), try edit(6, "a.rs"), script,
+        search, review,
+    ])
+    guard case .finished(let summary) = try run(model, 0).progress else { throw Unexpected() }
+    #expect(
+        summary.text
+            == "Read 2 files · Ran 1 command · Edited a.rs, b.rs · Called GitHub 2 times · Used publish_plan · "
+            + "Fetched 1 page · Searched the web · Review: approved")
+    let many = try conversation((1...5).map { try edit(ItemID($0), "f\($0).rs") })
+    guard case .finished(let edits) = try run(many, 0).progress else { throw Unexpected() }
+    #expect(edits.text == "Edited f1.rs, f2.rs, f3.rs +2 more")
+}
+
+/// A call's time reads finer under 10 seconds, so short calls add up to their block's total.
+@Test func preciseDurationsReadShortCalls() {
+    #expect(Durations.precise(milliseconds: 52) == "52ms")
+    #expect(Durations.precise(milliseconds: 1_000) == "1s")
+    #expect(Durations.precise(milliseconds: 1_349) == "1.3s")
+    #expect(Durations.precise(milliseconds: 9_960) == "10s")
+    #expect(Durations.precise(milliseconds: 63_900) == "1m 3s")
 }
 
 private struct Unexpected: Error {}

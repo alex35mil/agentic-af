@@ -185,4 +185,32 @@ private func document(_ text: String, streaming: Bool = false) -> MarkdownDocume
         ])
 }
 
+/// A user's prompt keeps every newline as a line break; headings, tables, fences, and indented code come out as they
+/// would without it, with no stray characters. The agent's text keeps a single newline a space.
+@Test func hardBreaksKeepEveryNewline() throws {
+    let text = "first\nsecond\n\n# Head\nafter\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nx\ny\n```\n\n    indented"
+    let hard = MarkdownDocument(text, streaming: false, breaks: .hard).blocks
+    guard case .paragraph(let lines) = hard[0], case .heading(1, let head) = hard[1],
+        case .paragraph(let after) = hard[2], case .table(let table) = hard[3], case .code(let fenced) = hard[4],
+        case .code(let indented) = hard[5]
+    else { throw Unexpected() }
+    #expect(plain(lines) == "first\nsecond")
+    #expect(plain(head) == "Head")
+    #expect(plain(after) == "after")
+    #expect(table.header.map(plain) == ["a", "b"])
+    #expect(table.rows.map { $0.map(plain) } == [["1", "2"]])
+    #expect(fenced.code == "x\ny")
+    #expect(indented.code == "indented")
+    guard case .paragraph(let soft) = MarkdownDocument("first\nsecond", streaming: false).blocks.first else {
+        throw Unexpected()
+    }
+    #expect(plain(soft) == "first second")
+    // A fence inside a list item keeps its lines as written: no trailing spaces in the code.
+    let nested = MarkdownDocument("- step\n  ```\n  a\n  b\n  ```\n- next", streaming: false, breaks: .hard).blocks
+    guard case .list(let list) = nested.first, case .code(let code)? = list.items.first?.blocks.last else {
+        throw Unexpected()
+    }
+    #expect(code.code == "a\nb")
+}
+
 private struct Unexpected: Error {}

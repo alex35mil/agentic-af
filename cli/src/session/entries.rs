@@ -148,11 +148,14 @@ mod tests {
             message: None,
             name: "bash".into(),
             args: json!({"command": "ls"}),
-            kind: crate::session::tool_call::ToolKind::Bash { command: "ls".into() },
+            kind: Box::new(crate::session::tool_call::ToolKind::Bash { command: "ls".into() }),
             view: None,
             status: ToolStatus::Done,
             preview: None,
             truncated: false,
+            timing: crate::session::view::ToolTiming::default(),
+            summary: None,
+            actions: vec![crate::session::tool_call::ToolAction::Ran],
         }
     }
 

@@ -143,8 +143,9 @@ and runs in a sandboxed worker, but needs a logged-in, unlocked session that can
 through ten phases, each settled for 2 s, then measured:
 
 - `idle`: nothing changes.
-- `thinking`: the last agent message thinks, so only its indicator animates.
-- `working`: an agent message responds and a tool runs, with nothing arriving, so only their spinners animate.
+- `thinking`: the last agent message thinks, so only the run line's spinner animates, saying "· thinking".
+- `working`: a tool runs, with nothing arriving, so only the run line's spinner, the tool block's edge light, and its
+  timer (once a second) move.
 - `streaming`: text deltas at 30 a second, then a tool's output preview 10 times a second, with the conversation following
   its end.
 - `scrolling`: wheel events scroll the conversation 6,000 points up and back at 60 Hz, as the user's scroll.
@@ -170,7 +171,8 @@ instructions vary about 1%, so compare those. The display must be awake: the ben
 to start when it's asleep, and fails a run whose window stopped drawing or whose wheel didn't scroll. `--json PATH` also writes them, `--screenshots DIR` saves the
 window as each phase starts and ends measuring, and `--items N` changes the conversation's length. `--phase NAME`
 (repeatable) measures only the named phases, running the phases each builds on first, unmeasured (`streaming` needs
-`thinking` and `working` before it; `restoring` starts from `opening`'s session).
+`thinking` and `working` before it; `restoring` starts from `opening`'s session). `--draft` puts a few lines of text in
+the conversation's prompt box, as a user mid-message has it: a box that redraws with the conversation shows there.
 
 **The bench takes over the screen.** Its window stays in front and receives the scroll and key events it sends, so the
 Mac can't be used while it runs, and it needs a logged-in, unlocked session with a lit display. A full run of every
@@ -197,6 +199,8 @@ change that adds no drawing work (a request, a scroll command) needs no measurem
 `mise run apps:bench --runs 5` with those phases, run without asking or waiting for the user: the agent says in one
 line that it's taking the screen and for how long, then runs it. A phase whose
 instructions per second grew more than 10% over its own before numbers blocks shipping, unless the user accepts it.
+Finding such a regression (bisecting the Task's commits) and confirming its fix are runs with a reason too, on the
+phases that regressed; a run with no reason (just in case, to explore) isn't.
 
 **Baseline** (#577, Apple M5 Max (Mac17,7), 18 cores, release, median of 5 runs):
 

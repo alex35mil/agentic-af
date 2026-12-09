@@ -28,6 +28,69 @@ public enum ToolKind: Sendable, Hashable {
     case other(input: String?)
 }
 
+/// What a call does, as a tool block's collapsed line counts it (`cli/src/session/tool_call.rs`). A `codemode` call is
+/// never one: the calls its script made are.
+public enum ToolAction: Sendable, Hashable {
+    case read
+    case ran
+    /// A file changed or written, by its name.
+    case edited(file: String)
+    case searched
+    case fetched
+    /// An MCP server's tool, by the server, as its name reads ("GitHub").
+    case called(server: String)
+    /// A review, by its signoff once its report came back.
+    case reviewed(ReviewSignoff?)
+    /// Any other tool, by its name.
+    case used(tool: String)
+}
+
+extension ToolAction: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case type, file, server, signoff, tool
+    }
+
+    private enum Kind: String, Codable {
+        case read, ran, edited, searched, fetched, called, reviewed, used
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .type) {
+        case .read: self = .read
+        case .ran: self = .ran
+        case .edited: self = .edited(file: try container.decode(String.self, forKey: .file))
+        case .searched: self = .searched
+        case .fetched: self = .fetched
+        case .called: self = .called(server: try container.decode(String.self, forKey: .server))
+        case .reviewed: self = .reviewed(try container.decodeIfPresent(ReviewSignoff.self, forKey: .signoff))
+        case .used: self = .used(tool: try container.decode(String.self, forKey: .tool))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .read: try container.encode(Kind.read, forKey: .type)
+        case .ran: try container.encode(Kind.ran, forKey: .type)
+        case .edited(let file):
+            try container.encode(Kind.edited, forKey: .type)
+            try container.encode(file, forKey: .file)
+        case .searched: try container.encode(Kind.searched, forKey: .type)
+        case .fetched: try container.encode(Kind.fetched, forKey: .type)
+        case .called(let server):
+            try container.encode(Kind.called, forKey: .type)
+            try container.encode(server, forKey: .server)
+        case .reviewed(let signoff):
+            try container.encode(Kind.reviewed, forKey: .type)
+            try container.encodeIfPresent(signoff, forKey: .signoff)
+        case .used(let tool):
+            try container.encode(Kind.used, forKey: .type)
+            try container.encode(tool, forKey: .tool)
+        }
+    }
+}
+
 /// A call a `codemode` script made.
 public struct NestedCall: Codable, Sendable, Hashable {
     public enum Status: String, Codable, Sendable {
@@ -228,31 +291,7 @@ public struct AssistantItem: Codable, Sendable, Hashable {
         case stopReason = "stop_reason"
     }
 
-    /// What the message is doing now.
-    public enum Activity: Sendable, Hashable {
-        /// Streaming, and the newest block is thinking.
-        case thinking
-        /// Streaming text or a tool call (or nothing yet).
-        case responding
-        case finished
-    }
-
     public var blocks: [ContentBlock] { content.map(ContentBlock.init) }
-
-    public var activity: Activity {
-        guard streaming else { return .finished }
-        // Blocks not started yet are null placeholders.
-        let newest = content.last { block in
-            switch block {
-            case .object: true
-            case .null, .bool, .integer, .number, .string, .array: false
-            }
-        }
-        switch newest.map(ContentBlock.init) {
-        case .thinking?: return .thinking
-        case .text?, .toolCall?, .image?, .other?, nil: return .responding
-        }
-    }
 
     /// The `text` blocks, joined.
     public var text: String { blocks.text(separator: "\n\n") }
@@ -271,10 +310,20 @@ public struct ToolItem: Codable, Sendable, Hashable {
     /// The tail of the output's text; `truncated` when there's more (`session.tool_output`).
     public let preview: String?
     public let truncated: Bool
+    /// When it started (Unix milliseconds) and how long it ran, when the core knows.
+    public let startedAt: Int64?
+    public let durationMS: Int64?
+    /// Its result in a few words, once it ended ("42 lines", "exit 2", "+3 −1"): the core's.
+    public let summary: String?
+    /// What it does, as a tool block's collapsed line counts it: the core's. One action for most calls, the calls a
+    /// `codemode` script made for it.
+    public let actions: [ToolAction]
 
     enum CodingKeys: String, CodingKey {
-        case id, message, name, kind, view, status, preview, truncated
+        case id, message, name, kind, view, status, preview, truncated, summary, actions
         case callID = "call_id"
+        case startedAt = "started_at"
+        case durationMS = "duration_ms"
     }
 }
 

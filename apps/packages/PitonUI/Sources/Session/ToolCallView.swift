@@ -1,167 +1,80 @@
 import PitonKit
 import SwiftUI
 
-/// One tool call, drawn by the view it declared (`ToolView`), else by its kind (`ToolKind`); the core decides both. The
-/// only place that chooses a renderer.
-///
-/// - `.current`: the one call a collapsed block shows, on a few lines, building nothing it doesn't show.
-/// - `.listed`: a call in an expanded block. `read` is one row (a block lists consecutive rows together, as `ToolLines`);
-///   `bash` and other tools show their input and output; `edit` and `write` their diff; `codemode` its script and the
-///   calls it made. A call longer than its kind's limits starts collapsed to its first input and last output lines.
+/// One tool call's full view, opened from its row in an expanded block, drawn by the view it declared (`ToolView`), else
+/// by its kind (`ToolKind`); the core decides both. The only place that chooses a renderer. `read` shows its path;
+/// `bash` and other tools their input and output; `edit` and `write` their diff; `codemode` its script and the calls it
+/// made. A call longer than its kind's limits starts collapsed to its first input and last output lines.
 struct ToolCallView: View {
-    enum Presentation {
-        case current, listed
-    }
-
     let call: ToolDisplay
-    let presentation: Presentation
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
 
     var body: some View {
         if let view = call.item.view {
-            DeclaredToolView(call: call, view: view, presentation: presentation)
+            DeclaredToolView(call: call, view: view)
         } else {
             byKind
         }
     }
 
     @ViewBuilder private var byKind: some View {
-        switch presentation {
-        case .current:
-            CurrentToolCall(call: call)
-        case .listed:
-            switch call.item.kind {
-            case .read:
-                ToolLines(calls: [call])
-            case .bash(let command):
-                ToolBlock(call: call, input: command, limits: .shell, store: store, session: session, images: images)
-            case .other(let input):
-                ToolBlock(
-                    call: call, input: input ?? "", limits: .shell, store: store, session: session, images: images)
-            case .edit(let path), .write(let path):
-                FileChangeBlock(call: call, path: path, store: store, session: session)
-            case .codemode(let code, let calls):
-                ToolBlock(
-                    call: call, input: code, nested: calls, limits: .script, store: store, session: session,
-                    images: images)
-            }
+        switch call.item.kind {
+        case .read(let path, _):
+            ReadBlock(call: call, path: path)
+        case .bash(let command):
+            ToolBlock(call: call, input: command, limits: .shell, store: store, session: session, images: images)
+        case .other(let input):
+            ToolBlock(call: call, input: input ?? "", limits: .shell, store: store, session: session, images: images)
+        case .edit(let path), .write(let path):
+            FileChangeBlock(call: call, path: path, store: store, session: session)
+        case .codemode(let code, let calls):
+            ToolBlock(
+                call: call, input: code, nested: calls, limits: .script, store: store, session: session,
+                images: images)
         }
     }
 }
 
-/// What a call's line says after its name: a path, a command, an input, or a script's newest call.
-private func headline(_ kind: ToolKind) -> String? {
-    switch kind {
-    case .read(let path, _), .edit(let path), .write(let path): path
-    case .bash(let command): firstLine(command)
-    case .other(let input): input.map(firstLine)
-    case .codemode(_, let calls): calls.last.map { "\($0.name) \($0.args)" }
+extension ToolKind {
+    /// What a call's line says after its name: a path, a command, an input, or a script's newest call.
+    var headline: String? {
+        switch self {
+        case .read(let path, _), .edit(let path), .write(let path): path
+        case .bash(let command): Self.firstLine(command)
+        case .other(let input): input.map(Self.firstLine)
+        case .codemode(_, let calls): calls.last.map { "\($0.name) \($0.args)" }
+        }
+    }
+
+    private static func firstLine(_ text: String) -> String {
+        text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
     }
 }
 
-private func firstLine(_ text: String) -> String {
-    text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-}
-
-/// The call a collapsed block shows: its status, name, and headline, then the newest lines of its output for the kinds
-/// that have output to show.
-private struct CurrentToolCall: View {
+/// A `read` call: the full path it read, selectable, and why it failed when it did. Its line count is on its row.
+private struct ReadBlock: View {
     let call: ToolDisplay
+    let path: String
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var typography
 
-    /// The output lines it shows, at most.
-    private static let lines: CGFloat = 6
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ToolStatusLabel(status: call.item.status)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(call.item.name).font(typography.data(.callout)).foregroundStyle(theme.text)
-                if let headline = headline(call.item.kind) {
-                    Text(headline)
-                        .font(typography.data(.caption))
-                        .foregroundStyle(theme.secondary)
-                        .lineLimit(1)
-                }
-                if case .read(_, let lines?) = call.item.kind {
-                    LineCount(lines: lines)
-                }
-            }
-            if showsOutput, let preview = call.preview, !preview.isEmpty {
-                // Its newest lines: the text at its full height, bottom-aligned in a frame of a few lines and clipped,
-                // so the view never splits the text into lines on a redraw.
+        VStack(alignment: .leading, spacing: theme.space.xs) {
+            Text(path)
+                .font(typography.data(.caption))
+                .foregroundStyle(theme.secondary)
+                .textSelection(.enabled)
+            if call.item.status != .done, let preview = call.preview, !preview.isEmpty {
                 Text(preview)
                     .font(typography.data(.caption))
                     .foregroundStyle(theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, maxHeight: outputHeight, alignment: .bottomLeading)
-                    .clipped()
-                    .padding(10)
-                    .background(theme.base)
-                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+                    .lineLimit(4)
+                    .textSelection(.enabled)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// A read's output is the file, and an edit's or write's a confirmation: only their line is worth the room.
-    private var showsOutput: Bool {
-        switch call.item.kind {
-        case .bash, .codemode, .other: true
-        case .read, .edit, .write: false
-        }
-    }
-
-    /// Room for `lines` lines of caption text.
-    private var outputHeight: CGFloat {
-        Self.lines * (theme.length("font.caption.size") * 1.25 + theme.lineSpacing)
-    }
-}
-
-/// Consecutive one-line calls as one card of rows, without gaps: `read path (42 lines)`.
-struct ToolLines: View {
-    let calls: [ToolDisplay]
-    @Environment(\.theme) private var theme
-    @Environment(\.typography) private var typography
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(calls) { call in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    ToolStatusMark(status: call.item.status)
-                    Text(call.item.name).font(typography.data(.callout)).foregroundStyle(theme.text)
-                    if let headline = headline(call.item.kind) {
-                        Text(headline)
-                            .font(typography.data(.caption))
-                            .foregroundStyle(theme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                    if case .read(_, let lines?) = call.item.kind {
-                        LineCount(lines: lines)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .pitonCard(border: theme.hairline)
-    }
-}
-
-private struct LineCount: View {
-    let lines: Int
-    @Environment(\.theme) private var theme
-    @Environment(\.typography) private var typography
-
-    var body: some View {
-        Text("(\(lines) \(lines == 1 ? "line" : "lines"))")
-            .font(typography.data(.caption))
-            .italic()
-            .foregroundStyle(theme.dim)
+        .pitonCard(border: call.item.status.color(theme).opacity(0.4), marker: call.item.status.color(theme))
     }
 }
 
@@ -421,25 +334,6 @@ struct ToolStatusLabel: View {
     }
 }
 
-/// A one-line call's status: a spinner while it runs, else a mark in the status's color.
-private struct ToolStatusMark: View {
-    let status: ToolStatus
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        switch status {
-        case .running:
-            PitonSpinner(.inline, label: "Running")
-        case .pending, .done, .error, .rejected, .aborted:
-            Image(systemName: status.symbol)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(status.color(theme))
-                .frame(width: 12)
-                .accessibilityLabel(status.label)
-        }
-    }
-}
-
 private struct NestedStatusMark: View {
     let status: NestedCall.Status
     @Environment(\.theme) private var theme
@@ -472,18 +366,6 @@ extension ToolStatus {
         case .error: "Tool error"
         case .rejected: "Rejected"
         case .aborted: "Aborted"
-        }
-    }
-
-    /// A one-line call's mark.
-    var symbol: String {
-        switch self {
-        case .pending: "circle"
-        case .running: "circle.dotted"
-        case .done: "checkmark"
-        case .error: "xmark"
-        case .rejected: "hand.raised"
-        case .aborted: "stop"
         }
     }
 

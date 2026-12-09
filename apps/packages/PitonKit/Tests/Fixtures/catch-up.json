@@ -39,7 +39,13 @@
       },
       "status": "done",
       "preview": "a\nb",
-      "truncated": false
+      "truncated": false,
+      "started_at": 1700000000000,
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "user",

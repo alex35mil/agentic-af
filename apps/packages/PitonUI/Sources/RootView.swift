@@ -248,7 +248,7 @@ public struct RootView: View {
                     .toolbar(.hidden, for: .tabBar)
                 #endif
         } else {
-            PitonEmptyState("Select a session", systemImage: "bubble.left.and.text.bubble.right")
+            PitonEmptyState("Select a session", symbol: .robot)
                 .background(GridBackground())
                 .canvasBars()
         }

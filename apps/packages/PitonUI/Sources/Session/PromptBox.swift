@@ -122,6 +122,16 @@ struct PromptBox<Leading: View>: View {
         .onChange(of: focused) { _, now in
             let edits = now && upEdits
             if actions.promptBox.editable != edits { actions.promptBox.editable = edits }
+            let editing = now && holdsQueued
+            if actions.promptBox.editing != editing { actions.promptBox.editing = editing }
+        }
+        // Whether Esc cancels: a queued message is open here.
+        .onChange(of: holdsQueued, initial: true) { _, holds in
+            if focused, actions.promptBox.editing != holds { actions.promptBox.editing = holds }
+        }
+        // Esc (the keymap's `cancel_edit`) while a queued message is open here: Cancel.
+        .onChange(of: actions.promptRequests.cancelEdit) {
+            if focused, case .live(_, _, _, let editing?, _) = send { editing.cancel() }
         }
         // ⇧⌘I: the first image selected; the selection takes the keys until it ends.
         .onChange(of: actions.promptRequests.focusImages) {
@@ -314,10 +324,18 @@ struct PromptBox<Leading: View>: View {
         }
     }
 
-    /// Nothing to send: no text, no images (or images still uploading).
+    /// A queued message is open in the box.
+    private var holdsQueued: Bool {
+        if case .live(_, _, _, _?, _) = send { return true }
+        return false
+    }
+
+    /// Nothing to send: no text, no images (or images still uploading). A queued message open in the box always sends:
+    /// sent empty, the core removes it from the queue.
     private var empty: Bool {
-        draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
-            || !images.uploading.isEmpty
+        if !images.uploading.isEmpty { return true }
+        if case .live(_, _, _, _?, _) = send { return false }
+        return draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
     }
 
     @ViewBuilder private var buttons: some View {

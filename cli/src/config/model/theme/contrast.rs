@@ -124,6 +124,7 @@ pub const PAIRS: &[Pair] = &[
         TEXT,
         "text on a danger fill",
     ),
+    pair("color.text.primary", "markdown.code.background", TEXT, "inline code"),
     pair(
         "row.selected.text.color",
         "row.selected.background",

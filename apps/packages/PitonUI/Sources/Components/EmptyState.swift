@@ -11,22 +11,26 @@ struct PitonEmptyState: View {
     }
 
     let title: String
-    var systemImage: String
+    /// What it shows above the title.
+    var symbol: PitonSymbol
     var hint: String?
     var size: Size
     @Environment(\.theme) private var theme
 
     init(_ title: String, systemImage: String, hint: String? = nil, size: Size = .regular) {
+        self.init(title, symbol: .system(systemImage), hint: hint, size: size)
+    }
+
+    init(_ title: String, symbol: PitonSymbol, hint: String? = nil, size: Size = .regular) {
         self.title = title
-        self.systemImage = systemImage
+        self.symbol = symbol
         self.hint = hint
         self.size = size
     }
 
     var body: some View {
         VStack(spacing: size == .regular ? theme.space.s : theme.space.xs) {
-            Image(systemName: systemImage)
-                .font(.system(size: symbolSize, weight: .light))
+            symbol.view(size: symbolSize, weight: .light)
                 .foregroundStyle(theme.dim)
             Text(title)
                 .font(theme.typography.content(size == .regular ? .headline : .callout))

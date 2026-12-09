@@ -119,6 +119,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case followUp = "follow_up"
     /// In an empty prompt box: opens the queued message closest to the box for editing.
     case editQueued = "edit_queued"
+    /// While a queued message is open in the prompt box: leaves it as it was, and the box gets back what it had.
+    case cancelEdit = "cancel_edit"
     /// The conversation on screen, up or down by one line (`ConversationMove`).
     case scrollLineUp = "scroll_line_up"
     case scrollLineDown = "scroll_line_down"
@@ -162,6 +164,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .steer: "Send or Steer"
         case .followUp: "Send or Follow Up"
         case .editQueued: "Edit Last Queued Message"
+        case .cancelEdit: "Cancel Editing Queued Message"
         case .scrollLineUp: "Scroll Up a Line"
         case .scrollLineDown: "Scroll Down a Line"
         case .scrollLinesUp: "Scroll Up \(Self.scrollStep) Lines"
@@ -181,7 +184,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionExistingWorker, .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions,
             .selectorMenu:
             .selector
-        case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .editQueued: .prompt
+        case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit:
+            .prompt
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
             .scrollToLastResponse:
             .conversation
@@ -196,17 +200,18 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .newSessionExistingWorker,
             .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
             .changeThinking,
-            .attachImages, .focusImages, .steer, .followUp, .editQueued, .scrollLineUp, .scrollLineDown, .scrollLinesUp,
-            .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
+            .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit, .scrollLineUp, .scrollLineDown,
+            .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
             Set(ClientDevice.allCases)
         }
     }
 
     /// Whether its key goes on to the focused view when it can't run, instead of being taken: an action bound to a key
-    /// the view has its own meaning for (↑ moves the caret in a box with text).
+    /// the view has its own meaning for (↑ moves the caret in a box with text; Esc ends an input method's composition, and
+    /// on iOS hides the keyboard).
     public var passesThroughWhenUnavailable: Bool {
         switch self {
-        case .editQueued: true
+        case .editQueued, .cancelEdit: true
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .newSessionExistingWorker,
             .changeProject, .renameSession, .stopSession, .refreshCredentials, .commandPalette, .switchSession,
             .nextSession, .previousSession, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu,

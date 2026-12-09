@@ -46,10 +46,12 @@ Each area's code structure (where a new module, file, or type goes, and how it's
   `cli:test:sockets`, `cli:test:host`, `apps:test:unit`, `apps:test:e2e`): the aggregates run what the environment
   allows and list the groups they skipped (`docs/development.md`).
 - `apps:bench` (`piton-bench`) takes over the user's screen while it runs: its window stays in front and receives the
-  scroll and key events it sends. Never run it to debug or explore; debug with unit tests and probes that don't take the
-  screen. A Task runs it at most once before and once after its change, only for the phases its change can affect
-  (`--phase`), without asking or waiting for the user: say in one line that it's taking the screen and for how long,
-  then run it (`docs/development.md`, "Measuring the conversation").
+  scroll and key events it sends. Run it only for a reason you can name: a Task's before and after measurements, a
+  regression it showed that needs finding or a fix that needs confirming (bisecting commits, checking a fix), or the
+  user asking. Never run it just in case, to explore, or for what a unit test or a probe that doesn't take the screen
+  can answer. Each run measures only the phases the reason concerns (`--phase`). Don't ask or wait for the user: say in
+  one line why it runs, that it's taking the screen, and for how long, then run it (`docs/development.md`, "Measuring
+  the conversation").
 - `apps/Piton.xcodeproj` and `apps/*/Info.plist` are generated from `apps/project.yml` by XcodeGen. Never edit or
   commit them; Info.plist keys go in the target's `info.properties`.
 - Piton must not change how pi works: the daemon runs `pi --mode rpc` as the user would and never touches pi's

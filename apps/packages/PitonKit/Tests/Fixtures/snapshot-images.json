@@ -51,7 +51,12 @@
       },
       "status": "done",
       "preview": "",
-      "truncated": true
+      "truncated": true,
+      "actions": [
+        {
+          "type": "read"
+        }
+      ]
     }
   ],
   "has_more": false,

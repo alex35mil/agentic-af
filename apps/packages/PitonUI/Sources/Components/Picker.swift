@@ -43,7 +43,8 @@ struct PitonPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: PickerOptions<Value>
     let label: String
-    var systemImage: String?
+    /// What the control leads with.
+    var icon: PitonSymbol?
     var role: Role?
     var title: String?
     var open: () -> Void = {}
@@ -55,13 +56,13 @@ struct PitonPicker<Value: Hashable>: View {
     @Environment(ActionHandler.self) private var actions
 
     init(
-        selection: Binding<Value>, options: PickerOptions<Value>, label: String, systemImage: String? = nil,
+        selection: Binding<Value>, options: PickerOptions<Value>, label: String, icon: PitonSymbol? = nil,
         role: Role? = nil, title: String? = nil, opening: Int = 0, open: @escaping () -> Void = {}
     ) {
         _selection = selection
         self.options = options
         self.label = label
-        self.systemImage = systemImage
+        self.icon = icon
         self.role = role
         self.title = title
         self.opening = opening
@@ -69,12 +70,11 @@ struct PitonPicker<Value: Hashable>: View {
     }
 
     /// A picker over fixed options, showing the chosen one's title.
-    init(selection: Binding<Value>, options: [(Value, String)], systemImage: String? = nil, role: Role? = nil) {
+    init(selection: Binding<Value>, options: [(Value, String)], icon: PitonSymbol? = nil, role: Role? = nil) {
         let given = options.map { PickerOption(value: $0.0, title: $0.1) }
         self.init(
             selection: selection, options: .given(given),
-            label: given.first { $0.value == selection.wrappedValue }?.title ?? "", systemImage: systemImage,
-            role: role)
+            label: given.first { $0.value == selection.wrappedValue }?.title ?? "", icon: icon, role: role)
     }
 
     var body: some View {
@@ -83,7 +83,7 @@ struct PitonPicker<Value: Hashable>: View {
         } label: {
             HStack(spacing: theme.space.xs) {
                 // The symbol under its label, muted as the chevron is: the label is what's read.
-                if let systemImage { Image(systemName: systemImage).opacity(0.7) }
+                if let icon { icon.view(size: theme.length("font.footnote.size")).opacity(0.7) }
                 Text(label)
                 if isEnabled {
                     Image(systemName: "chevron.up.chevron.down")

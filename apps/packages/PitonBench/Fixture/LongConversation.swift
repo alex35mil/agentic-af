@@ -130,22 +130,36 @@ public struct LongConversation: Sendable {
         ])
     }
 
-    /// A live session's entry in the `sessions` line.
-    public static func entry(session: SessionKey, title: String, status: SessionStatus) -> JSON {
-        .object([
+    /// A live session's entry in the `sessions` line, with `draft` in its prompt box when given.
+    public static func entry(
+        session: SessionKey, title: String, status: SessionStatus, draft: String? = nil
+    ) -> JSON {
+        var fields: [String: JSON] = [
             "key": .integer(Int64(session)), "project": .string(workspace),
             "checkout": .object(["kind": .string("source")]), "workspace": .string(workspace),
             "mode": .string("host"), "title": .string(title), "state": .string("live"),
             "status": .string(status.rawValue), "active_at": .integer(time), "clients": .integer(1),
             "updated_at": .integer(time), "message_at": .integer(time),
-        ])
+        ]
+        if let draft {
+            fields["draft"] = .object([
+                "key": .string("bench-draft-\(session)"), "text": .string(draft), "images": .array([]),
+                "updated_at": .integer(time),
+            ])
+        }
+        return .object(fields)
     }
 
-    /// The session view's state: a working session has a run, so the conversation shows its verb.
-    public static func state(status: SessionStatus, title: String = title) -> JSON {
+    /// A prompt box's text of a few lines, as a user mid-message has it: what `--draft` puts in the bench's box.
+    public static let draft =
+        "Let me check one more thing first:\n- the scroll position after a page lands\n- the box's height"
+
+    /// The session view's state: a working session has a run, so the conversation shows its verb, and what it's doing
+    /// (`doing`, the core's `RunActivity`: `{type: thinking}`, `{type: tool, name}`) when given.
+    public static func state(status: SessionStatus, title: String = title, doing: JSON = .null) -> JSON {
         let run: JSON =
             switch status {
-            case .working: .object(["verb": .string("Cooking spaghetti")])
+            case .working: .object(["verb": .string("Cooking spaghetti"), "doing": doing])
             case .idle, .needsInput, .stopping: .null
             }
         return
@@ -227,11 +241,36 @@ public struct LongConversation: Sendable {
                 case .running(let preview): ("running", preview)
                 case .finished: (failed ? "error" : "done", output)
                 }
-            return .object([
+            var fields: [String: JSON] = [
                 "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
                 "message": .integer(Int64(message)), "name": .string(self.name), "kind": kind(finished: status),
                 "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
-            ])
+                "actions": .array([action]),
+            ]
+            // When it ran, as the core says: a running call ticks from its start; a finished one took a few seconds.
+            switch status {
+            case .pending: break
+            case .running:
+                fields["started_at"] = .integer(Int64(Date().timeIntervalSince1970 * 1000))
+            case .finished:
+                fields["started_at"] = .integer(time - 4_000)
+                fields["duration_ms"] = .integer(3_200)
+            }
+            return .object(fields)
+        }
+
+        /// What it does, as the core says it (`ToolAction::all`).
+        private var action: JSON {
+            switch name {
+            case "bash": .object(["type": .string("ran")])
+            case "read": .object(["type": .string("read")])
+            case "edit":
+                .object([
+                    "type": .string("edited"),
+                    "file": .string(URL(fileURLWithPath: args["path"]?.string ?? "").lastPathComponent),
+                ])
+            default: .object(["type": .string("used"), "tool": .string(name)])
+            }
         }
 
         /// Its kind, as the core works it out (`cli/src/session/tool_call.rs`): a finished read counts its lines.

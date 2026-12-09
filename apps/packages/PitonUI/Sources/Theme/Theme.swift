@@ -14,10 +14,19 @@ import SwiftUI
 struct Theme: Equatable {
     let resolved: ResolvedTheme
     let palette: ResolvedPalette
+    /// Every palette color, built once for the theme: a view reads its colors on every redraw, and building one parses
+    /// two hex strings.
+    private let colors: Colors
 
     init(_ resolved: ResolvedTheme, appearance: PitonKit.Appearance) {
         self.resolved = resolved
         palette = resolved.palette(for: appearance)
+        colors = Colors(resolved)
+    }
+
+    /// Equal when they draw the same: the colors follow from `resolved`.
+    static func == (a: Theme, b: Theme) -> Bool {
+        a.resolved == b.resolved && a.palette == b.palette
     }
 
     // MARK: Colors
@@ -79,14 +88,6 @@ struct Theme: Equatable {
         }
     }
 
-    func notice(_ level: NoticeLevel) -> Color {
-        switch level {
-        case .info: info.fg
-        case .warning: warning.fg
-        case .error: danger.fg
-        }
-    }
-
     // MARK: Type
 
     var typography: Typography {
@@ -138,29 +139,51 @@ struct Theme: Equatable {
     /// A token the host didn't send is a mismatch between this app and the daemon: magenta (a color) or zero, so it
     /// shows instead of failing. Components read their own tokens by key (`row.selected.background`).
     func color(_ key: String) -> Color {
-        let light = Self.rgba(resolved.light, key)
-        let dark = Self.rgba(resolved.dark, key)
-        #if os(macOS)
-            return Color(
-                nsColor: NSColor(name: nil) { appearance in
-                    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-                })
-        #else
-            return Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light })
-        #endif
+        colors.color(key)
     }
 
-    #if os(macOS)
-        private static func rgba(_ palette: ResolvedPalette, _ key: String) -> NSColor {
-            guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
-            return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+    /// Every color of a resolved theme's two palettes, each built once as an adapting color (`color(_:)`): the same
+    /// `Color` value every time, so views comparing their inputs see no change. A key outside the palettes is built
+    /// when asked, and isn't kept.
+    private final class Colors: @unchecked Sendable {
+        private let built: [String: Color]
+        private let resolved: ResolvedTheme
+
+        init(_ resolved: ResolvedTheme) {
+            self.resolved = resolved
+            let keys = Set(resolved.light.colors.keys).union(resolved.dark.colors.keys)
+            built = Dictionary(uniqueKeysWithValues: keys.map { ($0, Self.adapting(resolved, $0)) })
         }
-    #else
-        private static func rgba(_ palette: ResolvedPalette, _ key: String) -> UIColor {
-            guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
-            return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+
+        func color(_ key: String) -> Color {
+            built[key] ?? Self.adapting(resolved, key)
         }
-    #endif
+
+        private static func adapting(_ resolved: ResolvedTheme, _ key: String) -> Color {
+            let light = rgba(resolved.light, key)
+            let dark = rgba(resolved.dark, key)
+            #if os(macOS)
+                return Color(
+                    nsColor: NSColor(name: nil) { appearance in
+                        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+                    })
+            #else
+                return Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light })
+            #endif
+        }
+
+        #if os(macOS)
+            private static func rgba(_ palette: ResolvedPalette, _ key: String) -> NSColor {
+                guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
+                return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+            }
+        #else
+            private static func rgba(_ palette: ResolvedPalette, _ key: String) -> UIColor {
+                guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
+                return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+            }
+        #endif
+    }
 
     func number(_ key: String) -> Double {
         if case .number(let value)? = resolved.tokens[key] { return value }
