@@ -807,8 +807,8 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
     from the queue ("The queue") was sent: the view tags the user message that starts after a hand-off with its lane.
     pi persists no such mark, so it's there only for messages this view saw delivered.
   - `assistant {content, streaming, stop_reason, error, model}`: pi's content blocks (`text`, `thinking`, `toolCall`).
-  - `tool {call_id, message, name, kind, view?, status, preview, truncated, started_at?, duration_ms?, summary?}`: one
-    per tool call, `message` = the assistant item that made it. `preview` is the output's text tail (40 lines, 4 KB);
+  - `tool {call_id, message, name, kind, view?, status, preview, truncated, started_at?, duration_ms?, summary?,
+    action}`: one per tool call, `message` = the assistant item that made it. `preview` is the output's text tail (40 lines, 4 KB);
     the full result via `session.tool_output`. `truncated` is also set when the output has images. The core decides
     what each call shows (`cli/src/session/tool_call.rs`), and clients only draw it:
     - `started_at` (Unix ms) and `duration_ms`: when the view saw `tool_execution_start`, and `tool_execution_end`'s
@@ -817,6 +817,8 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
     - `summary`: a finished call's result in a few words: `read`'s lines ("42 lines"), a failed `bash`'s exit code
       ("exit 2", from pi's "Command exited with code N"), an `edit`'s or a `write`'s lines added and removed ("+3 −1",
       from its arguments). None for other tools.
+    - `action`, tagged by `type`: what the call does, as a tool block's collapsed line counts it: `read`, `ran` (a
+      shell command), `edited {file}` (an `edit` or a `write`, by its file's name), `used {tool}` (any other tool).
     - `kind`, tagged by `type`: `read {path, lines?}` (the lines it returned, once done: pi's count when pi cut the
       file, else the text's, at most the `limit` asked for), `bash {command}`, `edit {path}`, `write {path}` (their
       diff via `session.tool_diff`), `codemode {code, calls}`, and `other {input?}` for every other tool (its first
@@ -846,10 +848,13 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   - `run {outcome: done|aborted|failed, text}`: a run's end (`cli/src/session/runs.rs`), from its first `agent_start`
     to its `agent_settled` (a retry's second `agent_start` is the same run): "Cooked in 1m 3s" with the done verb of the
     pair picked at its start (`[verbs]`, docs/daemon.md) and the duration in at most two units, or "Aborted" or
-    "Failed" (the last agent message's error). A run done in under a second has none. pi doesn't record runs, so lines
-    exist only for runs this view saw. A rebuild of the same conversation (a compaction) puts this view's lines and
-    deliveries back, each line before the first message after its run's end, dropped when no message from before it is
-    left; a switch, new session, fork, or clone forgets them.
+    "Failed" (the last agent message's error). A run done in under a second has none. pi doesn't record runs: a
+    rebuild of the same conversation (a compaction) puts this view's lines and deliveries back, each line before the
+    first message after its run's end, dropped when no message from before it is left; a switch, new session, fork, or
+    clone forgets them. Every other turn a rebuild finds (a conversation loaded from pi's entries) gets its line
+    rebuilt: from its user message to the start of its last message (pi records no end, so it reads a little short),
+    with a done verb picked by the turn's start (`Verbs::pick_past`), so every rebuild and device shows the same; a
+    steer delivered mid-run stays in its run, and the turn pi is still working on gets none.
   - System messages aren't shown.
 - **Images:** no image data travels in items, changes, or `session.tool_output`. Each pi image block, at any depth,
   becomes `{type: "image", image: <id>, mime_type}`, and `session.image` returns one image's data. A pasted screenshot
@@ -1537,8 +1542,11 @@ blocks highlighted by the core once they're complete (code still streaming stays
 copy button. Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. Inline
 code sits on `markdown.code.background`, a translucent wash a selection shows through. A selection spans the lines of
 a code block (gutters and diff markers left out); it doesn't span a message's blocks, since SwiftUI selects within one
-`Text` (#651), so the agent message that ends a turn (the last before the next user message, `SessionModel.turnEnds`)
-has a copy button for its whole text, under it. The app parses a message when its
+`Text` (#651), so the agent message that ends a turn (the last before the next user message) offers a copy of its whole
+text, on the turn's footer: leading the run's line after it ("⧉ Cooked in 1m 3s"), else under the message
+(`SessionModel.turnCopies`). On the Mac it shows while the pointer is over the footer or the message, the latest turn's
+always; on touch, always. A user message's card has a copy of its text as typed in its top-right corner, revealed the
+same way. The app parses a message when its
 text changes, one top-level segment at a time, so a streaming delta parses only the last segment. A user message
 renders as Markdown too, each newline a line break (CommonMark's hard break), where the agent's single newline is a
 space. The agent's header is pi.nvim's robot (Material Design Icons' `robot`, Apache 2.0, its notice shipped beside it),
@@ -1550,11 +1558,13 @@ message in readable text, the level's tint and a full-height marker. Consecutive
 takes two lines: its header (the number of calls as a badge, and the number that failed as a red badge when any did),
 then where it stands (`ToolRunProgress`). While a call runs, its tool and what it works on (a command, a path; for
 `codemode`, its newest nested call) with its time ticking, and a light sweeping along the block's bottom edge
-(`PitonEdgeLight`, Core Animation, as the spinner), the marker in the accent. Once every call ended, "Finished in 1m
-42s" (its calls' times added up: the model's time between them isn't the tools') in the dim color, the marker dim: failures show in the red badge. A
-run stopped mid-call reads "Stopped after 38s" in the warning color. Expanded, in a container that scrolls past 60% of
+(`PitonEdgeLight`, Core Animation, as the spinner), the marker in the accent. Once every call ended, what its calls
+did (`ToolRunSummary`, from their `action`s): a clause per action in the order each first shows, edits by their files
+(three, then "+N more"), the rest counted ("Read 4 files · Ran 3 commands · Edited view.rs, runs.rs · Used
+web_search"), in the dim color, the marker dim: failures show in the red badge, and each call's time in its row. A
+run stopped mid-call reads "Stopped · …" in the warning color. Expanded, in a container that scrolls past 60% of
 the conversation's visible height, each call is a row: a status dot, the tool, what it works on, and its `summary`
-and time, finer under 10 seconds so short calls add up to the total ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`
+and time, finer under 10 seconds ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`
 its path; `bash` and other tools their input and output, collapsed to the first input line and the last output line
 when longer; `codemode` its script (10 lines), its nested calls (status, name, arguments, duration, error), and its
 output (5 lines), likewise; `edit` and `write` their path and diff in `PitonCode` (the first 20 rows until expanded).

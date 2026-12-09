@@ -6,8 +6,11 @@ import SwiftUI
 /// redraw.
 struct EntryView: View {
     let entry: ConversationEntry
-    /// An agent message ends its turn (`SessionModel.turnEnds`): it offers a copy of its text.
-    var endsTurn = false
+    /// The turn's copy this entry shows (`SessionModel.turnCopies`): on the run's line after the turn's last agent
+    /// message, else on that message.
+    var turnCopy: TurnCopy?
+    /// The text of the message a turn copy copies.
+    var copyText: (ItemID) -> String = { _ in "" }
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
@@ -16,13 +19,13 @@ struct EntryView: View {
         switch entry {
         case .user(let user):
             UserView(
-                markdown: user.markdown, refs: user.images, timestamp: user.item.timestamp,
+                markdown: user.markdown, text: user.text, refs: user.images, timestamp: user.item.timestamp,
                 delivery: user.item.delivery, session: session, images: images, highlighter: CodeHighlighter(store))
         case .assistant(let message):
             AssistantView(
                 timestamp: message.item.timestamp, markdown: message.markdown,
-                copy: endsTurn ? { message.item.text } : nil, error: message.item.error,
-                highlighter: CodeHighlighter(store))
+                copy: turnCopy.map { copy in TurnCopyButton(copy: copy) { message.item.text } },
+                error: message.item.error, highlighter: CodeHighlighter(store))
         case .tools(let run):
             ToolRunView(run: run, store: store, session: session, images: images)
         case .summary(let summary):
@@ -30,10 +33,21 @@ struct EntryView: View {
         case .notice(let notice):
             PitonBanner(notice.text, role: Role(notice.level), style: .row)
         case .run(let run):
-            RunLineView(run: run)
+            RunLineView(run: run, copy: turnCopy.map { copy in TurnCopyButton(copy: copy) { copyText(copy.message) } })
         case .other(let other):
             SectionLabel(other.role)
         }
+    }
+}
+
+/// A turn's copy of its last agent message: shown on the latest turn, else when the pointer is over its footer or message.
+struct TurnCopyButton: View {
+    let copy: TurnCopy
+    let text: () -> String
+
+    var body: some View {
+        PitonCopyButton(
+            "Copy response", edges: [.leading, .vertical], reveal: copy.latest ? .always : .onHover, text: text)
     }
 }
 
@@ -65,6 +79,8 @@ struct UserView: View {
     @Environment(\.theme) private var theme
     /// The message's text as Markdown, each newline a line break; nil when it has none.
     let markdown: MarkdownDocument?
+    /// Its text as typed: what its copy button copies.
+    let text: String
     let refs: [ImageRef]
     let timestamp: Int64?
     let delivery: Delivery?
@@ -82,6 +98,11 @@ struct UserView: View {
                 case .followUp?: PitonBadge("Follow-up", role: .info)
                 case nil: EmptyView()
                 }
+                if !text.isEmpty {
+                    // In the card's top-right corner, revealed by the pointer over the card.
+                    Spacer(minLength: theme.space.s)
+                    PitonCopyButton("Copy message", edges: [.trailing, .vertical], reveal: .onHover) { text }
+                }
             }
             if let markdown {
                 PitonMarkdown(document: markdown, highlighter: highlighter)
@@ -92,20 +113,28 @@ struct UserView: View {
         }
         // Tinted with the accent and marked at its edge, so it's told from the agent's unboxed messages at a glance.
         .pitonCard(
-            border: theme.accent.fg.opacity(0.45), fill: theme.accent.fill.opacity(0.08), marker: theme.accent.fg)
+            border: theme.accent.fg.opacity(0.45), fill: theme.accent.fill.opacity(0.08), marker: theme.accent.fg
+        )
+        .copyHoverArea()
     }
 }
 
-/// A run's end: "Cooked in 1m 3s", "Aborted", "Failed".
+/// A run's end: "Cooked in 1m 3s", "Aborted", "Failed". The end of a turn whose last agent message has text is its
+/// footer: the copy of that message leads it.
 struct RunLineView: View {
     @Environment(\.theme) private var theme
     let run: RunItem
+    var copy: TurnCopyButton?
 
     var body: some View {
-        Text(run.text)
-            .font(theme.typography.data(.caption))
-            .foregroundStyle(color)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: theme.space.s) {
+            if let copy { copy }
+            Text(run.text)
+                .font(theme.typography.data(.caption))
+                .foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .copyHoverArea()
     }
 
     private var color: Color {
@@ -234,14 +263,15 @@ struct SummaryView: View {
 }
 
 /// An assistant message's header and text. Thinking is never shown, and nothing in it animates: what the run is doing
-/// shows at the conversation's end (`ActiveRunView`). The message that ends a turn offers a copy of its text under it.
+/// shows at the conversation's end (`ActiveRunView`). The message that ends a turn offers a copy of its text: on the
+/// run's line after it (the turn's footer), else under it, when no line follows (a run the core has no line for).
 struct AssistantView: View {
     @Environment(\.theme) private var theme
     let timestamp: Int64?
     /// The message's text, nil when it has none.
     let markdown: MarkdownDocument?
-    /// Its Markdown source, read only when copied; nil when it offers no copy (it doesn't end its turn).
-    let copy: (() -> String)?
+    /// The turn's copy, when it shows on this message (no run line follows it).
+    let copy: TurnCopyButton?
     let error: String?
     let highlighter: CodeHighlighter
 
@@ -255,9 +285,9 @@ struct AssistantView: View {
             if let markdown {
                 PitonMarkdown(document: markdown, highlighter: highlighter)
             }
-            if markdown != nil, let copy {
+            if let copy {
                 // Under its text, at its start: the end of what it says.
-                PitonCopyButton("Copy message", edges: [.leading, .vertical], text: copy)
+                copy
             }
             if let error {
                 PitonBanner(error, role: .danger, style: .row)
@@ -265,5 +295,7 @@ struct AssistantView: View {
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The pointer over the message reveals its copy when it shows here.
+        .copyHoverArea()
     }
 }

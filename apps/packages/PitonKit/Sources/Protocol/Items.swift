@@ -28,6 +28,50 @@ public enum ToolKind: Sendable, Hashable {
     case other(input: String?)
 }
 
+/// What a call does, as a tool block's collapsed line counts it (`cli/src/session/tool_call.rs`).
+public enum ToolAction: Sendable, Hashable {
+    case read
+    case ran
+    /// A file changed or written, by its name.
+    case edited(file: String)
+    /// Any other tool, by its name.
+    case used(tool: String)
+}
+
+extension ToolAction: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case type, file, tool
+    }
+
+    private enum Kind: String, Codable {
+        case read, ran, edited, used
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .type) {
+        case .read: self = .read
+        case .ran: self = .ran
+        case .edited: self = .edited(file: try container.decode(String.self, forKey: .file))
+        case .used: self = .used(tool: try container.decode(String.self, forKey: .tool))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .read: try container.encode(Kind.read, forKey: .type)
+        case .ran: try container.encode(Kind.ran, forKey: .type)
+        case .edited(let file):
+            try container.encode(Kind.edited, forKey: .type)
+            try container.encode(file, forKey: .file)
+        case .used(let tool):
+            try container.encode(Kind.used, forKey: .type)
+            try container.encode(tool, forKey: .tool)
+        }
+    }
+}
+
 /// A call a `codemode` script made.
 public struct NestedCall: Codable, Sendable, Hashable {
     public enum Status: String, Codable, Sendable {
@@ -252,9 +296,11 @@ public struct ToolItem: Codable, Sendable, Hashable {
     public let durationMS: Int64?
     /// Its result in a few words, once it ended ("42 lines", "exit 2", "+3 −1"): the core's.
     public let summary: String?
+    /// What it does, as a tool block's collapsed line counts it: the core's.
+    public let action: ToolAction
 
     enum CodingKeys: String, CodingKey {
-        case id, message, name, kind, view, status, preview, truncated, summary
+        case id, message, name, kind, view, status, preview, truncated, summary, action
         case callID = "call_id"
         case startedAt = "started_at"
         case durationMS = "duration_ms"

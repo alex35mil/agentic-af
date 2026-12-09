@@ -3,8 +3,9 @@ import SwiftUI
 
 /// A run of consecutive tool calls as one block (`ToolRun`), on two lines: the header (how many calls, how many failed),
 /// then where it stands (`ToolRunProgress`). Running: the current call's tool and what it's working on, its time
-/// ticking, and a light sweeping along the block's bottom edge. Finished: "Finished in 1m 42s", muted; stopped by an
-/// abort: "Stopped after 38s", in the warning color. Expanded, one row per call (`ToolCallRow`), each opening to its
+/// ticking, and a light sweeping along the block's bottom edge. Finished: what its calls did ("Read 4 files · Ran 3
+/// commands · Edited view.rs"), muted; stopped by an abort: the same, after "Stopped ·", in the warning color. Each
+/// call's time is in its row. Expanded, one row per call (`ToolCallRow`), each opening to its
 /// full view, in a container that scrolls once it's taller than most of the conversation. Its expanded state is the
 /// view's own, so it stays while calls join the block (which keeps its id).
 struct ToolRunView: View {
@@ -81,14 +82,16 @@ struct ToolRunView: View {
                         ToolLine(call: run.current)
                         if let started { Elapsed(since: started) }
                     }
-                case .finished(let total):
-                    Text(total.map { "Finished in \(Durations.precise(milliseconds: $0))" } ?? "Finished")
+                case .finished(let summary):
+                    Text(summary.text)
                         .font(theme.typography.content(.footnote))
                         .foregroundStyle(theme.dim)
-                case .stopped(let total):
-                    Text(total.map { "Stopped after \(Durations.precise(milliseconds: $0))" } ?? "Stopped")
+                        .lineLimit(2)
+                case .stopped(let summary):
+                    Text((["Stopped"] + summary.clauses).joined(separator: " · "))
                         .font(theme.typography.content(.footnote))
                         .foregroundStyle(theme.warning.fg)
+                        .lineLimit(2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

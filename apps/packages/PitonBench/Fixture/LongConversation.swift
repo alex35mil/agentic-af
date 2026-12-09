@@ -232,6 +232,7 @@ public struct LongConversation: Sendable {
                 "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
                 "message": .integer(Int64(message)), "name": .string(self.name), "kind": kind(finished: status),
                 "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
+                "action": action,
             ]
             // When it ran, as the core says: a running call ticks from its start; a finished one took a few seconds.
             switch status {
@@ -243,6 +244,20 @@ public struct LongConversation: Sendable {
                 fields["duration_ms"] = .integer(3_200)
             }
             return .object(fields)
+        }
+
+        /// What it does, as the core says it (`ToolAction::of`).
+        private var action: JSON {
+            switch name {
+            case "bash": .object(["type": .string("ran")])
+            case "read": .object(["type": .string("read")])
+            case "edit":
+                .object([
+                    "type": .string("edited"),
+                    "file": .string(URL(fileURLWithPath: args["path"]?.string ?? "").lastPathComponent),
+                ])
+            default: .object(["type": .string("used"), "tool": .string(name)])
+            }
         }
 
         /// Its kind, as the core works it out (`cli/src/session/tool_call.rs`): a finished read counts its lines.

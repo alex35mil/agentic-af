@@ -51,7 +51,10 @@
       "status": "done",
       "preview": "a\nb",
       "truncated": false,
-      "started_at": 1700000000000
+      "started_at": 1700000000000,
+      "action": {
+        "type": "ran"
+      }
     },
     {
       "type": "user",

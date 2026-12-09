@@ -276,6 +276,37 @@ fn nested_call(call: &Value) -> Option<NestedCall> {
     })
 }
 
+/// What a call did, as a tool block's collapsed line counts it ("Read 4 files · Ran 3 commands · Edited view.rs"): the
+/// core decides the action and its object, the apps join a block's into one line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolAction {
+    /// A file read.
+    Read,
+    /// A shell command run.
+    Ran,
+    /// A file changed (`edit`) or written (`write`), by its file name: edits are what a reader reviews, so they're named.
+    Edited { file: String },
+    /// Any other tool, by its name.
+    Used { tool: String },
+}
+
+impl ToolAction {
+    pub fn of(name: &str, kind: &ToolKind) -> ToolAction {
+        let file = |path: &str| {
+            std::path::Path::new(path)
+                .file_name()
+                .map_or_else(|| path.to_string(), |f| f.to_string_lossy().into_owned())
+        };
+        match kind {
+            ToolKind::Read { .. } => ToolAction::Read,
+            ToolKind::Bash { .. } => ToolAction::Ran,
+            ToolKind::Edit { path } | ToolKind::Write { path } => ToolAction::Edited { file: file(path) },
+            ToolKind::Codemode { .. } | ToolKind::Other { .. } => ToolAction::Used { tool: name.to_string() },
+        }
+    }
+}
+
 /// A result's preview: the tail of `text`, bounded, and whether it was cut. `images`: the full output has images the
 /// preview can't show, so it counts as cut.
 pub fn preview(text: &str, images: bool) -> (String, bool) {
@@ -331,6 +362,36 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A call's action: reads and commands counted, edits and writes by their file's name, any other tool by its own.
+    #[test]
+    fn each_call_has_its_action() {
+        let action = |name: &str, args: Value| ToolAction::of(name, &ToolKind::of(name, &args));
+        assert_eq!(action("read", json!({"path": "a/b.rs"})), ToolAction::Read);
+        assert_eq!(action("bash", json!({"command": "ls"})), ToolAction::Ran);
+        assert_eq!(
+            action("edit", json!({"path": "cli/src/view.rs"})),
+            ToolAction::Edited { file: "view.rs".into() }
+        );
+        assert_eq!(
+            action("write", json!({"path": "notes.md", "content": "x"})),
+            ToolAction::Edited {
+                file: "notes.md".into()
+            }
+        );
+        assert_eq!(
+            action("web_search", json!({"query": "q"})),
+            ToolAction::Used {
+                tool: "web_search".into()
+            }
+        );
+        assert_eq!(
+            action("codemode", json!({"code": "x"})),
+            ToolAction::Used {
+                tool: "codemode".into()
+            }
+        );
+    }
 
     #[test]
     fn each_known_tool_has_its_kind() {

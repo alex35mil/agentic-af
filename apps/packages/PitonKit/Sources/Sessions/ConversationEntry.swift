@@ -85,15 +85,14 @@ public struct ToolRun: Sendable, Hashable, Identifiable {
     }
 }
 
-/// A tool block's state, from its calls' statuses and the core's times.
+/// A tool block's state, from its calls' statuses and actions.
 public enum ToolRunProgress: Sendable, Hashable {
     /// Its current call is pending or running; `started` is when that call started (Unix ms), when known.
     case running(started: Int64?)
-    /// Every call ended, the last as it should. `total` is how long its calls ran, added up, in milliseconds (the time
-    /// between them is the model's, not the tools'), when the core knows any call's.
-    case finished(total: Int64?)
-    /// Every call ended, the last aborted: the run was stopped.
-    case stopped(total: Int64?)
+    /// Every call ended, the last as it should: what they did (`ToolRunSummary`).
+    case finished(ToolRunSummary)
+    /// Every call ended, the last aborted: the run was stopped, after what they did.
+    case stopped(ToolRunSummary)
 
     init(calls: [ToolDisplay], current: ToolDisplay) {
         switch current.item.status {
@@ -102,14 +101,67 @@ public enum ToolRunProgress: Sendable, Hashable {
             return
         case .done, .error, .rejected, .aborted: break
         }
-        let last = calls[calls.count - 1].item
-        let durations = calls.compactMap(\.item.durationMS)
-        let total = durations.isEmpty ? nil : durations.reduce(0, +)
-        switch last.status {
-        case .aborted: self = .stopped(total: total)
-        case .pending, .running, .done, .error, .rejected: self = .finished(total: total)
+        let summary = ToolRunSummary(calls.map(\.item.action))
+        switch calls[calls.count - 1].item.status {
+        case .aborted: self = .stopped(summary)
+        case .pending, .running, .done, .error, .rejected: self = .finished(summary)
         }
     }
+}
+
+/// A turn's copy of its last agent message's text: which message, and whether it's the conversation's latest (shown
+/// without a hover).
+public struct TurnCopy: Sendable, Hashable {
+    public let message: ItemID
+    public let latest: Bool
+}
+
+/// What a block's calls did, as its collapsed line says it: "Read 4 files · Ran 3 commands · Edited view.rs, runs.rs".
+/// One clause per action, in the order each first appears; edits name their files (the first few, then how many more),
+/// since they're what a reader reviews; other tools are counted, by name.
+public struct ToolRunSummary: Sendable, Hashable {
+    public let clauses: [String]
+
+    /// Edited files named before the rest is counted.
+    static let namedFiles = 3
+
+    init(_ actions: [ToolAction]) {
+        enum Key: Hashable {
+            case read, ran, edited
+            case used(String)
+        }
+        var order: [Key] = []
+        var counts: [Key: Int] = [:]
+        var files: [String] = []
+        for action in actions {
+            let key: Key
+            switch action {
+            case .read: key = .read
+            case .ran: key = .ran
+            case .edited(let file):
+                if !files.contains(file) { files.append(file) }
+                key = .edited
+            case .used(let tool): key = .used(tool)
+            }
+            if counts[key] == nil { order.append(key) }
+            counts[key, default: 0] += 1
+        }
+        clauses = order.map { key in
+            let count = counts[key] ?? 0
+            switch key {
+            case .read: return count == 1 ? "Read 1 file" : "Read \(count) files"
+            case .ran: return count == 1 ? "Ran 1 command" : "Ran \(count) commands"
+            case .edited:
+                let named = files.prefix(Self.namedFiles).joined(separator: ", ")
+                let more = files.count - Self.namedFiles
+                return more > 0 ? "Edited \(named) +\(more) more" : "Edited \(named)"
+            case .used(let tool): return count == 1 ? "Used \(tool)" : "Used \(tool) \(count) times"
+            }
+        }
+    }
+
+    /// The line: its clauses joined.
+    public var text: String { clauses.joined(separator: " · ") }
 }
 
 extension [ConversationEntry] {
@@ -124,9 +176,35 @@ extension [ConversationEntry] {
         }?.id
     }
 
+    /// Where each turn offers a copy of its last agent message with text (`turnEnds`), keyed by the entry that shows it:
+    /// the run's line right after the message, when there is one (the turn's footer: the copy beside "Cooked in 1m 3s"),
+    /// else the message itself.
+    public var turnCopies: [ItemID: TurnCopy] {
+        let ends = turnEnds
+        var found: [(shownOn: ItemID, message: ItemID)] = []
+        for (index, entry) in enumerated() {
+            guard case .assistant(let message) = entry, ends.contains(message.id), message.markdown != nil else {
+                continue
+            }
+            let shownOn: ItemID
+            if index + 1 < count, case .run(let run) = self[index + 1] {
+                shownOn = run.id
+            } else {
+                shownOn = message.id
+            }
+            found.append((shownOn, message.id))
+        }
+        let latest = found.last?.message
+        var copies: [ItemID: TurnCopy] = [:]
+        for (shownOn, message) in found {
+            copies[shownOn] = TurnCopy(message: message, latest: message == latest)
+        }
+        return copies
+    }
+
     /// The agent messages that end a turn: each the last agent message (with something of its own) before the next user
-    /// message, or before the end. Usually the one that sums up what the turn did, so it's the one a copy is offered for.
-    public var turnEnds: Set<ItemID> {
+    /// message, or before the end.
+    var turnEnds: Set<ItemID> {
         var ends: Set<ItemID> = []
         var open = true
         for entry in reversed() {

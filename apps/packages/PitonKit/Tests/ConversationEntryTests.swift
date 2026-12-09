@@ -33,13 +33,21 @@ private func thinking(_ id: ItemID) throws -> Item {
 private func tool(
     _ id: ItemID, _ status: ToolStatus = .done, message: ItemID? = nil,
     kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null,
-    started: Int64? = nil, duration: Int64? = nil
+    started: Int64? = nil, duration: Int64? = nil, action: JSON? = nil
 ) throws -> Item {
+    // The core's action for the kind, unless given.
+    let defaultAction: JSON =
+        switch kind["type"]?.string {
+        case "read": .object(["type": .string("read")])
+        case "bash": .object(["type": .string("ran")])
+        case "edit", "write": .object(["type": .string("edited"), "file": kind["path"] ?? .string("f")])
+        default: .object(["type": .string("used"), "tool": kind["type"] ?? .string("tool")])
+        }
     var fields: [String: JSON] = [
         "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string("c\(id)"),
         "message": message.map { .integer(Int64($0)) } ?? .null, "name": kind["type"] ?? .string("bash"),
         "kind": kind, "view": view, "status": .string(status.rawValue), "preview": .null,
-        "truncated": .bool(false),
+        "truncated": .bool(false), "action": action ?? defaultAction,
     ]
     if let started { fields["started_at"] = .integer(started) }
     if let duration { fields["duration_ms"] = .integer(duration) }
@@ -211,13 +219,25 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
 }
 
 /// A turn ends with its last agent message with something of its own: before the next user message, or at the end. A turn
-/// with only tool calls has none.
-@Test func turnEndsAreEachTurnsLastAgentMessage() throws {
+/// with only tool calls has none. Its copy shows on the run's line right after it (the turn's footer), else on the
+/// message; the conversation's latest is marked.
+@Test func turnCopiesSitOnEachTurnsFooter() throws {
     let model = try conversation([
-        try user(1), try agent(2, text: "looking"), try tool(3), try agent(4, text: "done"), try user(5), try tool(6),
-        try user(7), try agent(8, text: "a"), try notice(9),
+        try user(1), try agent(2, text: "looking"), try tool(3), try agent(4, text: "done"), try runLine(5),
+        try user(6), try tool(7), try user(8), try agent(9, text: "a"), try notice(10),
     ])
-    #expect(model.turnEnds == [4, 8])
+    #expect(
+        model.turnCopies == [
+            5: TurnCopy(message: 4, latest: false), 9: TurnCopy(message: 9, latest: true),
+        ])
+}
+
+private func runLine(_ id: ItemID) throws -> Item {
+    try JSON.object([
+        "type": .string("run"), "id": .integer(Int64(id)), "outcome": .string("done"),
+        "text": .string("Cooked in 4s"),
+    ])
+    .decode(Item.self)
 }
 
 /// The latest turn's responses are its agent messages with something of their own, after the last user message: a
@@ -302,20 +322,36 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
 }
 
 /// A block runs while its current call runs, from that call's start; once every call ended it's finished (or stopped,
-/// when the last was aborted), over its calls' durations added up: the model's time between them isn't the tools'.
-/// Without any call's duration, no total.
+/// when the last was aborted), saying what its calls did.
 @Test func aToolRunsProgressFollowsItsCalls() throws {
     let running = try conversation([
         tool(1, started: 1_000, duration: 500), tool(2, .running, started: 2_000),
     ])
     #expect(try run(running, 0).progress == .running(started: 2_000))
-    let finished = try conversation([
-        tool(1, started: 1_000, duration: 500), tool(2, .error, started: 60_000, duration: 1_500),
+    let finished = try conversation([try tool(1), try tool(2, .error)])
+    guard case .finished(let summary) = try run(finished, 0).progress else { throw Unexpected() }
+    #expect(summary.text == "Ran 2 commands")
+    let stopped = try conversation([try tool(1), try tool(2, .aborted)])
+    guard case .stopped = try run(stopped, 0).progress else { throw Unexpected() }
+}
+
+/// A block's line: a clause per action in the order each first shows, edits by their files (three, then how many more),
+/// other tools by name.
+@Test func aToolRunsSummaryNamesWhatItDid() throws {
+    let edit = { (id: ItemID, path: String) in
+        try tool(id, kind: .object(["type": .string("edit"), "path": .string(path)]))
+    }
+    let other = try tool(
+        9, kind: .object(["type": .string("other")]),
+        action: .object(["type": .string("used"), "tool": .string("web_search")]))
+    let model = try conversation([
+        try read(1), try tool(2), try read(3), try edit(4, "a.rs"), try edit(5, "b.rs"), try edit(6, "a.rs"), other,
     ])
-    #expect(try run(finished, 0).progress == .finished(total: 2_000))
-    let stopped = try conversation([tool(1, started: 1_000, duration: 500), tool(2, .aborted, started: 9_000)])
-    #expect(try run(stopped, 0).progress == .stopped(total: 500))
-    #expect(try run(try conversation([tool(1)]), 0).progress == .finished(total: nil))
+    guard case .finished(let summary) = try run(model, 0).progress else { throw Unexpected() }
+    #expect(summary.text == "Read 2 files · Ran 1 command · Edited a.rs, b.rs · Used web_search")
+    let many = try conversation((1...5).map { try edit(ItemID($0), "f\($0).rs") })
+    guard case .finished(let edits) = try run(many, 0).progress else { throw Unexpected() }
+    #expect(edits.text == "Edited f1.rs, f2.rs, f3.rs +2 more")
 }
 
 /// A call's time reads finer under 10 seconds, so short calls add up to their block's total.

@@ -36,8 +36,8 @@ use super::{
     entries,
     file_change::{Before, FileChange},
     queue::{Lane, MessageQueue, QueueState},
-    runs::{Outcome, Run, Stop, Verbs},
-    tool_call::{self, ToolKind},
+    runs::{Outcome, PastTurn, Run, Stop, Verbs},
+    tool_call::{self, ToolAction, ToolKind},
     tool_view::ToolView,
 };
 use crate::{launch::LaunchMode, session::SessionStatus};
@@ -149,10 +149,11 @@ pub enum Item {
         /// pi's arguments, kept for the call's kind and diff; clients get `kind`.
         #[serde(skip)]
         args: Value,
-        kind: ToolKind,
+        /// Boxed, as `view`: the largest parts of the largest variant, kept off every item's size.
+        kind: Box<ToolKind>,
         /// A view the tool declared in its result (`tool_view.rs`), drawn in place of its kind.
         #[serde(skip_serializing_if = "Option::is_none")]
-        view: Option<ToolView>,
+        view: Option<Box<ToolView>>,
         status: ToolStatus,
         /// The tail of the output's text, bounded; `truncated` when there's more (fetch with `session.tool_output`).
         preview: Option<String>,
@@ -163,6 +164,8 @@ pub enum Item {
         /// Its result in a few words, once it ended: "42 lines", "exit 2", "+3 −1" (`tool_call::summary`).
         #[serde(skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
+        /// What it does, as a tool block's collapsed line counts it (`ToolAction::of`, kept with `kind`).
+        action: ToolAction,
     },
     Summary {
         id: ItemId,
@@ -351,6 +354,68 @@ struct RunLine {
     ended_at: i64,
     outcome: Outcome,
     text: String,
+}
+
+/// The turns of a conversation being rebuilt, for the lines of runs this view didn't see (pi persists no runs). A turn
+/// starts at a user message and ends at the next one that comes after the agent stopped for good, not mid-tools: a steer,
+/// delivered while the agent works, is part of its run. A turn this view put its own line back for needs none.
+#[derive(Default)]
+struct PastTurns {
+    turn: Option<PastTurn>,
+    /// The agent's last message so far stopped for good (not to call tools).
+    ended: bool,
+    /// This view put back its own line for the turn.
+    lined: bool,
+}
+
+impl PastTurns {
+    fn lined(&mut self) {
+        self.lined = true;
+    }
+
+    /// A message of the rebuilt list; returns the turn it ends, when that turn needs a rebuilt line.
+    fn message(&mut self, message: &Map<String, Value>, at: i64) -> Option<PastTurn> {
+        match message.get("role").and_then(Value::as_str) {
+            Some("user") => {
+                let ending = match self.turn {
+                    // A steer: the run goes on.
+                    Some(_) if !self.ended => return None,
+                    Some(_) | None => self.finish(),
+                };
+                self.turn = Some(PastTurn {
+                    started: at,
+                    last: at,
+                    stop: None,
+                });
+                self.ended = false;
+                self.lined = false;
+                ending
+            }
+            Some("assistant") => {
+                if let Some(turn) = &mut self.turn {
+                    let reason = message.get("stopReason").and_then(Value::as_str);
+                    turn.last = at;
+                    turn.stop = Some(Stop::of(reason));
+                    self.ended = reason != Some("toolUse");
+                }
+                None
+            }
+            Some("toolResult") => {
+                if let Some(turn) = &mut self.turn {
+                    turn.last = at;
+                    self.ended = false;
+                }
+                None
+            }
+            Some(_) | None => None,
+        }
+    }
+
+    /// The turn so far, when it ended with an agent message and has no line of this view's.
+    fn finish(&mut self) -> Option<PastTurn> {
+        let turn = self.turn.take()?;
+        (self.ended && !self.lined && turn.stop.is_some()).then_some(turn)
+    }
 }
 
 /// What the session task supplies when the view's state is published.
@@ -849,23 +914,36 @@ impl View {
         lines.append(&mut self.held_lines);
         let mut lines = lines.into_iter().peekable();
         let mut earlier = false;
+        // A turn this view didn't see settle gets its line rebuilt from pi's timestamps (`PastTurns`).
+        let mut turns = PastTurns::default();
         for entry in &branch {
-            let at = entry
-                .get("message")
-                .and_then(|m| m.get("timestamp"))
-                .and_then(Value::as_i64);
+            let message = entry.get("message").and_then(Value::as_object);
+            let at = message.and_then(|m| m.get("timestamp")).and_then(Value::as_i64);
             if let Some(at) = at {
                 while let Some(line) = lines.next_if(|line| line.ended_at < at) {
                     if earlier {
                         self.push_run_line(line);
+                        turns.lined();
                     }
                 }
                 earlier = true;
+            }
+            if let (Some(message), Some(at)) = (message, at)
+                && let Some(past) = turns.message(message, at)
+            {
+                self.push_past_line(past);
             }
             self.apply_entry(entry);
         }
         for line in lines.filter(|_| earlier) {
             self.push_run_line(line);
+            turns.lined();
+        }
+        // The last turn, unless pi is still working on it.
+        if matches!(self.run, Run::Idle)
+            && let Some(past) = turns.finish()
+        {
+            self.push_past_line(past);
         }
         for (kind, record) in held {
             match kind.as_str() {
@@ -1038,6 +1116,20 @@ impl View {
             _ => {}
         }
         None
+    }
+
+    /// Adds the line of a run this view didn't see, rebuilt from its turn, with a verb pair picked for it. Not kept: a
+    /// rebuild works it out again, the same.
+    fn push_past_line(&mut self, turn: PastTurn) {
+        let settled = turn.settled(self.verbs.pick_past(turn.started).done);
+        if let Some(text) = settled.line() {
+            let id = self.next();
+            self.push(Item::Run {
+                id,
+                outcome: settled.outcome,
+                text,
+            });
+        }
     }
 
     /// Adds a run line's item, keeping the line for rebuilds.
@@ -1420,6 +1512,7 @@ impl View {
                 name,
                 args: a,
                 kind,
+                action,
                 status,
                 message: m,
                 ..
@@ -1428,7 +1521,8 @@ impl View {
                 if let Some(args) = args.filter(|a| a.as_object().is_some_and(|o| !o.is_empty())) {
                     *a = args;
                     // Its kind again, from the arguments now known, with what its result gave it.
-                    *kind = ToolKind::of(name, a);
+                    **kind = ToolKind::of(name, a);
+                    *action = ToolAction::of(name, kind);
                     if let Some(result) = &result {
                         kind.with_result(a, result, *status);
                     }
@@ -1443,11 +1537,13 @@ impl View {
         self.tools.insert(call_id.clone(), id);
         let name = call.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         let args = call.get("arguments").cloned().unwrap_or(Value::Null);
+        let kind = ToolKind::of(&name, &args);
         vec![self.push(Item::Tool {
             id,
             call_id,
             message,
-            kind: ToolKind::of(&name, &args),
+            action: ToolAction::of(&name, &kind),
+            kind: Box::new(kind),
             view: None,
             name,
             args,
@@ -1552,7 +1648,7 @@ impl View {
                 kind.with_result(args, result, *s);
                 // A view the result declares; a later result without one keeps it.
                 if let Some(declared) = ToolView::of(result.get("details")) {
-                    *view = Some(declared);
+                    *view = Some(Box::new(declared));
                 }
                 // As a view: a later result that says less (the persisted copy after the event's) keeps it.
                 if Self::finished(*s)
@@ -2149,22 +2245,106 @@ mod tests {
         assert!(kinds(&view).iter().all(|(k, d)| k == "user" && d.is_null()));
     }
 
-    /// A conversation loaded from pi's entries has no run lines or tags: pi persists neither.
+    /// A conversation loaded from pi's entries has no tags (pi persists none), and its runs' lines are rebuilt from the
+    /// turns: from a user message to its turn's last message, a verb pair picked by the turn's start (the same on every
+    /// rebuild). A steer mid-run stays in its run; a turn under a second, or one still running, gets none.
     #[test]
-    fn loaded_history_has_no_run_lines_or_tags() {
+    fn loaded_history_rebuilds_its_run_lines() {
+        let msg =
+            |id: &str, parent: Option<&str>, m: Value| json!({"type":"message","id":id,"parentId":parent,"message":m});
+        let data = entries(vec![
+            msg("e1", None, json!({"role":"user","content":"hi","timestamp":1_000})),
+            msg(
+                "e2",
+                Some("e1"),
+                json!({"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{"command":"ls"}}],"timestamp":2_000,"stopReason":"toolUse"}),
+            ),
+            msg(
+                "e3",
+                Some("e2"),
+                json!({"role":"user","content":"also this","timestamp":3_000}),
+            ),
+            msg(
+                "e4",
+                Some("e3"),
+                json!({"role":"toolResult","toolCallId":"c","toolName":"bash","content":"ok","isError":false,"timestamp":4_000}),
+            ),
+            msg(
+                "e5",
+                Some("e4"),
+                json!({"role":"assistant","content":[{"type":"text","text":"done"}],"timestamp":64_000,"stopReason":"stop"}),
+            ),
+            msg(
+                "e6",
+                Some("e5"),
+                json!({"role":"user","content":"quick","timestamp":70_000}),
+            ),
+            msg(
+                "e7",
+                Some("e6"),
+                json!({"role":"assistant","content":[{"type":"text","text":"ok"}],"timestamp":70_500,"stopReason":"stop"}),
+            ),
+            msg(
+                "e8",
+                Some("e7"),
+                json!({"role":"user","content":"stop it","timestamp":80_000}),
+            ),
+            msg(
+                "e9",
+                Some("e8"),
+                json!({"role":"assistant","content":[],"timestamp":95_000,"stopReason":"aborted"}),
+            ),
+        ]);
         let mut view = View::new(1);
         view.begin_reset();
-        view.finish_reset(
-            &entries(vec![
-                json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"hi","timestamp":1}}),
-                json!({"type":"message","id":"e2","parentId":"e1","message":{"role":"assistant","content":[{"type":"text","text":"yo"}],"timestamp":2,"stopReason":"stop"}}),
-            ]),
-            &[],
-        );
+        view.finish_reset(&data, &[]);
+        let types: Vec<String> = kinds(&view).into_iter().map(|(k, _)| k).collect();
         assert_eq!(
-            kinds(&view),
-            vec![("user".into(), Value::Null), ("assistant".into(), Value::Null)]
+            types,
+            [
+                "user",
+                "assistant",
+                "tool",
+                "user",
+                "assistant",
+                "run",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "run"
+            ]
         );
+        let runs: Vec<Value> = view.snapshot(50)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["type"] == "run")
+            .cloned()
+            .collect();
+        assert!(runs[0]["text"].as_str().unwrap().ends_with(" in 1m 3s"), "{}", runs[0]);
+        assert_eq!(runs[0]["outcome"], "done");
+        assert_eq!(
+            (&runs[1]["text"], &runs[1]["outcome"]),
+            (&json!("Aborted"), &json!("aborted"))
+        );
+        // The same pair again on a rebuild.
+        let first = runs[0]["text"].clone();
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        let again = view.snapshot(50)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["type"] == "run")
+            .cloned();
+        assert_eq!(again.map(|r| r["text"].clone()), Some(first));
+        // While pi still works on the last turn, it gets no line yet.
+        let mut working = View::new(1);
+        apply_all(&mut working, vec![json!({"type":"agent_start"})]);
+        working.begin_reset();
+        working.finish_reset(&data, &[]);
+        assert_eq!(kinds(&working).last().unwrap().0, "assistant");
     }
 
     /// A run that settles while a rebuild holds the records still gets its line, after the rebuilt list.

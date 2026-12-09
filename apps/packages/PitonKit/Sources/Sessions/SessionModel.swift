@@ -11,10 +11,10 @@ public struct SessionModel: Sendable, Hashable {
     /// What the conversation draws: the items, with each run of consecutive tool calls as one block. Kept current with
     /// `displays` (`ConversationEntry`).
     public private(set) var entries: [ConversationEntry] = [] {
-        didSet { turnEnds = entries.turnEnds }
+        didSet { turnCopies = entries.turnCopies }
     }
-    /// The agent messages that end a turn (`[ConversationEntry].turnEnds`), kept with `entries`.
-    public private(set) var turnEnds: Set<ItemID> = []
+    /// Where each turn offers a copy of its last agent message (`[ConversationEntry].turnCopies`), kept with `entries`.
+    public private(set) var turnCopies: [ItemID: TurnCopy] = [:]
     public private(set) var state: ViewState?
     /// The last applied `seq`.
     public private(set) var seq: UInt64 = 0

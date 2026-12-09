@@ -110,6 +110,45 @@ impl Verbs {
         let friday = jiff::Zoned::now().weekday() == jiff::civil::Weekday::Friday;
         self.pick_with(friday, |n| fastrand::usize(..n))
     }
+
+    /// A pair for a past run rebuilt from history (pi records no runs): any of them, the Friday one too, picked by `seed`
+    /// (the turn's start), so a rebuild and every device pick the same.
+    pub fn pick_past(&self, seed: i64) -> VerbPair {
+        // splitmix64: neighbouring seeds land far apart.
+        let mut x = (seed as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        self.pick_with(true, |n| (x % n as u64) as usize)
+    }
+}
+
+/// A turn rebuilt from pi's entries, as far as its run line can say: when its first and last messages started (pi's
+/// `timestamp`s), and how its last agent message stopped. pi doesn't persist runs, so this stands in for the one this view
+/// didn't see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PastTurn {
+    pub started: i64,
+    pub last: i64,
+    pub stop: Option<Stop>,
+}
+
+impl PastTurn {
+    /// Its run's end, as a settled run's would read with `done`: from the user message to the start of the turn's last
+    /// message (pi records no end), so it reads a little short of the live line.
+    pub fn settled(&self, done: String) -> Settled {
+        let outcome = match self.stop {
+            Some(Stop::Aborted) => Outcome::Aborted,
+            Some(Stop::Error) => Outcome::Failed,
+            Some(Stop::Other) | None => Outcome::Done,
+        };
+        let millis = u64::try_from(self.last.saturating_sub(self.started)).unwrap_or(0);
+        Settled {
+            outcome,
+            done,
+            duration: Duration::from_millis(millis),
+        }
+    }
 }
 
 /// A run's lifecycle.

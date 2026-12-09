@@ -45,7 +45,10 @@
       },
       "status": "pending",
       "preview": null,
-      "truncated": false
+      "truncated": false,
+      "action": {
+        "type": "ran"
+      }
     },
     {
       "type": "tool",
@@ -59,7 +62,10 @@
       },
       "status": "pending",
       "preview": null,
-      "truncated": false
+      "truncated": false,
+      "action": {
+        "type": "ran"
+      }
     },
     {
       "type": "assistant",
@@ -92,7 +98,10 @@
       },
       "status": "pending",
       "preview": null,
-      "truncated": false
+      "truncated": false,
+      "action": {
+        "type": "ran"
+      }
     },
     {
       "type": "assistant",
@@ -129,7 +138,10 @@
       },
       "status": "pending",
       "preview": null,
-      "truncated": false
+      "truncated": false,
+      "action": {
+        "type": "ran"
+      }
     },
     {
       "type": "assistant",
@@ -172,7 +184,10 @@
       },
       "status": "pending",
       "preview": null,
-      "truncated": false
+      "truncated": false,
+      "action": {
+        "type": "ran"
+      }
     },
     {
       "type": "notice",
