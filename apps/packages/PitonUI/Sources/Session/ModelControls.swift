@@ -53,7 +53,7 @@ struct ModelControls: View {
             PitonPicker(
                 selection: Binding(get: { thinking }, set: { level in pick(thinking: level) }),
                 options: .given(levels.map { PickerOption(value: $0, title: Self.title($0)) }),
-                label: Self.title(thinking), icon: .symbol("ellipsis.bubble"), title: "Thinking",
+                label: Self.title(thinking), icon: .system("ellipsis.bubble"), title: "Thinking",
                 opening: actions.promptRequests.thinking
             )
             .disabled(levels.count < 2)

@@ -150,7 +150,7 @@ struct NewSessionView: View {
             selection: Binding(get: { prompt.session.checkout }, set: { retarget($0) }),
             options: [(CheckoutChoice.newWorker, "New worker"), (.source, "Source")]
                 + workers.map { (CheckoutChoice.worker($0.name), $0.name) },
-            icon: .symbol("arrow.triangle.branch"))
+            icon: .system("arrow.triangle.branch"))
     }
 
     /// Sandbox or host; host in the warning color, the one control that isn't neutral: it's a choice to notice.
@@ -164,7 +164,7 @@ struct NewSessionView: View {
                     apply(session)
                 }),
             options: [(LaunchMode.sandbox, "Sandbox"), (.host, "Host")],
-            icon: .symbol(prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield"),
+            icon: .system(prompt.session.mode == .sandbox ? "lock.shield" : "exclamationmark.shield"),
             role: prompt.session.mode == .sandbox ? nil : .warning)
     }
 

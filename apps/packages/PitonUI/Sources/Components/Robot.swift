@@ -64,6 +64,20 @@ struct RobotShape: Shape {
     }
 }
 
+/// A symbol a component shows: an SF Symbol, by name, or the agent's robot. `view(size:weight:)` draws it at `size`
+/// points, in the foreground style.
+enum PitonSymbol {
+    case system(String)
+    case robot
+
+    @ViewBuilder func view(size: CGFloat, weight: Font.Weight = .regular) -> some View {
+        switch self {
+        case .system(let name): Image(systemName: name).font(.system(size: size, weight: weight))
+        case .robot: RobotMark(size: size)
+        }
+    }
+}
+
 /// The robot at `size` points, in the foreground style.
 struct RobotMark: View {
     let size: CGFloat

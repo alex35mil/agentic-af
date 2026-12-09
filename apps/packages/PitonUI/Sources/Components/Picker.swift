@@ -34,12 +34,6 @@ struct WindowMenu: Identifiable {
     let content: AnyView
 }
 
-/// The symbol a picker's control leads with: a system symbol, or the agent's robot (`RobotMark`).
-enum PickerIcon {
-    case symbol(String)
-    case robot
-}
-
 /// Choose one of several values from a control showing the chosen one: Piton's picker. Its options open in a
 /// `PitonMenuList` over everything (`WindowMenu`), the one the selector's ⌘K opens: searchable when long, ↑↓ and ↩, Esc
 /// closes. `label` is what the control shows (the chosen option's title, or a default's), with an optional leading
@@ -49,7 +43,8 @@ struct PitonPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: PickerOptions<Value>
     let label: String
-    var icon: PickerIcon?
+    /// What the control leads with.
+    var icon: PitonSymbol?
     var role: Role?
     var title: String?
     var open: () -> Void = {}
@@ -61,7 +56,7 @@ struct PitonPicker<Value: Hashable>: View {
     @Environment(ActionHandler.self) private var actions
 
     init(
-        selection: Binding<Value>, options: PickerOptions<Value>, label: String, icon: PickerIcon? = nil,
+        selection: Binding<Value>, options: PickerOptions<Value>, label: String, icon: PitonSymbol? = nil,
         role: Role? = nil, title: String? = nil, opening: Int = 0, open: @escaping () -> Void = {}
     ) {
         _selection = selection
@@ -75,7 +70,7 @@ struct PitonPicker<Value: Hashable>: View {
     }
 
     /// A picker over fixed options, showing the chosen one's title.
-    init(selection: Binding<Value>, options: [(Value, String)], icon: PickerIcon? = nil, role: Role? = nil) {
+    init(selection: Binding<Value>, options: [(Value, String)], icon: PitonSymbol? = nil, role: Role? = nil) {
         let given = options.map { PickerOption(value: $0.0, title: $0.1) }
         self.init(
             selection: selection, options: .given(given),
@@ -88,11 +83,7 @@ struct PitonPicker<Value: Hashable>: View {
         } label: {
             HStack(spacing: theme.space.xs) {
                 // The symbol under its label, muted as the chevron is: the label is what's read.
-                switch icon {
-                case .symbol(let name)?: Image(systemName: name).opacity(0.7)
-                case .robot?: RobotMark(size: theme.length("font.footnote.size")).opacity(0.7)
-                case nil: EmptyView()
-                }
+                if let icon { icon.view(size: theme.length("font.footnote.size")).opacity(0.7) }
                 Text(label)
                 if isEnabled {
                     Image(systemName: "chevron.up.chevron.down")
