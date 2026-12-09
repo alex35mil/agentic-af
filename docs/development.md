@@ -198,6 +198,8 @@ change that adds no drawing work (a request, a scroll command) needs no measurem
 `mise run apps:bench --runs 5` with those phases, run without asking or waiting for the user: the agent says in one
 line that it's taking the screen and for how long, then runs it. A phase whose
 instructions per second grew more than 10% over its own before numbers blocks shipping, unless the user accepts it.
+Finding such a regression (bisecting the Task's commits) and confirming its fix are runs with a reason too, on the
+phases that regressed; a run with no reason (just in case, to explore) isn't.
 
 **Baseline** (#577, Apple M5 Max (Mac17,7), 18 cores, release, median of 5 runs):
 
