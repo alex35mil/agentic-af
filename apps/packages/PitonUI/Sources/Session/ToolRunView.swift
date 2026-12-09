@@ -78,8 +78,11 @@ struct ToolRunView: View {
             Group {
                 switch run.progress {
                 case .running(let started):
+                    // The time at the block's right edge, under the chevron, so it stays put while the command's length
+                    // varies.
                     HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
                         ToolLine(call: run.current)
+                        Spacer(minLength: theme.space.s)
                         if let started { Elapsed(since: started) }
                     }
                 case .finished(let summary):
