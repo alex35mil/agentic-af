@@ -101,9 +101,9 @@ struct ToolRunView: View {
     }
 
     /// An ended block's line: what its calls did, and at the right edge, where the running time was, the time they took
-    /// together.
+    /// together, level with the line's last row when it wraps.
     private func ended(_ text: String, color: Color, duration: Int64?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
+        HStack(alignment: .lastTextBaseline, spacing: theme.space.s) {
             Text(text)
                 .font(theme.typography.content(.footnote))
                 .foregroundStyle(color)
