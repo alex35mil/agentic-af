@@ -302,13 +302,19 @@ struct BenchSession {
     /// The `seq` each item last changed at, by its id.
     private var changed: [JSON: Int] = [:]
     private var state: JSON?
+    /// What its prompt box holds, when anything.
+    let draft: String?
 
-    init(key: SessionKey, title: String, items: [JSON], paging: Paging = .entries, window: Int? = nil) {
+    init(
+        key: SessionKey, title: String, items: [JSON], paging: Paging = .entries, window: Int? = nil,
+        draft: String? = nil
+    ) {
         self.key = key
         self.title = title
         self.items = items
         self.paging = paging
         self.window = window
+        self.draft = draft
     }
 
     var snapshot: JSON {
@@ -326,7 +332,7 @@ struct BenchSession {
         return LongConversation.history(session: key, items[start..<end])
     }
 
-    var entry: JSON { LongConversation.entry(session: key, title: title, status: status) }
+    var entry: JSON { LongConversation.entry(session: key, title: title, status: status, draft: draft) }
 
     /// The `catch_up` line for a client that has `view` up to `seq`, or nil when it needs a snapshot.
     func catchUp(view: ViewID, since seq: Int) -> JSON? {

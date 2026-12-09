@@ -171,7 +171,8 @@ instructions vary about 1%, so compare those. The display must be awake: the ben
 to start when it's asleep, and fails a run whose window stopped drawing or whose wheel didn't scroll. `--json PATH` also writes them, `--screenshots DIR` saves the
 window as each phase starts and ends measuring, and `--items N` changes the conversation's length. `--phase NAME`
 (repeatable) measures only the named phases, running the phases each builds on first, unmeasured (`streaming` needs
-`thinking` and `working` before it; `restoring` starts from `opening`'s session).
+`thinking` and `working` before it; `restoring` starts from `opening`'s session). `--draft` puts a few lines of text in
+the conversation's prompt box, as a user mid-message has it: a box that redraws with the conversation shows there.
 
 **The bench takes over the screen.** Its window stays in front and receives the scroll and key events it sends, so the
 Mac can't be used while it runs, and it needs a logged-in, unlocked session with a lit display. A full run of every

@@ -80,6 +80,8 @@ struct Run {
     let mainThread: thread_act_t
     let items: Int
     let paging: Paging
+    /// The conversation's prompt box holds a few lines (`--draft`), as a user mid-message has it.
+    let draft: Bool
     /// The phases to measure.
     let phases: [Phase]
     let screenshots: URL?
@@ -90,7 +92,8 @@ struct Run {
             sessions: [
                 BenchSession(
                     key: LongConversation.session, title: LongConversation.title,
-                    items: conversation.older + conversation.items, paging: paging, window: conversation.items.count),
+                    items: conversation.older + conversation.items, paging: paging, window: conversation.items.count,
+                    draft: draft ? LongConversation.draft : nil),
                 BenchSession(key: Script.other, title: "Another session", items: LongConversation(count: 3).items),
                 BenchSession(key: Script.busy, title: "A busy session", items: LongConversation.busy(), paging: paging),
             ]
@@ -508,6 +511,8 @@ struct Options {
     var phases: [Phase] = []
     /// One run in this process, its costs printed as JSON: what the parent starts each run as.
     var single = false
+    /// The conversation's prompt box holds a few lines of text while it's measured.
+    var draft = false
 
     init(_ arguments: [String]) {
         var rest = arguments.makeIterator()
@@ -532,6 +537,7 @@ struct Options {
                 }
                 paging = value
             case "--run": single = true
+            case "--draft": draft = true
             default:
                 FileHandle.standardError.write(Data("piton-bench: unknown argument \(argument)\n".utf8))
                 exit(2)
@@ -550,6 +556,7 @@ func report(_ options: Options) throws {
         process.arguments =
             ["--run", "--items", "\(options.items)", "--paging", options.paging.rawValue]
             + options.phases.flatMap { ["--phase", $0.rawValue] }
+            + (options.draft ? ["--draft"] : [])
             + (index == 1 ? options.screenshots.map { ["--screenshots", $0] } ?? [] : [])
         let output = Pipe()
         process.standardOutput = output
@@ -692,7 +699,7 @@ let screenshots = options.screenshots.map { URL(fileURLWithPath: $0, isDirectory
 if let screenshots { try? FileManager.default.createDirectory(at: screenshots, withIntermediateDirectories: true) }
 let run = Run(
     mainThread: pthread_mach_thread_np(pthread_self()), items: options.items, paging: options.paging,
-    phases: options.phases.isEmpty ? Phase.allCases : options.phases, screenshots: screenshots)
+    draft: options.draft, phases: options.phases.isEmpty ? Phase.allCases : options.phases, screenshots: screenshots)
 Task { @MainActor in
     do {
         let measurement = try await run.measure()
