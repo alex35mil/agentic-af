@@ -249,8 +249,8 @@ private struct MarkdownTableView: View {
                     GridRow { cells(row) }
                 }
             }
-            // The theme's panel corners, as the code blocks'.
-            .clipShape(PitonShape(.m, in: theme))
+            // The theme's panel corners, as the code blocks': an outline, not a clip (nothing inside has a fill to cut, and
+            // a clip masks the block on every redraw).
             .overlay(
                 PitonShape(.m, in: theme).inset(by: theme.borderWidth / 2).stroke(
                     theme.hairline, lineWidth: theme.borderWidth))
@@ -298,9 +298,9 @@ private struct MarkdownCodeView: View {
             PitonDivider()
             PitonCode(rows, size: .footnote, height: .whole, inset: .roomy)
         }
-        // The theme's panel corners (rounded or chamfered), as cards have.
+        // The theme's panel corners (rounded or chamfered), as cards have. No clip: nothing inside has a fill to cut, and a
+        // clip masks the block on every redraw.
         .pitonShape(.m, fill: theme.base, border: theme.hairline)
-        .clipShape(PitonShape(.m, in: theme))
         .task(id: code) {
             highlighted = nil
             guard code.closed else { return }
