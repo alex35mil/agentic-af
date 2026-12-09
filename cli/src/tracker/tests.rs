@@ -1367,3 +1367,113 @@ async fn the_live_read_keeps_the_items_a_partial_answer_has() {
         "asked, then asked again without the missing issue"
     );
 }
+
+/// The panel's live read asks the forge, in one query under the tracker's repository, for each issue's timeline: a part
+/// is a PR in the forge's repository whose body has the exact `Part of` line for it (`#N` in its own repository,
+/// `owner/repo#N` from another), each once, finished ones first in the order they closed, then open ones. An issue the
+/// forge can't see is left out.
+#[tokio::test]
+async fn the_live_read_finds_an_issues_part_prs() {
+    use crate::{
+        relations::{ItemId, Repository},
+        session::context::{Checks, PullState},
+    };
+    let pr = |number: u64, repository: &str, body: &str, state: &str, closed: Option<&str>| {
+        json!({"source": {
+            "__typename": "PullRequest", "number": number, "url": format!("https://github.com/{repository}/pull/{number}"),
+            "title": format!("Part {number}"), "body": body, "state": state, "isDraft": false,
+            "headRefName": format!("7-part-{number}"), "baseRefName": "main",
+            "mergedAt": closed, "closedAt": closed, "repository": {"nameWithOwner": repository},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}
+        }})
+    };
+    let (url, seen) = graphql_server(move |_, _| {
+        let timeline = json!({"timelineItems": {"nodes": [
+            // Open, so last.
+            pr(13, "o/r", "Does c.\n\nPart of #7", "OPEN", None),
+            // Merged after #11, so after it.
+            pr(12, "O/R", "Does b.\r\n  Part of #7  ", "MERGED", Some("2026-12-02T00:00:00Z")),
+            pr(11, "o/r", "Part of #7", "CLOSED", Some("2026-12-01T00:00:00Z")),
+            // The same PR twice: once.
+            pr(11, "o/r", "Part of #7", "CLOSED", Some("2026-12-01T00:00:00Z")),
+            // Not parts: it closes the issue, names another, sits in another repository, or is an issue.
+            pr(20, "o/r", "Closes #7", "MERGED", Some("2026-12-03T00:00:00Z")),
+            pr(21, "o/r", "Part of #70", "OPEN", None),
+            pr(22, "o/other", "Part of #7", "OPEN", None),
+            pr(23, "o/r", "See: Part of #7", "OPEN", None),
+            {"source": {"__typename": "Issue"}},
+        ]}});
+        (
+            200,
+            json!({
+                "data": {"repository": {"i0": timeline, "i1": null}},
+                "errors": [{"path": ["repository", "i1"], "message": "Could not resolve to an Issue"}]
+            }),
+        )
+    })
+    .await;
+    let forge = Repository::try_from("o/r".to_string()).unwrap();
+    let issues = live::Issues {
+        repository: ("o".into(), "r".into()),
+        items: vec!["github:o/r#7".parse().unwrap(), "github:o/r#8".parse().unwrap()],
+    };
+    let parts = live::issue_parts(&client(&url, "http://unused"), &forge, &issues)
+        .await
+        .unwrap();
+    assert_eq!(parts.len(), 1, "the issue the forge can't see is left out");
+    let (item, found) = &parts[0];
+    assert_eq!(*item, "github:o/r#7".parse::<ItemId>().unwrap());
+    assert_eq!(
+        found
+            .iter()
+            .map(|p| (p.number, p.state, p.title.as_str(), p.head.as_str(), p.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (11, PullState::Closed, "Part 11", "7-part-11", "main"),
+            (12, PullState::Merged, "Part 12", "7-part-12", "main"),
+            (13, PullState::Open, "Part 13", "7-part-13", "main"),
+        ]
+    );
+    assert!(
+        found
+            .iter()
+            .all(|p| p.checks == Some(Checks::Passing) && p.repository == forge)
+    );
+    let query = seen.lock().unwrap()[0].1.clone();
+    assert_eq!(
+        query["variables"],
+        json!({"owner": "o", "repo": "r"}),
+        "the tracker's repository"
+    );
+    let text = query["query"].as_str().unwrap();
+    assert!(
+        text.contains("i0: issue(number: 7)") && text.contains("i1: issue(number: 8)"),
+        "{text}"
+    );
+    assert!(text.contains("CROSS_REFERENCED_EVENT"), "{text}");
+
+    // A tracker in another repository: its parts say `Part of owner/repo#N`.
+    let (url, _) = graphql_server(move |_, _| {
+        let timeline = json!({"timelineItems": {"nodes": [
+            // The workflow writes the tracker's names as configured.
+            pr(5, "o/r", "Part of Plan/Board#7", "OPEN", None),
+            pr(6, "o/r", "Part of #7", "OPEN", None),
+            // The line is matched exactly, as restore matches it.
+            pr(7, "o/r", "Part of plan/board#7", "OPEN", None),
+        ]}});
+        (200, json!({"data": {"repository": {"i0": timeline}}}))
+    })
+    .await;
+    let issues = live::Issues {
+        repository: ("Plan".into(), "Board".into()),
+        items: vec!["github:plan/board#7".parse().unwrap()],
+    };
+    let parts = live::issue_parts(&client(&url, "http://unused"), &forge, &issues)
+        .await
+        .unwrap();
+    assert_eq!(
+        parts[0].1.iter().map(|p| p.number).collect::<Vec<_>>(),
+        [5],
+        "only the cross-repository form"
+    );
+}

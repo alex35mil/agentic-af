@@ -1,7 +1,9 @@
 //! A session's work items and pull requests as they are now, for its context panel: each item's tracker Status (and
-//! Phase, on a GitHub Project that has the field), and each pull request's state and checks on the forge. One round
-//! trip per role (a missing item can take a Linear read one more), read with the role's MCP credential as the lists are; a role that's off is skipped, and one that
-//! fails is a problem next to the other's facts. A Status or Phase name is mapped to the workflow's lifecycle and Phase
+//! Phase, on a GitHub Project that has the field), each pull request's state and checks on the forge, and each GitHub
+//! issue's part PRs (the forge's PRs that say `Part of` it). One round trip for the tracker (a missing item can take a
+//! Linear read one more) and two in parallel for the forge (its PRs, and the issues' timelines), read with the role's
+//! MCP credential as the lists are; a role that's off is skipped, and one that fails is a problem next to the other's
+//! facts. A Status or Phase name is mapped to the workflow's lifecycle and Phase
 //! by the tracker's configuration, which the daemon keeps ([`Names`] maps them back for display).
 
 use serde_json::{Value, json};
@@ -12,7 +14,7 @@ use super::{
 };
 use crate::{
     config::tables::tracker::{PhaseValues, StatusValues, TrackerProvider},
-    relations::{ItemId, ItemStatus, Lifecycle, Phase, PhaseRead, Repository},
+    relations::{FoundPart, ItemId, ItemStatus, Lifecycle, Phase, PhaseRead, Repository},
     session::context::{Checks, PullState},
 };
 
@@ -34,12 +36,23 @@ pub struct PullStateNow {
 }
 
 /// Both roles' answers, each read on its own. `items` holds the items the tracker answered for (none when it wasn't
-/// read); `pulls` names the forge's repository when it was read.
+/// read); `pulls` names the forge's repository when it was read; `parts` holds each GitHub issue's part PRs the forge
+/// answered for, finished ones first in the order they closed, then open ones.
 #[derive(Debug, Default)]
 pub struct Live {
     pub items: Vec<(ItemId, ItemState)>,
     pub pulls: Option<(Repository, Vec<PullStateNow>)>,
+    pub parts: Vec<(ItemId, Vec<FoundPart>)>,
     pub problems: Vec<(ListedRole, String)>,
+}
+
+impl Live {
+    /// The part PRs it found, by number: the read covers them too.
+    pub fn found_pulls(&self) -> impl Iterator<Item = u64> + '_ {
+        self.parts
+            .iter()
+            .flat_map(|(_, parts)| parts.iter().map(|part| part.number))
+    }
 }
 
 /// The names a workspace's tracker shows for each lifecycle and Phase, to show a kept value as the tracker names it.
@@ -157,6 +170,25 @@ pub async fn read(context: &Context<'_>, workspace: &std::path::Path, items: &[I
             return live;
         }
     };
+    // The issues whose parts the forge is asked for: the GitHub tracker's own, in its repository.
+    let issues = match &roles.tracker {
+        Some(Ok(connection)) => match &connection.tracker {
+            TrackerProvider::GitHub(config) => Some(Issues {
+                repository: (
+                    config.repository.owner.as_str().to_string(),
+                    config.repository.repo.as_str().to_string(),
+                ),
+                items: items
+                    .iter()
+                    .filter(|item| holds(&connection.tracker, item))
+                    .cloned()
+                    .collect(),
+            }),
+            TrackerProvider::Linear(_) => None,
+        },
+        Some(Err(_)) | None => None,
+    }
+    .filter(|issues| !issues.items.is_empty());
     if let (Some(tracker), false) = (roles.tracker, items.is_empty()) {
         match tracker {
             Ok(connection) => match item_states(&connection.client, &connection.tracker, items).await {
@@ -166,26 +198,189 @@ pub async fn read(context: &Context<'_>, workspace: &std::path::Path, items: &[I
             Err(e) => live.problems.push((ListedRole::Tracker, e.to_string())),
         }
     }
-    if let (Some(forge), false) = (roles.forge, pulls.is_empty()) {
+    // The forge is read when there are PRs or issues to ask about: an item with no recorded PR still has its parts read.
+    if let (Some(forge), false) = (roles.forge, pulls.is_empty() && issues.is_none()) {
         match forge {
-            Ok(connection) => match pull_states(&connection.client, &connection.forge, pulls).await {
-                Ok(states) => {
-                    let name = format!(
-                        "{}/{}",
-                        connection.forge.repository.owner.as_str(),
-                        connection.forge.repository.repo.as_str()
-                    );
-                    match Repository::try_from(name) {
-                        Ok(repository) => live.pulls = Some((repository, states)),
-                        Err(e) => live.problems.push((ListedRole::Forge, e)),
+            Ok(connection) => {
+                let name = format!(
+                    "{}/{}",
+                    connection.forge.repository.owner.as_str(),
+                    connection.forge.repository.repo.as_str()
+                );
+                match Repository::try_from(name) {
+                    Ok(repository) => {
+                        let (states, parts) = futures_util::join!(
+                            async {
+                                match pulls.is_empty() {
+                                    true => None,
+                                    false => Some(pull_states(&connection.client, &connection.forge, pulls).await),
+                                }
+                            },
+                            async {
+                                match &issues {
+                                    Some(issues) => Some(issue_parts(&connection.client, &repository, issues).await),
+                                    None => None,
+                                }
+                            }
+                        );
+                        match states {
+                            Some(Ok(states)) => live.pulls = Some((repository, states)),
+                            Some(Err(e)) => live.problems.push((ListedRole::Forge, e.to_string())),
+                            None => {}
+                        }
+                        match parts {
+                            Some(Ok(parts)) => live.parts = parts,
+                            Some(Err(e)) => live.problems.push((ListedRole::Forge, e.to_string())),
+                            None => {}
+                        }
                     }
+                    Err(e) => live.problems.push((ListedRole::Forge, e)),
                 }
-                Err(e) => live.problems.push((ListedRole::Forge, e.to_string())),
-            },
+            }
             Err(e) => live.problems.push((ListedRole::Forge, e.to_string())),
         }
     }
     live
+}
+
+/// The GitHub tracker's issues whose part PRs a read asks the forge for: its repository and its items there.
+pub(super) struct Issues {
+    /// `(owner, repo)`.
+    pub repository: (String, String),
+    pub items: Vec<ItemId>,
+}
+
+/// How many of an issue's cross-references a read takes: one page.
+const TIMELINE_PAGE: usize = 100;
+
+/// Each issue's part PRs, from its timeline's cross-references, in one query read with the forge's credential (each issue
+/// an alias, `i<n>`; one the forge can't see is left out and logged). A part is a PR in `forge` whose body has the line
+/// the workflow renders for it: `Part of #N` in the issue's own repository, `Part of owner/repo#N` from another.
+pub(super) async fn issue_parts(
+    client: &Client,
+    forge: &Repository,
+    issues: &Issues,
+) -> Result<Vec<(ItemId, Vec<FoundPart>)>, TrackerError> {
+    let fields: String = issues
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            ItemId::GitHub { number, .. } => Some(format!(
+                "i{index}: issue(number: {number}) {{ timelineItems(first: {TIMELINE_PAGE}, \
+                 itemTypes: [CROSS_REFERENCED_EVENT]) {{ nodes {{ ... on CrossReferencedEvent {{ source {{ \
+                 __typename ... on PullRequest {{ number url title body state isDraft headRefName baseRefName \
+                 mergedAt closedAt repository {{ nameWithOwner }} \
+                 commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }} }} }} }} }} }} }} "
+            )),
+            ItemId::LinearIssue { .. } | ItemId::LinearProject { .. } => None,
+        })
+        .collect();
+    let query =
+        format!("query($owner: String!, $repo: String!) {{ repository(owner: $owner, name: $repo) {{ {fields}}} }}");
+    let (owner, repo) = &issues.repository;
+    let read = client
+        .data_by_alias(
+            client.endpoints().github.as_str(),
+            Authorization::Bearer,
+            &query,
+            json!({"owner": owner, "repo": repo}),
+            &["repository"],
+        )
+        .await?;
+    for (alias, message) in &read.missing {
+        crate::debug!("live read: {alias}'s parts are missing: {message}");
+    }
+    Ok(issues
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let ItemId::GitHub { number, .. } = item else {
+                return None;
+            };
+            let issue = read
+                .data
+                .pointer(&format!("/repository/i{index}"))
+                .filter(|node| !node.is_null())?;
+            let reference = part_of_reference(owner, repo, *number, forge);
+            Some((item.clone(), parts_of(issue, forge, &reference)))
+        })
+        .collect())
+}
+
+/// What a part's PR names after `Part of`, as the workflow's `partOfReference` writes it: `#N` in the forge's own
+/// repository (compared ignoring case), `owner/repo#N` from another, with the tracker's names as configured.
+fn part_of_reference(owner: &str, repo: &str, number: u64, forge: &Repository) -> String {
+    let tracker = format!("{owner}/{repo}");
+    match tracker.eq_ignore_ascii_case(forge.as_str()) {
+        true => format!("#{number}"),
+        false => format!("{tracker}#{number}"),
+    }
+}
+
+/// The part PRs on an issue's timeline: PRs in `forge` whose body has a line that is `Part of <reference>` (the
+/// workflow's `hasPartOfLine`), each once; finished ones first in the order they closed (then by number), then open ones.
+fn parts_of(issue: &Value, forge: &Repository, reference: &str) -> Vec<FoundPart> {
+    let line = format!("Part of {reference}");
+    let nodes = issue
+        .pointer("/timelineItems/nodes")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut parts: Vec<(Option<String>, FoundPart)> = Vec::new();
+    for source in nodes.iter().filter_map(|node| node.get("source")) {
+        if source.get("__typename").and_then(Value::as_str) != Some("PullRequest") {
+            continue;
+        }
+        let in_forge = source
+            .pointer("/repository/nameWithOwner")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(forge.as_str()));
+        let says_part = source
+            .get("body")
+            .and_then(Value::as_str)
+            .is_some_and(|body| body.lines().any(|l| l.trim() == line));
+        if !in_forge || !says_part {
+            continue;
+        }
+        let Some(pull) = pull_of(source) else { continue };
+        let field = |name: &str| source.get(name).and_then(Value::as_str).map(str::to_string);
+        let (Some(url), Some(title), Some(head), Some(target)) =
+            (field("url"), field("title"), field("headRefName"), field("baseRefName"))
+        else {
+            continue;
+        };
+        // A PR that references the issue twice shows up twice.
+        if parts.iter().any(|(_, part)| part.number == pull.number) {
+            continue;
+        }
+        let closed = field("mergedAt").or_else(|| field("closedAt"));
+        parts.push((
+            closed,
+            FoundPart {
+                repository: forge.clone(),
+                number: pull.number,
+                url,
+                title,
+                head,
+                target,
+                state: pull.state,
+                checks: pull.checks,
+            },
+        ));
+    }
+    // Finished ones first, by when they closed; then the open ones.
+    parts.sort_by(|(a_closed, a), (b_closed, b)| {
+        let finished = |part: &FoundPart| match part.state {
+            PullState::Merged | PullState::Closed => 0,
+            PullState::Open | PullState::Draft => 1,
+        };
+        finished(a)
+            .cmp(&finished(b))
+            .then_with(|| a_closed.cmp(b_closed))
+            .then_with(|| a.number.cmp(&b.number))
+    });
+    parts.into_iter().map(|(_, part)| part).collect()
 }
 
 /// The items' Status (and Phase) from the tracker, in one query (each item an alias, `i<n>`). Items this tracker can't
@@ -415,33 +610,33 @@ fn parse_pulls(data: &Value) -> Vec<PullStateNow> {
     let Some(repository) = data.get("repository").and_then(Value::as_object) else {
         return Vec::new();
     };
-    let mut pulls: Vec<PullStateNow> = repository
-        .values()
-        .filter_map(|pull| {
-            let number = pull.get("number")?.as_u64()?;
-            let state = match (
-                pull.get("state")?.as_str()?,
-                pull.get("isDraft").and_then(Value::as_bool),
-            ) {
-                ("MERGED", _) => PullState::Merged,
-                ("CLOSED", _) => PullState::Closed,
-                (_, Some(true)) => PullState::Draft,
-                _ => PullState::Open,
-            };
-            let checks = pull
-                .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
-                .and_then(Value::as_str)
-                .and_then(|state| match state {
-                    "SUCCESS" => Some(Checks::Passing),
-                    "FAILURE" | "ERROR" => Some(Checks::Failing),
-                    "PENDING" | "EXPECTED" => Some(Checks::Pending),
-                    _ => None,
-                });
-            Some(PullStateNow { number, state, checks })
-        })
-        .collect();
+    let mut pulls: Vec<PullStateNow> = repository.values().filter_map(pull_of).collect();
     pulls.sort_by_key(|p| p.number);
     pulls
+}
+
+/// A pull request's number, state, and its head commit's checks, from its node.
+fn pull_of(pull: &Value) -> Option<PullStateNow> {
+    let number = pull.get("number")?.as_u64()?;
+    let state = match (
+        pull.get("state")?.as_str()?,
+        pull.get("isDraft").and_then(Value::as_bool),
+    ) {
+        ("MERGED", _) => PullState::Merged,
+        ("CLOSED", _) => PullState::Closed,
+        (_, Some(true)) => PullState::Draft,
+        _ => PullState::Open,
+    };
+    let checks = pull
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+        .and_then(Value::as_str)
+        .and_then(|state| match state {
+            "SUCCESS" => Some(Checks::Passing),
+            "FAILURE" | "ERROR" => Some(Checks::Failing),
+            "PENDING" | "EXPECTED" => Some(Checks::Pending),
+            _ => None,
+        });
+    Some(PullStateNow { number, state, checks })
 }
 
 #[cfg(test)]

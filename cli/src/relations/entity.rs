@@ -177,6 +177,20 @@ pub struct PullFacts {
     pub part: Option<String>,
 }
 
+/// A part PR a live read found on the forge: a pull request whose body says it's `Part of` an item's issue, with its
+/// state and checks as read. Its title is the part's title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundPart {
+    pub repository: Repository,
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub head: String,
+    pub target: String,
+    pub state: PullState,
+    pub checks: Option<Checks>,
+}
+
 /// A part of a Task in parts: its order, from 1, and its title.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Part {

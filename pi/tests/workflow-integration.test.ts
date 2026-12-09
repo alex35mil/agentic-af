@@ -1040,7 +1040,18 @@ describe("workflow integration configuration", () => {
                 arguments: { updated_field: unknown }
             }
             assert.deepEqual(inReview.arguments.updated_field, { name: "Status", value: statuses.inReview })
-            // The finished part's PR is the Task's part 1.
+            // A part PR the daemon found on the forge (shipped from another checkout) is recorded first, as part 1: the
+            // finished part still pairs with the PR from its own branch.
+            await relations(cwd).pullRecorded({
+                directory: absolute,
+                repository: "alex/example",
+                number: 4,
+                url: "https://github.com/alex/example/pull/4",
+                head: `${whole.branch.name}-elsewhere`,
+                target: whole.branch.target,
+                part: { title: "Shipped elsewhere" },
+            })
+            // The finished part's PR is the Task's part 2.
             await relations(cwd).pullRecorded({
                 directory: absolute,
                 repository: "alex/example",
@@ -1052,6 +1063,8 @@ describe("workflow integration configuration", () => {
             await writeParts({ shipped: [{ ...merged, outcome: "dropped" }], current: { state: "between" } })
             assert.match((await completion()).reason ?? "", /no part has merged/)
             await writeParts({ shipped: [merged], current: { state: "between" } })
+            const read = await readEntityStatus(absolute)
+            assert.deepEqual(read.entity === "task" ? read.parts?.shipped : undefined, [merged])
             assert.equal((await completion()).state, "ready")
             assert.equal("mutation" in (await done()), true)
             assert.deepEqual((await completion()).closeIssue, {

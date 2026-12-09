@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::{
     relations::{
-        EntityFacts, EntityRef, EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Kept, ParentRecord, Phase,
-        PhaseRead, PullFacts, PullView, RelationError, Repository, Source, TakenItem, TrackerItem, WorkBase,
+        EntityFacts, EntityRef, EntitySummary, EntityView, FoundPart, ItemId, ItemStatus, ItemView, Kept, ParentRecord,
+        Phase, PhaseRead, PullFacts, PullView, RelationError, Repository, Source, TakenItem, TrackerItem, WorkBase,
         WorkRecord, WorkerRow, WorkflowState,
     },
     session::{
@@ -157,6 +157,19 @@ impl super::Daemon {
     pub(super) fn item_read(&self, item: &TrackerItem, status: Option<ItemStatus>, phase: PhaseRead, at: u64) {
         if let Err(e) = lock(&self.state).read_item(item, status, phase, at) {
             crate::log!("relations: can't keep the read of {}: {e}", item.id);
+        }
+    }
+
+    /// The part PRs a live read of the forge found for `item` in `source`: the ones the relations don't have become its
+    /// Task's parts. A PR another entity records is left there and logged; a failed write is logged.
+    pub(super) fn parts_read(&self, source: &Path, item: &ItemId, parts: &[FoundPart], at: u64) {
+        match lock(&self.state).read_parts(source, item, parts, at) {
+            Ok(elsewhere) => {
+                for number in elsewhere {
+                    crate::debug!("relations: {item}'s part PR #{number} is recorded for another entity");
+                }
+            }
+            Err(e) => crate::log!("relations: can't keep the parts read of {item}: {e}"),
         }
     }
 
