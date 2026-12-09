@@ -23,7 +23,7 @@ struct EntryView: View {
                 delivery: user.item.delivery, session: session, images: images, highlighter: CodeHighlighter(store))
         case .assistant(let message):
             AssistantView(
-                timestamp: message.item.timestamp, markdown: message.markdown,
+                id: message.id, timestamp: message.item.timestamp, markdown: message.markdown,
                 copy: turnCopy.map { copy in TurnCopyButton(copy: copy) { message.item.text } },
                 error: message.item.error, highlighter: CodeHighlighter(store))
         case .tools(let run):
@@ -40,15 +40,40 @@ struct EntryView: View {
     }
 }
 
-/// A turn's copy of its last agent message: shown on the latest turn, else when the pointer is over its footer or message.
+/// A turn's copy of its last agent message: shown on the latest turn, else when the pointer is over its footer or message
+/// (`TurnHover`, shared by the two entries).
 struct TurnCopyButton: View {
     let copy: TurnCopy
     let text: () -> String
+    @Environment(\.turnHover) private var hover
 
     var body: some View {
         PitonCopyButton(
-            "Copy response", edges: [.leading, .vertical], reveal: copy.latest ? .always : .onHover, text: text)
+            "Copy response", edges: [.leading, .vertical], reveal: copy.latest ? .always : .onHover, text: text
+        )
+        .environment(\.copyHover, hover?.message == copy.message)
     }
+}
+
+/// The agent message the pointer is over, or whose turn's footer it's over: what reveals that turn's copy. The message
+/// and its footer are separate entries, so the conversation holds it for both. Only the copy buttons read it.
+@MainActor @Observable
+final class TurnHover {
+    private(set) var message: ItemID?
+
+    /// The pointer went into (`inside`) or out of the message `id`, or its footer.
+    func track(_ id: ItemID, inside: Bool) {
+        if inside {
+            message = id
+        } else if message == id {
+            message = nil
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The conversation's `TurnHover`; nil outside a conversation.
+    @Entry var turnHover: TurnHover?
 }
 
 /// A message's header: who sent it (the agent with its robot), when, and a tag (how a queued message was sent).
@@ -123,6 +148,7 @@ struct UserView: View {
 /// footer: the copy of that message leads it.
 struct RunLineView: View {
     @Environment(\.theme) private var theme
+    @Environment(\.turnHover) private var hover
     let run: RunItem
     var copy: TurnCopyButton?
 
@@ -134,7 +160,10 @@ struct RunLineView: View {
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .copyHoverArea()
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if let copy { hover?.track(copy.copy.message, inside: inside) }
+        }
     }
 
     private var color: Color {
@@ -267,6 +296,8 @@ struct SummaryView: View {
 /// run's line after it (the turn's footer), else under it, when no line follows (a run the core has no line for).
 struct AssistantView: View {
     @Environment(\.theme) private var theme
+    @Environment(\.turnHover) private var hover
+    let id: ItemID
     let timestamp: Int64?
     /// The message's text, nil when it has none.
     let markdown: MarkdownDocument?
@@ -295,7 +326,8 @@ struct AssistantView: View {
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // The pointer over the message reveals its copy when it shows here.
-        .copyHoverArea()
+        // The pointer over the message reveals its turn's copy, here or on its footer.
+        .contentShape(Rectangle())
+        .onHover { inside in hover?.track(id, inside: inside) }
     }
 }
