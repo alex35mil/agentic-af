@@ -668,7 +668,9 @@ func sysctl(_ name: String) -> String {
     guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "unknown" }
     var buffer = [CChar](repeating: 0, count: size)
     guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return "unknown" }
-    return String(cString: buffer)
+    // The value is null-terminated: everything before the first zero.
+    let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 let options = Options(Array(CommandLine.arguments.dropFirst()))
