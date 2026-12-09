@@ -92,8 +92,6 @@ struct ConversationView: View {
     @State private var trace = SpotTrace()
     /// A line of the conversation's text, measured: a keyboard step's unit.
     @State private var line: CGFloat = 20
-    /// The turn the pointer is over, for its copy (a turn's message and footer are separate entries).
-    @State private var turnHover = TurnHover()
     /// The prompt box's top, in global coordinates (0 until measured): a drag from the history that reaches it hides the
     /// on-screen keyboard.
     @State private var boxTop: CGFloat = 0
@@ -230,7 +228,6 @@ struct ConversationView: View {
             }
             // An expanded tool block takes at most part of what shows of the conversation.
             .environment(\.conversationHeight, scroll.metrics?.visible)
-            .environment(\.turnHover, turnHover)
         }
         .id(scrollView)
         // No scroll bar, whatever the pointing device: with a mouse connected, the Mac's scroll bars are always shown

@@ -220,16 +220,14 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
 
 /// A turn ends with its last agent message with something of its own: before the next user message, or at the end. A turn
 /// with only tool calls has none. Its copy shows on the run's line right after it (the turn's footer), else on the
-/// message; the conversation's latest is marked.
-@Test func turnCopiesSitOnEachTurnsFooter() throws {
-    let model = try conversation([
+/// message. While a run is on, the latest turn isn't settled and offers none.
+@Test func turnCopiesSitOnEachSettledTurnsFooter() throws {
+    let entries = try conversation([
         try user(1), try agent(2, text: "looking"), try tool(3), try agent(4, text: "done"), try runLine(5),
         try user(6), try tool(7), try user(8), try agent(9, text: "a"), try notice(10),
-    ])
-    #expect(
-        model.turnCopies == [
-            5: TurnCopy(message: 4, latest: false), 9: TurnCopy(message: 9, latest: true),
-        ])
+    ]).entries
+    #expect(entries.turnCopies(running: false) == [5: TurnCopy(message: 4), 9: TurnCopy(message: 9)])
+    #expect(entries.turnCopies(running: true) == [5: TurnCopy(message: 4)])
 }
 
 private func runLine(_ id: ItemID) throws -> Item {

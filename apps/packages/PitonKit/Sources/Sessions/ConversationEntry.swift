@@ -109,11 +109,9 @@ public enum ToolRunProgress: Sendable, Hashable {
     }
 }
 
-/// A turn's copy of its last agent message's text: which message, and whether it's the conversation's latest (shown
-/// without a hover).
+/// A settled turn's copy of its last agent message's text: which message.
 public struct TurnCopy: Sendable, Hashable {
     public let message: ItemID
-    public let latest: Bool
 }
 
 /// What a block's calls did, as its collapsed line says it: "Read 4 files · Ran 3 commands · Edited view.rs, runs.rs".
@@ -176,28 +174,29 @@ extension [ConversationEntry] {
         }?.id
     }
 
-    /// Where each turn offers a copy of its last agent message with text (`turnEnds`), keyed by the entry that shows it:
-    /// the run's line right after the message, when there is one (the turn's footer: the copy beside "Cooked in 1m 3s"),
-    /// else the message itself.
-    public var turnCopies: [ItemID: TurnCopy] {
+    /// Where each settled turn offers a copy of its last agent message with text (`turnEnds`), keyed by the entry that
+    /// shows it: the run's line right after the message, when there is one (the turn's footer: the copy beside "Cooked in
+    /// 1m 3s"), else the message itself. While a run is on (`running`), the latest turn isn't settled and offers none: its
+    /// last message so far may not be its last.
+    func turnCopies(running: Bool) -> [ItemID: TurnCopy] {
         let ends = turnEnds
-        var found: [(shownOn: ItemID, message: ItemID)] = []
-        for (index, entry) in enumerated() {
-            guard case .assistant(let message) = entry, ends.contains(message.id), message.markdown != nil else {
+        // While a run is on, the turn after the last user message is open: nothing from there on.
+        let settledEnd: Int =
+            running
+            ? (lastIndex { entry in
+                switch entry {
+                case .user: true
+                case .assistant, .tools, .summary, .notice, .run, .other: false
+                }
+            } ?? 0) : count
+        var copies: [ItemID: TurnCopy] = [:]
+        for index in 0..<settledEnd {
+            guard case .assistant(let message) = self[index], ends.contains(message.id), message.markdown != nil else {
                 continue
             }
-            let shownOn: ItemID
-            if index + 1 < count, case .run(let run) = self[index + 1] {
-                shownOn = run.id
-            } else {
-                shownOn = message.id
-            }
-            found.append((shownOn, message.id))
-        }
-        let latest = found.last?.message
-        var copies: [ItemID: TurnCopy] = [:]
-        for (shownOn, message) in found {
-            copies[shownOn] = TurnCopy(message: message, latest: message == latest)
+            let shownOn =
+                if index + 1 < count, case .run(let run) = self[index + 1] { run.id } else { message.id }
+            copies[shownOn] = TurnCopy(message: message.id)
         }
         return copies
     }
