@@ -858,6 +858,37 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.closed) == "websocket_closed")
 }
 
+/// A line that didn't decode logs its type and where it failed: array positions and field names, never a value or a key
+/// the daemon made up.
+@Test func decodeFailuresNameWhereTheyFailedWithoutContent() throws {
+    struct Call: Decodable { let actions: [String] }
+    struct Line: Decodable {
+        let type: String
+        let items: [Call]
+        let colors: [String: Int]?
+    }
+    let decode = { (json: String) -> String in
+        let line = Data(json.utf8)
+        do {
+            _ = try JSONDecoder().decode(Line.self, from: line)
+            return "decoded"
+        } catch {
+            return Diagnostics.decoding(error, line: line)
+        }
+    }
+    #expect(
+        decode(#"{"type":"snapshot","items":[{"actions":[]},{"secret":"text"}]}"#)
+            == "type=snapshot missing items[1].actions")
+    #expect(
+        decode(#"{"type":"snapshot","items":[{"actions":["a", 7]}]}"#)
+            == "type=snapshot type_mismatch items[0].actions[1]")
+    #expect(
+        decode(#"{"type":"snapshot","items":[],"colors":{"my secret.md":"x"}}"#)
+            == "type=snapshot type_mismatch colors.?")
+    #expect(decode(#"{"type":"a secret","items":[1]}"#) == "type=? type_mismatch items[0]")
+    #expect(decode("not json") == "type=? invalid")
+}
+
 @Test func decodesTrackerReplies() throws {
     let replies = try lines("tracker.jsonl")
     guard case .ready(.github?, let items, let problems) = try decoder.decode(TrackerListing.self, from: replies[0])

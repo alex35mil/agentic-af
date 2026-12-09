@@ -429,8 +429,9 @@ public actor Connection {
                 do {
                     incoming = try decoder.decode(Incoming.self, from: line)
                 } catch {
-                    // Do not log the decoding error: it can include daemon-provided content.
-                    diagnostics.record("rpc.decode_failed bytes=\(line.count)")
+                    // Where it failed, never the error's text: that can include daemon-provided content.
+                    diagnostics.record(
+                        "rpc.decode_failed bytes=\(line.count) \(Diagnostics.decoding(error, line: line))")
                     // A line this client can't read (newer daemon): fail loudly in debug builds, skip otherwise.
                     assertionFailure("undecodable line from piton: \(error)")
                     continue
