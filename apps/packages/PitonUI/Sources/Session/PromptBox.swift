@@ -263,7 +263,8 @@ struct PromptBox<Leading: View>: View {
 
     private var text: some View {
         TextField(
-            placeholder, text: Binding(get: { draft.text }, set: { edit($0) }), selection: $selection, axis: .vertical
+            placeholder, text: Binding(get: { draft.text }, set: { edit($0) }),
+            selection: Binding(get: { selection }, set: { if ownSelection($0) { selection = $0 } }), axis: .vertical
         )
         .lineLimit(1...Int(theme.number("prompt.lines.max")))
         // Past its line limit, the trackpad and the mouse wheel scroll the text, not the conversation.
@@ -356,6 +357,30 @@ struct PromptBox<Leading: View>: View {
                     .disabled(empty)
             }
         }
+    }
+
+    /// Whether `value` is the box's own caret. On the Mac a vertical field takes any text view's selection change in the
+    /// window as its own (checked in a probe): a message's text view, which reports one each time its text is set (as the
+    /// conversation scrolls), moved the box's caret to that message's location. So a selection is kept only when it's
+    /// the field editor's, the first responder's. None (focus leaving) is always kept.
+    private func ownSelection(_ value: TextSelection?) -> Bool {
+        #if os(macOS)
+            guard let value else { return true }
+            guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor,
+                case .selection(let range) = value.indices
+            else { return false }
+            // Against the editor's own text, not the draft's: as a letter is typed, the caret comes before the draft has
+            // the letter (the first letter typed landed after the caret). A range past the editor's text is another
+            // text's (a message's): converting it would trap (it crashed opening a session), so it's turned down first.
+            let text = editor.string
+            guard range.upperBound <= text.endIndex,
+                let lower = String.Index(range.lowerBound, within: text.utf16),
+                let upper = String.Index(range.upperBound, within: text.utf16)
+            else { return false }
+            return NSRange(lower..<upper, in: text) == editor.selectedRange()
+        #else
+            return true
+        #endif
     }
 
     #if os(macOS)

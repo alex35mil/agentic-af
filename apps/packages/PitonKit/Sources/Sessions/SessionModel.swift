@@ -21,7 +21,22 @@ public struct SessionModel: Sendable, Hashable {
             if (oldValue?.run != nil) != (state?.run != nil) {
                 turnCopies = entries.turnCopies(running: state?.run != nil)
             }
+            if oldValue?.queue != state?.queue { queuedMarkdown = Self.markdown(state?.queue, kept: queuedMarkdown) }
         }
+    }
+    /// Each queued message's text as Markdown, each newline a line break as in a user's message (`UserDisplay`): worked
+    /// out when the queue changes, not as a view redraws.
+    public private(set) var queuedMarkdown: [QueuedMessageID: MarkdownDocument] = [:]
+
+    private static func markdown(_ queue: Queue?, kept: [QueuedMessageID: MarkdownDocument]) -> [QueuedMessageID:
+        MarkdownDocument]
+    {
+        var documents: [QueuedMessageID: MarkdownDocument] = [:]
+        for message in queue?.messages ?? [] where !message.text.isEmpty {
+            documents[message.id] = MarkdownDocument(
+                message.text, streaming: false, breaks: .hard, reusing: kept[message.id])
+        }
+        return documents
     }
     /// The last applied `seq`.
     public private(set) var seq: UInt64 = 0
