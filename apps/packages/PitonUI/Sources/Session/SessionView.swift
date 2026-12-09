@@ -169,8 +169,7 @@ struct ConversationView: View {
                 if let model {
                     ForEach(model.entries) { entry in
                         EntryView(
-                            entry: entry, turnCopy: model.turnCopies[entry.id],
-                            copyText: { id in Self.text(of: id, in: model) }, store: store, session: session,
+                            entry: entry, turnCopy: model.turnCopies[entry.id], store: store, session: session,
                             images: images
                         )
                         .id(entry.id)
@@ -569,14 +568,6 @@ struct ConversationView: View {
         case .done?, nil:
             break
         }
-    }
-
-    /// An agent message's text, for its turn's copy on the run line after it.
-    private static func text(of id: ItemID, in model: SessionModel) -> String {
-        for entry in model.entries.reversed() {
-            if case .assistant(let message) = entry, message.id == id { return message.item.text }
-        }
-        return ""
     }
 
     private var isWorking: Bool {

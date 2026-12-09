@@ -7,10 +7,9 @@ import SwiftUI
 struct EntryView: View {
     let entry: ConversationEntry
     /// The turn's copy this entry shows (`SessionModel.turnCopies`): on the run's line after the turn's last agent
-    /// message, else on that message.
+    /// message, else on that message. Every input is a value or a reference, never a closure, so an entry that didn't
+    /// change isn't drawn again while another streams.
     var turnCopy: TurnCopy?
-    /// The text of the message a turn copy copies.
-    var copyText: (ItemID) -> String = { _ in "" }
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
@@ -33,7 +32,19 @@ struct EntryView: View {
         case .notice(let notice):
             PitonBanner(notice.text, role: Role(notice.level), style: .row)
         case .run(let run):
-            RunLineView(run: run, copy: turnCopy.map { copy in TurnCopyButton(copy: copy) { copyText(copy.message) } })
+            RunLineView(
+                run: run,
+                copy: turnCopy.map { copy in
+                    // The message's text when copied, from the model: the line doesn't hold it.
+                    TurnCopyButton(copy: copy) { [store, session] in
+                        store.models[session]?.displays.last { $0.id == copy.message }.map { display in
+                            switch display {
+                            case .assistant(let message): message.item.text
+                            case .user, .tool, .summary, .notice, .run, .other: ""
+                            }
+                        } ?? ""
+                    }
+                })
         case .other(let other):
             SectionLabel(other.role)
         }

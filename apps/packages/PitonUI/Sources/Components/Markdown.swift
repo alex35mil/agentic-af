@@ -107,17 +107,31 @@ private struct InlineText: View {
     @Environment(\.typography) private var typography
 
     var body: some View {
-        styled
+        // Only text with inline code takes the renderer: a custom renderer draws its text itself, which plain text
+        // doesn't need.
+        if hasCode {
+            plain(styled)
+                .textRenderer(
+                    InlineCodeFills(
+                        fill: theme.color("markdown.code.background"), room: room,
+                        shape: PitonShape(radius: theme.corner(.s) * 0.75, in: theme))
+                )
+        } else {
+            plain(Text(text))
+        }
+    }
+
+    private func plain(_ text: Text) -> some View {
+        text
             .font(typography.content(size))
             .foregroundStyle(theme.text)
             .tint(theme.accent.fg)
-            .textRenderer(
-                InlineCodeFills(
-                    fill: theme.color("markdown.code.background"), room: room,
-                    shape: PitonShape(radius: theme.corner(.s) * 0.75, in: theme))
-            )
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var hasCode: Bool {
+        text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
     }
 
     /// The room on each side of inline code.
