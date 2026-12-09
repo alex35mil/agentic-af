@@ -277,8 +277,7 @@ private struct MarkdownCodeView: View {
                     SectionLabel(language)
                 }
                 Spacer(minLength: 0)
-                PitonCopyButton("Copy code") { code.code }
-                    .glyphEdge([.trailing, .vertical])
+                PitonCopyButton("Copy code", edges: [.trailing, .vertical]) { code.code }
             }
             .padding(.horizontal, theme.space.m)
             .padding(.vertical, theme.space.xs)

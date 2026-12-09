@@ -1537,7 +1537,8 @@ blocks highlighted by the core once they're complete (code still streaming stays
 copy button. Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. Inline
 code sits on `markdown.code.background`, a translucent wash a selection shows through. A selection spans the lines of
 a code block (gutters and diff markers left out); it doesn't span a message's blocks, since SwiftUI selects within one
-`Text` (#651), so an agent message's header has a copy button for its whole text. The app parses a message when its
+`Text` (#651), so the agent message that ends a turn (the last before the next user message, `SessionModel.turnEnds`)
+has a copy button for its whole text, under it. The app parses a message when its
 text changes, one top-level segment at a time, so a streaming delta parses only the last segment. A user message
 renders as Markdown too, each newline a line break (CommonMark's hard break), where the agent's single newline is a
 space. The agent's header is pi.nvim's robot (Material Design Icons' `robot`, Apache 2.0, its notice shipped beside it),

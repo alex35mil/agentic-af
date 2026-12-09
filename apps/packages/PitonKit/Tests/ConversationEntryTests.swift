@@ -210,6 +210,16 @@ private func run(_ model: SessionModel, _ index: Int) throws -> ToolRun {
     #expect(model.entries.isEmpty)
 }
 
+/// A turn ends with its last agent message with something of its own: before the next user message, or at the end. A turn
+/// with only tool calls has none.
+@Test func turnEndsAreEachTurnsLastAgentMessage() throws {
+    let model = try conversation([
+        try user(1), try agent(2, text: "looking"), try tool(3), try agent(4, text: "done"), try user(5), try tool(6),
+        try user(7), try agent(8, text: "a"), try notice(9),
+    ])
+    #expect(model.turnEnds == [4, 8])
+}
+
 /// The latest turn's responses are its agent messages with something of their own, after the last user message: a
 /// silent one is part of a tool block. Before any, there are none; a conversation without a user message has its all.
 @Test func latestResponses() throws {

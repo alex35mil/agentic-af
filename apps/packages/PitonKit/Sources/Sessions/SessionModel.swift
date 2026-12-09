@@ -10,7 +10,11 @@ public struct SessionModel: Sendable, Hashable {
     public var items: [Item] { displays.map(\.item) }
     /// What the conversation draws: the items, with each run of consecutive tool calls as one block. Kept current with
     /// `displays` (`ConversationEntry`).
-    public private(set) var entries: [ConversationEntry] = []
+    public private(set) var entries: [ConversationEntry] = [] {
+        didSet { turnEnds = entries.turnEnds }
+    }
+    /// The agent messages that end a turn (`[ConversationEntry].turnEnds`), kept with `entries`.
+    public private(set) var turnEnds: Set<ItemID> = []
     public private(set) var state: ViewState?
     /// The last applied `seq`.
     public private(set) var seq: UInt64 = 0

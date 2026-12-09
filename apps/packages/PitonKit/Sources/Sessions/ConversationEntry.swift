@@ -124,6 +124,23 @@ extension [ConversationEntry] {
         }?.id
     }
 
+    /// The agent messages that end a turn: each the last agent message (with something of its own) before the next user
+    /// message, or before the end. Usually the one that sums up what the turn did, so it's the one a copy is offered for.
+    public var turnEnds: Set<ItemID> {
+        var ends: Set<ItemID> = []
+        var open = true
+        for entry in reversed() {
+            switch entry {
+            case .user: open = true
+            case .assistant(let message):
+                if open { ends.insert(message.id) }
+                open = false
+            case .tools, .summary, .notice, .run, .other: break
+            }
+        }
+        return ends
+    }
+
     /// The agent's responses in the latest turn, oldest first: the agent messages after the last user message. A silent
     /// message is part of a tool block, so it isn't one.
     public var latestResponses: [ItemID] {

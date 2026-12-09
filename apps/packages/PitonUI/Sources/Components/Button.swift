@@ -126,16 +126,20 @@ extension View {
     /// A `.glyph` button at a row's or a card's edge: its hit room past the symbol reaches beyond `edges` (into a card's
     /// padding, or past a row's end), so the symbol, not its hit area, lines up with what's around it, and the room adds
     /// no space. The room stays the same on every side.
-    func glyphEdge(_ edges: Edge.Set = .trailing) -> some View {
-        modifier(GlyphEdge(edges: edges))
+    ///
+    /// `glyph` is the symbol's size when it isn't the theme's icon glyph (`control.icon.glyph`): the room is what's left
+    /// of the square around it.
+    func glyphEdge(_ edges: Edge.Set = .trailing, glyph: CGFloat? = nil) -> some View {
+        modifier(GlyphEdge(edges: edges, glyph: glyph))
     }
 }
 
 private struct GlyphEdge: ViewModifier {
     let edges: Edge.Set
+    let glyph: CGFloat?
     @Environment(\.theme) private var theme
 
     func body(content: Content) -> some View {
-        content.padding(edges, -(theme.control.iconSize - theme.control.iconGlyph) / 2)
+        content.padding(edges, -(theme.control.iconSize - (glyph ?? theme.control.iconGlyph)) / 2)
     }
 }

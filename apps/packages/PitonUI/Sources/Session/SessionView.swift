@@ -166,23 +166,26 @@ struct ConversationView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let model {
                     ForEach(model.entries) { entry in
-                        EntryView(entry: entry, store: store, session: session, images: images)
-                            .id(entry.id)
-                            // Where it is in the content: reading spots are read from these, and placed by them.
-                            // Content-space frames change only on layout, not as the conversation scrolls.
-                            .onGeometryChange(for: CGRect.self) {
-                                $0.frame(in: .named(Self.content))
-                            } action: {
-                                frame in
-                                frames.frames[entry.id] = frame
-                                frames.laidOut = true
-                                if let spot = scroll.placing, spot.entry == entry.id {
-                                    trace.placed(session: session, spot: spot, frame: frame, metrics: scroll.metrics)
-                                    handle(.entry(entry.id, top: frame.minY, bottom: frame.maxY))
-                                }
+                        EntryView(
+                            entry: entry, endsTurn: model.turnEnds.contains(entry.id), store: store, session: session,
+                            images: images
+                        )
+                        .id(entry.id)
+                        // Where it is in the content: reading spots are read from these, and placed by them.
+                        // Content-space frames change only on layout, not as the conversation scrolls.
+                        .onGeometryChange(for: CGRect.self) {
+                            $0.frame(in: .named(Self.content))
+                        } action: {
+                            frame in
+                            frames.frames[entry.id] = frame
+                            frames.laidOut = true
+                            if let spot = scroll.placing, spot.entry == entry.id {
+                                trace.placed(session: session, spot: spot, frame: frame, metrics: scroll.metrics)
+                                handle(.entry(entry.id, top: frame.minY, bottom: frame.maxY))
                             }
-                            // Out of the lazy stack: its frame goes stale as entries around it change.
-                            .onDisappear { frames.frames[entry.id] = nil }
+                        }
+                        // Out of the lazy stack: its frame goes stale as entries around it change.
+                        .onDisappear { frames.frames[entry.id] = nil }
                     }
                 }
                 ForEach(store.outbox(for: session)) { message in

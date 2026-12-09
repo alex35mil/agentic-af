@@ -6,6 +6,8 @@ import SwiftUI
 /// redraw.
 struct EntryView: View {
     let entry: ConversationEntry
+    /// An agent message ends its turn (`SessionModel.turnEnds`): it offers a copy of its text.
+    var endsTurn = false
     let store: Store
     let session: SessionKey
     let images: ImageLibrary
@@ -18,8 +20,8 @@ struct EntryView: View {
                 delivery: user.item.delivery, session: session, images: images, highlighter: CodeHighlighter(store))
         case .assistant(let message):
             AssistantView(
-                timestamp: message.item.timestamp,
-                markdown: message.markdown, text: { message.item.text }, error: message.item.error,
+                timestamp: message.item.timestamp, markdown: message.markdown,
+                copy: endsTurn ? { message.item.text } : nil, error: message.item.error,
                 highlighter: CodeHighlighter(store))
         case .tools(let run):
             ToolRunView(run: run, store: store, session: session, images: images)
@@ -232,14 +234,14 @@ struct SummaryView: View {
 }
 
 /// An assistant message's header and text. Thinking is never shown, and nothing in it animates: what the run is doing
-/// shows at the conversation's end (`ActiveRunView`).
+/// shows at the conversation's end (`ActiveRunView`). The message that ends a turn offers a copy of its text under it.
 struct AssistantView: View {
     @Environment(\.theme) private var theme
     let timestamp: Int64?
     /// The message's text, nil when it has none.
     let markdown: MarkdownDocument?
-    /// Its Markdown source, as the copy button copies it: read only when copied.
-    let text: () -> String
+    /// Its Markdown source, read only when copied; nil when it offers no copy (it doesn't end its turn).
+    let copy: (() -> String)?
     let error: String?
     let highlighter: CodeHighlighter
 
@@ -248,15 +250,14 @@ struct AssistantView: View {
             MessageHeader(label: "Agent", timestamp: timestamp) {
                 RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.accent.fg)
             } trailing: {
-                if markdown != nil {
-                    // At the message's right edge, its hit room past it.
-                    Spacer(minLength: theme.space.s)
-                    PitonCopyButton("Copy message", text: text)
-                        .glyphEdge([.vertical, .trailing])
-                }
+                EmptyView()
             }
             if let markdown {
                 PitonMarkdown(document: markdown, highlighter: highlighter)
+            }
+            if markdown != nil, let copy {
+                // Under its text, at its start: the end of what it says.
+                PitonCopyButton("Copy message", edges: [.leading, .vertical], text: copy)
             }
             if let error {
                 PitonBanner(error, role: .danger, style: .row)
