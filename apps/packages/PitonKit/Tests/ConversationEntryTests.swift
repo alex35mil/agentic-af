@@ -333,6 +333,18 @@ private func runLine(_ id: ItemID) throws -> Item {
     guard case .stopped = try run(stopped, 0).progress else { throw Unexpected() }
 }
 
+/// An ended block's time is its calls' times added up; without any, it has none.
+@Test func aToolRunsDurationAddsItsCalls() throws {
+    let timed = try conversation([
+        try tool(1, started: 1_000, duration: 500), try tool(2, started: 2_000, duration: 1_250), try tool(3),
+    ])
+    guard case .finished(let summary) = try run(timed, 0).progress else { throw Unexpected() }
+    #expect(summary.duration == 1_750)
+    let untimed = try conversation([try tool(1)])
+    guard case .finished(let none) = try run(untimed, 0).progress else { throw Unexpected() }
+    #expect(none.duration == nil)
+}
+
 /// A block's line: a clause per action in the order each first shows, edits by their files (three, then how many more),
 /// other tools by name.
 @Test func aToolRunsSummaryNamesWhatItDid() throws {

@@ -1565,7 +1565,9 @@ then where it stands (`ToolRunProgress`). While a call runs, its tool and what i
 did (`ToolRunSummary`, from their `actions`): a clause per kind of action in the order each first shows, edits and
 other tools named (three, then "+N more"), reads, commands, searches, fetches, and each MCP server's calls counted, a
 review by its signoff ("Read 4 files · Ran 3 commands · Called GitHub 5 times · Edited view.rs, runs.rs · Used
-publish_plan · Review: approved"), in the dim color, the marker dim: failures show in the red badge, and each call's time in its row. A
+publish_plan · Review: approved"), in the dim color, the marker dim, and at the right edge, where the running time was,
+the calls' times added up (`ToolRunSummary.duration`, as precise as a row's): failures show in the red badge, and each
+call's time in its row. A
 run stopped mid-call reads "Stopped · …" in the warning color. Expanded, in a container that scrolls past 60% of
 the conversation's visible height, each call is a row: a status dot, the tool, what it works on, and its `summary`
 and time, finer under 10 seconds ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`

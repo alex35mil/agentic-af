@@ -101,7 +101,7 @@ public enum ToolRunProgress: Sendable, Hashable {
             return
         case .done, .error, .rejected, .aborted: break
         }
-        let summary = ToolRunSummary(calls.flatMap(\.item.actions))
+        let summary = ToolRunSummary(calls)
         switch calls[calls.count - 1].item.status {
         case .aborted: self = .stopped(summary)
         case .pending, .running, .done, .error, .rejected: self = .finished(summary)
@@ -118,14 +118,19 @@ public struct TurnCopy: Sendable, Hashable {
 /// Edited view.rs, runs.rs · Used publish_plan". One clause per kind of action, in the order each first appears. Edits
 /// and other tools are named (the first few, then how many more): edits are what a reader reviews, and a tool's name says
 /// more than a count. Reads, commands, searches, fetches, and each MCP server's calls are counted; reviews say their
-/// signoff.
+/// signoff. With them, the time its calls took together, when any call's time is known.
 public struct ToolRunSummary: Sendable, Hashable {
     public let clauses: [String]
+    /// The sum of its calls' times (ms); nil when no call has one.
+    public let duration: Int64?
 
     /// Names listed before the rest is counted.
     static let named = 3
 
-    init(_ actions: [ToolAction]) {
+    init(_ calls: [ToolDisplay]) {
+        let known = calls.compactMap(\.item.durationMS)
+        duration = known.isEmpty ? nil : known.reduce(0, +)
+        let actions = calls.flatMap(\.item.actions)
         enum Key: Hashable {
             case read, ran, edited, searched, fetched, reviewed, used
             case called(String)

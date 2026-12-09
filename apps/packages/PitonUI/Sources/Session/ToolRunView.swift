@@ -4,8 +4,8 @@ import SwiftUI
 /// A run of consecutive tool calls as one block (`ToolRun`), on two lines: the header (how many calls, how many failed),
 /// then where it stands (`ToolRunProgress`). Running: the current call's tool and what it's working on, its time
 /// ticking, and a light sweeping along the block's bottom edge. Finished: what its calls did ("Read 4 files · Ran 3
-/// commands · Edited view.rs"), muted; stopped by an abort: the same, after "Stopped ·", in the warning color. Each
-/// call's time is in its row. Expanded, one row per call (`ToolCallRow`), each opening to its
+/// commands · Edited view.rs"), muted, and its calls' total time at the right edge; stopped by an abort: the same, after
+/// "Stopped ·", in the warning color. Each call's time is in its row. Expanded, one row per call (`ToolCallRow`), each opening to its
 /// full view, in a container that scrolls once it's taller than most of the conversation. Its expanded state is the
 /// view's own, so it stays while calls join the block (which keeps its id).
 struct ToolRunView: View {
@@ -87,21 +87,36 @@ struct ToolRunView: View {
                         if let started { Elapsed(since: started) }
                     }
                 case .finished(let summary):
-                    Text(summary.text)
-                        .font(theme.typography.content(.footnote))
-                        .foregroundStyle(theme.dim)
-                        .lineLimit(2)
+                    ended(summary.text, color: theme.dim, duration: summary.duration)
                 case .stopped(let summary):
-                    Text((["Stopped"] + summary.clauses).joined(separator: " · "))
-                        .font(theme.typography.content(.footnote))
-                        .foregroundStyle(theme.warning.fg)
-                        .lineLimit(2)
+                    ended(
+                        (["Stopped"] + summary.clauses).joined(separator: " · "), color: theme.warning.fg,
+                        duration: summary.duration)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    /// An ended block's line: what its calls did, and at the right edge, where the running time was, the time they took
+    /// together.
+    private func ended(_ text: String, color: Color, duration: Int64?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
+            Text(text)
+                .font(theme.typography.content(.footnote))
+                .foregroundStyle(color)
+                .lineLimit(2)
+            Spacer(minLength: theme.space.s)
+            if let duration {
+                Text(Durations.precise(milliseconds: duration))
+                    .font(theme.typography.data(.caption))
+                    .foregroundStyle(theme.dim)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+        }
     }
 }
 
