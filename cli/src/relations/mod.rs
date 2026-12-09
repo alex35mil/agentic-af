@@ -20,7 +20,7 @@ mod work;
 pub use self::{
     entity::{
         ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntitySummary,
-        EntityView, OwnerView, ParentView, Part, PullFacts, PullView, Repository, WorkflowState,
+        EntityView, FoundPart, OwnerView, ParentView, Part, PullFacts, PullView, Repository, WorkflowState,
     },
     item::{ItemId, ItemView, TrackerItem},
     refusal::{RelationError, RelationRefusal},

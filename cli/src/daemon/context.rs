@@ -455,6 +455,7 @@ impl Daemon {
             let names = crate::tracker::live::names(&daemon.tracker_context(&config, &reads), &workspace);
             Local {
                 sequence,
+                source,
                 workspace,
                 current,
                 kept,
@@ -517,6 +518,7 @@ impl Daemon {
         }
         LiveRead {
             last: LastRead {
+                pulls_read: covered_pulls(pulls, &read),
                 problems: read
                     .problems
                     .iter()
@@ -531,9 +533,13 @@ impl Daemon {
         }
     }
 
-    /// Keeps what a live read found: each item's facts, Status, and Phase, and each recorded pull request's state and
-    /// checks. A role that failed found nothing, so what's kept stays.
+    /// Keeps what a live read found: each item's facts, Status, and Phase, its part PRs (the ones the relations don't
+    /// have become its Task's parts), and each recorded pull request's state and checks. A role that failed found
+    /// nothing, so what's kept stays.
     fn keep_read(&self, local: &Local, live: crate::tracker::live::Live, at: u64) {
+        for (item, parts) in &live.parts {
+            self.parts_read(&local.source, item, parts, at);
+        }
         for (id, state) in live.items {
             let Some(item) = local.known_item(&id) else { continue };
             let facts = TrackerItem {
@@ -560,6 +566,17 @@ impl Daemon {
     }
 }
 
+/// The pull requests a live read covered: the ones it was asked about and the part PRs it found, each once.
+fn covered_pulls(asked: &[u64], live: &crate::tracker::live::Live) -> Vec<u64> {
+    let mut pulls = asked.to_vec();
+    for number in live.found_pulls() {
+        if !pulls.contains(&number) {
+            pulls.push(number);
+        }
+    }
+    pulls
+}
+
 /// A live read: what the tracker and forge answered, and what it covered.
 struct LiveRead {
     live: crate::tracker::live::Live,
@@ -570,6 +587,8 @@ struct LiveRead {
 /// took up, its checkout's branch and base, its diff, and the tracker's names.
 struct Local {
     sequence: u64,
+    /// The session's source checkout, whose relations these are.
+    source: std::path::PathBuf,
     workspace: std::path::PathBuf,
     current: Option<TrackerItem>,
     kept: Option<ItemView>,
@@ -898,6 +917,7 @@ mod tests {
     fn local(current: Option<TrackerItem>, taken: Vec<TakenItem>) -> Local {
         Local {
             sequence: 1,
+            source: "/p/app".into(),
             workspace: "/p/app".into(),
             current,
             kept: None,
@@ -1143,6 +1163,39 @@ mod tests {
         assert_eq!(scoped.live_scope(), (vec![id(514), id(1), id(2)], vec![563, 570]));
         assert_eq!(scoped.known_item(&id(2)).map(|i| i.title), Some("Item 2".into()));
         assert_eq!(scoped.known_item(&id(9)), None);
+    }
+
+    /// A live read covers the part PRs it found as well as the PRs it was asked about, so the next listing, which now
+    /// lists them, reuses it.
+    #[test]
+    fn a_live_read_covers_the_parts_it_found() {
+        let part = |n| crate::relations::FoundPart {
+            repository: Repository::try_from("me/app".to_string()).unwrap(),
+            number: n,
+            url: String::new(),
+            title: format!("Part {n}"),
+            head: format!("514-part-{n}"),
+            target: "main".into(),
+            state: PullState::Merged,
+            checks: None,
+        };
+        let live = crate::tracker::live::Live {
+            parts: vec![(id(514), vec![part(563), part(580)])],
+            ..Default::default()
+        };
+        let pulls = covered_pulls(&[563], &live);
+        assert_eq!(pulls, [563, 580]);
+        let reads = SessionReads {
+            live: Some((
+                Instant::now(),
+                LastRead {
+                    pulls_read: pulls,
+                    ..answered()
+                },
+            )),
+            ..SessionReads::default()
+        };
+        assert!(reads.reusable(&[id(514)], &[563, 580]).is_some());
     }
 
     /// The last watcher leaving stops the session's reads: a pending reset timer is stale when it fires, the live cache

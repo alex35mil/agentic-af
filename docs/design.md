@@ -1187,7 +1187,14 @@ merge on github.com) show at the next of these events.
   item missing fails the read), the current item's own PRs' and each child's latest PR's state and checks, kept in the relations as a read
   (a Status or Phase name mapped to the workflow's lifecycle and Phase by the tracker's configuration; a Status it
   doesn't list is kept by name, a Phase it doesn't list as none). A value that differs from what's kept replaces it
-  and is logged. A session's read is reused for a minute while it covered every item and PR listed; a newly listed
+  and is logged. With a GitHub tracker and forge, the forge's credential also reads each listed issue's part PRs, in
+  one query beside the PRs' (also when no PR is listed): the PRs in the forge's repository whose body has the line
+  `Part of #N` (`Part of owner/repo#N` from another repository) on the issue's timeline (its first 100
+  cross-references), the rule restore uses. Each one the relations don't have becomes the next part of the item's Task,
+  planned or started (finished ones in the order they closed, then open ones), so a part shipped from another checkout
+  shows without a restore; one recorded for another entity stays there. An Epic's or parent Task's item records none.
+  The workflow pairs its finished parts with these PRs by branch. A session's read is reused for a minute while it
+  covered every item and PR listed (the part PRs it found included); a newly listed
   item or PR, or a write through the tracker or forge, reads again (a read already running when the write lands keeps nothing). A
   failed role writes nothing, so the kept values stay, and the Work box shows the problem. The panel shows what's
   kept, named as the tracker names it.
@@ -2251,7 +2258,7 @@ refusal: {why, …}, message}` with nothing changed (`outside_shared`, `entity_c
 `child_missing`, `not_a_part_task`, `pull_elsewhere`, `stale_state`). `entities` answers `{type: "entities",
 entities}`. A request that writes has the project's watched panels and the session list read again. The context
 panel, worker bases, and the session list's groups read the relations; the live read keeps what it finds in them
-(`Source::Read`).
+(`Source::Read`), and records a Task's part PRs it finds on the forge (see the context panel's live read).
 
 **Facts** (`agent/facts.rs`). `facts` answers the session's view in one line, `{"type": "facts", …}`, decided once at
 launch and kept on the session's handle:

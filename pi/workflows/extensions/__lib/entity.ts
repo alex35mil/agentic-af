@@ -856,17 +856,16 @@ function composeParts(
     parts: NonNullable<Extract<WorkflowRecord, { entity: "task" }>["parts"]>,
     directory: string,
 ): TaskParts {
+    // Each part has its own branch, so a finished part's PR is the part PR from its branch (the first recorded, when the
+    // forge has two). The daemon also records part PRs it finds on the forge (a part shipped from another checkout),
+    // which the workflow's own list may not have: order alone can't pair them.
     const pulls = view.pulls.filter((pull) => pull.part).sort((a, b) => a.part!.order - b.part!.order)
-    // The current part's PR, once opened, is the last one recorded; finished ones come first.
-    const finished = pulls.slice(0, parts.finished.length)
-    if (finished.length !== parts.finished.length)
-        throw new Error(
-            `${directory} records ${parts.finished.length} finished part(s) but has ${finished.length} part PR(s)`,
-        )
-    return {
-        shipped: finished.map((pull, index) => shippedPart(pull, parts.finished[index])),
-        current: parts.current,
-    }
+    const shipped = parts.finished.map((part) => {
+        const pull = pulls.find((candidate) => candidate.head === part.branch)
+        if (!pull) throw new Error(`${directory} records a finished part on ${part.branch} but has no part PR from it`)
+        return shippedPart(pull, part)
+    })
+    return { shipped, current: parts.current }
 }
 
 function composeTracker(view: EntityView, workflow: WorkflowRecord, directory: string): EntityTracker {

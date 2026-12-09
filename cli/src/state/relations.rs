@@ -14,9 +14,10 @@ use super::{StateError, db::State, sqlite};
 use crate::{
     relations::{
         Change, ChildRecord, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState,
-        EntitySummary, EntityView, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentKind, ParentRecord,
-        ParentView, Part, Phase, PhaseRead, PullFacts, PullView, RecordedPull, RelationError, RelationRefusal,
-        Repository, Source, TakenItem, TrackerItem, WorkBase, WorkRecord, WorkflowState, entity::BranchRelation, keep,
+        EntitySummary, EntityView, FoundPart, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentKind,
+        ParentRecord, ParentView, Part, Phase, PhaseRead, PullFacts, PullView, RecordedPull, RelationError,
+        RelationRefusal, Repository, Source, TakenItem, TrackerItem, WorkBase, WorkRecord, WorkflowState,
+        entity::BranchRelation, keep,
     },
     session::{
         SessionKey,
@@ -991,6 +992,85 @@ impl State {
         tx.commit()
     }
 
+    /// The part PRs a live read found for `item` in `source` at `at`, in the order they shipped: each one the relations
+    /// don't record becomes the next part of the item's Task (started or planned), and each one's state and checks are
+    /// kept as `Source::Read`. An Epic's or a parent Task's item, or one no entity is, records nothing. Answers the PRs
+    /// recorded for another entity, which are left as they are.
+    pub fn read_parts(&self, source: &Path, item: &ItemId, parts: &[FoundPart], at: u64) -> Result<Vec<u64>> {
+        let tx = self.transaction()?;
+        let Some(row) = tx.entity_by_item(source, item)? else {
+            return Ok(Vec::new());
+        };
+        match tx.kind(&row)? {
+            Some(EntityKind::Task) => {}
+            // A planned child is a Task until it starts.
+            None if row.parent.is_some() => {}
+            Some(EntityKind::Epic | EntityKind::ParentTask) | None => return Ok(Vec::new()),
+        }
+        let mut elsewhere = Vec::new();
+        for part in parts {
+            let owner: Option<i64> = tx
+                .tx
+                .query_row(
+                    "SELECT entity FROM pulls WHERE repository = ?1 AND number = ?2",
+                    params![part.repository.as_str(), part.number as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| tx.sql(e))?;
+            match owner {
+                Some(owner) if owner == row.id => {}
+                Some(_) => {
+                    elsewhere.push(part.number);
+                    continue;
+                }
+                None => {
+                    let last: Option<i64> = tx
+                        .tx
+                        .query_row("SELECT MAX(part) FROM pulls WHERE entity = ?1", params![row.id], |r| {
+                            r.get(0)
+                        })
+                        .map_err(|e| tx.sql(e))?;
+                    tx.tx
+                        .execute(
+                            "INSERT INTO pulls (repository, number, entity, url, head, target, part, part_title, \
+                             recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            params![
+                                part.repository.as_str(),
+                                part.number as i64,
+                                row.id,
+                                part.url,
+                                part.head,
+                                part.target,
+                                last.unwrap_or(0) + 1,
+                                part.title,
+                                at as i64
+                            ],
+                        )
+                        .map_err(|e| tx.sql(e))?;
+                }
+            }
+            let kept = |value| Kept {
+                value,
+                source: Source::Read,
+                at,
+            };
+            tx.keep_pull(&part.repository, part.number, "state", kept(part.state), |state| {
+                Change::PullState { state }
+            })?;
+            let checks = Kept {
+                value: part.checks,
+                source: Source::Read,
+                at,
+            };
+            tx.keep_pull(&part.repository, part.number, "checks", checks, |checks| {
+                Change::Checks { checks }
+            })?;
+        }
+        tx.commit()?;
+        Ok(elsewhere)
+    }
+
     /// What a live read of the forge found about `repository`'s pull requests at `at`: each one's state and checks, kept
     /// as `Source::Read` for the ones the relations record. Others are skipped.
     pub fn read_pulls(
@@ -1508,6 +1588,129 @@ mod tests {
             refusal(state.entity_relations(Path::new("/p/other"), &EntityRef::Item { item: id(10) })),
             RelationRefusal::UnknownEntity
         );
+    }
+
+    fn found(n: u64, state: PullState) -> FoundPart {
+        FoundPart {
+            repository: Repository::try_from("o/r".to_string()).unwrap(),
+            number: n,
+            url: format!("https://github.com/o/r/pull/{n}"),
+            title: format!("Part {n}"),
+            head: format!("30-part-{n}"),
+            target: "main".into(),
+            state,
+            checks: Some(Checks::Passing),
+        }
+    }
+
+    /// Part PRs a live read found: the ones the relations don't have become the Task's next parts, on a started Task and
+    /// on a planned one, with their state and checks kept as read; one already recorded keeps its order and gets its
+    /// state; another entity's PR stays there; an Epic's item records nothing.
+    #[test]
+    fn found_parts_become_the_tasks_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir);
+        let source = Path::new(SOURCE);
+        state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        state
+            .record_pull(source, Path::new("tasks/30-t"), &pull(7, Some("First")), 1)
+            .unwrap();
+        let elsewhere = state
+            .read_parts(
+                source,
+                &id(30),
+                &[
+                    found(7, PullState::Merged),
+                    found(8, PullState::Merged),
+                    found(9, PullState::Open),
+                ],
+                50,
+            )
+            .unwrap();
+        assert!(elsewhere.is_empty());
+        let view = state
+            .entity_relations(source, &EntityRef::Item { item: id(30) })
+            .unwrap();
+        let parts: Vec<_> = view
+            .pulls
+            .iter()
+            .map(|p| {
+                (
+                    p.number,
+                    p.part.clone().map(|p| (p.order, p.title)),
+                    p.head.clone(),
+                    p.state.as_ref().map(|k| (k.value, k.source, k.at)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (
+                    7,
+                    Some((1, "First".into())),
+                    "h".into(),
+                    Some((PullState::Merged, Source::Read, 50))
+                ),
+                (
+                    8,
+                    Some((2, "Part 8".into())),
+                    "30-part-8".into(),
+                    Some((PullState::Merged, Source::Read, 50))
+                ),
+                (
+                    9,
+                    Some((3, "Part 9".into())),
+                    "30-part-9".into(),
+                    Some((PullState::Open, Source::Read, 50))
+                ),
+            ]
+        );
+        assert!(
+            view.pulls
+                .iter()
+                .all(|p| p.checks.as_ref().map(|k| k.value) == Some(Some(Checks::Passing)))
+        );
+        // Read again: nothing new.
+        state
+            .read_parts(source, &id(30), &[found(9, PullState::Merged)], 60)
+            .unwrap();
+        let view = state
+            .entity_relations(source, &EntityRef::Item { item: id(30) })
+            .unwrap();
+        assert_eq!(view.pulls.len(), 3);
+        assert_eq!(view.pulls[2].state.as_ref().map(|k| k.value), Some(PullState::Merged));
+
+        // A planned Task records its parts too; another entity's PR stays where it is.
+        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.plan_children(source, &id(10), &[item(11)]).unwrap();
+        let elsewhere = state
+            .read_parts(
+                source,
+                &id(11),
+                &[found(9, PullState::Merged), found(12, PullState::Open)],
+                70,
+            )
+            .unwrap();
+        assert_eq!(elsewhere, [9]);
+        let work = state.work(source, &id(10)).unwrap().unwrap();
+        assert_eq!(work.children[0].pull.as_ref().map(|p| p.number), Some(12));
+        let task = state
+            .entity_relations(source, &EntityRef::Item { item: id(30) })
+            .unwrap();
+        assert_eq!(task.pulls.len(), 3, "#9 stays the started Task's");
+
+        // An Epic's item, and one no entity is, record nothing.
+        state
+            .read_parts(source, &id(10), &[found(20, PullState::Open)], 80)
+            .unwrap();
+        state
+            .read_parts(source, &id(99), &[found(21, PullState::Open)], 80)
+            .unwrap();
+        let epic = state
+            .entity_relations(source, &EntityRef::Item { item: id(10) })
+            .unwrap();
+        assert!(epic.pulls.is_empty());
     }
 
     /// A Task changes shape, parent, and directory in place: its PRs follow it.
