@@ -41,9 +41,11 @@
       "preview": "a\nb",
       "truncated": false,
       "started_at": 1700000000000,
-      "action": {
-        "type": "ran"
-      }
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "user",

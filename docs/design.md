@@ -808,7 +808,7 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
     pi persists no such mark, so it's there only for messages this view saw delivered.
   - `assistant {content, streaming, stop_reason, error, model}`: pi's content blocks (`text`, `thinking`, `toolCall`).
   - `tool {call_id, message, name, kind, view?, status, preview, truncated, started_at?, duration_ms?, summary?,
-    action}`: one per tool call, `message` = the assistant item that made it. `preview` is the output's text tail (40 lines, 4 KB);
+    actions}`: one per tool call, `message` = the assistant item that made it. `preview` is the output's text tail (40 lines, 4 KB);
     the full result via `session.tool_output`. `truncated` is also set when the output has images. The core decides
     what each call shows (`cli/src/session/tool_call.rs`), and clients only draw it:
     - `started_at` (Unix ms) and `duration_ms`: when the view saw `tool_execution_start`, and `tool_execution_end`'s
@@ -817,8 +817,11 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
     - `summary`: a finished call's result in a few words: `read`'s lines ("42 lines"), a failed `bash`'s exit code
       ("exit 2", from pi's "Command exited with code N"), an `edit`'s or a `write`'s lines added and removed ("+3 −1",
       from its arguments). None for other tools.
-    - `action`, tagged by `type`: what the call does, as a tool block's collapsed line counts it: `read`, `ran` (a
-      shell command), `edited {file}` (an `edit` or a `write`, by its file's name), `used {tool}` (any other tool).
+    - `actions`, each tagged by `type`: what the call does, as a tool block's collapsed line counts it: `read`, `ran` (a
+      shell command), `edited {file}` (an `edit` or a `write`, by its file's name), `searched` (`web_search`),
+      `fetched` (`fetch`), `called {server}` (an MCP tool, `mcp__<server>__<tool>`, by its server as people read it:
+      "GitHub"), `reviewed {signoff?}` (the `review` tool, by its report's signoff), `used {tool}` (any other tool). One
+      action for most calls; a `codemode` call is never one, but the calls its script made, each by its name.
     - `kind`, tagged by `type`: `read {path, lines?}` (the lines it returned, once done: pi's count when pi cut the
       file, else the text's, at most the `limit` asked for), `bash {command}`, `edit {path}`, `write {path}` (their
       diff via `session.tool_diff`), `codemode {code, calls}`, and `other {input?}` for every other tool (its first
@@ -1559,9 +1562,10 @@ takes two lines: its header (the number of calls as a badge, and the number that
 then where it stands (`ToolRunProgress`). While a call runs, its tool and what it works on (a command, a path; for
 `codemode`, its newest nested call) with its time ticking, and a light sweeping along the block's bottom edge
 (`PitonEdgeLight`, Core Animation, as the spinner), the marker in the accent. Once every call ended, what its calls
-did (`ToolRunSummary`, from their `action`s): a clause per action in the order each first shows, edits by their files
-(three, then "+N more"), the rest counted ("Read 4 files · Ran 3 commands · Edited view.rs, runs.rs · Used
-web_search"), in the dim color, the marker dim: failures show in the red badge, and each call's time in its row. A
+did (`ToolRunSummary`, from their `actions`): a clause per kind of action in the order each first shows, edits and
+other tools named (three, then "+N more"), reads, commands, searches, fetches, and each MCP server's calls counted, a
+review by its signoff ("Read 4 files · Ran 3 commands · Called GitHub 5 times · Edited view.rs, runs.rs · Used
+publish_plan · Review: approved"), in the dim color, the marker dim: failures show in the red badge, and each call's time in its row. A
 run stopped mid-call reads "Stopped · …" in the warning color. Expanded, in a container that scrolls past 60% of
 the conversation's visible height, each call is a row: a status dot, the tool, what it works on, and its `summary`
 and time, finer under 10 seconds ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`

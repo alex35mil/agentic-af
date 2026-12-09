@@ -101,7 +101,7 @@ public enum ToolRunProgress: Sendable, Hashable {
             return
         case .done, .error, .rejected, .aborted: break
         }
-        let summary = ToolRunSummary(calls.map(\.item.action))
+        let summary = ToolRunSummary(calls.flatMap(\.item.actions))
         switch calls[calls.count - 1].item.status {
         case .aborted: self = .stopped(summary)
         case .pending, .running, .done, .error, .rejected: self = .finished(summary)
@@ -114,23 +114,27 @@ public struct TurnCopy: Sendable, Hashable {
     public let message: ItemID
 }
 
-/// What a block's calls did, as its collapsed line says it: "Read 4 files · Ran 3 commands · Edited view.rs, runs.rs".
-/// One clause per action, in the order each first appears; edits name their files (the first few, then how many more),
-/// since they're what a reader reviews; other tools are counted, by name.
+/// What a block's calls did, as its collapsed line says it: "Read 4 files · Ran 3 commands · Called GitHub 5 times ·
+/// Edited view.rs, runs.rs · Used publish_plan". One clause per kind of action, in the order each first appears. Edits
+/// and other tools are named (the first few, then how many more): edits are what a reader reviews, and a tool's name says
+/// more than a count. Reads, commands, searches, fetches, and each MCP server's calls are counted; reviews say their
+/// signoff.
 public struct ToolRunSummary: Sendable, Hashable {
     public let clauses: [String]
 
-    /// Edited files named before the rest is counted.
-    static let namedFiles = 3
+    /// Names listed before the rest is counted.
+    static let named = 3
 
     init(_ actions: [ToolAction]) {
         enum Key: Hashable {
-            case read, ran, edited
-            case used(String)
+            case read, ran, edited, searched, fetched, reviewed, used
+            case called(String)
         }
         var order: [Key] = []
         var counts: [Key: Int] = [:]
         var files: [String] = []
+        var tools: [String] = []
+        var signoffs: [ReviewSignoff?] = []
         for action in actions {
             let key: Key
             switch action {
@@ -139,21 +143,42 @@ public struct ToolRunSummary: Sendable, Hashable {
             case .edited(let file):
                 if !files.contains(file) { files.append(file) }
                 key = .edited
-            case .used(let tool): key = .used(tool)
+            case .searched: key = .searched
+            case .fetched: key = .fetched
+            case .called(let server): key = .called(server)
+            case .reviewed(let signoff):
+                signoffs.append(signoff)
+                key = .reviewed
+            case .used(let tool):
+                if !tools.contains(tool) { tools.append(tool) }
+                key = .used
             }
             if counts[key] == nil { order.append(key) }
             counts[key, default: 0] += 1
+        }
+        func times(_ count: Int) -> String { count == 1 ? "" : " \(count) times" }
+        func names(_ list: [String]) -> String {
+            let shown = list.prefix(Self.named).joined(separator: ", ")
+            let more = list.count - Self.named
+            return more > 0 ? "\(shown) +\(more) more" : shown
         }
         clauses = order.map { key in
             let count = counts[key] ?? 0
             switch key {
             case .read: return count == 1 ? "Read 1 file" : "Read \(count) files"
             case .ran: return count == 1 ? "Ran 1 command" : "Ran \(count) commands"
-            case .edited:
-                let named = files.prefix(Self.namedFiles).joined(separator: ", ")
-                let more = files.count - Self.namedFiles
-                return more > 0 ? "Edited \(named) +\(more) more" : "Edited \(named)"
-            case .used(let tool): return count == 1 ? "Used \(tool)" : "Used \(tool) \(count) times"
+            case .edited: return "Edited \(names(files))"
+            case .searched: return "Searched the web\(times(count))"
+            case .fetched: return count == 1 ? "Fetched 1 page" : "Fetched \(count) pages"
+            case .called(let server): return "Called \(server)\(times(count))"
+            case .reviewed:
+                // The last review's signoff: what the reviews came to.
+                switch signoffs.last ?? nil {
+                case .approved?: return "Review: approved"
+                case .blocked?: return "Review: blocked"
+                case nil: return count == 1 ? "Reviewed" : "Reviewed \(count) times"
+                }
+            case .used: return "Used \(names(tools))"
             }
         }
     }

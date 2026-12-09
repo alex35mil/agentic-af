@@ -164,8 +164,9 @@ pub enum Item {
         /// Its result in a few words, once it ended: "42 lines", "exit 2", "+3 −1" (`tool_call::summary`).
         #[serde(skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
-        /// What it does, as a tool block's collapsed line counts it (`ToolAction::of`, kept with `kind`).
-        action: ToolAction,
+        /// What it does, as a tool block's collapsed line counts it (`ToolAction::all`, kept with `kind` and `view`): one
+        /// action for most calls, a `codemode` script's calls for it.
+        actions: Vec<ToolAction>,
     },
     Summary {
         id: ItemId,
@@ -1512,7 +1513,8 @@ impl View {
                 name,
                 args: a,
                 kind,
-                action,
+                view,
+                actions,
                 status,
                 message: m,
                 ..
@@ -1522,10 +1524,10 @@ impl View {
                     *a = args;
                     // Its kind again, from the arguments now known, with what its result gave it.
                     **kind = ToolKind::of(name, a);
-                    *action = ToolAction::of(name, kind);
                     if let Some(result) = &result {
                         kind.with_result(a, result, *status);
                     }
+                    *actions = ToolAction::all(name, kind, view.as_deref());
                 }
                 if m.is_none() {
                     *m = message;
@@ -1542,7 +1544,7 @@ impl View {
             id,
             call_id,
             message,
-            action: ToolAction::of(&name, &kind),
+            actions: ToolAction::all(&name, &kind, None),
             kind: Box::new(kind),
             view: None,
             name,
@@ -1630,6 +1632,7 @@ impl View {
             truncated: t,
             timing: when,
             summary,
+            actions,
             name,
             ..
         }) = self.get_mut(id)
@@ -1650,6 +1653,8 @@ impl View {
                 if let Some(declared) = ToolView::of(result.get("details")) {
                     *view = Some(Box::new(declared));
                 }
+                // What it did, now its result says more (a script's calls, a review's signoff).
+                *actions = ToolAction::all(name, kind, view.as_deref());
                 // As a view: a later result that says less (the persisted copy after the event's) keeps it.
                 if Self::finished(*s)
                     && let Some(said) = tool_call::summary(name, kind, args, result)

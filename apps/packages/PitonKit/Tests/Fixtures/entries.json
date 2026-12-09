@@ -46,9 +46,11 @@
       "status": "pending",
       "preview": null,
       "truncated": false,
-      "action": {
-        "type": "ran"
-      }
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "tool",
@@ -63,9 +65,11 @@
       "status": "pending",
       "preview": null,
       "truncated": false,
-      "action": {
-        "type": "ran"
-      }
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "assistant",
@@ -99,9 +103,11 @@
       "status": "pending",
       "preview": null,
       "truncated": false,
-      "action": {
-        "type": "ran"
-      }
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "assistant",
@@ -139,9 +145,11 @@
       "status": "pending",
       "preview": null,
       "truncated": false,
-      "action": {
-        "type": "ran"
-      }
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "assistant",
@@ -185,9 +193,11 @@
       "status": "pending",
       "preview": null,
       "truncated": false,
-      "action": {
-        "type": "ran"
-      }
+      "actions": [
+        {
+          "type": "ran"
+        }
+      ]
     },
     {
       "type": "notice",

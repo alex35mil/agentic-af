@@ -11,6 +11,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use super::tool_view::{Signoff, ToolView};
+
 /// Tool output preview bounds.
 const PREVIEW_LINES: usize = 40;
 const PREVIEW_BYTES: usize = 4096;
@@ -276,8 +278,9 @@ fn nested_call(call: &Value) -> Option<NestedCall> {
     })
 }
 
-/// What a call did, as a tool block's collapsed line counts it ("Read 4 files · Ran 3 commands · Edited view.rs"): the
-/// core decides the action and its object, the apps join a block's into one line.
+/// What a call did, as a tool block's collapsed line counts it ("Read 4 files · Ran 3 commands · Called GitHub 5 times ·
+/// Edited view.rs"): the core decides the action and its object, the apps join a block's into one line. A `codemode`
+/// call is never one: the calls its script made are (`ToolAction::all`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolAction {
@@ -287,22 +290,73 @@ pub enum ToolAction {
     Ran,
     /// A file changed (`edit`) or written (`write`), by its file name: edits are what a reader reviews, so they're named.
     Edited { file: String },
+    /// A web search.
+    Searched,
+    /// A page fetched.
+    Fetched,
+    /// A call to an MCP server's tool (`mcp__<server>__<tool>`), by the server, as its name reads ("GitHub").
+    Called { server: String },
+    /// A review, by its signoff once its report came back.
+    Reviewed { signoff: Option<Signoff> },
     /// Any other tool, by its name.
     Used { tool: String },
 }
 
 impl ToolAction {
-    pub fn of(name: &str, kind: &ToolKind) -> ToolAction {
-        let file = |path: &str| {
-            std::path::Path::new(path)
-                .file_name()
-                .map_or_else(|| path.to_string(), |f| f.to_string_lossy().into_owned())
-        };
+    /// The actions of a call to `name`: one for most, a `codemode` script's calls for it (none while it hasn't made any).
+    /// `view` is what the call declared (a review's report).
+    pub fn all(name: &str, kind: &ToolKind, view: Option<&ToolView>) -> Vec<ToolAction> {
         match kind {
-            ToolKind::Read { .. } => ToolAction::Read,
-            ToolKind::Bash { .. } => ToolAction::Ran,
-            ToolKind::Edit { path } | ToolKind::Write { path } => ToolAction::Edited { file: file(path) },
-            ToolKind::Codemode { .. } | ToolKind::Other { .. } => ToolAction::Used { tool: name.to_string() },
+            ToolKind::Codemode { calls, .. } => calls.iter().map(|call| Self::named(&call.name, None)).collect(),
+            ToolKind::Read { .. } => vec![ToolAction::Read],
+            ToolKind::Bash { .. } => vec![ToolAction::Ran],
+            ToolKind::Edit { path } | ToolKind::Write { path } => vec![ToolAction::Edited { file: file_name(path) }],
+            ToolKind::Other { .. } => vec![Self::named(name, view)],
+        }
+    }
+
+    /// The action of a call known only by its tool's name (a script's call), or an unknown tool's.
+    fn named(name: &str, view: Option<&ToolView>) -> ToolAction {
+        if let Some(rest) = name.strip_prefix("mcp__")
+            && let Some((server, _tool)) = rest.split_once("__")
+        {
+            return ToolAction::Called {
+                server: server_name(server),
+            };
+        }
+        match name {
+            "read" => ToolAction::Read,
+            "bash" => ToolAction::Ran,
+            "web_search" => ToolAction::Searched,
+            "fetch" => ToolAction::Fetched,
+            "review" => ToolAction::Reviewed {
+                signoff: view.map(|view| match view {
+                    ToolView::Review { signoff, .. } => *signoff,
+                }),
+            },
+            _ => ToolAction::Used { tool: name.to_string() },
+        }
+    }
+}
+
+/// A path's file name, or the path when it has none.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |f| f.to_string_lossy().into_owned())
+}
+
+/// An MCP server's name as people read it: the known ones as their products spell them, any other with its first letter
+/// up ("linear" → "Linear").
+fn server_name(server: &str) -> String {
+    match server {
+        "github" => "GitHub".to_string(),
+        "gitlab" => "GitLab".to_string(),
+        _ => {
+            let mut chars = server.chars();
+            chars
+                .next()
+                .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
         }
     }
 }
@@ -363,33 +417,79 @@ mod tests {
 
     use super::*;
 
-    /// A call's action: reads and commands counted, edits and writes by their file's name, any other tool by its own.
+    /// A call's actions: reads and commands counted, edits by their file, searches and fetches, MCP calls by their server,
+    /// a review by its signoff, any other tool by its name; a `codemode` call is the calls its script made.
     #[test]
-    fn each_call_has_its_action() {
-        let action = |name: &str, args: Value| ToolAction::of(name, &ToolKind::of(name, &args));
-        assert_eq!(action("read", json!({"path": "a/b.rs"})), ToolAction::Read);
-        assert_eq!(action("bash", json!({"command": "ls"})), ToolAction::Ran);
+    fn each_call_has_its_actions() {
+        let actions = |name: &str, args: Value| ToolAction::all(name, &ToolKind::of(name, &args), None);
+        assert_eq!(actions("read", json!({"path": "a/b.rs"})), [ToolAction::Read]);
+        assert_eq!(actions("bash", json!({"command": "ls"})), [ToolAction::Ran]);
         assert_eq!(
-            action("edit", json!({"path": "cli/src/view.rs"})),
-            ToolAction::Edited { file: "view.rs".into() }
+            actions("edit", json!({"path": "cli/src/view.rs"})),
+            [ToolAction::Edited { file: "view.rs".into() }]
         );
         assert_eq!(
-            action("write", json!({"path": "notes.md", "content": "x"})),
-            ToolAction::Edited {
+            actions("write", json!({"path": "notes.md", "content": "x"})),
+            [ToolAction::Edited {
                 file: "notes.md".into()
-            }
+            }]
+        );
+        assert_eq!(actions("web_search", json!({"query": "q"})), [ToolAction::Searched]);
+        assert_eq!(actions("fetch", json!({"url": "u"})), [ToolAction::Fetched]);
+        assert_eq!(
+            actions("mcp__github__issue_read", json!({})),
+            [ToolAction::Called {
+                server: "GitHub".into()
+            }]
         );
         assert_eq!(
-            action("web_search", json!({"query": "q"})),
-            ToolAction::Used {
-                tool: "web_search".into()
-            }
+            actions("mcp__linear__get_issue", json!({})),
+            [ToolAction::Called {
+                server: "Linear".into()
+            }]
         );
         assert_eq!(
-            action("codemode", json!({"code": "x"})),
-            ToolAction::Used {
-                tool: "codemode".into()
-            }
+            actions("publish_plan", json!({})),
+            [ToolAction::Used {
+                tool: "publish_plan".into()
+            }]
+        );
+        assert_eq!(
+            actions("codemode", json!({"code": "x"})),
+            [],
+            "before its script calls anything"
+        );
+        // Its script's calls, each by its own name.
+        let mut script = ToolKind::of("codemode", &json!({"code": "x"}));
+        script.with_result(
+            &json!({}),
+            &json!({"details": {"calls": [
+                {"id": "c/1", "name": "mcp__github__issue_read", "args": "{}", "status": "ok"},
+                {"id": "c/2", "name": "read", "args": "{}", "status": "ok"},
+                {"id": "c/3", "name": "review_task", "args": "{}", "status": "ok"}]}}),
+            ToolStatus::Done,
+        );
+        assert_eq!(
+            ToolAction::all("codemode", &script, None),
+            [
+                ToolAction::Called {
+                    server: "GitHub".into()
+                },
+                ToolAction::Read,
+                ToolAction::Used {
+                    tool: "review_task".into()
+                }
+            ]
+        );
+        // A review, by its signoff once its report came back.
+        let report = ToolView::of(Some(
+            &json!({"view": {"type": "review", "findings": [], "signoff": "approved"}}),
+        ));
+        assert_eq!(
+            ToolAction::all("review", &ToolKind::of("review", &json!({})), report.as_ref()),
+            [ToolAction::Reviewed {
+                signoff: Some(Signoff::Approved)
+            }]
         );
     }
 

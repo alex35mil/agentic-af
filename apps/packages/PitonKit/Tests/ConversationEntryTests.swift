@@ -33,7 +33,7 @@ private func thinking(_ id: ItemID) throws -> Item {
 private func tool(
     _ id: ItemID, _ status: ToolStatus = .done, message: ItemID? = nil,
     kind: JSON = .object(["type": .string("bash"), "command": .string("ls")]), view: JSON = .null,
-    started: Int64? = nil, duration: Int64? = nil, action: JSON? = nil
+    started: Int64? = nil, duration: Int64? = nil, actions: [JSON]? = nil
 ) throws -> Item {
     // The core's action for the kind, unless given.
     let defaultAction: JSON =
@@ -47,7 +47,7 @@ private func tool(
         "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string("c\(id)"),
         "message": message.map { .integer(Int64($0)) } ?? .null, "name": kind["type"] ?? .string("bash"),
         "kind": kind, "view": view, "status": .string(status.rawValue), "preview": .null,
-        "truncated": .bool(false), "action": action ?? defaultAction,
+        "truncated": .bool(false), "actions": .array(actions ?? [defaultAction]),
     ]
     if let started { fields["started_at"] = .integer(started) }
     if let duration { fields["duration_ms"] = .integer(duration) }
@@ -339,14 +339,30 @@ private func runLine(_ id: ItemID) throws -> Item {
     let edit = { (id: ItemID, path: String) in
         try tool(id, kind: .object(["type": .string("edit"), "path": .string(path)]))
     }
-    let other = try tool(
-        9, kind: .object(["type": .string("other")]),
-        action: .object(["type": .string("used"), "tool": .string("web_search")]))
+    let action = { (fields: [String: JSON]) in JSON.object(fields) }
+    // A codemode call: the calls its script made, never "codemode".
+    let script = try tool(
+        9, kind: .object(["type": .string("codemode"), "code": .string("x"), "calls": .array([])]),
+        actions: [
+            action(["type": .string("called"), "server": .string("GitHub")]),
+            action(["type": .string("called"), "server": .string("GitHub")]),
+            action(["type": .string("used"), "tool": .string("publish_plan")]),
+            action(["type": .string("fetched")]),
+        ])
+    let search = try tool(
+        10, kind: .object(["type": .string("other")]), actions: [action(["type": .string("searched")])])
+    let review = try tool(
+        11, kind: .object(["type": .string("other")]),
+        actions: [action(["type": .string("reviewed"), "signoff": .string("approved")])])
     let model = try conversation([
-        try read(1), try tool(2), try read(3), try edit(4, "a.rs"), try edit(5, "b.rs"), try edit(6, "a.rs"), other,
+        try read(1), try tool(2), try read(3), try edit(4, "a.rs"), try edit(5, "b.rs"), try edit(6, "a.rs"), script,
+        search, review,
     ])
     guard case .finished(let summary) = try run(model, 0).progress else { throw Unexpected() }
-    #expect(summary.text == "Read 2 files · Ran 1 command · Edited a.rs, b.rs · Used web_search")
+    #expect(
+        summary.text
+            == "Read 2 files · Ran 1 command · Edited a.rs, b.rs · Called GitHub 2 times · Used publish_plan · "
+            + "Fetched 1 page · Searched the web · Review: approved")
     let many = try conversation((1...5).map { try edit(ItemID($0), "f\($0).rs") })
     guard case .finished(let edits) = try run(many, 0).progress else { throw Unexpected() }
     #expect(edits.text == "Edited f1.rs, f2.rs, f3.rs +2 more")

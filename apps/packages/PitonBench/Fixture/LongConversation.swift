@@ -232,7 +232,7 @@ public struct LongConversation: Sendable {
                 "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
                 "message": .integer(Int64(message)), "name": .string(self.name), "kind": kind(finished: status),
                 "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
-                "action": action,
+                "actions": .array([action]),
             ]
             // When it ran, as the core says: a running call ticks from its start; a finished one took a few seconds.
             switch status {
@@ -246,7 +246,7 @@ public struct LongConversation: Sendable {
             return .object(fields)
         }
 
-        /// What it does, as the core says it (`ToolAction::of`).
+        /// What it does, as the core says it (`ToolAction::all`).
         private var action: JSON {
             switch name {
             case "bash": .object(["type": .string("ran")])

@@ -155,7 +155,7 @@ mod tests {
             truncated: false,
             timing: crate::session::view::ToolTiming::default(),
             summary: None,
-            action: crate::session::tool_call::ToolAction::Ran,
+            actions: vec![crate::session::tool_call::ToolAction::Ran],
         }
     }
 
