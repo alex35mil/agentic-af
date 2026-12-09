@@ -146,6 +146,8 @@ struct RunLineView: View {
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // It closes the turn above it: closer to that than to what comes next, eating into the conversation's gap.
+        .padding(.top, -theme.space.s + theme.space.xs / 2)
     }
 
     private var color: Color {

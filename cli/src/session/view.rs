@@ -1033,7 +1033,7 @@ impl View {
                     "Retrying ({}/{}): {}",
                     record.get("attempt").and_then(Value::as_u64).unwrap_or(0),
                     record.get("maxAttempts").and_then(Value::as_u64).unwrap_or(0),
-                    str_field(record, "errorMessage").unwrap_or_default()
+                    one_line(&str_field(record, "errorMessage").unwrap_or_default())
                 );
                 vec![self.notice(NoticeLevel::Warning, text)]
             }
@@ -1041,7 +1041,7 @@ impl View {
                 Some(false) => {
                     let text = format!(
                         "Retries failed: {}",
-                        str_field(record, "finalError").unwrap_or_default()
+                        one_line(&str_field(record, "finalError").unwrap_or_default())
                     );
                     vec![self.notice(NoticeLevel::Error, text)]
                 }
@@ -1052,7 +1052,7 @@ impl View {
                 str_field(record, "errorMessage"),
             ) {
                 // pi's message already says what failed ("Compaction failed: Nothing to compact ...").
-                (_, Some(error)) => vec![self.notice(NoticeLevel::Error, error)],
+                (_, Some(error)) => vec![self.notice(NoticeLevel::Error, one_line(&error))],
                 (Some(true), None) => vec![self.notice(NoticeLevel::Info, "Compaction aborted".into())],
                 // A successful compaction triggers a rebuild from entries (see the session task).
                 (Some(false) | None, None) => Vec::new(),
@@ -1069,7 +1069,7 @@ impl View {
                 let text = format!(
                     "Extension error ({}): {}",
                     str_field(record, "extensionPath").unwrap_or_default(),
-                    str_field(record, "error").unwrap_or_default()
+                    one_line(&str_field(record, "error").unwrap_or_default())
                 );
                 vec![self.notice(NoticeLevel::Error, text)]
             }
@@ -1404,7 +1404,7 @@ impl View {
                     Some(_) | None => Vec::new(),
                 };
                 let stop_reason = str_field(message, "stopReason");
-                let error = str_field(message, "errorMessage");
+                let error = str_field(message, "errorMessage").map(|e| one_line(&e));
                 let model = str_field(message, "model");
                 let mut changes = Vec::new();
                 let id = match self.streaming.filter(|_| live) {
@@ -1752,6 +1752,24 @@ fn shorten(s: &str, max: usize) -> String {
 
 fn str_field(map: &Map<String, Value>, key: &str) -> Option<String> {
     map.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// An error pi or a provider reported, as one line: its line breaks and the whitespace around them are one space, so an
+/// upstream message that ends in a newline inside its wrapper reads "failed)", not "failed" then ")" on its own line.
+/// The space before a closing bracket and after an opening one goes.
+fn one_line(text: &str) -> String {
+    let joined = text
+        .trim()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    joined
+        .replace(" )", ")")
+        .replace(" ]", "]")
+        .replace("( ", "(")
+        .replace("[ ", "[")
 }
 
 fn entry_timestamp(entry: &Map<String, Value>) -> Option<i64> {
@@ -2377,6 +2395,18 @@ mod tests {
             changes.last(),
             Some(Change::Append { item: Item::Run { .. } })
         ));
+    }
+
+    /// An error pi or a provider reported reads as one line: a provider's message ending in a newline inside its wrapper
+    /// doesn't leave the closing bracket alone on a line.
+    #[test]
+    fn errors_read_as_one_line() {
+        assert_eq!(
+            one_line("server error (status 502, upstream said: upstream request failed\n)"),
+            "server error (status 502, upstream said: upstream request failed)"
+        );
+        assert_eq!(one_line("  first\n\n  second  \n"), "first second");
+        assert_eq!(one_line("spaces  inside  stay"), "spaces  inside  stay");
     }
 
     /// Compaction as pi 1.3.0 reports it (docs/pi-findings.md): a failure is a notice with pi's own message; a success
