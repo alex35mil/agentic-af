@@ -83,11 +83,11 @@ struct PitonPicker<Value: Hashable>: View {
         } label: {
             HStack(spacing: theme.space.xs) {
                 // The symbol under its label, muted as the chevron is: the label is what's read.
-                if let icon { icon.view(size: theme.length("font.footnote.size")).opacity(0.7) }
+                if let icon { icon.view(size: theme.typography.points(.footnote)).opacity(0.7) }
                 Text(label)
                 if isEnabled {
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .semibold))
+                        .font(.system(size: theme.typography.points(.caption) * 0.8, weight: .semibold))
                         .opacity(0.7)
                 }
             }

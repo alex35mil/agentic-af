@@ -329,6 +329,7 @@ extends = "piton"              # optional; every theme ends at the built-in "pit
 [tokens]                       # fonts, sizes, spacing, shapes
 "font.mono.family" = ["Berkeley Mono", "system-mono"]   # in order of preference; system, system-mono: the device's
 "font.body.size" = { default = 15, iphone = 17 }         # most sizes and spacing follow it
+"conversation.message.text.size" = "{font.body.size} * 1.1"  # one kind of text alone; see below
 "shape.corner" = "chamfer"    # round (all four, the built-in) or chamfer (two corners cut at 45°)
 "corner.chamfer.l" = 10        # a panel's cut; .m an overlay's, .s a control's; corner.round.* the radii
 
@@ -350,6 +351,23 @@ family lists, weights `regular`, `medium`, `semibold`, `bold`, and a keyword tok
 `"mix({color.accent.fg}, {color.surface.base}, 25%)"`, and for lengths and numbers `+`, `-`, `max(a, b)`, `min(a, b)`
 (a length never goes below zero): `row.radius` is `"max({corner.m} - {row.inset}, {corner.m} * 0.5)"`, concentric with
 its overlay when the gap allows. Palettes and the theme don't reference each other.
+
+Text sizes start at `font.body.size`: the text styles (`font.headline.size`, `font.callout.size`, and the rest) derive
+from it and are shared by every screen, so setting one changes every text drawn in it. Five kinds of text also have
+a size of their own, derived from the base, so each can change alone (built in, at the base of 16; where the Mac's
+differs, the built-in theme sets it a point smaller, in its `mac` section):
+
+- `font.label.size` (10): small uppercase labels, everywhere (project headers, a card's place and state, box titles, a
+  message's sender and time, `TOOL CALLS`), and the badges and small buttons beside them;
+- `session-list.card.title.size` (16; Mac 15): a session's name on its card in the session list;
+- `context-panel.box.text.size` (15; Mac 14): the context panel's boxes (row and meter labels; their values, figures,
+  and notes keep their proportion to it, in whole points);
+- `conversation.message.text.size` (16): a message's text, its inline code, headings, and tables;
+- `conversation.code.text.size` (13): code blocks in messages and a tool call's diff; a tool's input and output keep their
+  proportion to it.
+
+The icons beside each follow it. Spacing stays on `font.body.size`. Set one as a number, or as an expression on the
+base (`"{font.body.size} * 1.1"`) to keep following it.
 
 Each corner style has its own sizes: `corner.round.{s,m,l}` (radii; 4, 4, 4 built in) and `corner.chamfer.{s,m,l}`
 (cuts; 6, 8, 9), for controls, overlays, and panels. A theme or an override sets either set, and switching

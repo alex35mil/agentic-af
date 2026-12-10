@@ -105,8 +105,9 @@ private struct FindingRow: View {
                         .foregroundStyle(theme.text)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
+                    // Beside the finding's title: two thirds of its size.
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10))
+                        .font(.system(size: typography.points(.callout) * 2 / 3))
                         .foregroundStyle(theme.dim)
                 }
                 .contentShape(Rectangle())

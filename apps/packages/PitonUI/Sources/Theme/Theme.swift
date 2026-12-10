@@ -18,11 +18,14 @@ struct Theme: Equatable {
     /// Every palette color, built once for the theme: a view reads its colors on every redraw, and building one parses
     /// two hex strings.
     private let colors: Colors
+    /// The fonts and every text size, resolved once for the theme.
+    let typography: Typography
 
     init(_ resolved: ResolvedTheme, appearance: PitonKit.Appearance) {
         self.resolved = resolved
         palette = resolved.palette(for: appearance)
         colors = Colors(resolved)
+        typography = Typography(resolved)
     }
 
     /// Equal when they draw the same: the colors follow from `resolved`.
@@ -90,12 +93,6 @@ struct Theme: Equatable {
     }
 
     // MARK: Type
-
-    var typography: Typography {
-        Typography(
-            text: families("font.body.family"), code: families("font.mono.family"),
-            sizes: TextSize.allCases.reduce(into: [:]) { sizes, size in sizes[size] = length(size.token) })
-    }
 
     /// Extra space between wrapped lines in the session list and conversations.
     var lineSpacing: CGFloat { length("font.line-spacing") }
@@ -222,11 +219,6 @@ struct Theme: Equatable {
 
     func length(_ key: String) -> CGFloat { CGFloat(number(key)) }
 
-    private func families(_ key: String) -> [String] {
-        if case .families(let families)? = resolved.tokens[key] { return families }
-        return []
-    }
-
     private func name(_ key: String) -> String? {
         if case .name(let name)? = resolved.tokens[key] { return name }
         return nil
@@ -343,10 +335,54 @@ public enum FontChoice: Hashable, Sendable, RawRepresentable {
     }
 }
 
-/// The sizes the UI uses, each a theme token tied to a Dynamic Type style so it scales with the system setting.
-enum TextSize: CaseIterable {
+/// The sizes the UI draws text at, each tied to a Dynamic Type style so it scales with the system setting: the text
+/// styles every screen shares, small uppercase labels (`label`, also a role), and the roles: a kind of text on one
+/// screen with its own token, so it can change alone. A role's other texts (a box's values, a message's headings) are a
+/// fixed ratio of its token, the proportion they had to it, so one setting moves them together.
+enum TextSize: Hashable, CaseIterable {
     case headline, body, callout, footnote, caption, label
+    /// A session's name on its card in the session list.
+    case sessionCardTitle
+    /// The context panel's boxes.
+    case contextBox(ContextBox)
+    /// A message's text in the conversation.
+    case message(Message)
+    /// Code in the conversation.
+    case conversationCode(ConversationCode)
 
+    enum ContextBox: Hashable, CaseIterable {
+        /// Row and meter labels.
+        case text
+        /// Values and details beside them: a meter's value, a row's detail, counts.
+        case value
+        /// Large figures: the Diff box's totals, the Context box's stats.
+        case figure
+        /// Small notes: a stat's name, a tag.
+        case note
+    }
+
+    enum Message: Hashable, CaseIterable {
+        /// Paragraphs, lists, quotes, inline code.
+        case text
+        /// Headings of level 1 and 2.
+        case heading
+        /// Smaller headings and tables.
+        case subheading
+    }
+
+    enum ConversationCode: Hashable, CaseIterable {
+        /// Code blocks and diffs.
+        case text
+        /// A tool call's input and output.
+        case output
+    }
+
+    static let allCases: [TextSize] =
+        [.headline, .body, .callout, .footnote, .caption, .label, .sessionCardTitle]
+        + ContextBox.allCases.map(TextSize.contextBox) + Message.allCases.map(TextSize.message)
+        + ConversationCode.allCases.map(TextSize.conversationCode)
+
+    /// The theme token it's sized from.
     var token: String {
         switch self {
         case .headline: "font.headline.size"
@@ -355,16 +391,40 @@ enum TextSize: CaseIterable {
         case .footnote: "font.footnote.size"
         case .caption: "font.caption.size"
         case .label: "font.label.size"
+        case .sessionCardTitle: "session-list.card.title.size"
+        case .contextBox: "context-panel.box.text.size"
+        case .message: "conversation.message.text.size"
+        case .conversationCode: "conversation.code.text.size"
         }
+    }
+
+    /// Its points from its token's: the token's own for a style and a role's main text; for a role's other texts, a
+    /// share of it rounded to a whole point, so they stay whole whatever the role is set to. Each share gives the size
+    /// they had at the role's iOS default (a box's values 12 where its text is 15) and the nearest whole size at the
+    /// Mac's, a point smaller (values 12 where the text is 14).
+    func points(token: CGFloat) -> CGFloat {
+        let share: CGFloat
+        switch self {
+        case .headline, .body, .callout, .footnote, .caption, .label, .sessionCardTitle, .contextBox(.text),
+            .message(.text), .conversationCode(.text):
+            return token
+        case .contextBox(.value): share = 0.825
+        case .contextBox(.figure): share = 16 / 15
+        case .contextBox(.note): share = 13 / 15
+        case .message(.heading): share = 17 / 16
+        case .message(.subheading): share = 15 / 16
+        case .conversationCode(.output): share = 12 / 13
+        }
+        return (token * share).rounded()
     }
 
     var style: Font.TextStyle {
         switch self {
-        case .headline: .headline
-        case .body: .body
-        case .callout: .callout
-        case .footnote: .footnote
-        case .caption: .caption
+        case .headline, .message(.heading): .headline
+        case .body, .sessionCardTitle, .message(.text), .contextBox(.figure): .body
+        case .callout, .contextBox(.text), .message(.subheading): .callout
+        case .footnote, .contextBox(.note), .conversationCode(.text): .footnote
+        case .caption, .contextBox(.value), .conversationCode(.output): .caption
         case .label: .caption2
         }
     }
@@ -372,11 +432,11 @@ enum TextSize: CaseIterable {
     #if os(iOS)
         var uiStyle: UIFont.TextStyle {
             switch self {
-            case .headline: .headline
-            case .body: .body
-            case .callout: .callout
-            case .footnote: .footnote
-            case .caption: .caption1
+            case .headline, .message(.heading): .headline
+            case .body, .sessionCardTitle, .message(.text), .contextBox(.figure): .body
+            case .callout, .contextBox(.text), .message(.subheading): .callout
+            case .footnote, .contextBox(.note), .conversationCode(.text): .footnote
+            case .caption, .contextBox(.value), .conversationCode(.output): .caption1
             case .label: .caption2
             }
         }
@@ -397,6 +457,24 @@ struct Typography: Equatable {
     var text: [String]
     var code: [String]
     var sizes: [TextSize: CGFloat]
+
+    /// A resolved theme's: its two families and each size's points, from its token's.
+    init(_ resolved: ResolvedTheme) {
+        func families(_ key: String) -> [String] {
+            if case .families(let families)? = resolved.tokens[key] { return families }
+            return []
+        }
+        text = families("font.body.family")
+        code = families("font.mono.family")
+        sizes = TextSize.allCases.reduce(into: [:]) { sizes, size in
+            if case .number(let token)? = resolved.tokens[size.token] {
+                sizes[size] = size.points(token: CGFloat(token))
+            }
+        }
+    }
+
+    /// A size's points: for what's sized beside text (an icon, a mark), as a share of that text's.
+    func points(_ size: TextSize) -> CGFloat { sizes[size] ?? 0 }
 
     func content(_ size: TextSize = .body) -> Font { font(text, size, design: .default) }
     func data(_ size: TextSize = .footnote) -> Font { font(code, size, design: .monospaced) }

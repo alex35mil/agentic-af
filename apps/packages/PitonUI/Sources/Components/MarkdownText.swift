@@ -24,11 +24,11 @@ struct MarkdownStyle: Equatable {
         self.theme = theme
         self.typography = typography
         self.tone = tone
-        body = typography.platformContent(.body)
-        callout = typography.platformContent(.callout)
-        headline = typography.platformContent(.headline)
-        code = typography.platformData(.body)
-        calloutCode = typography.platformData(.callout)
+        body = typography.platformContent(.message(.text))
+        callout = typography.platformContent(.message(.subheading))
+        headline = typography.platformContent(.message(.heading))
+        code = typography.platformData(.message(.text))
+        calloutCode = typography.platformData(.message(.subheading))
         text =
             switch tone {
             case .primary: theme.platformColor("color.text.primary")

@@ -52,13 +52,13 @@ struct PitonBox<Content: View>: View {
                 // About as wide as the `chevron.down` symbol it replaced at the label's size (0.7 of the size), and
                 // flatter: 0.3 tall, its arms rising about 41° (the symbol's 46–48° read too sharp at this size); a
                 // stroke as light as the label's text beside it (heavier read brighter in the same color).
-                let size = theme.length("font.label.size")
+                let size = theme.typography.points(.label)
                 ModeMark(flat: extended.wrappedValue ? 1 : 0)
                     .stroke(
                         theme.dim, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round, lineJoin: .round)
                     )
                     .frame(width: size * 0.7, height: size * 0.3)
-                    .frame(width: theme.length("font.body.size"))
+                    .frame(width: theme.typography.points(.body))
             }
         }
         .padding(.leading, theme.space.m)
@@ -166,12 +166,12 @@ struct PitonBoxRow<Trailing: View>: View {
     var body: some View {
         HStack(spacing: theme.space.s + 2) {
             if indent {
-                Color.clear.frame(width: theme.length("font.body.size"))
+                Color.clear.frame(width: theme.typography.points(.body))
             }
             if let systemImage {
                 Image(systemName: systemImage)
                     .foregroundStyle(theme.secondary)
-                    .frame(width: theme.length("font.body.size"))
+                    .frame(width: theme.typography.points(.body))
             }
             labelView
                 .lineLimit(1)
@@ -206,18 +206,18 @@ struct PitonBoxRow<Trailing: View>: View {
         case .text(let text, let detail):
             HStack(spacing: theme.space.xs + 2) {
                 Text(text)
-                    .font(theme.typography.content(.callout))
+                    .font(theme.typography.content(.contextBox(.text)))
                     .foregroundStyle(theme.text)
                 if let detail {
                     Text(detail)
-                        .font(theme.typography.data(.caption))
+                        .font(theme.typography.data(.contextBox(.value)))
                         .foregroundStyle(theme.dim)
                 }
             }
         case .named(let text, let name):
             HStack(spacing: theme.space.s) {
                 Text(text)
-                    .font(theme.typography.content(.callout))
+                    .font(theme.typography.content(.contextBox(.text)))
                     .foregroundStyle(theme.text)
                     .fixedSize()
                 Spacer(minLength: 0)
@@ -342,9 +342,9 @@ struct PitonMeter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: theme.space.xs + 2) {
             HStack {
-                Text(label).font(theme.typography.content(.callout)).foregroundStyle(theme.secondary)
+                Text(label).font(theme.typography.content(.contextBox(.text))).foregroundStyle(theme.secondary)
                 Spacer(minLength: theme.space.s)
-                Text(value).font(theme.typography.data(.caption)).foregroundStyle(theme.text).lineLimit(1)
+                Text(value).font(theme.typography.data(.contextBox(.value))).foregroundStyle(theme.text).lineLimit(1)
             }
             if let fraction {
                 GeometryReader { geometry in
@@ -404,7 +404,7 @@ struct PitonTags<Tag: Identifiable>: View {
                 Image(systemName: symbol)
                 Text(title).lineLimit(1)
             }
-            .font(theme.typography.content(.footnote))
+            .font(theme.typography.content(.contextBox(.note)))
             .foregroundStyle(tint ?? theme.secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, theme.space.s)

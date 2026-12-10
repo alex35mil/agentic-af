@@ -52,8 +52,8 @@ struct PitonEmptyState: View {
 
     private var symbolSize: CGFloat {
         switch size {
-        case .regular: theme.length("font.headline.size") * 1.8
-        case .compact: theme.length("font.body.size") * 1.5
+        case .regular: theme.typography.points(.headline) * 1.8
+        case .compact: theme.typography.points(.body) * 1.5
         }
     }
 }

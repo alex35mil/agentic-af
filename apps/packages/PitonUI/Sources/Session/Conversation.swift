@@ -239,7 +239,9 @@ struct SummaryView: View {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9))
+                    // Beside the `COMPACTED` label: a little smaller.
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: typography.points(.label) * 0.9))
                     SectionLabel(title)
                     if let tokens {
                         Text(tokens)
@@ -296,8 +298,8 @@ struct AssistantView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             MessageHeader(label: "Agent", timestamp: timestamp) {
-                // Muted, as the header's label: the user's messages carry the accent.
-                RobotMark(size: theme.length("font.caption.size")).foregroundStyle(theme.dim)
+                // Muted, as the header's label: the user's messages carry the accent. A little larger than the label.
+                RobotMark(size: theme.typography.points(.label) * 1.2).foregroundStyle(theme.dim)
             } trailing: {
                 EmptyView()
             }

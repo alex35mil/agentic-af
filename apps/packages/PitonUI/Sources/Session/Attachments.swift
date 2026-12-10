@@ -92,7 +92,7 @@ struct AttachmentsRow: View {
             if let remove {
                 Button("Remove", systemImage: "xmark", action: remove)
                     .labelStyle(.iconOnly)
-                    .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .bold))
+                    .font(.system(size: theme.typography.points(.caption) * 0.8, weight: .bold))
                     .foregroundStyle(theme.text)
                     .frame(width: 18, height: 18)
                     .background(theme.raised, in: Circle())

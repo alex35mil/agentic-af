@@ -222,7 +222,7 @@ struct CodeBlockLook: Equatable {
     @MainActor
     init(theme: Theme, typography: Typography) {
         self.theme = theme
-        code = CodeStyle.cached(theme: theme, typography: typography, size: .footnote)
+        code = CodeStyle.cached(theme: theme, typography: typography, size: .conversationCode(.text))
         label = typography.platformData(.label)
         tracking = theme.labelTracking
         dim = theme.platformColor("color.text.tertiary")
@@ -233,7 +233,7 @@ struct CodeBlockLook: Equatable {
         border = theme.borderWidth
         shape = PitonShape(.m, in: theme)
         pad = theme.space.m
-        header = theme.length("font.label.size") + theme.space.xs * 2 + 8
+        header = typography.points(.label) + theme.space.xs * 2 + 8
     }
 
     static func == (a: CodeBlockLook, b: CodeBlockLook) -> Bool { a.theme == b.theme && a.code == b.code }

@@ -11,6 +11,11 @@
 //! the style and are never set, `control.<part or state>.<property>`; components add
 //! `<component>.<part>.<state>.<property>`.
 //!
+//! Text sizes: `font.body.size` is the base; the text styles (`font.headline.size` and the rest) and small uppercase
+//! labels (`font.label.size`) derive from it everywhere. A kind of text on one screen gets its own size token, named
+//! for where it is (`session-list.card.title.size`, `conversation.message.text.size`), derived from the base, so it can
+//! change alone. The built-in theme sets the Mac's a point smaller (`BUILT_IN_THEME`).
+//!
 //! Color tokens belong to palettes (a theme's light and dark looks); every other token belongs to the theme itself, so
 //! switching between light and dark changes only colors.
 
@@ -487,7 +492,36 @@ pub static TOKENS: &[Token] = &[
         "font.label.size",
         Length,
         "\"{font.body.size} * 0.625\"",
-        "Small uppercase labels.",
+        "Small uppercase labels, everywhere: the session list's project headers, a card's place and state, the \
+         context panel's box titles, a message's sender and time, `TOOL CALLS`, menu sections; and the badges, \
+         chips, and small buttons beside them.",
+    ),
+    token(
+        "session-list.card.title.size",
+        Length,
+        "\"{font.body.size}\"",
+        "A session's name on its card in the session list, and a draft card's first line.",
+    ),
+    token(
+        "context-panel.box.text.size",
+        Length,
+        "\"{font.body.size} * 0.9375\"",
+        "The context panel's boxes: their rows' and meters' labels (Window, 5-hour, Weekly). Their values, \
+         figures, and notes keep their proportion to it.",
+    ),
+    token(
+        "conversation.message.text.size",
+        Length,
+        "\"{font.body.size}\"",
+        "A message's text in the conversation, its inline code included; its headings and tables keep their \
+         proportion to it.",
+    ),
+    token(
+        "conversation.code.text.size",
+        Length,
+        "\"{font.body.size} * 0.8125\"",
+        "Code in the conversation: a message's code blocks and a tool call's diff. A tool's input and output keep \
+         their proportion to it.",
     ),
     token(
         "font.line-spacing",

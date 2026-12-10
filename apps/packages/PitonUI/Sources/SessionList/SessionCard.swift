@@ -37,7 +37,7 @@ struct SessionCard: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             Text(session.displayTitle)
-                .font(typography.content())
+                .font(typography.content(.sessionCardTitle))
                 .foregroundStyle(session.isStopped ? theme.secondary : theme.text)
                 .lineLimit(1)
             HStack(spacing: theme.space.s + 2) {
@@ -63,7 +63,7 @@ struct SessionCard: View {
         HStack(spacing: theme.space.s) {
             StatusDot(state: session.state)
             Text(session.displayTitle)
-                .font(typography.content())
+                .font(typography.content(.sessionCardTitle))
                 .foregroundStyle(session.isStopped ? theme.secondary : theme.text)
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -120,7 +120,7 @@ struct DraftCard: View {
 
     private var title: some View {
         Text(draft.text.split(separator: "\n").first.map(String.init) ?? "")
-            .font(typography.content())
+            .font(typography.content(.sessionCardTitle))
             .foregroundStyle(theme.text)
             .lineLimit(1)
     }

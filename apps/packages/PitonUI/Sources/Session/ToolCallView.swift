@@ -68,7 +68,7 @@ private struct ReadBlock: View {
                 .textSelection(.enabled)
             if call.item.status != .done, let preview = call.preview, !preview.isEmpty {
                 Text(preview)
-                    .font(typography.data(.caption))
+                    .font(typography.data(.conversationCode(.output)))
                     .foregroundStyle(theme.secondary)
                     .lineLimit(4)
                     .textSelection(.enabled)
@@ -123,8 +123,9 @@ private struct ToolBlock: View {
                     Text(tool.name).font(typography.data(.callout)).foregroundStyle(theme.text)
                     Spacer(minLength: 0)
                     if long {
+                        // Beside the tool's name: two thirds of its size.
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10))
+                            .font(.system(size: typography.points(.callout) * 2 / 3))
                             .foregroundStyle(theme.dim)
                     }
                 }
@@ -171,7 +172,7 @@ private struct ToolBlock: View {
             if more > 0 && moreFirst { moreNote("…\(more) more \(more == 1 ? "line" : "lines")") }
             ScrollView(.horizontal) {
                 Text(shown.joined(separator: "\n"))
-                    .font(typography.data(.caption))
+                    .font(typography.data(.conversationCode(.output)))
                     .foregroundStyle(theme.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: true)
@@ -220,7 +221,7 @@ private struct NestedCalls: View {
                     }
                     if let error = call.error {
                         Text(error)
-                            .font(typography.data(.caption))
+                            .font(typography.data(.conversationCode(.output)))
                             .foregroundStyle(theme.danger.fg)
                             .lineLimit(3)
                             .padding(.leading, theme.space.m)
@@ -283,7 +284,9 @@ private struct FileChangeBlock: View {
                     }
                 case .rows(let rows):
                     VStack(alignment: .leading, spacing: 0) {
-                        PitonCode(expanded ? rows : Array(rows.prefix(Self.rows)), height: .whole)
+                        PitonCode(
+                            expanded ? rows : Array(rows.prefix(Self.rows)), size: .conversationCode(.text),
+                            height: .whole)
                         if rows.count > Self.rows {
                             Button(expanded ? "Show less" : "Show all \(rows.count) lines") { expanded.toggle() }
                                 .buttonStyle(PitonButton(.outline, role: .quiet))
@@ -308,7 +311,7 @@ private struct FileChangeBlock: View {
             if let preview = call.preview, !preview.isEmpty, tool.status != .done {
                 // Why it didn't apply: a rejection's reason, an error.
                 Text(preview)
-                    .font(typography.data(.caption))
+                    .font(typography.data(.conversationCode(.output)))
                     .foregroundStyle(theme.secondary)
                     .lineLimit(4)
                     .textSelection(.enabled)
@@ -343,6 +346,7 @@ struct ToolStatusLabel: View {
 private struct NestedStatusMark: View {
     let status: NestedCall.Status
     @Environment(\.theme) private var theme
+    @Environment(\.typography) private var typography
 
     var body: some View {
         let (symbol, color, label): (String, Color, String) =
@@ -355,7 +359,8 @@ private struct NestedStatusMark: View {
             case .aborted: ("stop", theme.dim, "Aborted")
             }
         Image(systemName: symbol)
-            .font(.system(size: 9, weight: .bold))
+            // Beside the call's name: three quarters of its size.
+            .font(.system(size: typography.points(.caption) * 0.75, weight: .bold))
             .foregroundStyle(color)
             .frame(width: 12)
             .accessibilityLabel(label)

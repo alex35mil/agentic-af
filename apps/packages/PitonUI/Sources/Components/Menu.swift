@@ -98,7 +98,7 @@ struct PitonMenuList: View {
                                     if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
                                     if entry.chosen {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: theme.length("font.caption.size"), weight: .semibold))
+                                            .font(.system(size: theme.typography.points(.caption), weight: .semibold))
                                             .foregroundStyle(theme.accent.fg)
                                     }
                                 }
