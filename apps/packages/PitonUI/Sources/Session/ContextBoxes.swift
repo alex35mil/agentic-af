@@ -34,7 +34,7 @@ struct WorkBox: View {
                 case .working(let name, let target):
                     PitonBoxRow(.flow(from: name, to: target), systemImage: "arrow.branch")
                 case .base(let name):
-                    PitonBoxRow("Base", systemImage: "arrow.branch") { PitonBadge(name, lettering: .verbatim) }
+                    PitonBoxRow(.named("Base", name: name), systemImage: "arrow.branch")
                 }
             }
         }

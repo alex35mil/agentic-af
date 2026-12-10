@@ -133,16 +133,19 @@ private struct ProblemMark: View {
     }
 }
 
-/// What a row says: text with an optional dim detail, or a flow from one name to another as two badges (a branch into
-/// its target), names kept as written.
+/// What a row says: text with an optional dim detail, text with a name as a badge at the row's end (`Base main`), or a
+/// flow from one name to another as two badges (a branch into its target), names kept as written.
 enum PitonBoxLabel {
     case text(String, detail: String?)
+    /// The text stays whole; a long name is what's cut.
+    case named(String, name: String)
     case flow(from: String, to: String)
 
     /// The whole of it, for the tooltip when it's cut.
     var full: String {
         switch self {
         case .text(let label, let detail): [label, detail].compactMap { $0 }.joined(separator: " ")
+        case .named(let label, let name): "\(label) \(name)"
         case .flow(let from, let to): "\(from) → \(to)"
         }
     }
@@ -201,6 +204,15 @@ struct PitonBoxRow<Trailing: View>: View {
                         .font(theme.typography.data(.caption))
                         .foregroundStyle(theme.dim)
                 }
+            }
+        case .named(let text, let name):
+            HStack(spacing: theme.space.s) {
+                Text(text)
+                    .font(theme.typography.content(.callout))
+                    .foregroundStyle(theme.text)
+                    .fixedSize()
+                Spacer(minLength: 0)
+                PitonBadge(name, lettering: .verbatim)
             }
         case .flow(let from, let to):
             // Both names share the room (`SourceTargetLayout`): a long target (an Epic's umbrella branch) is cut too,
