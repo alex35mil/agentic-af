@@ -5,10 +5,10 @@ import { isDeepStrictEqual } from "node:util"
 import { type Static, type TProperties, Type } from "typebox"
 
 import {
-    type EntityView,
-    type ItemId,
+    type WorkflowEntityView,
+    type TrackerItemId,
     type ParentBranches,
-    type PullView,
+    type PullRequestView,
     RelationRefused,
     relations,
     type TrackerItem,
@@ -418,7 +418,7 @@ export interface Entity {
     /** Provider IDs recorded from evidence (a Project item, Linear IDs): a cache under exact scopes. */
     resourceIds: WorkflowRecord["resourceIds"]
     /** Its pull requests, in the order they were recorded. */
-    pulls: PullView[]
+    pullRequests: PullRequestView[]
 }
 
 /** The entity at `entityDirectory`, from piton's daemon, with its invariants checked. */
@@ -457,7 +457,7 @@ export async function startEntity(
         // finished parts' PRs, then save the full state over that first revision.
         const { parts, ...rest } = status
         const first = startedView(
-            await client.entityStarted({
+            await client.workflowEntityStarted({
                 directory,
                 ...decomposeStatus({ ...rest, parts: { shipped: [], current: parts.current } }, []),
                 ...(revision !== undefined ? { revision } : {}),
@@ -465,9 +465,9 @@ export async function startEntity(
             directory,
         )
         await recordShippedParts(directory, status)
-        return readBack(directory, await client.entityWorkflow(directory, first.revision, write.workflow))
+        return readBack(directory, await client.workflowEntityWorkflow(directory, first.revision, write.workflow))
     }
-    const view = await client.entityStarted({
+    const view = await client.workflowEntityStarted({
         directory,
         ...write,
         ...(revision !== undefined ? { revision } : {}),
@@ -496,10 +496,10 @@ async function orphanRevision(directory: string, owner: EntityWrite["owner"]): P
     const client = entityRelations(directory)
     const root = sourceOf(directory)
     const atDirectory = await client.byDirectory(directory).catch((error: unknown) => {
-        if (error instanceof RelationRefused && error.refusal.why === "unknown_entity") return undefined
+        if (error instanceof RelationRefused && error.refusal.why === "unknown_workflow_entity") return undefined
         throw error
     })
-    const views = [atDirectory, owner?.kind === "tracked" ? await client.byItem(owner.item.id) : undefined]
+    const views = [atDirectory, owner?.kind === "tracked" ? await client.byTrackerItem(owner.item.id) : undefined]
     for (const view of views) {
         if (view?.state !== "started") continue
         const at = path.join(root, PROJECT_LOCAL_ROOT, view.directory)
@@ -524,7 +524,7 @@ async function recordShippedParts(directory: string, status: DeliverableStatus):
     const client = entityRelations(directory)
     for (const part of status.parts?.shipped ?? []) {
         const repository = pullRepository(part.pullRequest.url)
-        await client.pullRecorded({
+        await client.pullRequestRecorded({
             directory,
             repository,
             number: part.pullRequest.number,
@@ -533,7 +533,11 @@ async function recordShippedParts(directory: string, status: DeliverableStatus):
             target: status.branch.target,
             part: { title: part.title },
         })
-        await client.pullState(repository, part.pullRequest.number, part.outcome === "merged" ? "merged" : "closed")
+        await client.pullRequestState(
+            repository,
+            part.pullRequest.number,
+            part.outcome === "merged" ? "merged" : "closed",
+        )
     }
 }
 
@@ -546,8 +550,8 @@ function pullRepository(url: string): string {
 
 /**
  * Saves a read entity's new status over the revision it was read at: its relations (branch, kind, parent, title)
- * through `entity_changed` when they changed, else only its workflow state. A write landed since the read is refused
- * (`stale_state`), and nothing changes. Returns the entity as stored.
+ * through `workflow_entity_changed` when they changed, else only its workflow state. A write landed since the read is
+ * refused (`stale_state`), and nothing changes. Returns the entity as stored.
  */
 export async function saveEntity(
     entity: Entity,
@@ -564,18 +568,18 @@ export async function saveEntity(
         before.parent !== after.parent
     if (!relationsChanged && isDeepStrictEqual(before.workflow, after.workflow)) return { ...entity, status: next }
     const view = relationsChanged
-        ? await client.entityChanged({ directory: entity.directory, ...after, revision: entity.revision })
-        : await client.entityWorkflow(entity.directory, entity.revision, after.workflow)
+        ? await client.workflowEntityChanged({ directory: entity.directory, ...after, revision: entity.revision })
+        : await client.workflowEntityWorkflow(entity.directory, entity.revision, after.workflow)
     return readBack(entity.directory, view)
 }
 
 /**
- * Moves a read entity to `directory` with its new status (a Task converted to an Epic): one `entity_changed` over the
- * revision read, so the record keeps its sessions, plan page, and relations.
+ * Moves a read entity to `directory` with its new status (a Task converted to an Epic): one `workflow_entity_changed`
+ * over the revision read, so the record keeps its sessions, plan page, and relations.
  */
 export async function moveEntity(entity: Entity, directory: string, next: EntityStatus): Promise<Entity> {
     if (!EntityStatusValidator.check(next)) throw new Error(`cannot write invalid entity: ${directory}`)
-    const view = await entityRelations(directory).entityChanged({
+    const view = await entityRelations(directory).workflowEntityChanged({
         directory,
         ...decomposeStatus(next, entity.resourceIds),
         revision: entity.revision,
@@ -593,14 +597,14 @@ export async function updateEntity(
     return saveEntity(entity, await change(entity.status))
 }
 
-function readBack(directory: string, view: EntityView): Entity {
+function readBack(directory: string, view: WorkflowEntityView): Entity {
     const started = startedView(view, directory)
     return {
         directory: path.resolve(directory),
         status: composeStatus(started, directory),
         revision: started.revision,
         resourceIds: started.workflow.resourceIds,
-        pulls: view.pulls,
+        pullRequests: view.pull_requests,
     }
 }
 
@@ -628,7 +632,10 @@ export function entityItem(status: EntityStatus): TrackerItem | undefined {
 }
 
 /** The item ID of a Task's tracker parent. */
-export function parentItemId(parent: TaskTrackerParent, repository: GitHubRepository | undefined): ItemId | undefined {
+export function parentItemId(
+    parent: TaskTrackerParent,
+    repository: GitHubRepository | undefined,
+): TrackerItemId | undefined {
     switch (parent.kind) {
         case "none":
             return undefined
@@ -835,7 +842,7 @@ function umbrella(branches: ParentBranches, forge: ForgeRecord | undefined) {
 }
 
 /** A parent's planned children, as the plan markers and stable identities the workflows match on. */
-function taskIssues(view: EntityView): { taskIssues?: TaskIssue[] } {
+function taskIssues(view: WorkflowEntityView): { taskIssues?: TaskIssue[] } {
     const issues = view.children.flatMap((child): TaskIssue[] => {
         if (!child.reference) return []
         const item = parseItemId(child.id)
@@ -852,14 +859,14 @@ function taskIssues(view: EntityView): { taskIssues?: TaskIssue[] } {
 }
 
 function composeParts(
-    view: EntityView,
+    view: WorkflowEntityView,
     parts: NonNullable<Extract<WorkflowRecord, { entity: "task" }>["parts"]>,
     directory: string,
 ): TaskParts {
     // Each part has its own branch, so a finished part's PR is the part PR from its branch (the first recorded, when the
     // forge has two). The daemon also records part PRs it finds on the forge (a part shipped from another checkout),
     // which the workflow's own list may not have: order alone can't pair them.
-    const pulls = view.pulls.filter((pull) => pull.part).sort((a, b) => a.part!.order - b.part!.order)
+    const pulls = view.pull_requests.filter((pull) => pull.part).sort((a, b) => a.part!.order - b.part!.order)
     const shipped = parts.finished.map((part) => {
         const pull = pulls.find((candidate) => candidate.head === part.branch)
         if (!pull) throw new Error(`${directory} records a finished part on ${part.branch} but has no part PR from it`)
@@ -868,7 +875,7 @@ function composeParts(
     return { shipped, current: parts.current }
 }
 
-function composeTracker(view: EntityView, workflow: WorkflowRecord, directory: string): EntityTracker {
+function composeTracker(view: WorkflowEntityView, workflow: WorkflowRecord, directory: string): EntityTracker {
     const state = workflow.tracker
     if (state.provider === "local") {
         if (view.owner.kind !== "local") throw new Error(`${directory}: a local Task has no tracker item`)
@@ -911,7 +918,7 @@ function composeTracker(view: EntityView, workflow: WorkflowRecord, directory: s
     }
 }
 
-function composeParent(view: EntityView): TaskTrackerParent {
+function composeParent(view: WorkflowEntityView): TaskTrackerParent {
     const parent = view.parent
     if (!parent) return { kind: "none" }
     const item = parseItemId(parent.item)
@@ -1067,9 +1074,9 @@ export async function readPlanTaskDirectories(parentDirectory: string): Promise<
 /** The started entity for `item` in `root`'s source, repo-relative, when there's one. */
 async function entityForItem(
     root: string,
-    item: ItemId,
+    item: TrackerItemId,
 ): Promise<{ directory: string; status: EntityStatus } | undefined> {
-    const view = await relations(root, "workflow tools").byItem(item)
+    const view = await relations(root, "workflow tools").byTrackerItem(item)
     if (!view || view.state !== "started") return undefined
     const directory = path.join(root, PROJECT_LOCAL_ROOT, view.directory)
     if (!fs.existsSync(directory)) return undefined
@@ -1097,7 +1104,7 @@ export async function findLocalEpicForIssue(root: string, issue: TaskIssueIdenti
         case "github":
             return findLocalEpic(root, issue)
         case "linear":
-            for (const summary of await relations(root, "workflow tools").entities()) {
+            for (const summary of await relations(root, "workflow tools").workflowEntities()) {
                 if (summary.shape.kind !== "epic") continue
                 const directory = path.join(root, PROJECT_LOCAL_ROOT, summary.directory)
                 if (!fs.existsSync(directory)) continue
@@ -1125,7 +1132,7 @@ export async function findLocalTask(
     root: string,
     label: string,
 ): Promise<{ directory: string; status: EntityStatus } | undefined> {
-    for (const summary of await relations(root, "workflow tools").entities()) {
+    for (const summary of await relations(root, "workflow tools").workflowEntities()) {
         if (summary.reference !== label) continue
         switch (summary.shape.kind) {
             case "epic":

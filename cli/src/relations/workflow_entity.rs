@@ -1,13 +1,13 @@
-//! A workflow entity (an Epic, a Task, a parent Task) as the relations keep it: what it's for ([`EntityOwner`]),
-//! where it is in its life ([`EntityState`]: planned by a parent, or started in a directory), its branch contract
-//! ([`EntityShape`], each kind with only what it has), and its pull requests. Directories are relative to the source's
-//! `.piton/.local/`.
+//! A workflow entity (an Epic, a Task, a parent Task) as the relations keep it: what it's for
+//! ([`WorkflowEntityOwner`]), where it is in its life ([`WorkflowEntityState`]: planned by a parent, or started in a
+//! directory), its branch contract ([`WorkflowEntityShape`], each kind with only what it has), and its pull requests.
+//! Directories are relative to the source's `.piton/.local/`.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ItemId, ItemView, Kept, TrackerItem};
+use super::{Kept, TrackerItem, TrackerItemId, TrackerItemView};
 use crate::session::{
     SessionKey,
     context::{Checks, PullState},
@@ -16,7 +16,7 @@ use crate::session::{
 /// An entity's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EntityKind {
+pub enum WorkflowEntityKind {
     Epic,
     Task,
     ParentTask,
@@ -54,18 +54,18 @@ pub struct ParentBranches {
 /// A started entity's kind with its branch contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EntityShape {
+pub enum WorkflowEntityShape {
     Epic { branches: ParentBranches },
     Task { branch: Branch },
     ParentTask { branches: ParentBranches },
 }
 
-impl EntityShape {
-    pub fn kind(&self) -> EntityKind {
+impl WorkflowEntityShape {
+    pub fn kind(&self) -> WorkflowEntityKind {
         match self {
-            EntityShape::Epic { .. } => EntityKind::Epic,
-            EntityShape::Task { .. } => EntityKind::Task,
-            EntityShape::ParentTask { .. } => EntityKind::ParentTask,
+            WorkflowEntityShape::Epic { .. } => WorkflowEntityKind::Epic,
+            WorkflowEntityShape::Task { .. } => WorkflowEntityKind::Task,
+            WorkflowEntityShape::ParentTask { .. } => WorkflowEntityKind::ParentTask,
         }
     }
 }
@@ -73,7 +73,7 @@ impl EntityShape {
 /// What an entity is for: a tracker item, or nothing (a local Task, with its own title).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EntityOwner {
+pub enum WorkflowEntityOwner {
     Tracked { item: TrackerItem },
     Local { title: String },
 }
@@ -82,11 +82,11 @@ pub enum EntityOwner {
 /// directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum EntityState {
+pub enum WorkflowEntityState {
     Planned,
     Started {
         directory: PathBuf,
-        shape: EntityShape,
+        shape: WorkflowEntityShape,
         workflow: WorkflowState,
         revision: u64,
     },
@@ -101,12 +101,12 @@ pub struct WorkflowState(pub serde_json::Map<String, serde_json::Value>);
 
 /// A started entity's facts, as a workflow tool reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityFacts {
+pub struct WorkflowEntityFacts {
     pub directory: PathBuf,
-    pub owner: EntityOwner,
-    pub shape: EntityShape,
+    pub owner: WorkflowEntityOwner,
+    pub shape: WorkflowEntityShape,
     /// Its parent's item: an Epic or a parent Task in the same source.
-    pub parent: Option<ItemId>,
+    pub parent: Option<TrackerItemId>,
     pub workflow: WorkflowState,
     /// The workflow state's revision the tool read: required for an entity already started, and none for a new one
     /// (a planned child included), so a write applies only over what was read.
@@ -118,22 +118,22 @@ pub struct EntityFacts {
 
 /// A started entity, as the source's list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EntitySummary {
+pub struct WorkflowEntitySummary {
     pub directory: PathBuf,
-    pub shape: EntityShape,
+    pub shape: WorkflowEntityShape,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub item: Option<ItemId>,
+    pub item: Option<TrackerItemId>,
     /// Its item's reference (`#12`, `ENG-12`), as last seen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
 }
 
-/// How a request names an entity.
+/// How a request names a workflow entity: by its directory, or by its tracker item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EntityRef {
+pub enum WorkflowEntityRef {
     Directory { directory: PathBuf },
-    Item { item: ItemId },
+    TrackerItem { item: TrackerItemId },
 }
 
 /// A forge repository, `<owner>/<repo>`, lowercased (GitHub's names are case-insensitive).
@@ -167,7 +167,7 @@ impl From<Repository> for String {
 
 /// A pull request an entity opened, as a workflow tool records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullFacts {
+pub struct PullRequestFacts {
     pub repository: Repository,
     pub number: u64,
     pub url: String,
@@ -200,7 +200,7 @@ pub struct Part {
 
 /// A pull request as stored, with its last-known state and checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PullView {
+pub struct PullRequestView {
     pub repository: Repository,
     pub number: u64,
     pub url: String,
@@ -218,16 +218,16 @@ pub struct PullView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OwnerView {
-    Tracked { item: ItemView },
+    Tracked { item: TrackerItemView },
     Local { title: String },
 }
 
 /// An entity's parent: its item, and its directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParentView {
-    pub item: ItemId,
+    pub item: TrackerItemId,
     /// An Epic or a parent Task.
-    pub kind: EntityKind,
+    pub kind: WorkflowEntityKind,
     /// Its item's reference (`#12`, `ENG-12`), as last seen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
@@ -239,16 +239,16 @@ pub struct ParentView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChildView {
     #[serde(flatten)]
-    pub item: ItemView,
+    pub item: TrackerItemView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
 }
 
 /// An entity and its relations, as stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EntityView {
+pub struct WorkflowEntityView {
     #[serde(flatten)]
-    pub state: EntityState,
+    pub state: WorkflowEntityState,
     pub owner: OwnerView,
     /// The published plan's page.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,7 +258,7 @@ pub struct EntityView {
     /// Its planned and started children, in plan order.
     pub children: Vec<ChildView>,
     /// Its pull requests, in the order they were recorded.
-    pub pulls: Vec<PullView>,
+    pub pull_requests: Vec<PullRequestView>,
     /// The sessions that took its item up, in the order they first did.
     pub sessions: Vec<SessionKey>,
 }

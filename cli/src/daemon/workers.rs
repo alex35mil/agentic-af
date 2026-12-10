@@ -140,7 +140,7 @@ impl Daemon {
         let found = request
             .item_id
             .as_deref()
-            .and_then(crate::relations::ItemId::parse)
+            .and_then(crate::relations::TrackerItemId::parse)
             .and_then(|item| self.work_base(&source, &item));
         let cloned =
             blocking(move || crate::project::clone_worker(&request, found, mise.as_ref(), &paths, &filter)).await?;

@@ -33,28 +33,32 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE sessions ADD COLUMN message_at INTEGER;",
     // 6: work relations (`state/relations.rs`, `crate::relations`): tracker items with their last-known Status and Phase
     // (JSON `Kept` values); workflow entities, planned (no directory, no shape) or started, per source checkout, with
-    // their parent and branch contract (JSON `EntityShape`); their pull requests with last-known state and checks;
-    // the log of kept state changes; the items each session took up, in order; and the workers the daemon made.
-    "CREATE TABLE items (id TEXT PRIMARY KEY, reference TEXT, title TEXT NOT NULL, url TEXT, status TEXT, phase TEXT); \
-     CREATE TABLE entities (id INTEGER PRIMARY KEY, source TEXT NOT NULL, directory TEXT, item TEXT, title TEXT, \
-     parent INTEGER, position INTEGER, shape TEXT, plan TEXT, UNIQUE (source, directory), UNIQUE (source, item), \
-     CHECK ((directory IS NULL) = (shape IS NULL)), CHECK ((item IS NULL) = (title IS NOT NULL))); \
-     CREATE INDEX entities_parent ON entities (parent); \
-     CREATE TABLE pulls (repository TEXT NOT NULL, number INTEGER NOT NULL, entity INTEGER NOT NULL, url TEXT NOT NULL, \
-     head TEXT NOT NULL, target TEXT NOT NULL, part INTEGER, part_title TEXT, state TEXT, checks TEXT, \
-     recorded_at INTEGER NOT NULL, PRIMARY KEY (repository, number), CHECK ((part IS NULL) = (part_title IS NULL))); \
-     CREATE INDEX pulls_entity ON pulls (entity); \
+    // their parent and branch contract (JSON `WorkflowEntityShape`); their pull requests with last-known state and
+    // checks; the log of kept state changes; the tracker items each session took up, in order; and the workers the
+    // daemon made.
+    "CREATE TABLE tracker_items (id TEXT PRIMARY KEY, reference TEXT, title TEXT NOT NULL, url TEXT, status TEXT, \
+     phase TEXT); \
+     CREATE TABLE workflow_entities (id INTEGER PRIMARY KEY, source TEXT NOT NULL, directory TEXT, tracker_item TEXT, \
+     title TEXT, parent INTEGER, position INTEGER, shape TEXT, plan TEXT, UNIQUE (source, directory), \
+     UNIQUE (source, tracker_item), CHECK ((directory IS NULL) = (shape IS NULL)), \
+     CHECK ((tracker_item IS NULL) = (title IS NOT NULL))); \
+     CREATE INDEX workflow_entities_parent ON workflow_entities (parent); \
+     CREATE TABLE pull_requests (repository TEXT NOT NULL, number INTEGER NOT NULL, workflow_entity INTEGER NOT NULL, \
+     url TEXT NOT NULL, head TEXT NOT NULL, target TEXT NOT NULL, part INTEGER, part_title TEXT, state TEXT, \
+     checks TEXT, recorded_at INTEGER NOT NULL, PRIMARY KEY (repository, number), \
+     CHECK ((part IS NULL) = (part_title IS NULL))); \
+     CREATE INDEX pull_requests_workflow_entity ON pull_requests (workflow_entity); \
      CREATE TABLE state_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, change TEXT NOT NULL, \
      source TEXT NOT NULL, at INTEGER NOT NULL); \
      CREATE INDEX state_changes_subject ON state_changes (subject); \
-     CREATE TABLE session_items (session INTEGER NOT NULL, position INTEGER NOT NULL, item TEXT NOT NULL, \
-     taken_at INTEGER NOT NULL, PRIMARY KEY (session, position)); \
+     CREATE TABLE session_tracker_items (session INTEGER NOT NULL, position INTEGER NOT NULL, \
+     tracker_item TEXT NOT NULL, taken_at INTEGER NOT NULL, PRIMARY KEY (session, position)); \
      CREATE TABLE workers (path TEXT PRIMARY KEY, source TEXT NOT NULL, item TEXT, base TEXT NOT NULL, \
      created_at INTEGER NOT NULL);",
-    // 7: a started entity's workflow state (JSON the pi package's schema defines; the daemon doesn't interpret it), and
-    // its revision, which every write of the state compares and bumps.
-    "ALTER TABLE entities ADD COLUMN workflow TEXT; \
-     ALTER TABLE entities ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
+    // 7: a started workflow entity's workflow state (JSON the pi package's schema defines; the daemon doesn't interpret
+    // it), and its revision, which every write of the state compares and bumps.
+    "ALTER TABLE workflow_entities ADD COLUMN workflow TEXT; \
+     ALTER TABLE workflow_entities ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Tables whose rows are this host's identity rather than state an import would lose.
@@ -401,11 +405,11 @@ mod tests {
         );
         assert_eq!(state.drafts().unwrap().len(), 1);
         for table in [
-            "items",
-            "entities",
-            "pulls",
+            "tracker_items",
+            "workflow_entities",
+            "pull_requests",
             "state_changes",
-            "session_items",
+            "session_tracker_items",
             "workers",
         ] {
             let rows: i64 = state
@@ -418,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_version_6_to_entity_state() {
+    fn migrates_version_6_to_workflow_entity_state() {
         let dir = tempfile::tempdir().unwrap();
         let path = db(&dir);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -428,8 +432,8 @@ mod tests {
         }
         conn.execute_batch(
             "INSERT INTO host (id, host_id) VALUES (1, 'h'); \
-             INSERT INTO items (id, title) VALUES ('github:o/r#1', 'Fix'); \
-             INSERT INTO entities (source, directory, item, shape) VALUES ('/p/app', 'tasks/1-fix', 'github:o/r#1', \
+             INSERT INTO tracker_items (id, title) VALUES ('github:o/r#1', 'Fix'); \
+             INSERT INTO workflow_entities (source, directory, tracker_item, shape) VALUES ('/p/app', 'tasks/1-fix', 'github:o/r#1', \
              '{\"kind\":\"task\",\"branch\":{\"name\":\"1-fix\",\"start\":\"main\",\"target\":\"main\"}}');",
         )
         .unwrap();
@@ -441,7 +445,7 @@ mod tests {
         assert!(backup_path(&path, 6).exists());
         let (directory, workflow, revision): (String, Option<String>, i64) = state
             .conn
-            .query_row("SELECT directory, workflow, revision FROM entities", [], |r| {
+            .query_row("SELECT directory, workflow, revision FROM workflow_entities", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .unwrap();

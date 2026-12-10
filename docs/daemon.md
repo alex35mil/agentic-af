@@ -1205,7 +1205,7 @@ them as `untrusted`.
 
 Facts about this host, as opposed to what you decide, are in the daemon's SQLite database next to its socket
 (`~/.local/state/piton/piton.db`): this host's identity (`host_id`), your trust decision per repository (above), your
-sessions and drafts, and the work relations the workflows record (items, Tasks and Epics, pull requests, the workers
+sessions and drafts, and the work relations the workflows record (tracker items, Tasks and Epics, pull requests, the workers
 Piton made). It holds no
 preferences. Deleting it resets this host's state; configuration is unaffected. A database newer than the binary
 refuses to start; an older one is migrated after a `.v<N>.bak` copy.

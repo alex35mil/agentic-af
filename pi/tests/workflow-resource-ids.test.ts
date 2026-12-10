@@ -110,7 +110,7 @@ describe("recorded resource IDs", () => {
                 (await stored()).map((ids) => ids.scope.kind),
                 ["github-project-item", "linear-project", "linear-issue"],
             )
-            const pulls = fakeDaemon.source(root).pulls.map((pull) => [pull.repository, pull.number, pull.head])
+            const pulls = fakeDaemon.source(root).pullRequests.map((pull) => [pull.repository, pull.number, pull.head])
             assert.deepEqual(pulls, [["alex/example", 3, "7-example"]])
             // What a read returns is a copy.
             const returned = await resolveCachedResourceIds(directory, projectItem.scope)
@@ -185,7 +185,7 @@ describe("recorded resource IDs", () => {
             await invalidateResourceIds(directory, projectItem.scope)
             assert.deepEqual(await stored(), [])
             await invalidateResourceIds(directory, pullRequest.scope)
-            assert.deepEqual(fakeDaemon.source(root).pulls, [])
+            assert.deepEqual(fakeDaemon.source(root).pullRequests, [])
             assert.equal(await resolveCachedResourceIds(directory, pullRequest.scope), undefined)
         } finally {
             cleanup()

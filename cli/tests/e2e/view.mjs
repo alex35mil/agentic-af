@@ -1355,15 +1355,15 @@ const tests = {
         const pi = JSON.parse((await c.req("session.tool_output", { session: recorder, call_id: envTool.call_id })).content[0].text);
         const taskDir = join(repo, ".piton/.local/tasks/12-fix-login-flow");
         const started = await agentRequest(pi.relay, pi.token, {
-            type: "entity_started",
+            type: "workflow_entity_started",
             directory: taskDir,
             owner: { kind: "tracked", item },
             shape: { kind: "task", branch: { name: "12-fix-login-flow", start: "main", target: "main" } },
             workflow: { kind: "bugfix" },
         });
         assert.equal(started.type, "relations", JSON.stringify(started));
-        const pullRecorded = await agentRequest(pi.relay, pi.token, {
-            type: "pull_recorded",
+        const pullRequestRecorded = await agentRequest(pi.relay, pi.token, {
+            type: "pull_request_recorded",
             directory: taskDir,
             repository: "me/repo",
             number: 77,
@@ -1371,7 +1371,7 @@ const tests = {
             head: "12-fix-login-flow",
             target: "main",
         });
-        assert.equal(pullRecorded.type, "relations", JSON.stringify(pullRecorded));
+        assert.equal(pullRequestRecorded.type, "relations", JSON.stringify(pullRequestRecorded));
         const recorded = await c
             .wait(
                 (m) => m.type === "context" && m.session === drafted.key && m.context.work?.current?.pull_requests?.some((p) => p.number === 77),

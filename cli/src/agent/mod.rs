@@ -17,7 +17,7 @@
 //!   approved.
 //! - [`lift`]: tokens that widen pi's live sandbox, and the addon pi consumes them with.
 //! - [`workers`]: worker operations an agent asks for: `[workers.permissions]`, the user's questions, and the operation.
-//! - [`relations`]: work relations the workflow tools record and read: entities, pull requests, kept state.
+//! - [`relations`]: work relations the workflow tools record and read: workflow entities, pull requests, kept state.
 
 pub mod answer;
 pub mod block;

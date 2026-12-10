@@ -181,7 +181,7 @@ function pullIds(
     scope: Extract<ResourceIdsScope, { kind: "github-pull-request" }>,
 ): ResourceIds | undefined {
     const repository = `${scope.repository.owner}/${scope.repository.repo}`.toLowerCase()
-    const pull = [...entity.pulls]
+    const pull = [...entity.pullRequests]
         .reverse()
         .find((p) => p.repository === repository && p.head === scope.head && p.target === scope.target)
     return pull ? parseResourceIds({ scope, value: { number: pull.number, url: pull.url } }) : undefined
@@ -204,8 +204,8 @@ export async function readCachedResourceIds(
 }
 
 /**
- * Records IDs established from evidence: a PR as the entity's PR (`pull_recorded`, with its part's title when the
- * entity ships in parts), anything else in its stored IDs, replacing the same kind.
+ * Records IDs established from evidence: a PR as the entity's PR (`pull_request_recorded`, with its part's title when
+ * the entity ships in parts), anything else in its stored IDs, replacing the same kind.
  */
 export async function recordResourceIds(entityDirectory: string, raw: readonly unknown[]): Promise<ResourceIds[]> {
     const resourceIds = raw.map(parseResourceIds)
@@ -220,7 +220,7 @@ export async function recordResourceIds(entityDirectory: string, raw: readonly u
     for (const ids of resourceIds) {
         if (!isResourceIdsKind(ids, "github-pull-request")) continue
         const part = partTitle(entity, ids.scope.head)
-        await entityRelations(entityDirectory).pullRecorded({
+        await entityRelations(entityDirectory).pullRequestRecorded({
             directory: entityDirectory,
             repository: `${ids.scope.repository.owner}/${ids.scope.repository.repo}`,
             number: ids.value.number,
@@ -279,7 +279,7 @@ export async function invalidateResourceIds(entityDirectory: string, rawScope: u
     if (scope.kind === "github-pull-request") {
         const ids = pullIds(entity, scope)
         if (ids && isResourceIdsKind(ids, "github-pull-request"))
-            await entityRelations(entityDirectory).pullForgotten(
+            await entityRelations(entityDirectory).pullRequestForgotten(
                 entityDirectory,
                 `${scope.repository.owner}/${scope.repository.repo}`,
                 ids.value.number,

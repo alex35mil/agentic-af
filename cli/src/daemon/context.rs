@@ -25,7 +25,8 @@ use std::{
 use super::{Daemon, lock};
 use crate::{
     relations::{
-        ItemId, ItemStatus, ItemView, Kept, Lifecycle, RecordedPull, Source, TakenItem, TrackerItem, WorkRecord,
+        Kept, Lifecycle, RecordedPullRequest, SessionTrackerItem, Source, TrackerItem, TrackerItemId,
+        TrackerItemStatus, TrackerItemView, WorkRecord,
     },
     session::{
         ContextWanted, SessionCmd, SessionKey,
@@ -108,13 +109,13 @@ impl SessionReads {
     }
 
     /// The live read to reuse for `items` and `pulls`: one younger than [`LIVE_FOR`] that read every one of them.
-    fn reusable(&self, items: &[ItemId], pulls: &[u64]) -> Option<LastRead> {
+    fn reusable(&self, items: &[TrackerItemId], pulls: &[u64]) -> Option<LastRead> {
         self.live
             .as_ref()
             .filter(|(at, live)| {
                 at.elapsed() < LIVE_FOR
                     && items.iter().all(|i| live.items_read.contains(i))
-                    && pulls.iter().all(|p| live.pulls_read.contains(p))
+                    && pulls.iter().all(|p| live.pull_requests_read.contains(p))
             })
             .map(|(_, live)| live.clone())
     }
@@ -130,8 +131,8 @@ impl SessionReads {
 #[derive(Clone, Default, Debug, PartialEq)]
 struct LastRead {
     /// The items and pull requests it asked about: a list with one it didn't is read again.
-    items_read: Vec<ItemId>,
-    pulls_read: Vec<u64>,
+    items_read: Vec<TrackerItemId>,
+    pull_requests_read: Vec<u64>,
     problems: Vec<Problem>,
     /// Unix ms.
     at: u64,
@@ -436,13 +437,13 @@ impl Daemon {
         let daemon = self.clone();
         tokio::task::spawn_blocking(move || {
             let source = record.project.clone();
-            let taken = daemon.session_items(&source, key);
+            let taken = daemon.session_tracker_items(&source, key);
             let current = taken
                 .last()
                 .map(|taken| taken.item.item.clone())
                 .or_else(|| record.item.clone());
             let work = current.as_ref().and_then(|item| daemon.work(&source, &item.id));
-            let kept = current.as_ref().and_then(|item| daemon.kept_item(&item.id));
+            let kept = current.as_ref().and_then(|item| daemon.kept_tracker_item(&item.id));
             let base = daemon.worker_base(&workspace, &source);
             let branch = crate::project::diff::branch(&workspace);
             let diff = base.as_deref().and_then(|base| {
@@ -495,11 +496,11 @@ impl Daemon {
     }
 
     /// Reads the tracker and forge for `items` and `pulls`, as the session's workspace reaches them.
-    async fn read_live(&self, workspace: &std::path::Path, items: &[ItemId], pulls: &[u64]) -> LiveRead {
+    async fn read_live(&self, workspace: &std::path::Path, items: &[TrackerItemId], pulls: &[u64]) -> LiveRead {
         let at = crate::session::now_ms();
         let covered = LastRead {
             items_read: items.to_vec(),
-            pulls_read: pulls.to_vec(),
+            pull_requests_read: pulls.to_vec(),
             problems: Vec::new(),
             at,
         };
@@ -518,7 +519,7 @@ impl Daemon {
         }
         LiveRead {
             last: LastRead {
-                pulls_read: covered_pulls(pulls, &read),
+                pull_requests_read: covered_pulls(pulls, &read),
                 problems: read
                     .problems
                     .iter()
@@ -546,10 +547,10 @@ impl Daemon {
                 url: state.url.or(item.url),
                 ..item
             };
-            self.item_read(&facts, state.status, state.phase, at);
+            self.tracker_item_read(&facts, state.status, state.phase, at);
         }
         if let Some((repository, pulls)) = live.pulls {
-            self.pulls_read(
+            self.pull_requests_read(
                 &repository,
                 pulls.into_iter().map(|p| (p.number, p.state, p.checks)),
                 at,
@@ -591,9 +592,9 @@ struct Local {
     source: std::path::PathBuf,
     workspace: std::path::PathBuf,
     current: Option<TrackerItem>,
-    kept: Option<ItemView>,
+    kept: Option<TrackerItemView>,
     work: Option<WorkRecord>,
-    taken: Vec<TakenItem>,
+    taken: Vec<SessionTrackerItem>,
     branch: Option<String>,
     base: Option<String>,
     diff: Option<crate::project::diff::Diff>,
@@ -603,21 +604,21 @@ struct Local {
 impl Local {
     /// What the live read covers: the current item and its children, and the current item's own pull requests and
     /// each child's latest.
-    fn live_scope(&self) -> (Vec<ItemId>, Vec<u64>) {
-        let mut items: Vec<ItemId> = self.current.iter().map(|item| item.id.clone()).collect();
+    fn live_scope(&self) -> (Vec<TrackerItemId>, Vec<u64>) {
+        let mut items: Vec<TrackerItemId> = self.current.iter().map(|item| item.id.clone()).collect();
         let mut pulls = Vec::new();
         if let Some(work) = &self.work {
             pulls.extend(work.pull_requests.iter().map(|p| p.number));
             for child in &work.children {
                 items.push(child.item.item.id.clone());
-                pulls.extend(child.pull.iter().map(|p| p.number));
+                pulls.extend(child.pull_request.iter().map(|p| p.number));
             }
         }
         (items, pulls)
     }
 
     /// The facts as the relations name the item `id`: the current item or one of its children.
-    fn known_item(&self, id: &ItemId) -> Option<TrackerItem> {
+    fn known_item(&self, id: &TrackerItemId) -> Option<TrackerItem> {
         let current = self.current.iter().filter(|item| &item.id == id).cloned();
         let children = self
             .work
@@ -655,7 +656,7 @@ impl Local {
 
 /// When the tracker or forge last confirmed what the current item shows: the newest read among its Status, Phase, and
 /// its own pull requests' state and checks. None while only intents are kept.
-fn checked_at(kept: Option<&ItemView>, work: Option<&WorkRecord>) -> Option<u64> {
+fn checked_at(kept: Option<&TrackerItemView>, work: Option<&WorkRecord>) -> Option<u64> {
     fn read<T>(kept: Option<&Kept<T>>) -> Option<u64> {
         kept.and_then(|kept| match kept.source {
             Source::Read => Some(kept.at),
@@ -673,11 +674,11 @@ fn checked_at(kept: Option<&ItemView>, work: Option<&WorkRecord>) -> Option<u64>
 }
 
 /// A Status as the tracker names it, when the tracker's names are known.
-fn status_name(names: Option<&Names>, id: &ItemId, status: Option<&Kept<ItemStatus>>) -> Option<String> {
+fn status_name(names: Option<&Names>, id: &TrackerItemId, status: Option<&Kept<TrackerItemStatus>>) -> Option<String> {
     names.zip(status).map(|(names, kept)| names.status(id, &kept.value))
 }
 
-fn pull_request(pull: RecordedPull) -> PullRequest {
+fn pull_request(pull: RecordedPullRequest) -> PullRequest {
     PullRequest {
         number: pull.number,
         url: pull.url,
@@ -687,15 +688,15 @@ fn pull_request(pull: RecordedPull) -> PullRequest {
 }
 
 /// Whether a kept Status is finished: Done or Canceled. None while it isn't (or isn't known, or isn't mapped).
-fn finished(status: Option<&Kept<ItemStatus>>) -> Option<Lifecycle> {
+fn finished(status: Option<&Kept<TrackerItemStatus>>) -> Option<Lifecycle> {
     match status.map(|kept| &kept.value) {
-        Some(ItemStatus::Lifecycle {
+        Some(TrackerItemStatus::Lifecycle {
             lifecycle: lifecycle @ (Lifecycle::Done | Lifecycle::Canceled),
         }) => Some(*lifecycle),
-        Some(ItemStatus::Lifecycle {
+        Some(TrackerItemStatus::Lifecycle {
             lifecycle: Lifecycle::Backlog | Lifecycle::Todo | Lifecycle::InProgress | Lifecycle::InReview,
         })
-        | Some(ItemStatus::Unmapped { .. })
+        | Some(TrackerItemStatus::Unmapped { .. })
         | None => None,
     }
 }
@@ -704,7 +705,7 @@ fn finished(status: Option<&Kept<ItemStatus>>) -> Option<Lifecycle> {
 /// a parent's children with their Status and latest pull request.
 fn current_item(
     item: &TrackerItem,
-    kept: Option<ItemView>,
+    kept: Option<TrackerItemView>,
     record: Option<WorkRecord>,
     names: Option<&Names>,
 ) -> CurrentItem {
@@ -739,7 +740,7 @@ fn current_item(
                     reference: view.item.reference,
                     title: view.item.title,
                     url: view.item.url,
-                    pull_request: child.pull.map(pull_request),
+                    pull_request: child.pull_request.map(pull_request),
                 }
             })
             .collect(),
@@ -747,7 +748,7 @@ fn current_item(
 }
 
 /// Work › History: the items the session took up, in order, the last as current; only when there's more than one.
-fn work_history(taken: &[TakenItem], names: Option<&Names>) -> Option<WorkHistory> {
+fn work_history(taken: &[SessionTrackerItem], names: Option<&Names>) -> Option<WorkHistory> {
     if taken.len() < 2 {
         return None;
     }
@@ -767,7 +768,7 @@ fn work_history(taken: &[TakenItem], names: Option<&Names>) -> Option<WorkHistor
                 (false, Some(Lifecycle::Done | Lifecycle::Canceled)) => HistoryState::Finished {
                     status,
                     pull_request: taken
-                        .pull
+                        .pull_request
                         .as_ref()
                         .and_then(|p| p.state.as_ref())
                         .map(|kept| kept.value),
@@ -855,14 +856,14 @@ mod tests {
         session::context::{Checks, PullState},
     };
 
-    fn id(n: u64) -> ItemId {
+    fn id(n: u64) -> TrackerItemId {
         format!("github:me/app#{n}").parse().unwrap()
     }
 
     fn answered() -> LastRead {
         LastRead {
             items_read: vec![id(514)],
-            pulls_read: vec![563],
+            pull_requests_read: vec![563],
             problems: vec![],
             at: 1,
         }
@@ -893,19 +894,19 @@ mod tests {
         }
     }
 
-    fn view(n: u64, lifecycle: Option<Lifecycle>) -> ItemView {
-        ItemView {
+    fn view(n: u64, lifecycle: Option<Lifecycle>) -> TrackerItemView {
+        TrackerItemView {
             item: TrackerItem {
                 url: Some(format!("https://github.com/me/app/issues/{n}")),
                 ..item(n)
             },
-            status: lifecycle.map(|lifecycle| kept(ItemStatus::Lifecycle { lifecycle })),
+            status: lifecycle.map(|lifecycle| kept(TrackerItemStatus::Lifecycle { lifecycle })),
             phase: None,
         }
     }
 
-    fn pull(number: u64, state: PullState) -> RecordedPull {
-        RecordedPull {
+    fn pull(number: u64, state: PullState) -> RecordedPullRequest {
+        RecordedPullRequest {
             repository: Repository::try_from("me/app".to_string()).unwrap(),
             number,
             url: format!("https://github.com/me/app/pull/{number}"),
@@ -914,7 +915,7 @@ mod tests {
         }
     }
 
-    fn local(current: Option<TrackerItem>, taken: Vec<TakenItem>) -> Local {
+    fn local(current: Option<TrackerItem>, taken: Vec<SessionTrackerItem>) -> Local {
         Local {
             sequence: 1,
             source: "/p/app".into(),
@@ -937,7 +938,7 @@ mod tests {
     fn the_current_item_shows_the_kept_state_by_the_trackers_names() {
         let names = crate::tracker::live::tests::names();
         let names = Some(&names);
-        let kept_view = ItemView {
+        let kept_view = TrackerItemView {
             phase: Some(kept(Some(Phase::SelfReview))),
             ..view(514, Some(Lifecycle::InProgress))
         };
@@ -947,22 +948,22 @@ mod tests {
             children: vec![
                 ChildRecord {
                     item: view(1, Some(Lifecycle::Done)),
-                    pull: Some(pull(570, PullState::Merged)),
+                    pull_request: Some(pull(570, PullState::Merged)),
                 },
                 ChildRecord {
                     item: view(2, Some(Lifecycle::Canceled)),
-                    pull: None,
+                    pull_request: None,
                 },
                 ChildRecord {
-                    item: ItemView {
-                        status: Some(kept(ItemStatus::Unmapped { name: "Blocked".into() })),
+                    item: TrackerItemView {
+                        status: Some(kept(TrackerItemStatus::Unmapped { name: "Blocked".into() })),
                         ..view(3, None)
                     },
-                    pull: None,
+                    pull_request: None,
                 },
                 ChildRecord {
                     item: view(4, None),
-                    pull: None,
+                    pull_request: None,
                 },
             ],
         };
@@ -1000,8 +1001,8 @@ mod tests {
             ]
         );
 
-        let unmapped = ItemView {
-            status: Some(kept(ItemStatus::Unmapped { name: "Blocked".into() })),
+        let unmapped = TrackerItemView {
+            status: Some(kept(TrackerItemStatus::Unmapped { name: "Blocked".into() })),
             phase: Some(kept(None)),
             ..kept_view
         };
@@ -1022,9 +1023,9 @@ mod tests {
     #[test]
     fn work_history_lists_the_sessions_items_in_order() {
         let names = crate::tracker::live::tests::names();
-        let taken = |n, lifecycle, pull: Option<RecordedPull>, changed_at| TakenItem {
+        let taken = |n, lifecycle, pull: Option<RecordedPullRequest>, changed_at| SessionTrackerItem {
             item: view(n, lifecycle),
-            pull,
+            pull_request: pull,
             changed_at,
         };
         assert_eq!(
@@ -1086,9 +1087,9 @@ mod tests {
     /// were read for, History beside it.
     #[test]
     fn the_work_box_needs_an_item_or_a_branch_row() {
-        let taken = |n| TakenItem {
+        let taken = |n| SessionTrackerItem {
             item: view(n, None),
-            pull: None,
+            pull_request: None,
             changed_at: None,
         };
         let facts = local(Some(item(2)), vec![taken(1), taken(2)]).facts(vec![]);
@@ -1113,9 +1114,9 @@ mod tests {
     /// intents don't count. The live read covers the current item, its children, its own PRs, and each child's latest.
     #[test]
     fn the_age_is_the_last_read_and_the_live_read_covers_the_children() {
-        let kept_view = ItemView {
+        let kept_view = TrackerItemView {
             status: Some(intended(
-                ItemStatus::Lifecycle {
+                TrackerItemStatus::Lifecycle {
                     lifecycle: Lifecycle::InProgress,
                 },
                 900,
@@ -1140,16 +1141,16 @@ mod tests {
             children: vec![
                 ChildRecord {
                     item: view(1, None),
-                    pull: Some(pull(570, PullState::Merged)),
+                    pull_request: Some(pull(570, PullState::Merged)),
                 },
                 ChildRecord {
                     item: view(2, None),
-                    pull: None,
+                    pull_request: None,
                 },
             ],
         };
         assert_eq!(checked_at(Some(&kept_view), Some(&record)), Some(400));
-        let intents_only = ItemView {
+        let intents_only = TrackerItemView {
             phase: None,
             ..kept_view.clone()
         };
@@ -1189,7 +1190,7 @@ mod tests {
             live: Some((
                 Instant::now(),
                 LastRead {
-                    pulls_read: pulls,
+                    pull_requests_read: pulls,
                     ..answered()
                 },
             )),

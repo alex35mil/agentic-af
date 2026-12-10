@@ -887,7 +887,7 @@ describe("workflow domain", () => {
             } as never).catch(() => undefined)
             await assert.rejects(
                 () => readEntityStatus(path.join(cwd, local)),
-                /lives under|can't be local|unknown_entity/,
+                /lives under|can't be local|unknown_workflow_entity/,
             )
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
@@ -906,7 +906,7 @@ describe("workflow domain", () => {
             await writeEntityStatus(directory, { ...status, parts: { shipped: [], current: working } } as EntityStatus)
             assert.equal((await readEntityStatus(directory)).entity, "task")
             // A shipped part is its PR's record: the prefix check below reads it.
-            await entityRelations(directory).pullRecorded({
+            await entityRelations(directory).pullRequestRecorded({
                 directory,
                 repository: "example/project",
                 number: 1,

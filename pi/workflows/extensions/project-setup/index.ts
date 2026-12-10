@@ -459,7 +459,7 @@ async function inspectBoundEntityTrackers(
 ): Promise<{ state: "listed"; entities: BoundEntityTracker[] } | { state: "unknown"; reason: string }> {
     let listed
     try {
-        listed = await relations(root, "Listing the work bound to a tracker").entities()
+        listed = await relations(root, "Listing the work bound to a tracker").workflowEntities()
     } catch (error) {
         return { state: "unknown", reason: error instanceof Error ? error.message : String(error) }
     }

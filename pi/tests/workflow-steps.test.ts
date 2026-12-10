@@ -886,7 +886,7 @@ describe("workflow step tools", () => {
                 assert.deepEqual(result.next[3].arguments, { entityDir: f.entityDir, evidence: merged })
                 // The daemon keeps the PR merged and the issue Done with no Phase, as the tool set them.
                 const source = fakeDaemon.source(f.root)
-                assert.equal(source.pulls.find((pull) => pull.number === 7)?.state?.value, "merged")
+                assert.equal(source.pullRequests.find((pull) => pull.number === 7)?.state?.value, "merged")
                 const item = source.items.get("github:alex/example#23")
                 assert.deepEqual(item?.status?.value, { kind: "lifecycle", lifecycle: "done" })
                 assert.equal(item?.phase?.value, null)

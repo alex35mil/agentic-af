@@ -1254,7 +1254,7 @@ async fn linear_links_to_another_team_are_refused() {
 /// are kept; the current item missing fails the read.
 #[tokio::test]
 async fn the_live_read_keeps_the_items_a_partial_answer_has() {
-    use crate::relations::{ItemId, ItemStatus, Lifecycle};
+    use crate::relations::{Lifecycle, TrackerItemId, TrackerItemStatus};
     let issue = |status: &str| {
         json!({"url": "https://u", "projectItems": {"nodes": [
             {"project": {"number": 2, "owner": {"login": "o"}}, "status": {"name": status}, "phase": null}
@@ -1288,7 +1288,7 @@ async fn the_live_read_keeps_the_items_a_partial_answer_has() {
     })
     .await;
     let github = TrackerProvider::GitHub(Box::new(github_config(false)));
-    let ids: Vec<ItemId> = [
+    let ids: Vec<TrackerItemId> = [
         "github:o/r#1",
         "github:o/r#2",
         "github:o/r#3",
@@ -1305,7 +1305,7 @@ async fn the_live_read_keeps_the_items_a_partial_answer_has() {
         .iter()
         .map(|(id, s)| (id.to_string(), s.status.clone()))
         .collect();
-    let lifecycle = |lifecycle| Some(ItemStatus::Lifecycle { lifecycle });
+    let lifecycle = |lifecycle| Some(TrackerItemStatus::Lifecycle { lifecycle });
     assert_eq!(
         statuses,
         [
@@ -1347,7 +1347,7 @@ async fn the_live_read_keeps_the_items_a_partial_answer_has() {
     })
     .await;
     let linear = TrackerProvider::Linear(Box::new(linear_config()));
-    let ids: Vec<ItemId> = ["linear:issue:a", "linear:issue:gone"]
+    let ids: Vec<TrackerItemId> = ["linear:issue:a", "linear:issue:gone"]
         .iter()
         .map(|id| id.parse().unwrap())
         .collect();
@@ -1375,7 +1375,7 @@ async fn the_live_read_keeps_the_items_a_partial_answer_has() {
 #[tokio::test]
 async fn the_live_read_finds_an_issues_part_prs() {
     use crate::{
-        relations::{ItemId, Repository},
+        relations::{Repository, TrackerItemId},
         session::context::{Checks, PullState},
     };
     let pr = |number: u64, repository: &str, body: &str, state: &str, closed: Option<&str>| {
@@ -1422,7 +1422,7 @@ async fn the_live_read_finds_an_issues_part_prs() {
         .unwrap();
     assert_eq!(parts.len(), 1, "the issue the forge can't see is left out");
     let (item, found) = &parts[0];
-    assert_eq!(*item, "github:o/r#7".parse::<ItemId>().unwrap());
+    assert_eq!(*item, "github:o/r#7".parse::<TrackerItemId>().unwrap());
     assert_eq!(
         found
             .iter()

@@ -587,7 +587,7 @@ export async function resolveDefaultBranch(root: string): Promise<string> {
  */
 async function recordedDefaultBranches(root: string): Promise<string[]> {
     const branches = new Set<string>()
-    for (const entity of await relations(root, "workflow tools").entities()) {
+    for (const entity of await relations(root, "workflow tools").workflowEntities()) {
         const top = entity.directory.split("/").length === 2
         if (!top) continue
         switch (entity.shape.kind) {
