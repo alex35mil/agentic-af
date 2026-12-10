@@ -20,7 +20,7 @@ struct DiagramInspector: View {
     @Environment(ActionHandler.self) private var actions
 
     var body: some View {
-        InspectorFrame(title: "Mermaid") {
+        InspectorFrame {
             PitonSegmented(
                 selection: Binding(get: { page }, set: { actions.inspector = actions.inspector?.showing($0) }),
                 options: [(.drawing, "Diagram"), (.source, "Source")]
@@ -31,7 +31,8 @@ struct DiagramInspector: View {
             // ⌘C is the Edit menu's, not a binding: the Inspector answers it (`pressInInspector`), and the button shows
             // its check then too.
             PitonCopyButton(
-                help("Copy diagram source", KeyChord(.c, [.command])), copiedElsewhere: actions.copiedInspected
+                help("Copy diagram source", KeyChord(.c, [.command])), look: .control,
+                copiedElsewhere: actions.copiedInspected
             ) { diagram.source }
         } content: {
             switch page {

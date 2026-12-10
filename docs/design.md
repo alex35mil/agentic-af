@@ -1569,8 +1569,8 @@ The Inspector: one part of a session looked into on its own, in a view that take
 hidden and the conversation is under it, still watched (`SessionInspector`: the session and what it inspects, a
 diagram now; code at the session's checkout and diffs are later kinds). It's pushed on the detail column's navigation
 stack, so the system's back closes it (iPhone's button and edge swipe), as do its bar's back button, Esc, and ⌘W;
-showing another session closes it too. Its bar has a quiet back button and the kind's title, the kind's view switch
-centered (a diagram's Diagram | Source, ⇥), and its actions at the end (copy, ⌘C); the diagram zooms and pans (on the Mac, dragging it with the mouse moves it). The bar's
+showing another session closes it too. Its bar has a quiet back button, the kind's view switch
+centered (a diagram's Diagram | Source, ⇥), and its actions at the end, drawn as the back button is (copy, ⌘C); the diagram zooms and pans (on the Mac, dragging it with the mouse moves it). The bar's
 controls never take keyboard focus: every one has its key. It isn't a modal, and has its own keymap context, so
 a later kind can give Esc its own meaning. The prompt box gives up focus while it shows.
 
