@@ -820,24 +820,28 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
     - `actions`, each tagged by `type`: what the call does, as a tool block's collapsed line counts it: `read`, `ran` (a
       shell command), `edited {file}` (an `edit` or a `write`, by its file's name), `searched` (`web_search`),
       `fetched` (`fetch`), `called {server}` (an MCP tool, `mcp__<server>__<tool>`, by its server as people read it:
-      "GitHub"), `reviewed {signoff?}` (the `review` tool, by its report's signoff), `used {tool}` (any other tool). One
-      action for most calls; a `codemode` call is never one, but the calls its script made, each by its name.
+      "GitHub"), `reviewed {signoff}` (any call whose result declares a review view, by its signoff, whatever the tool's
+      name: `review`, `review_task`, `review_epic`, `review_pull_request`), `used {tool}` (any other tool). One action
+      for most calls; a `codemode` call is never one, but the calls its script made, each by its view or else its name.
     - `kind`, tagged by `type`: `read {path, lines?}` (the lines it returned, once done: pi's count when pi cut the
       file, else the text's, at most the `limit` asked for), `bash {command}`, `edit {path}`, `write {path}` (their
       diff via `session.tool_diff`), `codemode {code, calls}`, and `other {input?}` for every other tool (its first
       string argument among `url`, `path`, `file_path`, `query`, `command`, `cmd`, `pattern`, else its arguments as
       compact JSON). pi's arguments stay in the core.
     - `calls`: the calls a `codemode` script made, from pi's `details.calls` while it runs and in its persisted
-      result: `{name, args, status, duration_ms?, error?}`, `status` `running`, `done`, `error`, `cancelled`,
+      result: `{name, args, status, duration_ms?, error?, view?}`, `status` `running`, `done`, `error`, `cancelled`,
       `rejected`, or `aborted`. Those calls emit their own tool events with `parentToolCallId`; the view ignores them,
-      so they're never items (as pi keeps them out of the transcript).
+      so they're never items (as pi keeps them out of the transcript). pi never keeps a nested call's result, so the
+      pi package's codemode wrapper (`extensions/permissions/codemode.ts`) carries each call's declared view in the
+      script's own result, `details.views` keyed by the call's id (`<parent>/<n>`, the id `details.calls` lists), in
+      its updates and its end; `view` is that, validated as a call's own is.
     - `view`: a view the tool declared in its result's `details.view`, tagged by `type`
       (`cli/src/session/tool_view.rs`; the pi package's convention is `extensions/__lib/tool-view.ts`). The core keys on
       what the result declares, never on the tool's name, and sends a view only when it's one the core knows and it
       matches exactly; otherwise there's none and the call draws by its kind. A later result without one keeps it.
       Today's one view is `review {findings: [{id, title, severity: blocking|note, problem, use_case, impact,
-      resolution, user_decision?}], signoff: approved|blocked}`, which the `review` tool declares from its validated
-      report.
+      resolution, user_decision?}], signoff: approved|blocked}`, which every review tool (`review`, `review_task`,
+      `review_epic`, `review_pull_request`) declares from its validated report.
     - `status`: `pending`, `running`, `done`, `error`, `rejected`, `aborted`. A finished result whose text starts with
       `[accepted]`, `[rejected]`, or `[aborted]` (pi.nvim's convention, which the permissions extension follows) is
       `done`, `rejected`, or `aborted` whatever pi's error flag says, and the prefix is cut from the preview;
@@ -1602,8 +1606,9 @@ run stopped mid-call reads "Stopped · …" in the warning color. Expanded, in a
 the conversation's visible height, each call is a row: a status dot, the tool, what it works on, and its `summary`
 and time, finer under 10 seconds ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`
 its path; `bash` and other tools their input and output, collapsed to the first input line and the last output line
-when longer; `codemode` its script (10 lines), its nested calls (status, name, arguments, duration, error), and its
-output (5 lines), likewise; `edit` and `write` their path and diff in `PitonCode` (the first 20 rows until expanded).
+when longer; `codemode` its script (10 lines), its nested calls (status, name, arguments, duration, error, and under a
+call the view it declared: a review's signoff, counts, and findings, as below, without a card), and its output (5
+lines), likewise; `edit` and `write` their path and diff in `PitonCode` (the first 20 rows until expanded).
 A call that declared a view draws it instead of its kind: a review shows its signoff as a badge with its findings'
 counts and each finding with its severity badge, id, and title, opening to its problem, use case, impact, resolution,
 and any decision it needs. One view (`ToolCallView`) picks the renderer: the declared view, else the call's kind. A

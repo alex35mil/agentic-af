@@ -1,44 +1,68 @@
 import PitonKit
 import SwiftUI
 
-/// A view a tool declared in its result (`ToolView`), drawn in place of its kind: the one switch over the views.
+/// A view a tool declared in its result (`ToolView`): the one switch over the views. A call's own view is drawn in place
+/// of its kind, as a card; a script's call's is drawn under that call's row in the script's block, which already names it.
 struct DeclaredToolView: View {
-    let call: ToolDisplay
+    /// Where the view is drawn.
+    enum Placement {
+        /// In place of a call's kind: a card headed by its status and its tool.
+        case call(ToolDisplay)
+        /// Under a script's call's row, which shows its status and tool.
+        case nested
+    }
+
+    let placement: Placement
     let view: ToolView
 
     var body: some View {
         switch view {
         case .review(let findings, let signoff):
-            ReviewView(call: call, findings: findings, signoff: signoff)
+            ReviewView(placement: placement, findings: findings, signoff: signoff)
         }
     }
 }
 
-/// A review's report: a card with its signoff and counts, then each finding, expandable to all it says.
+/// A review's report: its signoff and counts, then each finding, expandable to all it says. A call's own is a card.
 private struct ReviewView: View {
-    let call: ToolDisplay
+    let placement: DeclaredToolView.Placement
     let findings: [ReviewFinding]
     let signoff: ReviewSignoff
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var typography
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.space.s) {
-            ToolStatusLabel(status: call.item.status)
-            summary
-            if findings.isEmpty {
-                Text("No findings.").font(typography.content(.callout)).foregroundStyle(theme.secondary)
+        switch placement {
+        case .call(let call):
+            VStack(alignment: .leading, spacing: theme.space.s) {
+                ToolStatusLabel(status: call.item.status)
+                summary(name: call.item.name)
+                report
             }
-            ForEach(findings, id: \.id) { finding in
-                FindingRow(finding: finding)
+            .pitonCard(border: signoffRole.colors(theme).fg.opacity(0.4), marker: signoffRole.colors(theme).fg)
+        case .nested:
+            VStack(alignment: .leading, spacing: theme.space.s) {
+                summary(name: nil)
+                report
             }
         }
-        .pitonCard(border: signoffRole.colors(theme).fg.opacity(0.4), marker: signoffRole.colors(theme).fg)
     }
 
-    private var summary: some View {
+    @ViewBuilder private var report: some View {
+        if findings.isEmpty {
+            Text("No findings.").font(typography.content(.callout)).foregroundStyle(theme.secondary)
+        }
+        ForEach(findings, id: \.id) { finding in
+            FindingRow(finding: finding)
+        }
+    }
+
+    /// The signoff and counts, after the tool's name when nothing above names it.
+    private func summary(name: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(call.item.name).font(typography.data(.callout)).foregroundStyle(theme.text)
+            if let name {
+                Text(name).font(typography.data(.callout)).foregroundStyle(theme.text)
+            }
             PitonBadge(signoff == .approved ? "Approved" : "Blocked", role: signoffRole)
             Text(counts).font(typography.data(.caption)).foregroundStyle(theme.secondary)
         }

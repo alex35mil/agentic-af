@@ -12,11 +12,14 @@ import {
     type ReviewAgentRunResult,
 } from "./agent.js"
 import { fence } from "./prompt.js"
+import { withView } from "../../__lib/tool-view.js"
 import {
     parseReviewReport,
     renderReviewDocument,
     renderReviewFindings,
     reviewAgentOutputInstructions,
+    reviewView,
+    type ReviewView,
     type ReviewFinding,
     type ReviewReport,
     type ReviewResponse,
@@ -62,6 +65,17 @@ export function renderReviewRoundResult(report: ReviewReport, round: number, not
     return [notice, `**Review round:** ${round}`, renderReviewDocument(report).trimEnd()]
         .filter((part) => part !== undefined)
         .join("\n\n")
+}
+
+/**
+ * The `details` of a successful review round's result: the review view its report declares (`__lib/tool-view.ts`), so
+ * clients show its signoff and findings, with the fields the calling tool keeps of its own.
+ */
+export function reviewRoundDetails<T extends object>(
+    report: ReviewReport,
+    own: T,
+): T & { view: ReviewView; signoff: ReviewReport["signoff"] } {
+    return { ...own, ...withView(reviewView(report)), signoff: report.signoff }
 }
 
 export async function executeReviewRound(

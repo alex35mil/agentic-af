@@ -139,7 +139,8 @@ public struct ToolRunSummary: Sendable, Hashable {
         var counts: [Key: Int] = [:]
         var files: [String] = []
         var tools: [String] = []
-        var signoffs: [ReviewSignoff?] = []
+        // The last review's signoff: what the reviews came to. Set with the `reviewed` key, so it's there for its clause.
+        var signoff = ReviewSignoff.approved
         for action in actions {
             let key: Key
             switch action {
@@ -151,8 +152,8 @@ public struct ToolRunSummary: Sendable, Hashable {
             case .searched: key = .searched
             case .fetched: key = .fetched
             case .called(let server): key = .called(server)
-            case .reviewed(let signoff):
-                signoffs.append(signoff)
+            case .reviewed(let said):
+                signoff = said
                 key = .reviewed
             case .used(let tool):
                 if !tools.contains(tool) { tools.append(tool) }
@@ -177,11 +178,9 @@ public struct ToolRunSummary: Sendable, Hashable {
             case .fetched: return count == 1 ? "Fetched 1 page" : "Fetched \(count) pages"
             case .called(let server): return "Called \(server)\(times(count))"
             case .reviewed:
-                // The last review's signoff: what the reviews came to.
-                switch signoffs.last ?? nil {
-                case .approved?: return "Review: approved"
-                case .blocked?: return "Review: blocked"
-                case nil: return count == 1 ? "Reviewed" : "Reviewed \(count) times"
+                switch signoff {
+                case .approved: return "Review: approved"
+                case .blocked: return "Review: blocked"
                 }
             case .used: return "Used \(names(tools))"
             }

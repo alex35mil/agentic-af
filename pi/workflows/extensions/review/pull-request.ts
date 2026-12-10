@@ -29,6 +29,7 @@ import {
     executeReviewRound,
     recordRoundResponse,
     renderReviewRoundResult,
+    reviewRoundDetails,
 } from "../../../extensions/review/engine/round.js"
 import { REVIEW_AUTHORITY_INSTRUCTIONS } from "./checks.js"
 
@@ -260,11 +261,10 @@ export function registerPullRequestReview(pi: ExtensionAPI): void {
                 signal,
                 onUpdate: (text) => onUpdate?.(textResult(text)),
             })
-            return textResult(renderReviewRoundResult(report, prepared.round), {
-                round: prepared.round,
-                revision: prepared.revision,
-                signoff: report.signoff,
-            })
+            return textResult(
+                renderReviewRoundResult(report, prepared.round),
+                reviewRoundDetails(report, { round: prepared.round, revision: prepared.revision }),
+            )
         },
     })
     toolsApi.registerTool({
