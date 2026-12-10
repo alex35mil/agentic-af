@@ -367,6 +367,15 @@ public struct Keymap: Sendable, Hashable {
                 // The new-session flow's: the projects over the step it's on.
                 (KeySequence(KeyChord(.o, [.command])), .action(.changeProject)),
             ]),
+        // The Inspector's: Esc goes back to the session, ⇥ toggles its view. ⌘W closes it and ⌘C copies what it shows
+        // too, in the window's key handling before the keymap (they're the window and Edit menus', so no binding can
+        // take them). A kind inside the Inspector that wants these keys binds them in its own context.
+        KeymapBlock(
+            context: [.inspector],
+            bindings: [
+                (KeySequence(KeyChord(.escape)), .action(.closeInspector)),
+                (KeySequence(KeyChord(.tab)), .action(.toggleInspectorView)),
+            ]),
     ]
 
     // MARK: Resolution

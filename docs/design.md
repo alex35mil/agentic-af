@@ -851,7 +851,9 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   - `run {outcome: done|aborted|failed, text}`: a run's end (`cli/src/session/runs.rs`), from its first `agent_start`
     to its `agent_settled` (a retry's second `agent_start` is the same run): "Cooked in 1m 3s" with the done verb of the
     pair picked at its start (`[verbs]`, docs/daemon.md) and the duration in at most two units, or "Aborted" or
-    "Failed" (the last agent message's error). A run done in under a second has none. pi doesn't record runs: a
+    "Failed" (the last agent message's error). Every run has one: under a second it reads in milliseconds ("Cooked in
+    450ms"), and with no time to measure (a rebuilt turn whose messages share a timestamp) "in no time". pi doesn't
+    record runs: a
     rebuild of the same conversation (a compaction) puts this view's lines and deliveries back, each line before the
     first message after its run's end, dropped when no message from before it is left; a switch, new session, fork, or
     clone forgets them. Every other turn a rebuild finds (a conversation loaded from pi's entries) gets its line
@@ -1556,7 +1558,23 @@ box's focus and scroll alone; the prompt box keeps only its own field editor's c
 selection changes all reach it. Code blocks and tables too wide for the message keep their own views inside the text and scroll
 sideways: a selection that crosses one takes it whole, and its copy has the block's code or rows. Code blocks are
 highlighted by the core once they're complete (code still streaming stays plain), each with its language and a copy
-button. Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. The agent
+button. A complete `mermaid` fence is drawn as a diagram (flowchart, state, sequence, class, ER, and XY chart) in the
+code block's panel, in the theme's colors, type, and line width (node labels at the footnote size), laid out once per source and theme by the vendored renderer
+(`apps/packages/Mermaid`, beautiful-mermaid-swift over ELK); it scrolls sideways when wider than the message, its copy
+button and a selection's copy give its source, its header's toggle icon shows its source in place (as code, kept
+while the message's view lives), and its expand button, or a click (a tap) on the drawing, opens it in the Inspector. A fence still streaming shows as code; one the renderer can't draw (an unsupported type, a
+parse error) shows as code with a short note after its label. Neovim shows the source.
+
+The Inspector: one part of a session looked into on its own, in a view that takes the whole window: the sidebar is
+hidden and the conversation is under it, still watched (`SessionInspector`: the session and what it inspects, a
+diagram now; code at the session's checkout and diffs are later kinds). It's pushed on the detail column's navigation
+stack, so the system's back closes it (iPhone's button and edge swipe), as do its bar's back button, Esc, and ⌘W;
+showing another session closes it too. Its bar has a quiet back button and the kind's title, the kind's view switch
+centered (a diagram's Diagram | Source, ⇥), and its actions at the end (copy, ⌘C); the diagram zooms and pans (on the Mac, dragging it with the mouse moves it). The bar's
+controls never take keyboard focus: every one has its key. It isn't a modal, and has its own keymap context, so
+a later kind can give Esc its own meaning. The prompt box gives up focus while it shows.
+
+Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. The agent
 message that ends a turn (the last before the next user message) offers a copy of its whole
 text, on the turn's footer: leading the run's line after it ("⧉ Cooked in 1m 3s"), else under the message
 (`SessionModel.turnCopies`). On the Mac it shows while the pointer is over the footer or the message, the latest turn's
@@ -1691,7 +1709,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
 - **Contexts follow focus.** `app` is the window; views inside it add theirs while keyboard focus is inside them:
   `session_list`, `conversation`, and `prompt` (a prompt box, under `conversation`: Change Model ⇧⌘M, Change Thinking
   Level ⇧⌘T, Attach Images ⇧⌘A open its pickers and file picker as a click does; Select Images ⇧⌘I focuses its
-  images). The tree is fixed in code; a diff view or picker adds a case under the context it
+  images), and `inspector` (the Inspector, active while it shows whatever focus says: Close Inspector on Esc, Toggle
+  Inspector View on ⇥; ⌘W closes it, and on the Mac ⌘C copies what it shows unless text is selected (then the Edit
+  menu copies the selection), both before the window and Edit menus). The tree is fixed in code; a diff view or picker adds a case under the context it
   lives in. An action can be bound in its context or any context inside it (Stop Session on `x` in the list).
 - **The keymap is blocks.** `Keymap.defaults` is one list of blocks in Swift; the user's `[[keyboard.shortcuts]]`
   blocks in `config.client.toml` (all devices', sent in `daemon.state`, cached for offline start) follow it. A block

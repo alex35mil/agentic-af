@@ -144,7 +144,7 @@ pub const KEYS: &[&str] = &[
 ];
 
 /// The contexts a block may name: every one below the window (the window itself is a block without `context`).
-pub const CONTEXTS: &[&str] = &["session_list", "conversation", "selector", "prompt"];
+pub const CONTEXTS: &[&str] = &["session_list", "conversation", "selector", "prompt", "inspector"];
 
 /// The app actions a binding may run.
 pub const ACTIONS: &[&str] = &[
@@ -180,6 +180,9 @@ pub const ACTIONS: &[&str] = &[
     "scroll_to_bottom",
     "scroll_to_first_response",
     "scroll_to_last_response",
+    "close_inspector",
+    "toggle_inspector_view",
+    "copy_inspected",
 ];
 
 /// One chord: a set of modifiers and one key.

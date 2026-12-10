@@ -384,12 +384,13 @@ echo "uploaded build $build ($(git rev-parse --short HEAD)); TestFlight shows it
 [tasks."apps:format"]
 description = "Format Swift sources (swift-format from the Xcode toolchain, config in .swift-format)"
 dir = "apps"
-run = "swift format --in-place --recursive --parallel Package.swift packages ios macos"
+# Piton's own sources: the vendored Mermaid renderer and ElkSwift keep their upstream style (only Mermaid's tests are ours).
+run = "swift format --in-place --recursive --parallel Package.swift packages/PitonKit packages/PitonUI packages/PitonBench packages/Mermaid/Tests ios macos"
 
 [tasks."apps:lint"]
 description = "Check Swift formatting without changing files"
 dir = "apps"
-run = "swift format lint --strict --recursive --parallel Package.swift packages ios macos"
+run = "swift format lint --strict --recursive --parallel Package.swift packages/PitonKit packages/PitonUI packages/PitonBench packages/Mermaid/Tests ios macos"
 
 # Neovim plugin (nvim/): no user configuration or installed plugin dependencies in tests.
 

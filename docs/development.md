@@ -24,10 +24,12 @@ cli/               Rust crate: the `piton` binary (daemon + CLI)
   tests/fixtures/  faux-extension.ts: credential-free scripted model for pi
   tests/probe/     pi RPC probes (docs/pi-findings.md)
 apps/              Swift side
-  Package.swift    all library code (PitonKit, PitonUI)
+  Package.swift    all library code (PitonKit, PitonUI, Mermaid, ElkSwift)
   project.yml      XcodeGen spec for the app targets; Piton.xcodeproj and Info.plist are generated, not committed
   packages/        PitonKit (protocol, connection, session store; no UI), PitonUI (shared SwiftUI); both grouped by
-                   the same feature folders
+                   the same feature folders. Mermaid (the diagram renderer, vendored from beautiful-mermaid-swift and
+                   owned here) and ElkSwift (its layout engine, vendored unmodified, EPL-2.0) keep their upstream
+                   style: format and lint skip them. Each ships its LICENSE and NOTICES.md
   ios/             iOS/iPadOS app target (thin)
   macos/           macOS menu bar app target (thin)
 nvim/              Neovim plugin (Lua): lua/piton/; public API and hooks in nvim/README.md, headless tests in tests/

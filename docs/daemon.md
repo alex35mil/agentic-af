@@ -212,8 +212,9 @@ session_analysis = true   # development installs only (development.md)
 
 **Run verbs** (`[verbs]`, as pi.nvim's): the daemon picks one pair when a run starts, so every device shows the same.
 While the run works, the conversation shows the active verb with a spinner ("Cooking spaghetti…"); when it ends, a line
-with the done verb and how long it took ("Cooked in 1m 3s"; "8h 27m", never "507m 8s"), or "Aborted" or "Failed". A run
-that finished in under a second gets no line. The defaults are pi.nvim's (at `17684b4`) without "Opening
+with the done verb and how long it took ("Cooked in 1m 3s"; "8h 27m", never "507m 8s"), or "Aborted" or "Failed". Every
+run gets its line: one under a second reads in milliseconds ("Cooked in 450ms"), and one with no time to measure "in no
+time". The defaults are pi.nvim's (at `17684b4`) without "Opening
 kournikova.jpg" and "Agently replacing you": rm -rf'ing /, Cooking spaghetti, Burning tokens, Shaving yaks, Racking up debt, Mining bitcoins,
 Stacking overflow, Deploying on Friday (picked only on Fridays, this Mac's time), Jiggling wiggling, Rewriting in Rust,
 Git blaming, Tail-recursing, Making no mistakes, Making your codebase great again, Dangerously skipping permissions.
@@ -282,7 +283,7 @@ bindings = {
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`, `selector`, `prompt`; absent: the window), an optional `device`, an optional `override`,
+`conversation`, `selector`, `prompt`, `inspector`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
 `rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `switch_session`, `next_session`,
@@ -294,7 +295,11 @@ and `bindings` from a key sequence to an action (`new_session`, `new_empty_sessi
 (⌥⌘B); in `prompt`, a prompt box's
 `change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), `focus_images` (⇧⌘I), `steer` (↩: sends,
 steering while the agent works), `follow_up` (⌥↩: sends, as a follow-up while it works), `edit_queued` (↑: in an empty box, opens the
-queued message closest to it), and `cancel_edit` (Esc: while a queued message is open in the box, leaves it as it was)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+queued message closest to it), and `cancel_edit` (Esc: while a queued message is open in the box, leaves it as it was);
+in `inspector`, `close_inspector` (Esc: back to the session; ⌘W closes it too, and can't be rebound),
+`toggle_inspector_view` (⇥: a diagram's drawing or source), and `copy_inspected` (⌘C on the Mac, the Edit menu's, so
+not a binding: copies what the Inspector shows unless text is selected, which ⌘C copies as usual; bind it to another
+key to add one)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from

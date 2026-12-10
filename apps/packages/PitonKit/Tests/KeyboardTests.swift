@@ -70,6 +70,17 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(KeymapContext.prompt.path == inBox)
 }
 
+/// Esc closes the Inspector in its context, and only there; a kind inside it can take Esc in its own block.
+@Test func escClosesTheInspector() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    #expect(keymap.resolve(try seq("escape"), on: KeymapContext.inspector.path) == .action(.closeInspector))
+    #expect(keymap.resolve(try seq("escape"), on: conversation) != .action(.closeInspector))
+    #expect(KeymapContext.inspector.path == [.app, .inspector])
+    #expect(AppAction.closeInspector.context == .inspector)
+    // ⌘W is the window menu's on the Mac: no binding takes it (the window closes the Inspector before the keymap).
+    #expect(ClientDevice.mac.reservedChords.contains(try chord("command+w")))
+}
+
 @Test func theDaemonsBlocksDecode() throws {
     let url = try #require(Bundle.module.url(forResource: "daemon.json", withExtension: nil, subdirectory: "Fixtures"))
     let message = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))
@@ -89,7 +100,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func theDefaultsAreValid() {
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
-        for path in [window, list, conversation, KeymapContext.prompt.path] {
+        for path in [window, list, conversation, KeymapContext.prompt.path, KeymapContext.inspector.path] {
             let clean = keymap.resolved(on: path).allSatisfy { $0.issues.isEmpty }
             #expect(clean, "\(device) \(path)")
         }
@@ -99,7 +110,8 @@ private let conversation: [KeymapContext] = [.app, .conversation]
             if case .action(let action) = binding.1 { return action }
             return nil
         })
-    #expect(bound == Set(AppAction.allCases).subtracting([.refreshCredentials]))
+    // Copy Inspected's default is ⌘C, the Edit menu's: reserved, so the window answers it, not a binding.
+    #expect(bound == Set(AppAction.allCases).subtracting([.refreshCredentials, .copyInspected]))
 }
 
 @Test func precedenceIsDepthThenDeviceThenOrder() throws {

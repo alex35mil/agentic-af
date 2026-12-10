@@ -8,106 +8,125 @@ import SwiftUI
 #endif
 
 /// A message's code block drawn natively inside its text view, with no SwiftUI view to host (a hosted SwiftUI view per
-/// block made loading history 15% dearer): its panel in the theme's shape, a header with its language and a copy
-/// button, a divider, and its code in a text view (`CodeText`) that scrolls sideways. Highlighted when the core answers,
-/// as `PitonCode` does; code still streaming stays plain. Its height comes from its line count
+/// block made loading history 15% dearer): its panel in the theme's shape, a header (`BlockHeader`) with its language,
+/// an optional note, and a copy button, a divider, and its code (`CodeBody`). Its height comes from its line count
 /// (`CodeBlockLook.height`), so the message lays it out before it's made.
 @MainActor
-final class CodeBlockView: PlatformView {
+final class CodeBlockView: PlatformView, EmbeddedBlockView {
     private let look: CodeBlockLook
-    private let label = PlatformLabel()
-    private let copy: PlatformButton
-    private let scroll: PlatformScrollView
+    private let header: BlockHeader
+    private let body: CodeBody
+    private var code: MarkdownCode
+
+    init(code: MarkdownCode, note: String? = nil, look: CodeBlockLook, highlighter: CodeHighlighter) {
+        self.code = code
+        self.look = look
+        header = BlockHeader(look: look)
+        body = CodeBody(look: look, highlighter: highlighter)
+        super.init(frame: .zero)
+        #if os(macOS)
+            wantsLayer = true
+        #else
+            // Drawn over what's behind it: its panel has rounded corners.
+            isOpaque = false
+            backgroundColor = .clear
+        #endif
+        addSubview(header)
+        addSubview(body)
+        show(code, note: note)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a coder") }
+
+    /// Shows `code`, kept in this view as a streaming block grows; `note` follows its language (why a diagram shows as
+    /// code).
+    func show(_ code: MarkdownCode, note: String? = nil) {
+        self.code = code
+        header.show(
+            title: code.language ?? "", note: note,
+            actions: [.init(kind: .copy(label: "Copy code", text: { [weak self] in self?.code.code ?? "" }))])
+        body.show(code)
+    }
+
+    #if os(macOS)
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            place()
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            look.drawPanel(in: bounds, context: context)
+        }
+
+        /// Scrolling up and down belongs to the conversation; sideways, to the code (over the header too).
+        override func scrollWheel(with event: NSEvent) {
+            body.scrollWheel(with: event)
+        }
+    #else
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            place()
+        }
+
+        override func draw(_ rect: CGRect) {
+            guard let context = UIGraphicsGetCurrentContext() else { return }
+            look.drawPanel(in: bounds, context: context)
+        }
+    #endif
+
+    private func place() {
+        header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: look.header)
+        let top = look.header + look.border
+        body.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(bounds.height - top, 0))
+    }
+}
+
+/// A block's code under its header (a code block's, a diagram's source): a text view (`CodeText`) that scrolls
+/// sideways, as wide as its longest line. Highlighted when the core answers, as `PitonCode` is; code still streaming
+/// stays plain.
+@MainActor
+final class CodeBody: PlatformView {
+    private let look: CodeBlockLook
+    private let scroll = SidewaysScroll.make()
     private let text = TextKitView.make()
     private let state = TextState<CodeText>()
-    private var code: MarkdownCode
+    private var code: MarkdownCode?
     private var highlighted: HighlightedCode?
     private var highlighting: Task<Void, Never>?
     private let highlighter: CodeHighlighter
     /// The code's text view's size: as wide as its longest line, as tall as its lines and their room.
     private var fitted = CGSize.zero
 
-    init(code: MarkdownCode, look: CodeBlockLook, highlighter: CodeHighlighter) {
-        self.code = code
+    init(look: CodeBlockLook, highlighter: CodeHighlighter) {
         self.look = look
         self.highlighter = highlighter
-        #if os(macOS)
-            scroll = SidewaysScrollView()
-            copy = NSButton(title: "", target: nil, action: nil)
-        #else
-            scroll = UIScrollView()
-            copy = UIButton(type: .system)
-        #endif
         super.init(frame: .zero)
-        build()
-        show(code)
+        #if os(iOS)
+            isOpaque = false
+            backgroundColor = .clear
+        #endif
+        SidewaysScroll.hold(text, in: scroll)
+        text.configure()
+        addSubview(scroll)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a coder") }
 
-    /// Shows `code`, kept in this view as a streaming block grows.
+    /// Shows `code`, highlighting it once it's closed.
     func show(_ code: MarkdownCode) {
         let changed = code != self.code
         self.code = code
-        // The language as a section label: upper case, tracked.
-        let language = NSAttributedString(
-            string: (code.language ?? "").uppercased(),
-            attributes: [.font: look.label, .foregroundColor: look.dim, .kern: look.tracking])
-        #if os(macOS)
-            label.attributedStringValue = language
-        #else
-            label.attributedText = language
-        #endif
         if changed { highlighted = nil }
         apply()
         if changed || highlighting == nil { highlight() }
     }
 
-    private func build() {
-        #if os(macOS)
-            wantsLayer = true
-            label.isEditable = false
-            label.isBordered = false
-            label.drawsBackground = false
-            label.font = look.label
-            label.textColor = look.dim
-            label.lineBreakMode = .byTruncatingTail
-            copy.isBordered = false
-            copy.bezelStyle = .regularSquare
-            copy.setButtonType(.momentaryChange)
-            copy.imagePosition = .imageOnly
-            showCopied(false)
-            copy.target = self
-            copy.action = #selector(copyCode)
-            scroll.drawsBackground = false
-            // No scroll bars, as the conversation has none: with a mouse connected the Mac shows them always, and a
-            // bar would take the last line's room. Sideways scrolling is the trackpad's or Shift and the wheel.
-            scroll.hasHorizontalScroller = false
-            scroll.hasVerticalScroller = false
-            scroll.verticalScrollElasticity = .none
-            scroll.horizontalScrollElasticity = .allowed
-            scroll.documentView = text
-        #else
-            // Drawn over what's behind it: its panel has rounded corners.
-            isOpaque = false
-            backgroundColor = .clear
-            label.font = look.label
-            label.textColor = look.dim
-            showCopied(false)
-            copy.addTarget(self, action: #selector(copyCode), for: .touchUpInside)
-            scroll.showsVerticalScrollIndicator = false
-            scroll.showsHorizontalScrollIndicator = false
-            scroll.alwaysBounceVertical = false
-            scroll.addSubview(text)
-        #endif
-        text.configure()
-        addSubview(label)
-        addSubview(copy)
-        addSubview(scroll)
-    }
-
     /// Puts the code (highlighted or plain) into the text view, sized to its lines.
     private func apply() {
+        guard let code else { return }
         let rows: [CodeRow] =
             if let highlighted { CodeRow.lines(highlighted) } else {
                 code.code.split(separator: "\n", omittingEmptySubsequences: false).map {
@@ -120,16 +139,13 @@ final class CodeBlockView: PlatformView {
         let size = state.size(source, proposal: .unspecified, view: text) ?? .zero
         fitted = size
         text.frame = CGRect(x: 0, y: 0, width: max(size.width, bounds.width), height: size.height)
-        #if os(iOS)
-            scroll.contentSize = text.frame.size
-        #endif
+        SidewaysScroll.fit(scroll, to: text.frame.size)
         setNeedsLayoutCompat()
     }
 
     private func highlight() {
         highlighting?.cancel()
-        let code = code
-        guard code.closed else {
+        guard let code, code.closed else {
             highlighting = nil
             return
         }
@@ -145,40 +161,6 @@ final class CodeBlockView: PlatformView {
             self.apply()
         }
     }
-
-    @objc private func copyCode() {
-        Pasteboard.copy(code.code)
-        showCopied(true)
-        copied?.cancel()
-        copied = Task { [weak self, look] in
-            try? await Task.sleep(for: .seconds(look.toast))
-            guard !Task.isCancelled else { return }
-            self?.showCopied(false)
-        }
-    }
-
-    /// The copy button's symbol, as `PitonCopyButton` draws it: the copy symbol, fainter than the dim color, or a check in
-    /// the success color once copied.
-    private func showCopied(_ done: Bool) {
-        let name = done ? "checkmark" : "square.on.square"
-        let color = done ? look.success : look.dim.withAlphaComponent(0.55)
-        let label = done ? "Copied" : "Copy code"
-        #if os(macOS)
-            let configuration = NSImage.SymbolConfiguration(pointSize: look.label.pointSize, weight: .regular)
-                .applying(.init(paletteColors: [color]))
-            copy.image = NSImage(systemSymbolName: name, accessibilityDescription: label)?
-                .withSymbolConfiguration(configuration)
-            copy.toolTip = label
-        #else
-            let configuration = UIImage.SymbolConfiguration(pointSize: look.label.pointSize)
-            copy.setImage(
-                UIImage(systemName: name, withConfiguration: configuration)?.withTintColor(
-                    color, renderingMode: .alwaysOriginal), for: .normal)
-            copy.accessibilityLabel = label
-        #endif
-    }
-
-    private var copied: Task<Void, Never>?
 
     private func setNeedsLayoutCompat() {
         #if os(macOS)
@@ -196,59 +178,23 @@ final class CodeBlockView: PlatformView {
             place()
         }
 
-        override func draw(_ dirtyRect: NSRect) {
-            guard let context = NSGraphicsContext.current?.cgContext else { return }
-            look.drawPanel(in: bounds, context: context)
-        }
-
         /// Scrolling up and down belongs to the conversation; sideways, to the code.
         override func scrollWheel(with event: NSEvent) {
-            if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
-                nextResponder?.scrollWheel(with: event)
-            } else {
-                scroll.scrollWheel(with: event)
-            }
-        }
-
-        /// The code's own scroll view: sideways only. A vertical scroll goes on to the conversation, so it never moves
-        /// the code up or down inside its block (which left a block looking empty, or its code without its room above).
-        final class SidewaysScrollView: NSScrollView {
-            override func scrollWheel(with event: NSEvent) {
-                if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
-                    nextResponder?.scrollWheel(with: event)
-                } else {
-                    super.scrollWheel(with: event)
-                }
-            }
+            SidewaysScroll.route(event, from: self, to: scroll)
         }
     #else
         override func layoutSubviews() {
             super.layoutSubviews()
             place()
         }
-
-        override func draw(_ rect: CGRect) {
-            guard let context = UIGraphicsGetCurrentContext() else { return }
-            look.drawPanel(in: bounds, context: context)
-        }
     #endif
 
     private func place() {
-        let header = look.header
-        let glyph = look.label.pointSize + 8
-        let line = ceil(look.label.ascender - look.label.descender + look.label.leading)
-        label.frame = CGRect(
-            x: look.pad, y: (header - line) / 2, width: max(bounds.width - look.pad * 2 - glyph, 0), height: line)
-        copy.frame = CGRect(
-            x: bounds.width - look.pad - glyph + 4, y: (header - glyph) / 2, width: glyph, height: glyph)
-        let top = header + look.border
-        scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(bounds.height - top, 0))
+        scroll.frame = bounds
         let width = max(fitted.width, bounds.width)
         if text.frame.width != width {
             text.frame = CGRect(x: 0, y: 0, width: width, height: text.frame.height)
-            #if os(iOS)
-                scroll.contentSize = text.frame.size
-            #endif
+            SidewaysScroll.fit(scroll, to: text.frame.size)
         }
     }
 }
@@ -315,13 +261,3 @@ struct CodeBlockLook: Equatable {
         )
     }
 }
-
-#if os(macOS)
-    typealias PlatformLabel = NSTextField
-    typealias PlatformButton = NSButton
-    typealias PlatformScrollView = NSScrollView
-#else
-    typealias PlatformLabel = UILabel
-    typealias PlatformButton = UIButton
-    typealias PlatformScrollView = UIScrollView
-#endif

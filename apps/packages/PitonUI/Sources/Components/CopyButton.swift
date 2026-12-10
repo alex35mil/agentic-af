@@ -15,6 +15,8 @@ struct PitonCopyButton: View {
     let label: String
     let edges: Edge.Set
     var reveal: Reveal
+    /// Bumped when what it copies was copied another way (a key): it shows its check then too.
+    var copiedElsewhere = 0
     let text: () -> String
     @State private var copied = false
     @State private var hovered = false
@@ -22,11 +24,13 @@ struct PitonCopyButton: View {
     @Environment(\.copyHover) private var owner
 
     init(
-        _ label: String = "Copy", edges: Edge.Set = [], reveal: Reveal = .always, text: @escaping () -> String
+        _ label: String = "Copy", edges: Edge.Set = [], reveal: Reveal = .always, copiedElsewhere: Int = 0,
+        text: @escaping () -> String
     ) {
         self.label = label
         self.edges = edges
         self.reveal = reveal
+        self.copiedElsewhere = copiedElsewhere
         self.text = text
     }
 
@@ -53,6 +57,7 @@ struct PitonCopyButton: View {
             try? await Task.sleep(for: .seconds(theme.number("toast.duration")))
             copied = false
         }
+        .onChange(of: copiedElsewhere) { copied = true }
     }
 
     private var shown: Bool {

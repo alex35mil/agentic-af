@@ -67,15 +67,45 @@ struct MarkdownStyle: Equatable {
     var codeRoom: CGFloat { space.xs }
 }
 
-/// How a message draws its code blocks, each an embedded view in its text (`EmbeddedBlock`): made by the view that
-/// shows the message, which knows how to highlight code. Compared by `id` (a closure has no equality), so a text with the
-/// same code blocks compares equal.
-struct MarkdownCodeBlocks: Equatable {
-    let id: AnyHashable
-    /// What draws a code block, and its height.
-    let make: @MainActor (MarkdownCode) -> (content: EmbeddedBlock.Content, height: CGFloat)
+/// A block a message draws as an embedded view in its text (`EmbeddedBlock`).
+enum MarkdownEmbed {
+    case code(MarkdownCode)
+    case diagram(MarkdownDiagram)
 
-    static func == (a: MarkdownCodeBlocks, b: MarkdownCodeBlocks) -> Bool { a.id == b.id }
+    /// What a copy of it gives: the code, or the diagram's source.
+    var copy: String {
+        switch self {
+        case .code(let code): code.code
+        case .diagram(let diagram): diagram.source
+        }
+    }
+}
+
+/// How a message draws its embedded blocks (code, diagrams): made by the view that shows the message, which knows how to
+/// highlight code and lay out diagrams. Compared by `id` (a closure has no equality) and the diagrams showing their
+/// source, so a text with the same embeds compares equal and a diagram switched to its source rebuilds its block.
+struct MarkdownEmbeds: Equatable {
+    let id: AnyHashable
+    /// The diagrams (by source) showing their source instead of the drawing: their block is that tall.
+    let sources: Set<String>
+    /// What draws an embedded block, and its height.
+    let make: @MainActor (MarkdownEmbed) -> (content: EmbeddedBlock.Content, height: CGFloat)
+
+    static func == (a: MarkdownEmbeds, b: MarkdownEmbeds) -> Bool { a.id == b.id && a.sources == b.sources }
+
+    /// The sources among `block`'s diagrams (its own, or nested) that show their source: what its piece is built from.
+    func sources(in block: MarkdownBlock) -> Set<String> {
+        guard !sources.isEmpty else { return [] }
+        switch block {
+        case .diagram(let diagram): return sources.contains(diagram.source) ? [diagram.source] : []
+        case .heading, .paragraph, .rule, .table, .code: return []
+        case .quote(let blocks): return blocks.reduce(into: []) { $0.formUnion(sources(in: $1)) }
+        case .list(let list):
+            return list.items.reduce(into: []) { all, item in
+                for block in item.blocks { all.formUnion(sources(in: block)) }
+            }
+        }
+    }
 }
 
 /// A table too wide for its message: its rows in a text view that doesn't wrap, scrolling sideways.
@@ -127,14 +157,14 @@ struct TableText: TextSource {
 struct MarkdownText: TextSource {
     let document: MarkdownDocument
     let style: MarkdownStyle
-    let codeBlocks: MarkdownCodeBlocks
+    let embeds: MarkdownEmbeds
 
     var wraps: Bool { true }
     /// Inline code's room before a line's first character and after its last.
     var bleed: CGFloat { style.codeRoom }
 
     static func == (a: MarkdownText, b: MarkdownText) -> Bool {
-        a.document == b.document && a.style == b.style && a.codeBlocks == b.codeBlocks
+        a.document == b.document && a.style == b.style && a.embeds == b.embeds
     }
 
     func pieces(width: CGFloat) -> [TextPiece] {
@@ -142,23 +172,23 @@ struct MarkdownText: TextSource {
         return blocks.enumerated().map { index, block in
             let previous = index == 0 ? nil : blocks[index - 1]
             let last = index == blocks.count - 1
-            // A block holding a table (its fit) or code (its block's width) is built for the width; text wraps by
-            // itself.
+            // A block holding a table (its fit), code, or a diagram (its block's width) is built for the width; text
+            // wraps by itself.
             let key = PieceKey(
                 index: index, block: block, previous: previous, last: last,
-                width: Self.sized(block) ? width : nil)
-            return TextPiece(key: key) { [style, codeBlocks] in
-                var builder = MarkdownBuilder(style: style, width: width, codeBlocks: codeBlocks, top: index)
+                width: Self.sized(block) ? width : nil, sources: embeds.sources(in: block))
+            return TextPiece(key: key) { [style, embeds] in
+                var builder = MarkdownBuilder(style: style, width: width, embeds: embeds, top: index)
                 builder.top(block, after: previous, last: last)
                 return builder.output
             }
         }
     }
 
-    /// Whether `block` is built for a width: a table, code, or a list or quote holding one.
+    /// Whether `block` is built for a width: a table, code, a diagram, or a list or quote holding one.
     private static func sized(_ block: MarkdownBlock) -> Bool {
         switch block {
-        case .table, .code: true
+        case .table, .code, .diagram: true
         case .heading, .paragraph, .rule: false
         case .quote(let blocks): blocks.contains(where: sized)
         case .list(let list): list.items.contains { $0.blocks.contains(where: sized) }
@@ -171,6 +201,8 @@ struct MarkdownText: TextSource {
         let previous: MarkdownBlock?
         let last: Bool
         let width: CGFloat?
+        /// Its diagrams showing their source.
+        let sources: Set<String>
     }
 }
 
@@ -185,16 +217,16 @@ private struct Context {
 private struct MarkdownBuilder {
     let style: MarkdownStyle
     let width: CGFloat
-    let codeBlocks: MarkdownCodeBlocks
+    let embeds: MarkdownEmbeds
     /// The top-level block being built: with `embeddedCount`, the slot of each embedded block in it.
     let top: Int
     var embeddedCount = 0
     var output = NSMutableAttributedString()
 
-    init(style: MarkdownStyle, width: CGFloat, codeBlocks: MarkdownCodeBlocks, top: Int) {
+    init(style: MarkdownStyle, width: CGFloat, embeds: MarkdownEmbeds, top: Int) {
         self.style = style
         self.width = width
-        self.codeBlocks = codeBlocks
+        self.embeds = embeds
         self.top = top
     }
 
@@ -242,7 +274,8 @@ private struct MarkdownBuilder {
         switch (before, after) {
         case (.paragraph, .paragraph), (.heading, .paragraph): style.space.s
         case (_, .heading): style.space.l
-        case (.heading, _), (.paragraph, _), (.list, _), (.quote, _), (.table, _), (.rule, _), (.code, _):
+        case (.heading, _), (.paragraph, _), (.list, _), (.quote, _), (.table, _), (.rule, _), (.code, _),
+            (.diagram, _):
             style.space.m
         }
     }
@@ -275,7 +308,9 @@ private struct MarkdownBuilder {
         case .table(let table):
             self.table(table, context: context, before: before)
         case .code(let code):
-            self.code(code, context: context, before: before)
+            embed(.code(code), context: context, before: before)
+        case .diagram(let diagram):
+            embed(.diagram(diagram), context: context, before: before)
         }
     }
 
@@ -442,11 +477,12 @@ private struct MarkdownBuilder {
         return (output, total)
     }
 
-    private mutating func code(_ code: MarkdownCode, context: Context, before: CGFloat) {
+    /// Code or a diagram, drawn by its own view as wide as the message's room.
+    private mutating func embed(_ item: MarkdownEmbed, context: Context, before: CGFloat) {
         let available = max(width - context.indent, 1)
-        let block = codeBlocks.make(code)
+        let block = embeds.make(item)
         embed(
-            block.content, size: CGSize(width: available, height: block.height), copy: code.code, context: context,
+            block.content, size: CGSize(width: available, height: block.height), copy: item.copy, context: context,
             before: before)
     }
 

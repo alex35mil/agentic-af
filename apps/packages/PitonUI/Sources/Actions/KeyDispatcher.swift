@@ -91,6 +91,12 @@ private struct KeyDispatch: ViewModifier {
                         {
                             return true
                         }
+                        // ⌘W and ⌘C with no modal: the Inspector's, before the window and Edit menus (⌘C only with no
+                        // text selected: a selection is the Edit menu's to copy). Its other keys are keymap bindings.
+                        let selected = (event.window?.firstResponder as? NSTextView).map {
+                            $0.selectedRanges.contains { $0.rangeValue.length > 0 }
+                        }
+                        if handler.pressInInspector(chord, textSelected: selected ?? false) { return true }
                         // Only the window's own keys go to the keymap; Esc while composing is the composition's.
                         guard event.window === window, !(composing && chord == KeyChord(.escape)) else { return false }
                         switch handler.press(chord) {
@@ -136,6 +142,16 @@ private struct KeyDispatch: ViewModifier {
                     // Esc and ⌘W close the topmost modal (an overlay in this window; a sheet has its own
                     // `.modalKeys()`).
                     ModalKeyButtons(modals: handler.modals)
+                } else if handler.inspector != nil {
+                    // ⌘W, as on the Mac (its other keys are keymap bindings, registered above). ⌘C stays the
+                    // system's: a shortcut here would take it from a selection it can't see; the bar's copy button
+                    // copies what the Inspector shows.
+                    Button("") {
+                        _ = handler.pressInInspector(KeyChord(.w, [.command]), textSelected: false)
+                    }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .opacity(0)
+                    .accessibilityHidden(true)
                 }
                 if handler.pending != nil {
                     PendingKeyCatcher(handler: handler)
