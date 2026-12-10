@@ -13,17 +13,14 @@ struct InspectorView: View {
     }
 }
 
-/// What every kind of Inspector shares: a bar over the kind's content, on the canvas. The bar has a quiet back button
-/// and what it inspects (a section label) at the leading edge, the kind's view switch (a diagram's Diagram | Source) in
-/// the middle, and its actions (copy) at the trailing edge.
+/// What every kind of Inspector shares: a bar over the kind's content, on the canvas. The bar has a quiet back button at
+/// the leading edge, the kind's view switch (a diagram's Diagram | Source) in the middle, and its actions (copy), drawn
+/// as the back button is, at the trailing edge.
 struct InspectorFrame<Switch: View, Actions: View, Content: View>: View {
-    /// What it inspects, as a section label ("Mermaid").
-    let title: String
     @ViewBuilder var switcher: () -> Switch
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var content: () -> Content
     @Environment(\.theme) private var theme
-    @Environment(\.typography) private var typography
     @Environment(ActionHandler.self) private var handler
 
     var body: some View {
@@ -34,10 +31,6 @@ struct InspectorFrame<Switch: View, Actions: View, Content: View>: View {
                     Button("Close Inspector", systemImage: "chevron.left") { handler.perform(.closeInspector) }
                         .buttonStyle(PitonButton(.glyph, role: .quiet))
                         .help(closeHelp)
-                    Text(title.uppercased())
-                        .font(typography.data(.label))
-                        .tracking(theme.labelTracking)
-                        .foregroundStyle(theme.dim)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity)
