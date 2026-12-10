@@ -1263,9 +1263,10 @@ app's memory until it quits; the setting is never written from there. A box with
     (an Epic's umbrella branch) is cut with …. With no item, Work shows only the base;
     with no item and no base, there's no Work box.
   - **History** (`WorkHistory`), last, only when the session took up more than one item: one flat list in the order it
-    took them up, the first its main item, the last its current one (`Now`), each with its pull requests under it and
-    their state. An earlier finished one (Done or Canceled) shows its Status and when it finished, from the change log
-    (its latest PR's state change, else its Status's); an open one its Status. A click opens the issue or the pull
+    took them up, the first its main item, the last its current one (`Now` while it's open), each with its pull
+    requests under it and their state. A finished one (Done or Canceled), the current one included, shows its Status
+    and when it finished, from the change log (its latest PR's state change, else its Status's); an earlier open one
+    its Status. A click opens the issue or the pull
     request. The default shows one row, `History  3 tasks / 4 PRs` (each item and pull request counted once; the core
     counts them); extended shows every item. History rows show what's kept; the live read doesn't cover them.
 - **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's

@@ -779,16 +779,20 @@ fn work_history(taken: &[SessionTrackerItem], names: Option<&Names>) -> Option<W
         .map(|(index, taken)| {
             let view = &taken.item;
             let status = status_name(names, &view.item.id, view.status.as_ref());
+            // Finished is finished, the current item too: `Now` marks only work still going on.
             let state = match (index == last, finished(view.status.as_ref())) {
-                (true, _) => HistoryState::Current,
+                (_, Some(Lifecycle::Done | Lifecycle::Canceled)) => HistoryState::Finished {
+                    status,
+                    changed_at: taken.changed_at,
+                },
+                (
+                    true,
+                    None | Some(Lifecycle::Backlog | Lifecycle::Todo | Lifecycle::InProgress | Lifecycle::InReview),
+                ) => HistoryState::Current,
                 (
                     false,
                     None | Some(Lifecycle::Backlog | Lifecycle::Todo | Lifecycle::InProgress | Lifecycle::InReview),
                 ) => HistoryState::Open { status },
-                (false, Some(Lifecycle::Done | Lifecycle::Canceled)) => HistoryState::Finished {
-                    status,
-                    changed_at: taken.changed_at,
-                },
             };
             HistoryItem {
                 reference: view.item.reference.clone(),
@@ -1039,8 +1043,9 @@ mod tests {
     }
 
     /// History only with more than one item: the last is current; an earlier open one shows its Status, a finished one
-    /// its Status and when it finished; each with its pull requests. The same item taken up again appears again, but
-    /// the counts take each item and each pull request once.
+    /// its Status and when it finished; each with its pull requests. The current one is `Now` while it's open; once it's
+    /// finished it shows as finished, like the others. The same item taken up again appears again, but the counts take
+    /// each item and each pull request once.
     #[test]
     fn work_history_lists_the_sessions_items_in_order() {
         let names = crate::tracker::live::tests::names();
@@ -1108,7 +1113,13 @@ mod tests {
                         changed_at: Some(70)
                     }
                 ),
-                ("#1".into(), HistoryState::Current),
+                (
+                    "#1".into(),
+                    HistoryState::Finished {
+                        status: Some("Done".into()),
+                        changed_at: Some(50)
+                    }
+                ),
             ]
         );
         assert_eq!(
@@ -1116,6 +1127,18 @@ mod tests {
             Some("https://github.com/me/app/issues/1"),
             "a click opens the issue"
         );
+        // An open current item is `Now`, whatever its Status (an unread one too).
+        for lifecycle in [Some(Lifecycle::InProgress), Some(Lifecycle::InReview), None] {
+            let history = work_history(
+                &[
+                    taken(1, Some(Lifecycle::Done), vec![], Some(50)),
+                    taken(2, lifecycle, vec![], None),
+                ],
+                Some(&names),
+            )
+            .unwrap();
+            assert_eq!(history.items[1].state, HistoryState::Current, "{lifecycle:?}");
+        }
     }
 
     /// The Work box comes with a current item or a branch row; with neither, none. The current item is what the facts
