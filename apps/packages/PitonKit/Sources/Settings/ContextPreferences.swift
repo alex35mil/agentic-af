@@ -6,12 +6,56 @@ public enum ContextBox: String, Sendable, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    /// Whether the box has an extended form.
+    /// Whether the box has an extended form at all: Settings offers it whatever the session.
     public var extends: Bool {
         switch self {
         case .work, .diff, .context, .environment: true
         case .limits: false
         }
+    }
+
+    /// Whether this session's box shows more when extended: its mode switch shows only then. Context and Environment
+    /// always draw another form; Work and Diff only when their facts hold something the default form leaves out.
+    public func extends(in context: SessionContext) -> Bool {
+        switch self {
+        case .context, .environment: true
+        case .limits: false
+        case .work: context.work?.extendedAddsDetail ?? false
+        case .diff: context.diff?.extendedAddsDetail ?? false
+        }
+    }
+}
+
+extension SessionContext.Work {
+    /// Extended adds the current item's plan row, its pull requests' checks, and the finished children the default
+    /// form leaves out, and lists every History item (History exists only with more than one, and its default form is
+    /// one row).
+    var extendedAddsDetail: Bool {
+        current?.extendedAddsDetail ?? false || history != nil
+    }
+}
+
+extension SessionContext.CurrentItem {
+    /// The children the default form lists: the open ones, since a parent's finished children can be many.
+    public var collapsedChildren: [SessionContext.WorkChild] {
+        children.filter { child in
+            switch child.progress {
+            case .open: true
+            case .done, .canceled: false
+            }
+        }
+    }
+
+    var extendedAddsDetail: Bool {
+        plan != nil || pullRequests.contains { $0.checks != nil } || collapsedChildren.count < children.count
+    }
+}
+
+extension SessionContext.Diff {
+    /// Extended adds the biggest files and a footer: how many more files, how many are uncommitted, commits ahead and
+    /// behind.
+    var extendedAddsDetail: Bool {
+        !listed.isEmpty || files > UInt64(listed.count) || uncommitted > 0 || ahead > 0 || behind > 0
     }
 }
 

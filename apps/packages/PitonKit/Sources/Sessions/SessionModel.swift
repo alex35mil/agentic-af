@@ -10,8 +10,34 @@ public struct SessionModel: Sendable, Hashable {
     public var items: [Item] { displays.map(\.item) }
     /// What the conversation draws: the items, with each run of consecutive tool calls as one block. Kept current with
     /// `displays` (`ConversationEntry`).
-    public private(set) var entries: [ConversationEntry] = []
-    public private(set) var state: ViewState?
+    public private(set) var entries: [ConversationEntry] = [] {
+        didSet { turnCopies = entries.turnCopies(running: state?.run != nil) }
+    }
+    /// Where each settled turn offers a copy of its last agent message (`[ConversationEntry].turnCopies`), kept with
+    /// `entries` and the run: a turn still running offers none.
+    public private(set) var turnCopies: [ItemID: TurnCopy] = [:]
+    public private(set) var state: ViewState? {
+        didSet {
+            if (oldValue?.run != nil) != (state?.run != nil) {
+                turnCopies = entries.turnCopies(running: state?.run != nil)
+            }
+            if oldValue?.queue != state?.queue { queuedMarkdown = Self.markdown(state?.queue, kept: queuedMarkdown) }
+        }
+    }
+    /// Each queued message's text as Markdown, each newline a line break as in a user's message (`UserDisplay`): worked
+    /// out when the queue changes, not as a view redraws.
+    public private(set) var queuedMarkdown: [QueuedMessageID: MarkdownDocument] = [:]
+
+    private static func markdown(_ queue: Queue?, kept: [QueuedMessageID: MarkdownDocument]) -> [QueuedMessageID:
+        MarkdownDocument]
+    {
+        var documents: [QueuedMessageID: MarkdownDocument] = [:]
+        for message in queue?.messages ?? [] where !message.text.isEmpty {
+            documents[message.id] = MarkdownDocument(
+                message.text, streaming: false, breaks: .hard, reusing: kept[message.id])
+        }
+        return documents
+    }
     /// The last applied `seq`.
     public private(set) var seq: UInt64 = 0
     public private(set) var hasMore = false
@@ -132,12 +158,21 @@ public struct SessionModel: Sendable, Hashable {
         hasMore = page.hasMore
     }
 
+    /// Where a saved spot's item is: in an entry that's loaded, older than the first loaded item (an earlier page may have
+    /// it), or not to be found (another view's, or not in this one).
+    public func locate(_ saved: SavedSpot) -> SpotLookup {
+        guard saved.view == view else { return .missing }
+        if let entry = entries.entry(holding: saved.spot.entry) { return .found(entry) }
+        guard let first = displays.first?.id, saved.spot.entry < first else { return .missing }
+        return .older
+    }
+
     /// The tool items of an assistant item, in order.
     public func tools(of message: ItemID) -> [ToolItem] {
         displays.compactMap { display in
             switch display {
             case .tool(let tool) where tool.item.message == message: tool.item
-            case .user, .assistant, .tool, .summary, .notice, .other: nil
+            case .user, .assistant, .tool, .summary, .notice, .run, .other: nil
             }
         }
     }

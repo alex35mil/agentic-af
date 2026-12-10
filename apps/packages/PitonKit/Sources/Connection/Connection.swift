@@ -337,13 +337,15 @@ public actor Connection {
         models[session]
     }
 
-    /// Loads older items into the watched model.
-    public func loadEarlier(_ session: SessionKey, limit: Int? = nil) async throws {
-        guard let first = models[session]?.items.first else { return }
+    /// Loads older items into the watched model, and returns the page; the model with it comes as an event, as every
+    /// change does. Nil when the model has no items to load before.
+    public func loadEarlier(_ session: SessionKey, limit: Int? = nil) async throws -> ConversationHistory? {
+        guard let first = models[session]?.items.first else { return nil }
         let page = try decode(
             try await send(.conversationHistory(session, before: first.id, limit: limit)), as: ConversationHistory.self)
         models[session]?.prepend(page)
         if let model = models[session] { continuation.yield(.session(model)) }
+        return page
     }
 
     public func toolOutput(_ session: SessionKey, callID: String) async throws -> JSON {
@@ -354,8 +356,12 @@ public actor Connection {
         try decode(try await send(.sessionImage(session, image: id)), as: ImageData.self)
     }
 
-    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileReviewDiff {
-        try decode(try await send(.sessionFileReview(session, dialog: dialog)), as: FileReviewDiff.self)
+    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileDiff {
+        try decode(try await send(.sessionFileReview(session, dialog: dialog)), as: FileDiff.self)
+    }
+
+    public func toolDiff(_ session: SessionKey, callID: String) async throws -> FileDiff {
+        try decode(try await send(.sessionToolDiff(session, callID: callID)), as: FileDiff.self)
     }
 
     public func highlight(language: String?, code: String) async throws -> HighlightedCode {
@@ -363,15 +369,30 @@ public actor Connection {
     }
 
     /// Sends a message. Repeating it with the same `id` (after a lost reply) reaches pi only once.
+    @discardableResult
     public func sendMessage(
         _ session: SessionKey, text: String, mode: SendMode = .prompt, id: String = UUID().uuidString,
         draft: String? = nil
-    ) async throws {
-        try await send(.sessionSend(session, messageID: id, text: text, mode: mode, draft: draft))
+    ) async throws -> SentMessage {
+        let reply = try await send(.sessionSend(session, messageID: id, text: text, mode: mode, draft: draft))
+        guard reply["disposition"]?.string == "edited" else { return .delivered }
+        let box = reply["draft"]
+        return .edited(box: box == nil || box == .null ? nil : try decode(box, as: Draft.self))
     }
 
     public func abort(_ session: SessionKey) async throws {
         try await send(.sessionAbort(session))
+    }
+
+    /// Changes a queued message. A refusal (it was sent or removed meanwhile) is an outcome, not an error.
+    public func changeQueue(_ session: SessionKey, _ change: QueueChange) async throws -> QueueOutcome {
+        let reply = try await send(.queue(session, change))
+        if let refused = reply["refused"] {
+            let code = QueueRefusal(rawValue: refused["code"]?.string ?? "") ?? .other
+            return .refused(code, message: reply["message"]?.string ?? "refused")
+        }
+        guard let draft = reply["draft"] else { return .done }
+        return .box(draft == .null ? nil : try decode(draft, as: Draft.self))
     }
 
     public func answer(_ session: SessionKey, dialog: String, with answer: DialogAnswer) async throws {
@@ -408,8 +429,9 @@ public actor Connection {
                 do {
                     incoming = try decoder.decode(Incoming.self, from: line)
                 } catch {
-                    // Do not log the decoding error: it can include daemon-provided content.
-                    diagnostics.record("rpc.decode_failed bytes=\(line.count)")
+                    // Where it failed, never the error's text: that can include daemon-provided content.
+                    diagnostics.record(
+                        "rpc.decode_failed bytes=\(line.count) \(Diagnostics.decoding(error, line: line))")
                     // A line this client can't read (newer daemon): fail loudly in debug builds, skip otherwise.
                     assertionFailure("undecodable line from piton: \(error)")
                     continue

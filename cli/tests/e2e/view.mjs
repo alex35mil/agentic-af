@@ -12,6 +12,7 @@ import { liveSession, newSession, pitonArgs, testEnv, writeConfig } from "./conf
 const root = resolve(import.meta.dirname, "../..");
 const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
+const queueExt = join(root, "../pi/extensions/queue/index.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The fonts: overrides of the font tokens for every theme, keyed as TOML dotted keys.
 const TEXT_FONT = 'appearance.tokens."font.body.family"';
@@ -69,7 +70,8 @@ function setup(options = {}) {
         daemon: {
             socket,
             log: join(dir, "piton.log"),
-            pi: { args: ["-e", ext, "--model", "faux/faux-1"] },
+            // `options.queue` loads the pi package's queue extension: the daemon holds the session's queue.
+            pi: { args: ["-e", ext, ...(options.queue ? ["-e", queueExt] : []), "--model", "faux/faux-1"] },
             env: { login_shell: false },
             // fnox off: no test resolves the user's secrets (the tracker test's credential lookup stops at the environment).
             integrations: { mise: { enabled: false }, fnox: { enabled: false }, tailscale: { enabled: false } },
@@ -535,6 +537,27 @@ const tests = {
         assert.equal(owner.type, "assistant", "tool links to its assistant message");
         const out = await c.req("session.tool_output", { session: key, call_id: tool.call_id });
         assert.equal(out.content[0].text, "picked beta");
+        c.close();
+    },
+
+    async "an edit call carries its kind, and session.tool_diff returns its diff"(ctx) {
+        const c = viewClient(ctx, "phone");
+        const key = await settled(c, ctx.ws);
+        writeFileSync(join(ctx.ws, "a.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n");
+        await c.req("session.send", { session: key, message_id: "m1", text: "edit a.rs|fn b() {}|fn bb() {}" });
+        await c.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && c.model(key).items.some((i) => i.type === "tool" && i.status === "done"), 20000);
+        const tool = c.model(key).items.find((i) => i.type === "tool");
+        assert.deepEqual(tool.kind, { type: "edit", path: "a.rs" });
+        assert.equal(tool.args, undefined, "pi's arguments stay in the core");
+        // Made already: taken back out of the file, with its own line numbers.
+        const diff = await c.req("session.tool_diff", { session: key, call_id: tool.call_id });
+        assert.equal(diff.language, "rust");
+        assert.equal(diff.diff.kind, "files");
+        const changed = diff.diff.lines.filter((l) => l.kind === "removed" || l.kind === "added");
+        assert.deepEqual(changed.map((l) => [l.kind, l.old ?? l.new]), [["removed", 2], ["added", 2]]);
+        const unknown = await c.reqRaw("session.tool_diff", { session: key, call_id: "nope" });
+        assert.equal(unknown.ok, false);
+        assert.match(unknown.error, /isn't an edit or a write/);
         c.close();
     },
 
@@ -1547,6 +1570,115 @@ const tests = {
         const byFile = await c.reqRaw("session.resume", { project: ctx.ws, file });
         assert.equal(byFile.ok, false);
         c.close();
+        },
+    },
+
+    "the queue: shown, edited, removed, switched, and delivered at pi's boundaries": {
+        setup: { queue: true },
+        async run(ctx) {
+            const c = viewClient(ctx, "mac");
+            await c.req("sessions.subscribe");
+            const key = await settled(c, ctx.ws);
+            const text = (i) => (typeof i.content === "string" ? i.content : i.content.find((b) => b.type === "text")?.text);
+            const queue = () => c.model(key).state?.queue?.messages ?? [];
+            const users = () => c.model(key).items.filter((i) => i.type === "user").map((i) => [text(i), i.delivery ?? null]);
+
+            // A tool call keeps the run busy: everything sent meanwhile waits in the daemon's queue, shown in the state.
+            await c.req("session.send", { session: key, message_id: "q-run", text: "tool" });
+            await c.wait(() => c.model(key).items.some((i) => i.type === "tool" && i.status === "running"), 20000);
+            for (const [id, text, mode] of [["q1", "first steer", "steer"], ["q2", "second steer", "steer"], ["q3", "a follow-up", "follow_up"], ["q4", "dropped", "follow_up"], ["q5", "switched", "follow_up"]]) {
+                await c.req("session.send", { session: key, message_id: id, text, mode });
+            }
+            await c.wait(() => queue().length === 5);
+            assert.deepEqual(queue().map((m) => [m.lane, m.text, m.state]), [
+                ["steer", "first steer", "waiting"],
+                ["steer", "second steer", "waiting"],
+                ["follow_up", "a follow-up", "waiting"],
+                ["follow_up", "dropped", "waiting"],
+                ["follow_up", "switched", "waiting"],
+            ]);
+            const id = (t) => queue().find((m) => m.text === t).id;
+            // Removed and switched; a message that's gone is refused with its code.
+            const dropped = id("dropped");
+            assert.deepEqual(await c.req("queue.remove", { session: key, message: dropped }), {});
+            const again = await c.req("queue.remove", { session: key, message: dropped });
+            assert.equal(again.refused.code, "already_sent", JSON.stringify(again));
+            await c.req("queue.switch", { session: key, message: id("switched") });
+            // Opened in the prompt box, which had text: the box shows it, and it's held there.
+            await c.req("draft.save", { draft: "box-1", target: { kind: "session", session: key }, text: "half-written", at: Date.now() });
+            const opened = await c.req("queue.edit", { session: key, message: id("second steer"), draft: "box-1" });
+            assert.equal(opened.draft.text, "second steer");
+            await c.wait(() => queue().find((m) => m.text === "second steer")?.state === "editing");
+            const busy = await c.req("queue.remove", { session: key, message: id("second steer") });
+            assert.equal(busy.refused.code, "being_edited");
+
+            // The tool ends: the steers before the one being edited go; it and what's after it (the switched one) wait,
+            // and the follow-ups wait behind the steers, so the run ends with them all queued.
+            await c.wait(() => users().some(([t]) => t === "first steer"), 20000);
+            await c.wait(() => c.model(key).state?.status === "idle", 20000);
+            assert.deepEqual(users().at(-1), ["first steer", "steer"]);
+            assert.deepEqual(queue().map((m) => [m.lane, m.text, m.state]), [
+                ["steer", "second steer", "editing"],
+                ["follow_up", "a follow-up", "waiting"],
+                ["steer", "switched", "waiting"],
+            ]);
+
+            // Saved from the box (⌥↩ too keeps its lane): in its place. The agent is idle, so what's next goes at once:
+            // the steers, merged, then the follow-up when that run would stop.
+            // Without the box's key, as a box sends a text-only message: the box gets its text back under its own key.
+            const sent = await c.req("session.send", { session: key, message_id: "q-edit", text: "second, edited", mode: "follow_up" });
+            assert.equal(sent.disposition, "edited", JSON.stringify(sent));
+            assert.equal(sent.draft?.text, "half-written", "the box gets back what it had");
+            assert.equal(sent.draft?.key, "box-1");
+            await c.wait(() => queue().length === 0 && users().some(([t]) => t === "a follow-up") && c.model(key).state?.status === "idle", 30000);
+            assert.deepEqual(users().slice(-3), [
+                ["first steer", "steer"],
+                ["second, edited\n\nswitched", "steer"],
+                ["a follow-up", "follow_up"],
+            ]);
+
+            // Opened and cancelled after the run ended: it goes as it would have.
+            await c.req("session.send", { session: key, message_id: "q-slow0", text: "slow 60" });
+            await c.wait(() => c.model(key).items.some((i) => i.type === "assistant" && i.streaming), 20000);
+            await c.req("session.send", { session: key, message_id: "q-later", text: "later", mode: "follow_up" });
+            await c.wait(() => queue().length === 1);
+            await c.req("queue.edit", { session: key, message: id("later"), draft: "box-1" });
+            await c.wait(() => c.model(key).state?.status === "idle", 20000);
+            assert.equal(queue()[0]?.state, "editing", "held while open");
+            const cancelled = await c.req("queue.cancel_edit", { session: key, draft: "box-1" });
+            assert.equal(cancelled.draft, null, "the messages sent since emptied the box");
+            await c.wait(() => users().some(([t]) => t === "later") && c.model(key).state?.status === "idle", 20000);
+            assert.equal(queue().length, 0);
+
+            // An abort keeps what waits; sending it later runs it.
+            await c.req("session.send", { session: key, message_id: "q-slow", text: "slow 400" });
+            await c.wait(() => c.model(key).items.some((i) => i.type === "assistant" && i.streaming), 20000);
+            await c.req("session.send", { session: key, message_id: "q-kept", text: "kept", mode: "follow_up" });
+            await c.wait(() => queue().length === 1);
+            // While the agent works, Send Now can't make it go sooner: refused, and not offered.
+            assert.equal(queue()[0].sendable, false);
+            const early = await c.req("queue.send", { session: key, message: id("kept") });
+            assert.equal(early.refused?.code, "agent_working", JSON.stringify(early));
+            await c.req("session.abort", { session: key });
+            await c.wait(() => c.model(key).state?.status === "idle" && queue()[0]?.state === "paused" && queue()[0]?.sendable, 20000);
+            await sleep(500);
+            assert.equal(queue().length, 1, "nothing sent by itself");
+            await c.req("queue.send", { session: key, message: id("kept") });
+            await c.wait(() => users().some(([t]) => t === "kept") && c.model(key).state?.status === "idle", 20000);
+            assert.equal(queue().length, 0);
+
+            // A new message after an abort resumes what the abort kept: it goes when the new run would stop.
+            await c.req("session.send", { session: key, message_id: "q-slow2", text: "slow 400" });
+            await c.wait(() => c.model(key).items.filter((i) => i.type === "assistant" && i.streaming).length > 0, 20000);
+            await c.req("session.send", { session: key, message_id: "q-kept2", text: "kept again", mode: "follow_up" });
+            await c.wait(() => queue().length === 1);
+            await c.req("session.abort", { session: key });
+            await c.wait(() => c.model(key).state?.status === "idle" && queue()[0]?.state === "paused", 20000);
+            await c.req("session.send", { session: key, message_id: "q-new", text: "a new one" });
+            await c.wait(() => users().some(([t]) => t === "kept again") && c.model(key).state?.status === "idle", 20000);
+            assert.deepEqual(users().slice(-2), [["a new one", null], ["kept again", "follow_up"]]);
+            assert.equal(queue().length, 0);
+            c.close();
         },
     },
 

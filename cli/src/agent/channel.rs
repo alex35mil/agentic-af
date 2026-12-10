@@ -560,6 +560,9 @@ pub enum Request {
     Relations { by: super::relations::ByRequest },
     /// The session's source's started workflow entities. A struct variant, so a stray field is refused.
     WorkflowEntities {},
+    /// The pi package's queue extension: a message pi would have queued, or the one to hand pi at a boundary
+    /// (`queue.rs`).
+    Queue { op: super::queue::QueueOp },
 }
 
 impl Request {
@@ -589,6 +592,7 @@ impl Request {
             Request::PullRequestState { .. } => "pull_request_state",
             Request::Relations { .. } => "relations",
             Request::WorkflowEntities {} => "workflow_entities",
+            Request::Queue { .. } => "queue",
         }
     }
 
@@ -626,6 +630,7 @@ impl Request {
             | Request::PullRequestState { .. }
             | Request::Relations { .. }
             | Request::WorkflowEntities {} => Asks::Never,
+            Request::Queue { .. } => Asks::Never,
         }
     }
 }
@@ -666,6 +671,10 @@ pub enum Authorized {
     Relation {
         session: SessionKey,
         request: super::relations::RelationRequest,
+    },
+    Queue {
+        session: SessionKey,
+        op: super::queue::QueueOp,
     },
 }
 
@@ -730,6 +739,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
         }),
         (Request::Lifts {}, Caller::Pi { session }) => Ok(Authorized::Lifts { session }),
         (Request::Changed { server }, Caller::Pi { session }) => Ok(Authorized::Changed { session, server }),
+        (Request::Queue { op }, Caller::Pi { session }) => Ok(Authorized::Queue { session, op }),
         (
             Request::WorkflowEntityStarted {
                 directory,
@@ -879,6 +889,7 @@ pub fn authorize(request: Request, caller: Caller) -> Result<Authorized, Refused
             | Request::Lift { .. }
             | Request::Lifts {}
             | Request::Changed { .. }
+            | Request::Queue { .. }
             | Request::WorkerCreate { .. }
             | Request::WorkerList {}
             | Request::WorkerDelete { .. }

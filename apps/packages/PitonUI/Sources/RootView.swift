@@ -63,8 +63,26 @@ public struct RootView: View {
             })
     }
 
+    /// The sidebar is hidden while the Inspector shows: it takes the whole window. Hiding it by hand, otherwise, stays the
+    /// user's.
+    private var columns: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { actions.inspector == nil ? sidebarColumns : .detailOnly },
+            set: { visibility in if actions.inspector == nil { sidebarColumns = visibility } })
+    }
+
+    @State private var sidebarColumns = NavigationSplitViewVisibility.automatic
+
+    /// The Inspector pushed on the detail column's stack: the system's back (iPhone's button and edge swipe, the Mac's
+    /// and iPad's) closes it.
+    private var inspectorPath: Binding<[SessionInspector]> {
+        Binding(
+            get: { actions.inspector.map { [$0] } ?? [] },
+            set: { path in if path.isEmpty { actions.inspector = nil } })
+    }
+
     public var body: some View {
-        NavigationSplitView(preferredCompactColumn: compactColumn) {
+        NavigationSplitView(columnVisibility: columns, preferredCompactColumn: compactColumn) {
             sidebar
                 // Room for a title and the workspace/status line; the user can still drag it.
                 .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 480)
@@ -85,8 +103,19 @@ public struct RootView: View {
                     }
                 #endif
         } detail: {
-            detail
+            NavigationStack(path: inspectorPath) {
+                detail
+                    .navigationDestination(for: SessionInspector.self) { inspector in
+                        InspectorView(inspector: inspector)
+                            .canvasBars()
+                            .toolbar(.hidden, for: .automatic)
+                            #if os(iOS)
+                                .toolbar(.hidden, for: .tabBar)
+                            #endif
+                    }
+            }
         }
+        .environment(\.openInspector, OpenInspector(actions))
         .readingType()
         .environment(\.windowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) {
@@ -248,7 +277,7 @@ public struct RootView: View {
                     .toolbar(.hidden, for: .tabBar)
                 #endif
         } else {
-            PitonEmptyState("Select a session", systemImage: "bubble.left.and.text.bubble.right")
+            PitonEmptyState("Select a session", symbol: .robot)
                 .background(GridBackground())
                 .canvasBars()
         }

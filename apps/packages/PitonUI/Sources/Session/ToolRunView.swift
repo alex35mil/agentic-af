@@ -1,10 +1,13 @@
 import PitonKit
 import SwiftUI
 
-/// A run of consecutive tool calls as one block (`ToolRun`). Its header shows how many calls it has and how many failed.
-/// Collapsed, as it starts, it shows only the call it's on (`ToolRun.current`) and builds no views for the others.
-/// Expanded, it lists every call as its own expandable card, in a container that scrolls once it's taller than most of
-/// the conversation. Its expanded state is the view's own, so it stays while calls join the block (which keeps its id).
+/// A run of consecutive tool calls as one block (`ToolRun`), on two lines: the header (how many calls, how many failed),
+/// then where it stands (`ToolRunProgress`). Running: the current call's tool and what it's working on, its time
+/// ticking, and a light sweeping along the block's bottom edge. Finished: what its calls did ("Read 4 files · Ran 3
+/// commands · Edited view.rs"), muted, and its calls' total time at the right edge; stopped by an abort: the same, after
+/// "Stopped ·", in the warning color. Each call's time is in its row. Expanded, one row per call (`ToolCallRow`), each opening to its
+/// full view, in a container that scrolls once it's taller than most of the conversation. Its expanded state is the
+/// view's own, so it stays while calls join the block (which keeps its id).
 struct ToolRunView: View {
     let run: ToolRun
     let store: Store
@@ -15,51 +18,47 @@ struct ToolRunView: View {
     @Environment(\.conversationHeight) private var conversationHeight
 
     var body: some View {
-        let color = run.current.item.status.color(theme)
         VStack(alignment: .leading, spacing: theme.space.s) {
             header
             if expanded {
                 FittedScroll(min: 0, max: conversationHeight.map { $0 * 0.6 } ?? .infinity) {
-                    VStack(alignment: .leading, spacing: theme.space.s) {
+                    VStack(alignment: .leading, spacing: theme.space.xs) {
                         ForEach(run.calls) { call in
-                            ToolView(call: call, store: store, session: session, images: images)
+                            ToolCallRow(call: call, store: store, session: session, images: images)
                         }
                     }
                 }
             } else {
-                Button {
-                    expanded = true
-                } label: {
-                    // In its own compositing group: without it, the header's thinking indicator redrew the output's
-                    // clipped text on every frame (`piton-bench`'s `thinking` phase: 240 → 395 M instructions/s; 252
-                    // with it). The indicator alone in the header costs nothing more than in an agent message's.
-                    CurrentCall(call: run.current).contentShape(Rectangle()).compositingGroup()
-                }
-                .buttonStyle(.plain)
+                status
             }
         }
-        .pitonCard(border: color.opacity(0.4), marker: color)
+        .pitonCard(border: marker.opacity(0.4), marker: marker)
+        .overlay(alignment: .bottom) {
+            if case .running = run.progress { PitonEdgeLight() }
+        }
+    }
+
+    /// The marker's color: the accent while a call runs, muted once it's done (failures show in the badge), the warning
+    /// color when it was stopped.
+    private var marker: Color {
+        switch run.progress {
+        case .running: theme.accent.fg
+        case .finished: theme.dim
+        case .stopped: theme.warning.fg
+        }
     }
 
     private var header: some View {
         Button {
             expanded.toggle()
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: theme.space.s) {
                 SectionLabel("Tool calls")
                 PitonBadge("\(run.calls.count)")
                     .accessibilityLabel("\(run.calls.count) tool calls")
                 if run.failed > 0 {
                     PitonBadge("\(run.failed)", role: .danger)
                         .accessibilityLabel("\(run.failed) failed")
-                }
-                switch run.activity {
-                case .thinking:
-                    ThinkingIndicator()
-                case .responding:
-                    PitonSpinner(.inline, label: "Responding")
-                case .finished:
-                    EmptyView()
                 }
                 Spacer(minLength: 0)
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -69,50 +68,147 @@ struct ToolRunView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .cardHeading()
+    }
+
+    /// The second line, collapsed: the call running, or how it ended. A tap expands the block.
+    @ViewBuilder private var status: some View {
+        Button {
+            expanded = true
+        } label: {
+            Group {
+                switch run.progress {
+                case .running(let started):
+                    // The time at the block's right edge, under the chevron, so it stays put while the command's length
+                    // varies.
+                    HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
+                        ToolLine(call: run.current)
+                        Spacer(minLength: theme.space.s)
+                        if let started { Elapsed(since: started) }
+                    }
+                case .finished(let summary):
+                    ended(summary.text, color: theme.dim, duration: summary.duration)
+                case .stopped(let summary):
+                    ended(
+                        (["Stopped"] + summary.clauses).joined(separator: " · "), color: theme.warning.fg,
+                        duration: summary.duration)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// An ended block's line: what its calls did, and at the right edge, where the running time was, the time they took
+    /// together, level with the line's last row when it wraps.
+    private func ended(_ text: String, color: Color, duration: Int64?) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: theme.space.s) {
+            Text(text)
+                .font(theme.typography.content(.footnote))
+                .foregroundStyle(color)
+                .lineLimit(2)
+            Spacer(minLength: theme.space.s)
+            if let duration {
+                Text(Durations.precise(milliseconds: duration))
+                    .font(theme.typography.data(.caption))
+                    .foregroundStyle(theme.dim)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+        }
     }
 }
 
-/// The call a collapsed block shows: its status, name, and most telling argument, then the newest lines of its output.
-private struct CurrentCall: View {
+/// A call's tool and what it works on (a command, a path), on one line, cut in the middle when long.
+struct ToolLine: View {
     let call: ToolDisplay
     @Environment(\.theme) private var theme
     @Environment(\.typography) private var typography
 
-    /// The output lines it shows, at most.
-    private static let lines: CGFloat = 6
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ToolStatusLabel(status: call.item.status)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(call.item.name).font(typography.data(.callout)).foregroundStyle(theme.text)
-                if let summary = call.summary {
-                    Text(summary)
-                        .font(typography.data(.caption))
-                        .foregroundStyle(theme.secondary)
-                        .lineLimit(1)
-                }
-            }
-            if let preview = call.preview, !preview.isEmpty {
-                // Its newest lines: the text at its full height, bottom-aligned in a frame of a few lines and clipped,
-                // so the view never splits the text into lines on a redraw.
-                Text(preview)
-                    .font(typography.data(.caption))
+        HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
+            Text(call.item.name).font(typography.data(.footnote)).foregroundStyle(theme.text)
+            if let payload = call.item.kind.headline {
+                Text(payload)
+                    .font(typography.data(.footnote))
                     .foregroundStyle(theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, maxHeight: outputHeight, alignment: .bottomLeading)
-                    .clipped()
-                    .padding(10)
-                    .background(theme.base)
-                    .overlay(Rectangle().stroke(theme.hairline, lineWidth: theme.borderWidth))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A running call's time since `since` (Unix ms), ticking each second. Only this text redraws.
+private struct Elapsed: View {
+    let since: Int64
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var typography
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = Int64(context.date.timeIntervalSince1970 * 1000)
+            Text(Durations.human(milliseconds: now - since))
+                .font(typography.data(.caption))
+                .foregroundStyle(theme.dim)
+                .monospacedDigit()
+                .fixedSize()
+        }
+    }
+}
+
+/// One call in an expanded block: a status dot, the tool, what it works on, and its result and time. A tap opens its
+/// full view (`ToolCallView`), drawn by its kind.
+private struct ToolCallRow: View {
+    let call: ToolDisplay
+    let store: Store
+    let session: SessionKey
+    let images: ImageLibrary
+    @State private var open = false
+    @Environment(\.theme) private var theme
+    @Environment(\.typography) private var typography
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.space.xs) {
+            Button {
+                open.toggle()
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
+                    Circle()
+                        .fill(call.item.status.color(theme))
+                        .frame(width: theme.space.xs * 1.5, height: theme.space.xs * 1.5)
+                        .accessibilityLabel(call.item.status.label)
+                    ToolLine(call: call)
+                    Spacer(minLength: theme.space.s)
+                    result
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ToolCallView(call: call, store: store, session: session, images: images)
+            }
+        }
     }
 
-    /// Room for `lines` lines of caption text.
-    private var outputHeight: CGFloat {
-        Self.lines * (theme.length("font.caption.size") * 1.25 + theme.lineSpacing)
+    /// Its result and time: \"exit 2 \u{b7} 9s\", \"42 lines\", the time alone, or what's ticking.
+    @ViewBuilder private var result: some View {
+        let item = call.item
+        switch item.status {
+        case .pending, .running:
+            if let started = item.startedAt { Elapsed(since: started) }
+        case .done, .error, .rejected, .aborted:
+            let time = item.durationMS.map { Durations.precise(milliseconds: $0) }
+            let words = [item.summary, time].compactMap { $0 }.joined(separator: " \u{b7} ")
+            if !words.isEmpty {
+                Text(words)
+                    .font(typography.data(.caption))
+                    .foregroundStyle(item.status == .error ? theme.danger.fg : theme.dim)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
     }
 }
 

@@ -6,7 +6,11 @@
 //! context = ["session_list"]     # absent: anywhere in the window
 //! device = "ipad"                # absent: every device
 //! override = true                # takes keys from other actions on purpose
-//! bindings = { j = "next_session", "command+j u" = "stop_session", "command+p" = false }
+//! bindings = {
+//!     j = "next_session",
+//!     "command+j u" = "stop_session",
+//!     "command+p" = false,
+//! }
 //! ```
 //!
 //! A sequence is chords separated by spaces; a chord is modifiers and one key joined by `+` (modifiers in any order,
@@ -140,7 +144,7 @@ pub const KEYS: &[&str] = &[
 ];
 
 /// The contexts a block may name: every one below the window (the window itself is a block without `context`).
-pub const CONTEXTS: &[&str] = &["session_list", "conversation", "selector", "prompt"];
+pub const CONTEXTS: &[&str] = &["session_list", "conversation", "selector", "prompt", "inspector"];
 
 /// The app actions a binding may run.
 pub const ACTIONS: &[&str] = &[
@@ -165,6 +169,20 @@ pub const ACTIONS: &[&str] = &[
     "change_thinking",
     "attach_images",
     "focus_images",
+    "steer",
+    "follow_up",
+    "edit_queued",
+    "cancel_edit",
+    "scroll_line_up",
+    "scroll_line_down",
+    "scroll_lines_up",
+    "scroll_lines_down",
+    "scroll_to_bottom",
+    "scroll_to_first_response",
+    "scroll_to_last_response",
+    "close_inspector",
+    "toggle_inspector_view",
+    "copy_inspected",
 ];
 
 /// One chord: a set of modifiers and one key.

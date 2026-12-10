@@ -1,3 +1,4 @@
+import Mermaid
 import PitonKit
 import SwiftUI
 
@@ -14,10 +15,19 @@ import SwiftUI
 struct Theme: Equatable {
     let resolved: ResolvedTheme
     let palette: ResolvedPalette
+    /// Every palette color, built once for the theme: a view reads its colors on every redraw, and building one parses
+    /// two hex strings.
+    private let colors: Colors
 
     init(_ resolved: ResolvedTheme, appearance: PitonKit.Appearance) {
         self.resolved = resolved
         palette = resolved.palette(for: appearance)
+        colors = Colors(resolved)
+    }
+
+    /// Equal when they draw the same: the colors follow from `resolved`.
+    static func == (a: Theme, b: Theme) -> Bool {
+        a.resolved == b.resolved && a.palette == b.palette
     }
 
     // MARK: Colors
@@ -79,14 +89,6 @@ struct Theme: Equatable {
         }
     }
 
-    func notice(_ level: NoticeLevel) -> Color {
-        switch level {
-        case .info: info.fg
-        case .warning: warning.fg
-        case .error: danger.fg
-        }
-    }
-
     // MARK: Type
 
     var typography: Typography {
@@ -138,29 +140,80 @@ struct Theme: Equatable {
     /// A token the host didn't send is a mismatch between this app and the daemon: magenta (a color) or zero, so it
     /// shows instead of failing. Components read their own tokens by key (`row.selected.background`).
     func color(_ key: String) -> Color {
-        let light = Self.rgba(resolved.light, key)
-        let dark = Self.rgba(resolved.dark, key)
-        #if os(macOS)
-            return Color(
-                nsColor: NSColor(name: nil) { appearance in
-                    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        colors.color(key)
+    }
+
+    /// The same color as AppKit's or UIKit's, adapting the same way: what a native text view draws with.
+    func platformColor(_ key: String) -> PlatformColor {
+        colors.platform(key)
+    }
+
+    /// Every color of a resolved theme's two palettes, each built once as an adapting color (`color(_:)`): the same
+    /// `Color` value every time, so views comparing their inputs see no change. A key outside the palettes is built
+    /// when asked, and isn't kept.
+    private final class Colors: @unchecked Sendable {
+        private let built: [String: (color: Color, platform: PlatformColor)]
+        private let resolved: ResolvedTheme
+
+        init(_ resolved: ResolvedTheme) {
+            self.resolved = resolved
+            let keys = Set(resolved.light.colors.keys).union(resolved.dark.colors.keys)
+            built = Dictionary(
+                uniqueKeysWithValues: keys.map { key in
+                    let platform = Self.adapting(resolved, key)
+                    return (key, (Self.color(platform), platform))
                 })
+        }
+
+        func color(_ key: String) -> Color {
+            built[key]?.color ?? Self.color(Self.adapting(resolved, key))
+        }
+
+        func platform(_ key: String) -> PlatformColor {
+            built[key]?.platform ?? Self.adapting(resolved, key)
+        }
+
+        private static func color(_ platform: PlatformColor) -> Color {
+            #if os(macOS)
+                Color(nsColor: platform)
+            #else
+                Color(uiColor: platform)
+            #endif
+        }
+
+        private static func adapting(_ resolved: ResolvedTheme, _ key: String) -> PlatformColor {
+            let light = rgba(resolved.light, key)
+            let dark = rgba(resolved.dark, key)
+            #if os(macOS)
+                return NSColor(name: nil) { appearance in
+                    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+                }
+            #else
+                return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
+            #endif
+        }
+
+        #if os(macOS)
+            private static func rgba(_ palette: ResolvedPalette, _ key: String) -> NSColor {
+                guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
+                return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+            }
         #else
-            return Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light })
+            private static func rgba(_ palette: ResolvedPalette, _ key: String) -> UIColor {
+                guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
+                return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+            }
         #endif
     }
 
-    #if os(macOS)
-        private static func rgba(_ palette: ResolvedPalette, _ key: String) -> NSColor {
-            guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
-            return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+    /// A color of this theme's palette, fixed: for what a native text view draws itself (`DecoratedFragment`), which
+    /// has no appearance to adapt to. The window shows this palette, and a palette change rebuilds what used it.
+    func resolvedColor(_ key: String) -> CGColor {
+        guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else {
+            return CGColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
         }
-    #else
-        private static func rgba(_ palette: ResolvedPalette, _ key: String) -> UIColor {
-            guard let hex = palette.colors[key], let c = ThemeColor(hex: hex) else { return .systemPink }
-            return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
-        }
-    #endif
+        return CGColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+    }
 
     func number(_ key: String) -> Double {
         if case .number(let value)? = resolved.tokens[key] { return value }
@@ -315,7 +368,28 @@ enum TextSize: CaseIterable {
         case .label: .caption2
         }
     }
+
+    #if os(iOS)
+        var uiStyle: UIFont.TextStyle {
+            switch self {
+            case .headline: .headline
+            case .body: .body
+            case .callout: .callout
+            case .footnote: .footnote
+            case .caption: .caption1
+            case .label: .caption2
+            }
+        }
+    #endif
 }
+
+#if os(macOS)
+    typealias PlatformColor = NSColor
+    typealias PlatformFont = NSFont
+#else
+    typealias PlatformColor = UIColor
+    typealias PlatformFont = UIFont
+#endif
 
 /// The two font voices: `text` for content and titles, `code` for data, labels, and tool output. Each is the theme's
 /// families in order of preference (`system`, `system-mono`: the device's own); the first this device has wins.
@@ -326,6 +400,48 @@ struct Typography: Equatable {
 
     func content(_ size: TextSize = .body) -> Font { font(text, size, design: .default) }
     func data(_ size: TextSize = .footnote) -> Font { font(code, size, design: .monospaced) }
+
+    /// The same fonts as AppKit's or UIKit's, for a native text view: a family scales with Dynamic Type on iOS, as
+    /// `content` and `data` do.
+    func platformContent(_ size: TextSize = .body) -> PlatformFont { platformFont(text, size, monospaced: false) }
+    func platformData(_ size: TextSize = .footnote) -> PlatformFont { platformFont(code, size, monospaced: true) }
+
+    /// The code voice's face, as a drawing in the theme's type (a Mermaid diagram) takes it at its own sizes: the first
+    /// of its families this device has, as `platformData` resolves them.
+    var codeFace: DiagramFonts.Face {
+        for family in code {
+            switch family {
+            case "system": return .system
+            case "system-mono": return .systemMono
+            default: if FontLibrary.has(family) { return .family(family) }
+            }
+        }
+        return .systemMono
+    }
+
+    private func platformFont(_ families: [String], _ size: TextSize, monospaced: Bool) -> PlatformFont {
+        let points = sizes[size] ?? 0
+        for family in families {
+            switch family {
+            case "system": return .systemFont(ofSize: points)
+            case "system-mono": return .monospacedSystemFont(ofSize: points, weight: .regular)
+            default:
+                guard FontLibrary.has(family) else { continue }
+                #if os(macOS)
+                    if let font = NSFontManager.shared.font(
+                        withFamily: family, traits: [], weight: 5, size: points)
+                    {
+                        return font
+                    }
+                #else
+                    let descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+                    return UIFontMetrics(forTextStyle: size.uiStyle).scaledFont(
+                        for: UIFont(descriptor: descriptor, size: points))
+                #endif
+            }
+        }
+        return monospaced ? .monospacedSystemFont(ofSize: points, weight: .regular) : .systemFont(ofSize: points)
+    }
 
     private func font(_ families: [String], _ size: TextSize, design: Font.Design) -> Font {
         let points = sizes[size] ?? 0

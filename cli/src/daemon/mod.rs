@@ -450,6 +450,7 @@ impl Daemon {
                 let mode = new.logging.mode;
                 let keep_awake = new.keep_awake;
                 let zones = new.zones;
+                let verbs = (new.verbs != current.verbs).then(|| new.verbs.clone());
                 *self.config.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(new);
                 if mode != current.logging.mode {
                     let mut state = crate::logging::current_policy();
@@ -463,6 +464,9 @@ impl Daemon {
                 }
                 if zones != current.zones {
                     self.zones_changed(zones);
+                }
+                if let Some(verbs) = verbs {
+                    self.verbs_changed(&verbs);
                 }
                 crate::log!("config: reloaded the global files");
             }

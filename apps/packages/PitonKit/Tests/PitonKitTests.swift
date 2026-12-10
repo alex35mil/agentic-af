@@ -38,7 +38,15 @@ private let decoder = JSONDecoder()
         return
     }
     #expect(snapshot.session == 7)
-    #expect(snapshot.items.count == 5)
+    // The tool turn, a steer pi delivered, a retry's notice, and the run's line.
+    #expect(snapshot.items.count == 6)
+    guard case .user(let steered) = snapshot.items[3], case .run(let line) = snapshot.items[5] else {
+        Issue.record("no steer and run line")
+        return
+    }
+    #expect(steered.delivery == .steer)
+    #expect(line.outcome == .aborted)
+    #expect(line.text == "Aborted")
     let state = try #require(snapshot.state)
     #expect(state.status == .needsInput)
     #expect(state.mode == .sandbox)
@@ -59,20 +67,45 @@ private let decoder = JSONDecoder()
     #expect(question.wording.text(.host).contains("no sandbox"))
     #expect(question.writableVars.map(\.source) == ["/Users/me/Projects/app/mise.toml", nil])
     #expect(question.writableVars.last?.names == ["PATH"])
+    // pi compacts as the run goes on.
+    #expect(state.compaction == ActiveCompaction(reason: .threshold))
+}
+
+/// A compaction's summary carries its tokens: before and after for one the core saw end, before only for an older one; a
+/// branch summary has none. Encoding gives back what was decoded.
+@Test func decodesCompactionSummaries() throws {
+    let snapshot = try decodeSnapshot("snapshot-compacted.json")
+    let summaries = snapshot.items.compactMap { item -> SummaryItem? in
+        if case .summary(let summary) = item { summary } else { nil }
+    }
+    #expect(
+        summaries.map(\.kind) == [
+            .compaction(CompactionTokens(before: 90000, after: nil)),
+            .compaction(CompactionTokens(before: 150_000, after: 32000)),
+            .branch,
+        ])
+    #expect(summaries[1].text == "We fixed the login.")
+    #expect(snapshot.state?.compaction == nil)
+    for summary in summaries {
+        let again = try decoder.decode(SummaryItem.self, from: JSONEncoder().encode(summary))
+        #expect(again == summary)
+    }
 }
 
 @Test func changesRebuildTheSnapshot() throws {
     var model = SessionModel(session: 7)
     try model.apply(try decodeSnapshot("snapshot-empty.json"))
     var sawReset = false
+    var verbs: [String?] = []
     for data in try lines("changes.jsonl") {
         guard case .change(let change) = try decoder.decode(Incoming.self, from: data) else {
             Issue.record("not a change")
             return
         }
+        if case .state(let state) = change.change { verbs.append(state.run?.verb) }
         if case .reset = change.change {
             sawReset = true
-            #expect(model.items.count == 5, "before the reset, changes alone rebuilt every item")
+            #expect(model.items.count == 6, "before the reset, changes alone rebuilt every item")
             let snapshot = try decodeSnapshot("snapshot.json")
             #expect(model.items == snapshot.items, "changes applied in order equal the snapshot")
             #expect(model.state == snapshot.state)
@@ -80,6 +113,7 @@ private let decoder = JSONDecoder()
         try model.apply(change)
     }
     #expect(sawReset)
+    #expect(verbs.first == "Cooking spaghetti", "the state names the run's verb while it works")
     #expect(model.resumePoint == nil, "after a reset it waits for a snapshot")
     #expect(model.items.isEmpty)
 }
@@ -187,18 +221,12 @@ private let decoder = JSONDecoder()
     #expect(ImageFit.verticalAnchor(height: 1000, available: 1000) == 0.5)
 }
 
-@Test func activityFollowsTheNewestBlock() throws {
-    func message(_ blocks: [String], streaming: Bool) throws -> AssistantItem {
-        let content = blocks.map { #"{"type":"\#($0)","\#($0)":"x"}"# }.joined(separator: ",")
-        let json = #"{"id":1,"content":[\#(content)],"streaming":\#(streaming)}"#
-        return try decoder.decode(AssistantItem.self, from: Data(json.utf8))
-    }
-    #expect(try message([], streaming: true).activity == .responding)
-    #expect(try message(["thinking"], streaming: true).activity == .thinking)
-    #expect(try message(["thinking", "text"], streaming: true).activity == .responding)
-    #expect(try message(["text", "thinking"], streaming: true).activity == .thinking)
-    #expect(try message(["thinking"], streaming: false).activity == .finished)
-    #expect(try message(["thinking", "text", "text"], streaming: false).text == "x\n\nx")
+/// A message's text joins its text blocks, leaving thinking out.
+@Test func textJoinsTheTextBlocks() throws {
+    let json =
+        #"{"id":1,"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"x"},"#
+        + #"{"type":"text","text":"x"}],"streaming":false}"#
+    #expect(try decoder.decode(AssistantItem.self, from: Data(json.utf8)).text == "x\n\nx")
 }
 
 @Test func toolsLinkToTheirMessage() throws {
@@ -214,7 +242,7 @@ private let decoder = JSONDecoder()
     #expect(tools.first?.name == "bash")
     #expect(tools.first?.status == .done)
     #expect(tools.first?.preview == "a\nb")
-    #expect(tools.first?.args["command"]?.string == "ls")
+    #expect(tools.first?.kind == .bash(command: "ls"))
 }
 
 @Test func gapsAreDetected() throws {
@@ -828,6 +856,37 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
     #expect(Diagnostics.failure(Connection.RequestError.disconnected) == "disconnected")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.refused("secret URL")) == "websocket_open_failed")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.closed) == "websocket_closed")
+}
+
+/// A line that didn't decode logs its type and where it failed: array positions and field names, never a value or a key
+/// the daemon made up.
+@Test func decodeFailuresNameWhereTheyFailedWithoutContent() throws {
+    struct Call: Decodable { let actions: [String] }
+    struct Line: Decodable {
+        let type: String
+        let items: [Call]
+        let colors: [String: Int]?
+    }
+    let decode = { (json: String) -> String in
+        let line = Data(json.utf8)
+        do {
+            _ = try JSONDecoder().decode(Line.self, from: line)
+            return "decoded"
+        } catch {
+            return Diagnostics.decoding(error, line: line)
+        }
+    }
+    #expect(
+        decode(#"{"type":"snapshot","items":[{"actions":[]},{"secret":"text"}]}"#)
+            == "type=snapshot missing items[1].actions")
+    #expect(
+        decode(#"{"type":"snapshot","items":[{"actions":["a", 7]}]}"#)
+            == "type=snapshot type_mismatch items[0].actions[1]")
+    #expect(
+        decode(#"{"type":"snapshot","items":[],"colors":{"my secret.md":"x"}}"#)
+            == "type=snapshot type_mismatch colors.?")
+    #expect(decode(#"{"type":"a secret","items":[1]}"#) == "type=? type_mismatch items[0]")
+    #expect(decode("not json") == "type=? invalid")
 }
 
 @Test func decodesTrackerReplies() throws {

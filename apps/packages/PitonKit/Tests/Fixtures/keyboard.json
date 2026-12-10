@@ -3,7 +3,8 @@
     "session_list",
     "conversation",
     "selector",
-    "prompt"
+    "prompt",
+    "inspector"
   ],
   "actions": [
     "new_session",
@@ -26,7 +27,21 @@
     "change_model",
     "change_thinking",
     "attach_images",
-    "focus_images"
+    "focus_images",
+    "steer",
+    "follow_up",
+    "edit_queued",
+    "cancel_edit",
+    "scroll_line_up",
+    "scroll_line_down",
+    "scroll_lines_up",
+    "scroll_lines_down",
+    "scroll_to_bottom",
+    "scroll_to_first_response",
+    "scroll_to_last_response",
+    "close_inspector",
+    "toggle_inspector_view",
+    "copy_inspected"
   ],
   "modifiers": [
     "control",

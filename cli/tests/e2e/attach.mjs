@@ -16,7 +16,10 @@ const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function setup() {
+const queueExt = join(root, "../pi/extensions/queue/index.ts");
+
+/// `options.queue` loads the pi package's queue extension: the daemon holds the session's queue.
+function setup(options = {}) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "piton-e2e-")));
     const ws = join(dir, "ws");
     const agent = join(dir, "agent");
@@ -27,7 +30,7 @@ function setup() {
         daemon: {
             socket,
             log: join(dir, "piton.log"),
-            pi: { args: ["-e", ext, "--model", "faux/faux-1"] },
+            pi: { args: ["-e", ext, ...(options.queue ? ["-e", queueExt] : []), "--model", "faux/faux-1"] },
             env: { login_shell: false },
             integrations: { mise: { enabled: false }, tailscale: { enabled: false } },
             stop: { terminate_after: "3s", kill_after: "1s" },
@@ -134,6 +137,35 @@ const tests = {
         assert.equal(res.code, 0, "detach exits 0");
         const sessions = await ls(ctx);
         assert.deepEqual(sessions.map((s) => [s.key, s.clients]), [[key, 0]], "the session's pi still runs, nothing else");
+    },
+
+    "the daemon's queue: pi.nvim sees it as pi's queue_update, and its clear_queue clears it": {
+        setup: { queue: true },
+        async run(ctx) {
+            const { c: a } = await joined(ctx, "a");
+            a.send({ type: "prompt", message: "tool" });
+            await a.waitNew((r) => r.type === "tool_execution_start");
+            const from = a.records.length;
+            for (const [message, behavior] of [["keep me", "followUp"], ["and me", "followUp"]]) {
+                const r = await a.call({ type: "prompt", message, streamingBehavior: behavior });
+                assert.equal(r.data.disposition, "handled", "the daemon took it");
+            }
+            await a.wait((r) => r.type === "queue_update" && r.followUp?.length === 2);
+            const cleared = await a.call({ type: "clear_queue" });
+            assert.deepEqual(cleared.data, { steering: [], followUp: ["keep me", "and me"] });
+            await a.waitNew((r) => r.type === "agent_settled");
+            const updates = a.records.slice(from).filter((r) => r.type === "queue_update");
+            assert.deepEqual(
+                updates.map((r) => r.followUp),
+                [["keep me"], ["keep me", "and me"], []],
+                "only the daemon's queue, never pi's",
+            );
+            assert.ok(
+                !a.records.slice(from).some((r) => r.type === "message_start" && r.message.role === "user"),
+                "nothing cleared was delivered",
+            );
+            await a.close();
+        },
     },
 
     async "no running session in the checkout: attach exits 3 and launches nothing"(ctx) {
@@ -357,9 +389,11 @@ const tests = {
 
 const only = process.argv.slice(2);
 let failed = 0;
-for (const [name, fn] of Object.entries(tests)) {
+for (const [name, test] of Object.entries(tests)) {
     if (only.length && !only.some((o) => name.includes(o))) continue;
-    const ctx = setup();
+    // A test is a function, or `{ setup, run }` when it needs a different config.
+    const { setup: options, run: fn } = typeof test === "function" ? { run: test } : test;
+    const ctx = setup(options);
     ctx.daemon = await startDaemon(ctx);
     const t = Date.now();
     try {

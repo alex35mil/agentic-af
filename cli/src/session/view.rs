@@ -4,7 +4,9 @@
 //! - Items are a flat list in conversation order. A tool call is its own item, linked to the assistant message that
 //!   made it (`message`) and to pi by `call_id`, so a client can render a timeline or nest tools under messages.
 //! - Message content stays pi's JSON content blocks; the view models structure, not content.
-//! - Tool output is a preview (tail, bounded); the full result is fetched on demand.
+//! - A tool call carries what its view needs (`tool_call.rs`): its kind, status, and output preview (tail, bounded); the
+//!   full result is fetched on demand. Calls a tool makes itself (a `codemode` script's) aren't items: pi marks their
+//!   events with `parentToolCallId`, and the calling tool lists them.
 //! - Image data never travels in items, changes, or tool output: each image block becomes a reference
 //!   `{"type": "image", "image": <id>, "mime_type"}`, fetched one at a time with `session.image`. A pasted screenshot is
 //!   about 1 MB of base64; inline, a few of them make a snapshot too large for a phone's WebSocket.
@@ -12,6 +14,9 @@
 //!   watches again) sends the view and the last sequence number it has, and gets a catch-up: the items changed since
 //!   then in their final form and the current state, in one line. A conversation change (switch, new session,
 //!   compaction) is a `reset`: clients replace everything with a new snapshot.
+//! - A run (`runs.rs`) shows its active verb in the state while it works, and a `run` item when it settles. A user
+//!   message pi took from its queue says how it was queued (`delivery`). pi persists neither, so both exist only for
+//!   what this view saw live: they're kept through rebuilds of the same conversation, and forgotten when it changes.
 
 use std::{
     collections::HashMap,
@@ -25,14 +30,24 @@ use std::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use super::tool_call::ToolStatus;
+use super::{
+    compaction::{ActiveCompaction, CompactionTokens, Compactions},
+    entries,
+    file_change::{Before, FileChange},
+    queue::{Lane, MessageQueue, QueueState},
+    runs::{Outcome, PastTurn, Run, Stop, Verbs},
+    tool_call::{self, ToolAction, ToolKind},
+    tool_view::ToolView,
+};
 use crate::{launch::LaunchMode, session::SessionStatus};
 
-/// Tool output preview bounds.
-const PREVIEW_LINES: usize = 40;
-const PREVIEW_BYTES: usize = 4096;
-/// Snapshot and conversation-history window bounds.
+/// Snapshot and conversation-history window bounds, in entries (`entries.rs`: a run of tool calls is one).
 pub const DEFAULT_WINDOW: usize = 50;
 pub const MAX_WINDOW: usize = 200;
+/// The most items a window holds, whatever its entries: a run of hundreds of calls is cut here (the apps join a run that
+/// continues across pages), so a payload stays small enough for a phone's connection.
+pub const MAX_ITEMS: usize = 400;
 
 pub type ItemId = u64;
 pub type ImageId = u64;
@@ -80,7 +95,7 @@ pub enum SnapshotReason {
     Ahead,
     /// The conversation was replaced since.
     ResetSince,
-    /// More items changed than the largest window: a snapshot is no larger.
+    /// More items changed than a window holds (`MAX_ITEMS`): a snapshot is no larger.
     TooMany,
 }
 
@@ -111,6 +126,9 @@ pub enum Item {
         timestamp: Option<i64>,
         /// pi's message content: a string or content blocks.
         content: Value,
+        /// How it was queued, when it came from the queue and this view saw it delivered.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery: Option<Lane>,
     },
     Assistant {
         id: ItemId,
@@ -128,14 +146,31 @@ pub enum Item {
         /// The assistant item that made the call, when known.
         message: Option<ItemId>,
         name: String,
+        /// pi's arguments, kept for the call's kind and diff; clients get `kind`.
+        #[serde(skip)]
         args: Value,
+        /// Boxed, as `view`: the largest parts of the largest variant, kept off every item's size.
+        kind: Box<ToolKind>,
+        /// A view the tool declared in its result (`tool_view.rs`), drawn in place of its kind.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        view: Option<Box<ToolView>>,
         status: ToolStatus,
         /// The tail of the output's text, bounded; `truncated` when there's more (fetch with `session.tool_output`).
         preview: Option<String>,
         truncated: bool,
+        /// When it started and how long it ran, when known ([`ToolTiming`]).
+        #[serde(flatten)]
+        timing: ToolTiming,
+        /// Its result in a few words, once it ended: "42 lines", "exit 2", "+3 −1" (`tool_call::summary`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        /// What it does, as a tool block's collapsed line counts it (`ToolAction::all`, kept with `kind` and `view`): one
+        /// action for most calls, a `codemode` script's calls for it.
+        actions: Vec<ToolAction>,
     },
     Summary {
         id: ItemId,
+        #[serde(flatten)]
         kind: SummaryKind,
         text: String,
     },
@@ -144,6 +179,8 @@ pub enum Item {
         level: NoticeLevel,
         text: String,
     },
+    /// A run settled: "Cooked in 1m 3s", "Cooked in 450ms", "Aborted", "Failed". Every run has one.
+    Run { id: ItemId, outcome: Outcome, text: String },
     /// A message role the view doesn't model (bash executions, custom messages, future roles), passed through.
     Other {
         id: ItemId,
@@ -161,25 +198,66 @@ impl Item {
             | Item::Tool { id, .. }
             | Item::Summary { id, .. }
             | Item::Notice { id, .. }
+            | Item::Run { id, .. }
             | Item::Other { id, .. } => *id,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolStatus {
-    /// Called by the model, not started yet.
-    Pending,
-    Running,
-    Done,
-    Error,
+/// When a tool call ran, in Unix milliseconds: seen live from its execution events, or from its persisted result (its
+/// `timestamp`, taken at the end, less its `durationMs`). Unknown without either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ToolTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
+impl ToolTiming {
+    /// A call that ended after `duration_ms`, its result made at `ended_at`.
+    fn ended(ended_at: Option<i64>, duration_ms: Option<u64>) -> ToolTiming {
+        ToolTiming {
+            started_at: ended_at
+                .zip(duration_ms)
+                .map(|(end, ms)| end - i64::try_from(ms).unwrap_or(i64::MAX).min(end)),
+            duration_ms,
+        }
+    }
+}
+
+/// pi's `durationMs`, whole milliseconds.
+fn duration_ms(record: &Map<String, Value>) -> Option<u64> {
+    record
+        .get("durationMs")
+        .and_then(Value::as_f64)
+        .filter(|ms| *ms >= 0.0)
+        .map(|ms| ms.round() as u64)
+}
+
+/// What a tool event says of a call.
+enum ToolProgress {
+    /// It started at this Unix millisecond.
+    Started(i64),
+    /// A partial result, when the update has one.
+    Running(Option<Value>),
+    Finished {
+        result: Value,
+        is_error: bool,
+        /// When it ran: what the event or the persisted result says.
+        timing: ToolTiming,
+    },
+}
+
+/// What a summary item summarizes; serialized into the item as `kind`, with a compaction's `tokens`.
 #[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SummaryKind {
-    Compaction,
+    Compaction {
+        /// None when pi's entry has no count (an extension's boundary draft).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<CompactionTokens>,
+    },
     Branch,
 }
 
@@ -233,22 +311,119 @@ pub struct ViewState {
     /// The model pi answers with, with the thinking levels it supports; none before pi has one.
     pub model: Option<crate::pi::models::ModelOption>,
     pub thinking_level: Option<crate::pi::models::ThinkingLevel>,
-    pub queue: Queue,
+    /// The messages waiting for the agent (`queue.rs`).
+    pub queue: QueueState,
     /// Pending extension dialogs, as pi's `extension_ui_request` records.
     pub dialogs: Vec<Value>,
     /// Pending Piton questions, typed (`agent/question.rs`): answered with `session.decide`.
     pub questions: Vec<Value>,
+    /// The run pi is working on, from its `agent_start` until it settles.
+    pub run: Option<ActiveRun>,
+    /// The compaction pi is running, from its `compaction_start` until its `compaction_end`.
+    pub compaction: Option<ActiveCompaction>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct Queue {
-    pub steering: Vec<String>,
-    pub follow_up: Vec<String>,
+/// A run in progress, as the conversation shows it: "Cooking spaghetti… · thinking".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActiveRun {
+    pub verb: String,
+    /// What it's doing now, when the view can tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doing: Option<RunActivity>,
+}
+
+/// What a run is doing now: the newest tool call running, else what the message being written writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunActivity {
+    Thinking,
+    Writing,
+    Tool { name: String },
+}
+
+/// A user message this view saw delivered from the queue: matched again to its item by time and text when the list is
+/// rebuilt.
+struct Delivered {
+    timestamp: Option<i64>,
+    text: String,
+    delivery: Lane,
+}
+
+/// A run line this view added: put back after a rebuild where its run ended.
+struct RunLine {
+    /// Unix milliseconds when the run settled, comparable with messages' timestamps.
+    ended_at: i64,
+    outcome: Outcome,
+    text: String,
+}
+
+/// The turns of a conversation being rebuilt, for the lines of runs this view didn't see (pi persists no runs). A turn
+/// starts at a user message and ends at the next one that comes after the agent stopped for good, not mid-tools: a steer,
+/// delivered while the agent works, is part of its run. A turn this view put its own line back for needs none.
+#[derive(Default)]
+struct PastTurns {
+    turn: Option<PastTurn>,
+    /// The agent's last message so far stopped for good (not to call tools).
+    ended: bool,
+    /// This view put back its own line for the turn.
+    lined: bool,
+}
+
+impl PastTurns {
+    fn lined(&mut self) {
+        self.lined = true;
+    }
+
+    /// A message of the rebuilt list; returns the turn it ends, when that turn needs a rebuilt line.
+    fn message(&mut self, message: &Map<String, Value>, at: i64) -> Option<PastTurn> {
+        match message.get("role").and_then(Value::as_str) {
+            Some("user") => {
+                let ending = match self.turn {
+                    // A steer: the run goes on.
+                    Some(_) if !self.ended => return None,
+                    Some(_) | None => self.finish(),
+                };
+                self.turn = Some(PastTurn {
+                    started: at,
+                    last: at,
+                    stop: None,
+                });
+                self.ended = false;
+                self.lined = false;
+                ending
+            }
+            Some("assistant") => {
+                if let Some(turn) = &mut self.turn {
+                    let reason = message.get("stopReason").and_then(Value::as_str);
+                    turn.last = at;
+                    turn.stop = Some(Stop::of(reason));
+                    self.ended = reason != Some("toolUse");
+                }
+                None
+            }
+            Some("toolResult") => {
+                if let Some(turn) = &mut self.turn {
+                    turn.last = at;
+                    self.ended = false;
+                }
+                None
+            }
+            Some(_) | None => None,
+        }
+    }
+
+    /// The turn so far, when it ended with an agent message and has no line of this view's.
+    fn finish(&mut self) -> Option<PastTurn> {
+        let turn = self.turn.take()?;
+        (self.ended && !self.lined && turn.stop.is_some()).then_some(turn)
+    }
 }
 
 /// What the session task supplies when the view's state is published.
 pub struct StateInput {
     pub status: SessionStatus,
+    /// A run or a compaction is active: what the queue's Send Now is refused for, so what `sendable` says.
+    pub working: bool,
     pub workspace: PathBuf,
     pub mode: LaunchMode,
     pub session_id: Option<String>,
@@ -289,11 +464,29 @@ pub struct View {
     session_name: Option<String>,
     model: Option<crate::pi::models::ModelOption>,
     thinking_level: Option<crate::pi::models::ThinkingLevel>,
-    queue: Queue,
+    /// The messages Piton holds until pi's boundaries (`queue.rs`).
+    queue: MessageQueue,
     state: Option<ViewState>,
     /// A notice about how this pi started (secrets fnox couldn't read), not part of pi's conversation: it follows the
     /// conversation's items, and comes back after it whenever the list is rebuilt.
     startup_notice: Option<StartupNotice>,
+    /// The pairs runs' verbs are picked from (`[verbs]`).
+    verbs: Verbs,
+    run: Run,
+    /// What this view saw of the current conversation that pi doesn't persist.
+    delivered: Vec<Delivered>,
+    run_lines: Vec<RunLine>,
+    /// Lines of runs that settled while a rebuild held the records.
+    held_lines: Vec<RunLine>,
+    /// The compaction running, and the after counts of those this view saw end.
+    compactions: Compactions,
+    /// Unix milliseconds now: when a tool call starts or ends as this view sees it. Fixed in tests.
+    clock: fn() -> i64,
+}
+
+/// The wall clock in Unix milliseconds.
+fn wall_clock() -> i64 {
+    i64::try_from(super::now_ms()).unwrap_or(i64::MAX)
 }
 
 struct StartupNotice {
@@ -325,10 +518,31 @@ impl View {
             session_name: None,
             model: None,
             thinking_level: None,
-            queue: Queue::default(),
+            queue: MessageQueue::default(),
             state: None,
             startup_notice: None,
+            verbs: Verbs::default(),
+            run: Run::Idle,
+            delivered: Vec::new(),
+            run_lines: Vec::new(),
+            held_lines: Vec::new(),
+            compactions: Compactions::default(),
+            clock: wall_clock,
         }
+    }
+
+    /// The pairs the next runs' verbs are picked from.
+    pub fn set_verbs(&mut self, verbs: Verbs) {
+        self.verbs = verbs;
+    }
+
+    /// The conversation was replaced (switch, new session, fork, clone): what this view saw of the old one goes, so it
+    /// never lands in another conversation, or a copy of this one.
+    pub fn forget_conversation(&mut self) {
+        self.delivered.clear();
+        self.run_lines.clear();
+        self.held_lines.clear();
+        self.compactions.forget_conversation();
     }
 
     // ----- Reading -----
@@ -351,7 +565,7 @@ impl View {
             Item::User { timestamp, .. } | Item::Assistant { timestamp, .. } | Item::Other { timestamp, .. } => {
                 timestamp.and_then(|t| u64::try_from(t).ok())
             }
-            Item::Tool { .. } | Item::Summary { .. } | Item::Notice { .. } => None,
+            Item::Tool { .. } | Item::Summary { .. } | Item::Notice { .. } | Item::Run { .. } => None,
         })
     }
 
@@ -367,14 +581,15 @@ impl View {
                 | Item::Tool { .. }
                 | Item::Summary { .. }
                 | Item::Notice { .. }
+                | Item::Run { .. }
                 | Item::Other { .. } => None,
             })
         })
     }
 
+    /// The newest `limit` entries' items.
     pub fn snapshot(&self, limit: usize) -> Value {
-        let limit = limit.clamp(1, MAX_WINDOW);
-        let start = self.items.len().saturating_sub(limit);
+        let start = self.window_start(self.items.len(), limit);
         json!({
             "type": "snapshot",
             "session": self.key,
@@ -386,15 +601,15 @@ impl View {
         })
     }
 
-    /// Items before `before`, newest `limit`.
+    /// The items of the newest `limit` entries before item `before`. A `before` inside a run counts the rest of the run as
+    /// one entry.
     pub fn conversation_history(&self, before: ItemId, limit: usize) -> Value {
-        let limit = limit.clamp(1, MAX_WINDOW);
         let end = self
             .items
             .iter()
             .position(|i| i.id() >= before)
             .unwrap_or(self.items.len());
-        let start = end.saturating_sub(limit);
+        let start = self.window_start(end, limit);
         json!({
             "type": "conversation_history",
             "session": self.key,
@@ -403,17 +618,68 @@ impl View {
         })
     }
 
+    fn window_start(&self, end: usize, limit: usize) -> usize {
+        entries::window_start(&self.items, end, limit.clamp(1, MAX_WINDOW), MAX_ITEMS)
+    }
+
     pub fn tool_output(&self, call_id: &str) -> Option<&Value> {
         self.outputs.get(call_id)
     }
 
-    pub fn image(&self, id: ImageId) -> Option<&Image> {
-        self.images.get(&id)
+    /// An `edit` or `write` call's change, and where its file's earlier version is: the file now, unless the call made
+    /// the change. `None` for an unknown call or any other tool.
+    pub fn file_change(&self, call_id: &str) -> Option<(FileChange, Before)> {
+        let id = self.tools.get(call_id)?;
+        let Some(Item::Tool { name, args, status, .. }) = self.items.iter().rev().find(|i| i.id() == *id) else {
+            return None;
+        };
+        let before = match status {
+            ToolStatus::Done => Before::Applied,
+            ToolStatus::Pending
+            | ToolStatus::Running
+            | ToolStatus::Error
+            | ToolStatus::Rejected
+            | ToolStatus::Aborted => Before::InFile,
+        };
+        Some((FileChange::of_call(name, args)?, before))
+    }
+
+    /// An image of the conversation, or of a queued message.
+    pub fn image(&self, id: ImageId) -> Option<Image> {
+        if let Some(image) = self.images.get(&id) {
+            return Some(image.clone());
+        }
+        self.queue.image(id).map(|i| Image {
+            mime_type: Some(i.mime_type.clone()),
+            data: i.data.clone(),
+        })
+    }
+
+    /// The messages held until pi's boundaries. A change to them shows once the state is published.
+    pub fn queue_mut(&mut self) -> &mut MessageQueue {
+        &mut self.queue
+    }
+
+    /// A new id for an image served with `session.image` (a queued message's).
+    pub fn next_image_id(&mut self) -> ImageId {
+        let id = self.next_image;
+        self.next_image += 1;
+        id
+    }
+
+    /// The prompt box is sent (`MessageQueue::send`): images new in an edited message get ids this view serves them under.
+    pub fn send_queued(&mut self, content: super::queue::BoxContent) -> super::queue::Sent {
+        let next_image = &mut self.next_image;
+        self.queue.send(content, || {
+            let id = *next_image;
+            *next_image += 1;
+            id
+        })
     }
 
     /// What a client that has view `view` up to `seq` needs to be current: the items changed after `seq` in their final
     /// form, in list order, and the current state, in one line; or a snapshot, when its copy is of another view, ahead
-    /// of this one, from before a reset, or more items changed than the largest window holds.
+    /// of this one, from before a reset, or more items changed than a window holds.
     pub fn catch_up(&self, view: ViewId, seq: u64) -> CatchUp {
         if view != self.id {
             return CatchUp::Snapshot(SnapshotReason::OtherView);
@@ -429,7 +695,7 @@ impl View {
             .iter()
             .filter(|item| self.changed.get(&item.id()).is_some_and(|&at| at > seq))
             .collect();
-        if changed.len() > MAX_WINDOW {
+        if changed.len() > MAX_ITEMS {
             return CatchUp::Snapshot(SnapshotReason::TooMany);
         }
         let line = json!({
@@ -484,15 +750,51 @@ impl View {
             title: self.title(),
             model: self.model.clone(),
             thinking_level: self.thinking_level,
-            queue: self.queue.clone(),
+            queue: self.queue.state(input.working),
             dialogs: input.dialogs,
             questions: input.questions,
+            run: self.run.active_verb().map(|verb| ActiveRun {
+                verb: verb.to_string(),
+                doing: self.run_activity(),
+            }),
+            compaction: self.compactions.running().cloned(),
         };
         if self.state.as_ref() == Some(&state) {
             return None;
         }
         self.state = Some(state.clone());
         Some(Change::State { state })
+    }
+
+    /// What the run is doing now: the newest call pending or running, else the streaming message's newest block
+    /// (thinking, or text); nothing between them. Looks back from the end only as far as the last user message.
+    pub fn run_activity(&self) -> Option<RunActivity> {
+        for item in self.items.iter().rev() {
+            match item {
+                Item::Tool { name, status, .. } => match status {
+                    ToolStatus::Pending | ToolStatus::Running => {
+                        return Some(RunActivity::Tool { name: name.clone() });
+                    }
+                    ToolStatus::Done | ToolStatus::Error | ToolStatus::Rejected | ToolStatus::Aborted => {}
+                },
+                Item::Assistant {
+                    id, content, streaming, ..
+                } => {
+                    if !*streaming || self.streaming != Some(*id) {
+                        return None;
+                    }
+                    let newest = content.iter().rev().find(|block| block.is_object())?;
+                    return match newest.get("type").and_then(Value::as_str) {
+                        Some("thinking") => Some(RunActivity::Thinking),
+                        Some("text") => Some(RunActivity::Writing),
+                        Some(_) | None => None,
+                    };
+                }
+                Item::User { .. } => return None,
+                Item::Summary { .. } | Item::Notice { .. } | Item::Run { .. } | Item::Other { .. } => {}
+            }
+        }
+        None
     }
 
     /// The provider of the session's current model, once pi said it.
@@ -578,9 +880,14 @@ impl View {
     /// Gives up a rebuild (the `get_entries` failed): the held records are applied to the current list.
     pub fn cancel_reset(&mut self) -> Vec<Change> {
         let held = self.pending_reset.take().unwrap_or_default();
-        held.into_iter()
-            .flat_map(|(kind, record)| self.apply(&kind, &record))
-            .collect()
+        let mut changes: Vec<Change> = held
+            .into_iter()
+            .flat_map(|(kind, record)| self.apply_record(&kind, &record, None))
+            .collect();
+        for line in std::mem::take(&mut self.held_lines) {
+            changes.push(self.push_run_line(line));
+        }
+        changes
     }
 
     /// Rebuilds the list from a `get_entries` response. `live` are the records of pi's temporary state now (the
@@ -602,8 +909,42 @@ impl View {
         {
             *persisted.entry(MessageKey::of(message)).or_default() += 1;
         }
+        // This view's run lines go back where their runs ended: before the first message that came after. A line with no
+        // message left from before it (compacted away) is dropped.
+        let mut lines = std::mem::take(&mut self.run_lines);
+        lines.append(&mut self.held_lines);
+        let mut lines = lines.into_iter().peekable();
+        let mut earlier = false;
+        // A turn this view didn't see settle gets its line rebuilt from pi's timestamps (`PastTurns`).
+        let mut turns = PastTurns::default();
         for entry in &branch {
+            let message = entry.get("message").and_then(Value::as_object);
+            let at = message.and_then(|m| m.get("timestamp")).and_then(Value::as_i64);
+            if let Some(at) = at {
+                while let Some(line) = lines.next_if(|line| line.ended_at < at) {
+                    if earlier {
+                        self.push_run_line(line);
+                        turns.lined();
+                    }
+                }
+                earlier = true;
+            }
+            if let (Some(message), Some(at)) = (message, at)
+                && let Some(past) = turns.message(message, at)
+            {
+                self.push_past_line(past);
+            }
             self.apply_entry(entry);
+        }
+        for line in lines.filter(|_| earlier) {
+            self.push_run_line(line);
+            turns.lined();
+        }
+        // The last turn, unless pi is still working on it.
+        if matches!(self.run, Run::Idle)
+            && let Some(past) = turns.finish()
+        {
+            self.push_past_line(past);
         }
         for (kind, record) in held {
             match kind.as_str() {
@@ -612,12 +953,12 @@ impl View {
                     match key.as_ref().and_then(|k| persisted.get_mut(k)).filter(|n| **n > 0) {
                         Some(n) => *n -= 1,
                         None => {
-                            self.apply(&kind, &record);
+                            self.apply_record(&kind, &record, None);
                         }
                     }
                 }
                 "tool_execution_end" => {
-                    self.apply(&kind, &record);
+                    self.apply_record(&kind, &record, None);
                 }
                 _ => {}
             }
@@ -630,17 +971,27 @@ impl View {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            self.apply(&kind, record);
+            self.apply_record(&kind, record, None);
         }
         Change::Reset
     }
 
     /// Applies one pi event record; returns the changes to send.
     pub fn apply(&mut self, kind: &str, record: &Map<String, Value>) -> Vec<Change> {
+        // The run and the queue are followed as records arrive, even while a rebuild holds them: what pi doesn't persist
+        // the rebuild puts back.
+        let settled = self.follow_run(kind, record);
+        self.compactions.follow(kind, record);
         if let Some(held) = &mut self.pending_reset {
             held.push((kind.to_string(), record.clone()));
+            self.held_lines.extend(settled);
             return Vec::new();
         }
+        self.apply_record(kind, record, settled)
+    }
+
+    /// One record into the list. `settled` is the line of a run that this record settled.
+    fn apply_record(&mut self, kind: &str, record: &Map<String, Value>, settled: Option<RunLine>) -> Vec<Change> {
         match kind {
             "message_start" => self.on_message_start(record),
             "message_update" => self.on_message_update(record),
@@ -648,26 +999,26 @@ impl View {
                 Some(Value::Object(message)) => self.on_message(message, true),
                 Some(_) | None => Vec::new(),
             },
-            "tool_execution_start" => self.on_tool_event(record, ToolStatus::Running, None),
-            "tool_execution_update" => {
-                let partial = record.get("partialResult").cloned();
-                self.on_tool_event(record, ToolStatus::Running, partial)
-            }
-            "tool_execution_end" => {
-                let status = match record.get("isError").and_then(Value::as_bool) {
-                    Some(true) => ToolStatus::Error,
-                    Some(false) | None => ToolStatus::Done,
-                };
-                let result = record.get("result").cloned();
-                self.on_tool_event(record, status, result)
-            }
-            "queue_update" => {
-                self.queue = Queue {
-                    steering: strings(record.get("steering")),
-                    follow_up: strings(record.get("followUp")),
-                };
+            // A call another tool made (a `codemode` script's): that tool lists it.
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end"
+                if record.contains_key("parentToolCallId") =>
+            {
                 Vec::new()
             }
+            "tool_execution_start" => self.on_tool_event(record, ToolProgress::Started((self.clock)())),
+            "tool_execution_update" => {
+                let partial = record.get("partialResult").cloned();
+                self.on_tool_event(record, ToolProgress::Running(partial))
+            }
+            "tool_execution_end" => {
+                let progress = ToolProgress::Finished {
+                    result: record.get("result").cloned().unwrap_or(Value::Null),
+                    is_error: record.get("isError").and_then(Value::as_bool) == Some(true),
+                    timing: ToolTiming::ended(Some((self.clock)()), duration_ms(record)),
+                };
+                self.on_tool_event(record, progress)
+            }
+            "queue_update" | "agent_start" => Vec::new(),
             "session_info_changed" => {
                 self.session_name = str_field(record, "name");
                 Vec::new()
@@ -682,7 +1033,7 @@ impl View {
                     "Retrying ({}/{}): {}",
                     record.get("attempt").and_then(Value::as_u64).unwrap_or(0),
                     record.get("maxAttempts").and_then(Value::as_u64).unwrap_or(0),
-                    str_field(record, "errorMessage").unwrap_or_default()
+                    one_line(&str_field(record, "errorMessage").unwrap_or_default())
                 );
                 vec![self.notice(NoticeLevel::Warning, text)]
             }
@@ -690,7 +1041,7 @@ impl View {
                 Some(false) => {
                     let text = format!(
                         "Retries failed: {}",
-                        str_field(record, "finalError").unwrap_or_default()
+                        one_line(&str_field(record, "finalError").unwrap_or_default())
                     );
                     vec![self.notice(NoticeLevel::Error, text)]
                 }
@@ -701,24 +1052,24 @@ impl View {
                 str_field(record, "errorMessage"),
             ) {
                 // pi's message already says what failed ("Compaction failed: Nothing to compact ...").
-                (_, Some(error)) => vec![self.notice(NoticeLevel::Error, error)],
+                (_, Some(error)) => vec![self.notice(NoticeLevel::Error, one_line(&error))],
                 (Some(true), None) => vec![self.notice(NoticeLevel::Info, "Compaction aborted".into())],
                 // A successful compaction triggers a rebuild from entries (see the session task).
                 (Some(false) | None, None) => Vec::new(),
             },
-            "agent_settled" => match record.get("aborted").and_then(Value::as_bool) {
-                Some(true) => {
-                    let mut changes = self.end_streaming();
-                    changes.push(self.notice(NoticeLevel::Info, "Aborted".into()));
-                    changes
+            // The run line says whether it was aborted.
+            "agent_settled" => {
+                let mut changes = self.end_streaming();
+                if let Some(line) = settled {
+                    changes.push(self.push_run_line(line));
                 }
-                Some(false) | None => self.end_streaming(),
-            },
+                changes
+            }
             "extension_error" => {
                 let text = format!(
                     "Extension error ({}): {}",
                     str_field(record, "extensionPath").unwrap_or_default(),
-                    str_field(record, "error").unwrap_or_default()
+                    one_line(&str_field(record, "error").unwrap_or_default())
                 );
                 vec![self.notice(NoticeLevel::Error, text)]
             }
@@ -727,6 +1078,79 @@ impl View {
     }
 
     // ----- Internals -----
+
+    /// Follows the run and the queue: a run starts, an agent message stops, the queue changes, pi delivers a queued
+    /// message. When the run settles with a line, returns it to add (also kept for rebuilds).
+    fn follow_run(&mut self, kind: &str, record: &Map<String, Value>) -> Option<RunLine> {
+        match kind {
+            "agent_start" => self.run.start(&self.verbs, std::time::Instant::now()),
+            "message_end" => {
+                let message = record.get("message").and_then(Value::as_object)?;
+                if message.get("role").and_then(Value::as_str) == Some("assistant") {
+                    self.run
+                        .message_stopped(Stop::of(message.get("stopReason").and_then(Value::as_str)));
+                }
+            }
+            // A message the queue handed pi starts: it's delivered, and says how it was queued.
+            "message_start" => {
+                let message = record.get("message").and_then(Value::as_object)?;
+                if message.get("role").and_then(Value::as_str) != Some("user") {
+                    return None;
+                }
+                let text = text_of(message.get("content").unwrap_or(&Value::Null));
+                let delivery = self.queue.delivered(&text)?;
+                self.delivered.push(Delivered {
+                    timestamp: message.get("timestamp").and_then(Value::as_i64),
+                    text,
+                    delivery,
+                });
+            }
+            "agent_settled" => {
+                let aborted = record.get("aborted").and_then(Value::as_bool) == Some(true);
+                let settled = self.run.settle(aborted, std::time::Instant::now())?;
+                return Some(RunLine {
+                    ended_at: i64::try_from(super::now_ms()).unwrap_or(i64::MAX),
+                    outcome: settled.outcome,
+                    text: settled.line(),
+                });
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Adds the line of a run this view didn't see, rebuilt from its turn, with a verb pair picked for it. Not kept: a
+    /// rebuild works it out again, the same.
+    fn push_past_line(&mut self, turn: PastTurn) {
+        let settled = turn.settled(self.verbs.pick_past(turn.started).done);
+        let id = self.next();
+        self.push(Item::Run {
+            id,
+            outcome: settled.outcome,
+            text: settled.line(),
+        });
+    }
+
+    /// Adds a run line's item, keeping the line for rebuilds.
+    fn push_run_line(&mut self, line: RunLine) -> Change {
+        let id = self.next();
+        let item = Item::Run {
+            id,
+            outcome: line.outcome,
+            text: line.text.clone(),
+        };
+        self.run_lines.push(line);
+        self.push(item)
+    }
+
+    /// How the user message with `timestamp` and `content` was queued, when this view saw pi deliver it.
+    fn delivery_of(&self, timestamp: Option<i64>, content: &Value) -> Option<Lane> {
+        let text = text_of(content);
+        self.delivered
+            .iter()
+            .find(|d| d.timestamp == timestamp && d.text == text)
+            .map(|d| d.delivery)
+    }
 
     fn next(&mut self) -> ItemId {
         let id = self.next_id;
@@ -813,9 +1237,10 @@ impl View {
             "compaction" => {
                 let id = self.next();
                 let text = str_field(entry, "summary").unwrap_or_default();
+                let tokens = self.compactions.tokens(entry);
                 self.push(Item::Summary {
                     id,
-                    kind: SummaryKind::Compaction,
+                    kind: SummaryKind::Compaction { tokens },
                     text,
                 });
             }
@@ -962,10 +1387,13 @@ impl View {
             "system" => Vec::new(),
             "user" => {
                 let id = self.next();
+                let content = message.get("content").cloned().unwrap_or(Value::Null);
+                let delivery = self.delivery_of(timestamp, &content);
                 vec![self.push(Item::User {
                     id,
                     timestamp,
-                    content: message.get("content").cloned().unwrap_or(Value::Null),
+                    content,
+                    delivery,
                 })]
             }
             "assistant" => {
@@ -974,7 +1402,7 @@ impl View {
                     Some(_) | None => Vec::new(),
                 };
                 let stop_reason = str_field(message, "stopReason");
-                let error = str_field(message, "errorMessage");
+                let error = str_field(message, "errorMessage").map(|e| one_line(&e));
                 let model = str_field(message, "model");
                 let mut changes = Vec::new();
                 let id = match self.streaming.filter(|_| live) {
@@ -1023,23 +1451,31 @@ impl View {
                 let Some(call_id) = str_field(message, "toolCallId") else {
                     return Vec::new();
                 };
-                let status = match message.get("isError").and_then(Value::as_bool) {
-                    Some(true) => ToolStatus::Error,
-                    Some(false) | None => ToolStatus::Done,
+                // `details` too: a rebuilt `codemode` call keeps its calls, a `read` its line count.
+                let mut result = json!({"content": message.get("content").cloned().unwrap_or(Value::Null)});
+                if let (Some(details), Value::Object(map)) = (message.get("details"), &mut result) {
+                    map.insert("details".into(), details.clone());
+                }
+                let progress = ToolProgress::Finished {
+                    result,
+                    is_error: message.get("isError").and_then(Value::as_bool) == Some(true),
+                    // The result's `timestamp` is taken when it's made, at the call's end (`docs/pi-findings.md`).
+                    timing: ToolTiming::ended(message.get("timestamp").and_then(Value::as_i64), duration_ms(message)),
                 };
-                let result = json!({"content": message.get("content").cloned().unwrap_or(Value::Null)});
                 let mut changes = Vec::new();
                 if !self.tools.contains_key(&call_id) {
                     let call = json!({"id": call_id, "name": str_field(message, "toolName"), "arguments": {}});
                     changes.extend(self.ensure_tool(&call, None));
                 }
-                changes.extend(self.set_tool(&call_id, status, Some(result)));
+                changes.extend(self.set_tool(&call_id, progress));
                 changes
             }
             "compactionSummary" | "branchSummary" => {
                 let id = self.next();
                 let kind = if role == "compactionSummary" {
-                    SummaryKind::Compaction
+                    SummaryKind::Compaction {
+                        tokens: self.compactions.tokens(message),
+                    }
                 } else {
                     SummaryKind::Branch
                 };
@@ -1070,12 +1506,26 @@ impl View {
         if let Some(&existing) = self.tools.get(&call_id) {
             // Learned the arguments or the message later (a call first seen from its execution events).
             let args = call.get("arguments").cloned();
+            let result = self.outputs.get(&call_id).cloned();
             if let Some(Item::Tool {
-                args: a, message: m, ..
+                name,
+                args: a,
+                kind,
+                view,
+                actions,
+                status,
+                message: m,
+                ..
             }) = self.get_mut(existing)
             {
                 if let Some(args) = args.filter(|a| a.as_object().is_some_and(|o| !o.is_empty())) {
                     *a = args;
+                    // Its kind again, from the arguments now known, with what its result gave it.
+                    **kind = ToolKind::of(name, a);
+                    if let Some(result) = &result {
+                        kind.with_result(a, result, *status);
+                    }
+                    *actions = ToolAction::all(name, kind, view.as_deref());
                 }
                 if m.is_none() {
                     *m = message;
@@ -1085,19 +1535,27 @@ impl View {
         }
         let id = self.next();
         self.tools.insert(call_id.clone(), id);
+        let name = call.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        let args = call.get("arguments").cloned().unwrap_or(Value::Null);
+        let kind = ToolKind::of(&name, &args);
         vec![self.push(Item::Tool {
             id,
             call_id,
             message,
-            name: call.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-            args: call.get("arguments").cloned().unwrap_or(Value::Null),
+            actions: ToolAction::all(&name, &kind, None),
+            kind: Box::new(kind),
+            view: None,
+            name,
+            args,
             status: ToolStatus::Pending,
             preview: None,
             truncated: false,
+            timing: ToolTiming::default(),
+            summary: None,
         })]
     }
 
-    fn on_tool_event(&mut self, record: &Map<String, Value>, status: ToolStatus, result: Option<Value>) -> Vec<Change> {
+    fn on_tool_event(&mut self, record: &Map<String, Value>, progress: ToolProgress) -> Vec<Change> {
         let Some(call_id) = str_field(record, "toolCallId") else {
             return Vec::new();
         };
@@ -1110,19 +1568,50 @@ impl View {
             });
             changes.extend(self.ensure_tool(&call, self.streaming));
         }
-        changes.extend(self.set_tool(&call_id, status, result));
+        changes.extend(self.set_tool(&call_id, progress));
         changes
     }
 
-    fn set_tool(&mut self, call_id: &str, status: ToolStatus, result: Option<Value>) -> Vec<Change> {
+    fn set_tool(&mut self, call_id: &str, progress: ToolProgress) -> Vec<Change> {
         let Some(&id) = self.tools.get(call_id) else {
             return Vec::new();
         };
-        let preview = result.as_ref().map(|r| preview(r.get("content").unwrap_or(r)));
-        if let Some(mut result) = result
-            && matches!(status, ToolStatus::Done | ToolStatus::Error)
+        // The status, the result (partial or final), the preview's text (a final result's without its status prefix),
+        // and what the event says of when it ran.
+        let (status, result, preview, timing) = match progress {
+            ToolProgress::Started(at) => (
+                ToolStatus::Running,
+                None,
+                None,
+                Some(ToolTiming {
+                    started_at: Some(at),
+                    duration_ms: None,
+                }),
+            ),
+            ToolProgress::Running(partial) => {
+                let preview = partial.as_ref().map(|r| {
+                    let content = r.get("content").unwrap_or(r);
+                    tool_call::preview(&tool_call::text_of(content), tool_call::has_image(content))
+                });
+                (ToolStatus::Running, partial, preview, None)
+            }
+            ToolProgress::Finished {
+                mut result,
+                is_error,
+                timing,
+            } => {
+                let content = result.get("content").unwrap_or(&result);
+                let text = tool_call::text_of(content);
+                let (outcome, shown) = tool_call::finished(&text, is_error);
+                let preview = tool_call::preview(shown, tool_call::has_image(content));
+                self.detach_images(&mut result);
+                (outcome.into(), Some(result), Some(preview), Some(timing))
+            }
+        };
+        if let Some(result) = &result
+            && Self::finished(status)
         {
-            self.detach_images(&mut result);
+            let result = result.clone();
             // `tool_execution_end` and the `toolResult` message both carry the result: keep one copy of its images.
             if let Some(old) = self.outputs.insert(call_id.to_string(), result) {
                 let mut stale = Vec::new();
@@ -1133,16 +1622,43 @@ impl View {
             }
         }
         if let Some(Item::Tool {
+            args,
+            kind,
+            view,
             status: s,
             preview: p,
             truncated: t,
+            timing: when,
+            summary,
+            actions,
+            name,
             ..
         }) = self.get_mut(id)
         {
             // A finished tool stays finished: late `running` updates from a rebuild don't move it back.
-            let finished = matches!(*s, ToolStatus::Done | ToolStatus::Error);
-            if !(finished && matches!(status, ToolStatus::Running | ToolStatus::Pending)) {
+            if !(Self::finished(*s) && !Self::finished(status)) {
                 *s = status;
+            }
+            // What's known of when it ran is kept: the live start, then the end's duration (from the event, or the
+            // persisted result in a rebuild), whichever says it first.
+            if let Some(timing) = timing {
+                when.started_at = when.started_at.or(timing.started_at);
+                when.duration_ms = when.duration_ms.or(timing.duration_ms);
+            }
+            if let Some(result) = &result {
+                kind.with_result(args, result, *s);
+                // A view the result declares; a later result without one keeps it.
+                if let Some(declared) = ToolView::of(result.get("details")) {
+                    *view = Some(Box::new(declared));
+                }
+                // What it did, now its result says more (a script's calls, a review's signoff).
+                *actions = ToolAction::all(name, kind, view.as_deref());
+                // As a view: a later result that says less (the persisted copy after the event's) keeps it.
+                if Self::finished(*s)
+                    && let Some(said) = tool_call::summary(name, kind, args, result)
+                {
+                    *summary = Some(said);
+                }
             }
             if let Some((text, truncated)) = preview {
                 *p = Some(text);
@@ -1150,6 +1666,13 @@ impl View {
             }
         }
         self.replace(id).into_iter().collect()
+    }
+
+    fn finished(status: ToolStatus) -> bool {
+        match status {
+            ToolStatus::Done | ToolStatus::Error | ToolStatus::Rejected | ToolStatus::Aborted => true,
+            ToolStatus::Pending | ToolStatus::Running => false,
+        }
     }
 }
 
@@ -1215,43 +1738,7 @@ fn image_refs(value: &Value, out: &mut Vec<ImageId>) {
     }
 }
 
-/// The tail of a result's text content, bounded; and whether it was cut.
-fn preview(content: &Value) -> (String, bool) {
-    let text = text_of(content);
-    let lines: Vec<&str> = text.lines().collect();
-    // Images aren't in the text: the full output has them.
-    let images = match content {
-        Value::Array(blocks) => blocks
-            .iter()
-            .any(|b| b.get("type").and_then(Value::as_str) == Some("image")),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => false,
-    };
-    let mut truncated = images || lines.len() > PREVIEW_LINES;
-    let mut out = lines[lines.len().saturating_sub(PREVIEW_LINES)..].join("\n");
-    if out.len() > PREVIEW_BYTES {
-        let mut cut = out.len() - PREVIEW_BYTES;
-        while !out.is_char_boundary(cut) {
-            cut += 1;
-        }
-        out = out[cut..].to_string();
-        truncated = true;
-    }
-    (out, truncated)
-}
-
-/// The text of a content value: a string, or the `text` of its text blocks joined.
-fn text_of(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
-    }
-}
+use tool_call::text_of;
 
 fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -1265,15 +1752,26 @@ fn str_field(map: &Map<String, Value>, key: &str) -> Option<String> {
     map.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn entry_timestamp(entry: &Map<String, Value>) -> Option<i64> {
-    entry.get("timestamp").and_then(Value::as_i64)
+/// An error pi or a provider reported, as one line: its line breaks and the whitespace around them are one space, so an
+/// upstream message that ends in a newline inside its wrapper reads "failed)", not "failed" then ")" on its own line.
+/// The space before a closing bracket and after an opening one goes.
+fn one_line(text: &str) -> String {
+    let joined = text
+        .trim()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    joined
+        .replace(" )", ")")
+        .replace(" ]", "]")
+        .replace("( ", "(")
+        .replace("[ ", "[")
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        Some(_) | None => Vec::new(),
-    }
+fn entry_timestamp(entry: &Map<String, Value>) -> Option<i64> {
+    entry.get("timestamp").and_then(Value::as_i64)
 }
 
 #[cfg(test)]
@@ -1342,11 +1840,68 @@ mod tests {
         assert_eq!(items[2]["message"], items[1]["id"]);
         assert_eq!(items[2]["status"], "done");
         assert_eq!(items[2]["preview"], "a\nb");
-        assert_eq!(items[2]["args"]["command"], "ls");
+        assert_eq!(items[2]["kind"]["command"], "ls");
         assert_eq!(view.tool_output("c1").unwrap()["content"][0]["text"], "a\nb");
         assert_eq!(view.title().as_deref(), Some("run it"));
         // The newest message's time: the assistant's (the tool result is a tool item, which carries none).
         assert_eq!(view.last_message_at(), Some(3));
+    }
+
+    /// A call's time: live, its start as the view saw it and its duration from the end event; rebuilt from entries, the
+    /// persisted result's end less its duration; unknown without a duration. And its result in a few words.
+    #[test]
+    fn tool_items_carry_their_timing_and_summary() {
+        let mut view = View::new(1);
+        view.clock = || 1_000;
+        let mut turn = tool_turn();
+        turn[12] = json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"a\nCommand exited with code 2"}]},"isError":true,"durationMs":1834.6});
+        apply_all(&mut view, turn);
+        let tool = &view.snapshot(50)["items"][2];
+        assert_eq!(tool["started_at"], 1_000, "seen live");
+        assert_eq!(tool["duration_ms"], 1_835);
+        assert_eq!(tool["summary"], "exit 2");
+
+        let msg =
+            |id: &str, parent: Option<&str>, m: Value| json!({"type":"message","id":id,"parentId":parent,"message":m});
+        let data = entries(vec![
+            msg(
+                "e1",
+                None,
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"r","name":"read","arguments":{"path":"a.rs"}},
+                    {"type":"toolCall","id":"e","name":"edit","arguments":{"path":"a.rs","edits":[{"oldText":"a\nb\n","newText":"a\nc\nd\n"}]}},
+                    {"type":"toolCall","id":"o","name":"web","arguments":{"url":"u"}}],"timestamp":1}),
+            ),
+            msg(
+                "e2",
+                Some("e1"),
+                json!({"role":"toolResult","toolCallId":"r","toolName":"read","content":[{"type":"text","text":"1\n2\n3"}],"isError":false,"durationMs":40,"timestamp":5_000}),
+            ),
+            msg(
+                "e3",
+                Some("e2"),
+                json!({"role":"toolResult","toolCallId":"e","toolName":"edit","content":[{"type":"text","text":"ok"}],"isError":false,"durationMs":7,"timestamp":5_100}),
+            ),
+            msg(
+                "e4",
+                Some("e3"),
+                json!({"role":"toolResult","toolCallId":"o","toolName":"web","content":[{"type":"text","text":"page"}],"isError":false,"timestamp":5_200}),
+            ),
+        ]);
+        let mut view = View::new(1);
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        let snap = view.snapshot(50);
+        let items = snap["items"].as_array().unwrap();
+        let tools: Vec<&Value> = items.iter().filter(|i| i["type"] == "tool").collect();
+        assert_eq!(
+            (&tools[0]["started_at"], &tools[0]["duration_ms"]),
+            (&json!(4_960), &json!(40))
+        );
+        assert_eq!(tools[0]["summary"], "3 lines");
+        assert_eq!(tools[1]["summary"], "+2 −1");
+        assert!(tools[2].get("started_at").is_none(), "no duration, no time");
+        assert!(tools[2].get("summary").is_none());
     }
 
     #[test]
@@ -1442,6 +1997,424 @@ mod tests {
         assert_eq!(kinds(&view), ["user", "notice"]);
     }
 
+    fn state_now(view: &mut View) -> Option<ViewState> {
+        view.publish_state(StateInput {
+            status: SessionStatus::Working,
+            working: true,
+            workspace: "/w".into(),
+            mode: LaunchMode::Host,
+            session_id: None,
+            session_file: None,
+            dialogs: Vec::new(),
+            questions: Vec::new(),
+        });
+        view.state.clone()
+    }
+
+    fn user_end(text: &str, timestamp: i64) -> Value {
+        json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":timestamp}})
+    }
+
+    fn user_start(text: &str, timestamp: i64) -> Value {
+        json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":timestamp}})
+    }
+
+    fn assistant_end(stop: &str) -> Value {
+        json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"timestamp":5,"stopReason":stop}})
+    }
+
+    /// Queues `text` in `lane`, as the extension's `add` does.
+    fn queued(view: &mut View, lane: Lane, text: &str) {
+        view.queue_mut().add(lane, text.into(), Vec::new());
+    }
+
+    /// The hand-off at `boundary`, as the extension's `next` asks for it.
+    fn hand_off(view: &mut View, boundary: super::super::queue::Boundary) -> Option<String> {
+        view.queue_mut()
+            .next(boundary, super::super::queue::Ended::Normally)
+            .map(|h| h.content.text)
+    }
+
+    fn kinds(view: &View) -> Vec<(String, Value)> {
+        view.snapshot(50)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["type"].as_str().unwrap().to_string(), i["delivery"].clone()))
+            .collect()
+    }
+
+    /// A run names its active verb in the state while it works, and an abort ends it with a line instead of a notice.
+    #[test]
+    fn a_run_shows_its_verb_then_its_line() {
+        let mut view = View::new(1);
+        view.set_verbs(Verbs::new(false, &[["Cooking spaghetti".into(), "Cooked".into()]]));
+        apply_all(&mut view, vec![json!({"type":"agent_start"})]);
+        assert_eq!(
+            state_now(&mut view).unwrap().run,
+            Some(ActiveRun {
+                verb: "Cooking spaghetti".into(),
+                doing: None,
+            })
+        );
+        // What it's doing: thinking, then writing, then the tool it called.
+        let doing = |view: &mut View| state_now(view).and_then(|s| s.run).and_then(|r| r.doing);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":3}}),
+                json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}),
+            ],
+        );
+        assert_eq!(view.run_activity(), Some(RunActivity::Thinking));
+        apply_all(
+            &mut view,
+            vec![json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}})],
+        );
+        assert_eq!(doing(&mut view), Some(RunActivity::Writing));
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":""},{"type":"text","text":"x"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"timestamp":3}}),
+                json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls"}}),
+            ],
+        );
+        assert_eq!(doing(&mut view), Some(RunActivity::Tool { name: "bash".into() }));
+        let changes = apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
+        assert!(matches!(
+            &changes[..],
+            [Change::Append { item: Item::Run { outcome: Outcome::Aborted, text, .. } }] if text == "Aborted"
+        ));
+        assert_eq!(state_now(&mut view).unwrap().run, None);
+        // A run done in under a second has its line too, in milliseconds; a failed one has its own.
+        let quick = apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                assistant_end("stop"),
+                json!({"type":"agent_settled","aborted":false}),
+            ],
+        );
+        assert!(quick.iter().any(|c| matches!(
+            c,
+            Change::Append { item: Item::Run { outcome: Outcome::Done, text, .. } }
+                if text.ends_with("ms") || text.ends_with("no time")
+        )));
+        let failed = apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                assistant_end("error"),
+                json!({"type":"agent_settled","aborted":false}),
+            ],
+        );
+        assert!(matches!(
+            &failed[..],
+            [
+                _,
+                Change::Append {
+                    item: Item::Run {
+                        outcome: Outcome::Failed,
+                        ..
+                    }
+                }
+            ]
+        ));
+    }
+
+    /// A retry (pi's order, docs/pi-findings.md): the error is retried within one run, which ends as the retry did.
+    #[test]
+    fn a_retry_stays_one_run() {
+        let mut view = View::new(1);
+        let changes = apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                assistant_end("error"),
+                json!({"type":"agent_end","willRetry":true}),
+                json!({"type":"agent_start"}),
+                assistant_end("stop"),
+                json!({"type":"agent_end","willRetry":false}),
+                json!({"type":"agent_settled","aborted":false}),
+            ],
+        );
+        let line = |outcome: Outcome| {
+            changes
+                .iter()
+                .filter(|c| matches!(c, Change::Append { item: Item::Run { outcome: o, .. } } if *o == outcome))
+                .count()
+        };
+        // Done, Failed, Aborted: one line, as the retry ended, and no Failed line.
+        assert_eq!(
+            [line(Outcome::Done), line(Outcome::Failed), line(Outcome::Aborted)],
+            [1, 0, 0]
+        );
+    }
+
+    /// A message the queue handed pi says how it was queued when it starts; a direct prompt says nothing, and so does a
+    /// queued message's text sent again as a prompt after it was removed.
+    #[test]
+    fn queued_messages_say_how_they_were_queued() {
+        use super::super::queue::Boundary;
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"agent_start"}),
+                user_start("slow", 1),
+                user_end("slow", 1),
+            ],
+        );
+        queued(&mut view, Lane::Steer, "steer me");
+        queued(&mut view, Lane::FollowUp, "follow me");
+        queued(&mut view, Lane::FollowUp, "removed");
+        let removed = view.queue_mut().messages()[2].id;
+        view.queue_mut().remove(removed).unwrap();
+        apply_all(&mut view, vec![assistant_end("stop")]);
+        assert_eq!(hand_off(&mut view, Boundary::TurnEnd).as_deref(), Some("steer me"));
+        apply_all(
+            &mut view,
+            vec![
+                user_start("steer me", 2),
+                user_end("steer me", 2),
+                assistant_end("stop"),
+            ],
+        );
+        assert_eq!(hand_off(&mut view, Boundary::AgentEnd).as_deref(), Some("follow me"));
+        apply_all(
+            &mut view,
+            vec![
+                user_start("follow me", 2),
+                user_end("follow me", 2),
+                assistant_end("stop"),
+                json!({"type":"agent_settled","aborted":false}),
+                user_start("removed", 4),
+                user_end("removed", 4),
+            ],
+        );
+        let users: Vec<Value> = kinds(&view)
+            .into_iter()
+            .filter(|(k, _)| k == "user")
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(
+            users,
+            vec![Value::Null, json!("steer"), json!("follow_up"), Value::Null]
+        );
+        assert!(view.queue_mut().messages().is_empty());
+    }
+
+    /// A queued message shows in the state until it's delivered.
+    #[test]
+    fn the_state_shows_the_queue() {
+        use super::super::queue::{Boundary, EntryState};
+        let mut view = View::new(1);
+        queued(&mut view, Lane::FollowUp, "later");
+        let state = state_now(&mut view).unwrap();
+        assert_eq!(state.queue.messages.len(), 1);
+        assert_eq!(state.queue.messages[0].state, EntryState::Waiting);
+        hand_off(&mut view, Boundary::Settled);
+        assert_eq!(
+            state_now(&mut view).unwrap().queue.messages[0].state,
+            EntryState::Sending
+        );
+        apply_all(&mut view, vec![user_start("later", 1)]);
+        assert!(state_now(&mut view).unwrap().queue.messages.is_empty());
+    }
+
+    /// Tags and run lines survive a rebuild of the same conversation (compaction), and none carry over to another one.
+    #[test]
+    fn what_pi_doesnt_persist_survives_rebuilds_but_not_a_switch() {
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![json!({"type":"agent_start"}), user_start("go", 1), user_end("go", 1)],
+        );
+        queued(&mut view, Lane::Steer, "also");
+        hand_off(&mut view, super::super::queue::Boundary::TurnEnd);
+        apply_all(
+            &mut view,
+            vec![
+                user_start("also", 2),
+                user_end("also", 2),
+                json!({"type":"agent_settled","aborted":true}),
+            ],
+        );
+        let later = i64::try_from(crate::session::now_ms()).unwrap() + 60_000;
+        let message = |id: &str, parent: Option<&str>, text: &str, at: i64| json!({"type":"message","id":id,"parentId":parent,"message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":at}});
+        let same = entries(vec![
+            message("e1", None, "go", 1),
+            message("e2", Some("e1"), "also", 2),
+            message("e3", Some("e2"), "next", later),
+        ]);
+        view.begin_reset();
+        view.finish_reset(&same, &[]);
+        let rebuilt = kinds(&view);
+        assert_eq!(
+            rebuilt,
+            vec![
+                ("user".into(), Value::Null),
+                ("user".into(), json!("steer")),
+                ("run".into(), Value::Null),
+                ("user".into(), Value::Null),
+            ],
+            "the line goes back before the first message after its run"
+        );
+        // Rebuilt again: still there, once.
+        view.begin_reset();
+        view.finish_reset(&same, &[]);
+        assert_eq!(kinds(&view), rebuilt);
+        // A switch to a fork (the same messages): nothing carries over.
+        view.forget_conversation();
+        view.begin_reset();
+        view.finish_reset(&same, &[]);
+        assert!(kinds(&view).iter().all(|(k, d)| k == "user" && d.is_null()));
+    }
+
+    /// A conversation loaded from pi's entries has no tags (pi persists none), and its runs' lines are rebuilt from the
+    /// turns: from a user message to its turn's last message, a verb pair picked by the turn's start (the same on every
+    /// rebuild). A steer mid-run stays in its run; a turn under a second reads in milliseconds; one still running gets
+    /// none.
+    #[test]
+    fn loaded_history_rebuilds_its_run_lines() {
+        let msg =
+            |id: &str, parent: Option<&str>, m: Value| json!({"type":"message","id":id,"parentId":parent,"message":m});
+        let data = entries(vec![
+            msg("e1", None, json!({"role":"user","content":"hi","timestamp":1_000})),
+            msg(
+                "e2",
+                Some("e1"),
+                json!({"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{"command":"ls"}}],"timestamp":2_000,"stopReason":"toolUse"}),
+            ),
+            msg(
+                "e3",
+                Some("e2"),
+                json!({"role":"user","content":"also this","timestamp":3_000}),
+            ),
+            msg(
+                "e4",
+                Some("e3"),
+                json!({"role":"toolResult","toolCallId":"c","toolName":"bash","content":"ok","isError":false,"timestamp":4_000}),
+            ),
+            msg(
+                "e5",
+                Some("e4"),
+                json!({"role":"assistant","content":[{"type":"text","text":"done"}],"timestamp":64_000,"stopReason":"stop"}),
+            ),
+            msg(
+                "e6",
+                Some("e5"),
+                json!({"role":"user","content":"quick","timestamp":70_000}),
+            ),
+            msg(
+                "e7",
+                Some("e6"),
+                json!({"role":"assistant","content":[{"type":"text","text":"ok"}],"timestamp":70_500,"stopReason":"stop"}),
+            ),
+            msg(
+                "e8",
+                Some("e7"),
+                json!({"role":"user","content":"stop it","timestamp":80_000}),
+            ),
+            msg(
+                "e9",
+                Some("e8"),
+                json!({"role":"assistant","content":[],"timestamp":95_000,"stopReason":"aborted"}),
+            ),
+        ]);
+        let mut view = View::new(1);
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        let types: Vec<String> = kinds(&view).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            types,
+            [
+                "user",
+                "assistant",
+                "tool",
+                "user",
+                "assistant",
+                "run",
+                "user",
+                "assistant",
+                "run",
+                "user",
+                "assistant",
+                "run"
+            ]
+        );
+        let runs: Vec<Value> = view.snapshot(50)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["type"] == "run")
+            .cloned()
+            .collect();
+        assert!(runs[0]["text"].as_str().unwrap().ends_with(" in 1m 3s"), "{}", runs[0]);
+        assert_eq!(runs[0]["outcome"], "done");
+        assert!(runs[1]["text"].as_str().unwrap().ends_with(" in 500ms"), "{}", runs[1]);
+        assert_eq!(
+            (&runs[2]["text"], &runs[2]["outcome"]),
+            (&json!("Aborted"), &json!("aborted"))
+        );
+        // The same pair again on a rebuild.
+        let first = runs[0]["text"].clone();
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        let again = view.snapshot(50)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["type"] == "run")
+            .cloned();
+        assert_eq!(again.map(|r| r["text"].clone()), Some(first));
+        // While pi still works on the last turn, it gets no line yet.
+        let mut working = View::new(1);
+        apply_all(&mut working, vec![json!({"type":"agent_start"})]);
+        working.begin_reset();
+        working.finish_reset(&data, &[]);
+        assert_eq!(kinds(&working).last().unwrap().0, "assistant");
+    }
+
+    /// A run that settles while a rebuild holds the records still gets its line, after the rebuilt list.
+    #[test]
+    fn a_run_settling_during_a_rebuild_keeps_its_line() {
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![json!({"type":"agent_start"}), user_start("go", 1), user_end("go", 1)],
+        );
+        view.begin_reset();
+        apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
+        view.finish_reset(
+            &entries(vec![json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1}})]),
+            &[],
+        );
+        assert_eq!(kinds(&view).last().unwrap().0, "run");
+        // Given up instead, the held line is added to the list as it was.
+        let mut view = View::new(1);
+        apply_all(&mut view, vec![json!({"type":"agent_start"})]);
+        view.begin_reset();
+        apply_all(&mut view, vec![json!({"type":"agent_settled","aborted":true})]);
+        let changes = view.cancel_reset();
+        assert!(matches!(
+            changes.last(),
+            Some(Change::Append { item: Item::Run { .. } })
+        ));
+    }
+
+    /// An error pi or a provider reported reads as one line: a provider's message ending in a newline inside its wrapper
+    /// doesn't leave the closing bracket alone on a line.
+    #[test]
+    fn errors_read_as_one_line() {
+        assert_eq!(
+            one_line("server error (status 502, upstream said: upstream request failed\n)"),
+            "server error (status 502, upstream said: upstream request failed)"
+        );
+        assert_eq!(one_line("  first\n\n  second  \n"), "first second");
+        assert_eq!(one_line("spaces  inside  stay"), "spaces  inside  stay");
+    }
+
     /// Compaction as pi 1.3.0 reports it (docs/pi-findings.md): a failure is a notice with pi's own message; a success
     /// leaves a `compaction` entry the rebuild shows as a summary.
     #[test]
@@ -1472,7 +2445,48 @@ mod tests {
         view.finish_reset(&data, &[]);
         let snap = view.snapshot(50);
         assert_eq!(snap["items"][1]["type"], "summary");
+        assert_eq!(snap["items"][1]["kind"], "compaction");
         assert_eq!(snap["items"][1]["text"], "we talked");
+        assert!(snap["items"][1].get("tokens").is_none(), "no count in the entry");
+    }
+
+    /// A running compaction is in the state from its start to its end, also while a rebuild holds the records; its
+    /// summary carries the tokens before from pi's entry and after from the `compaction_end` this view saw.
+    #[test]
+    fn compaction_runs_in_the_state_and_its_summary_has_tokens() {
+        let mut view = View::new(1);
+        assert_eq!(state_now(&mut view).unwrap().compaction, None);
+        apply_all(&mut view, vec![json!({"type":"compaction_start","reason":"threshold"})]);
+        let state = serde_json::to_value(state_now(&mut view).unwrap()).unwrap();
+        assert_eq!(state["compaction"], json!({"reason": "threshold"}));
+        let result =
+            json!({"summary":"we talked","firstKeptEntryId":"e1","tokensBefore":150000,"estimatedTokensAfter":32000});
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"compaction_end","reason":"threshold","aborted":false,"willRetry":false,"result":result}),
+            ],
+        );
+        assert_eq!(state_now(&mut view).unwrap().compaction, None);
+        let data = entries(vec![
+            json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"one","timestamp":1}}),
+            json!({"type":"compaction","id":"e2","parentId":"e1","summary":"we talked","firstKeptEntryId":"e1","tokensBefore":150000}),
+        ]);
+        view.begin_reset();
+        // A manual compaction starts while the rebuild holds the records: the state still shows it.
+        apply_all(&mut view, vec![json!({"type":"compaction_start","reason":"manual"})]);
+        assert_eq!(
+            state_now(&mut view).unwrap().compaction.map(|c| c.reason),
+            Some(super::super::compaction::CompactionReason::Manual)
+        );
+        view.finish_reset(&data, &[]);
+        let snap = view.snapshot(50);
+        assert_eq!(snap["items"][1]["tokens"], json!({"before": 150000, "after": 32000}));
+        // Another conversation's rebuild knows only what its entry says.
+        view.forget_conversation();
+        view.begin_reset();
+        view.finish_reset(&data, &[]);
+        assert_eq!(view.snapshot(50)["items"][1]["tokens"], json!({"before": 150000}));
     }
 
     /// Follow-ups queued together reach pi in one millisecond: each is its own message, live and across a rebuild.
@@ -1611,6 +2625,7 @@ mod tests {
         let state = view
             .publish_state(StateInput {
                 status: SessionStatus::Idle,
+                working: false,
                 workspace: "/w".into(),
                 mode: LaunchMode::Host,
                 session_id: None,
@@ -1625,7 +2640,14 @@ mod tests {
         assert_eq!(only_state["state"]["status"], "idle");
         let tool = view.items.iter().find(|i| matches!(i, Item::Tool { .. })).unwrap().id();
         let first = view.items[0].id();
-        let changes = view.set_tool("c1", ToolStatus::Done, Some(json!({"content": "again"})));
+        let changes = view.set_tool(
+            "c1",
+            ToolProgress::Finished {
+                result: json!({"content": "again"}),
+                is_error: false,
+                timing: ToolTiming::default(),
+            },
+        );
         assert_eq!(changes.len(), 1);
         for change in changes {
             view.commit(change);
@@ -1659,7 +2681,7 @@ mod tests {
             None,
             "from the reset on, it catches up"
         );
-        for n in 0..=MAX_WINDOW {
+        for n in 0..=MAX_ITEMS {
             let notice = json!({"type":"extension_error","extensionPath":"x","error":format!("{n}")});
             commit_all(&mut view, vec![notice]);
         }
@@ -1673,15 +2695,218 @@ mod tests {
         assert_ne!(View::new(1).id, View::new(1).id);
     }
 
+    /// A call's kind goes on the wire, its arguments don't; a finished `read` counts its lines.
     #[test]
-    fn previews_are_bounded_tails() {
-        let long: String = (0..100).map(|i| format!("line{i}\n")).collect();
-        let (text, truncated) = preview(&json!([{"type":"text","text": long}]));
-        assert!(truncated);
-        assert!(text.ends_with("line99"));
-        assert_eq!(text.lines().count(), PREVIEW_LINES);
-        let (short, truncated) = preview(&json!("ok"));
-        assert_eq!((short.as_str(), truncated), ("ok", false));
+    fn tool_items_carry_their_kind() {
+        let mut view = View::new(1);
+        apply_all(&mut view, tool_turn());
+        let tool = &view.snapshot(50)["items"][2];
+        assert_eq!(tool["kind"], json!({"type": "bash", "command": "ls"}));
+        assert!(tool.get("args").is_none(), "{tool}");
+
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"r1","name":"read","arguments":{"path":"a.rs"}}],"timestamp":3}}),
+                json!({"type":"tool_execution_end","toolCallId":"r1","toolName":"read","result":{"content":[{"type":"text","text":"a\nb"}]},"isError":false}),
+            ],
+        );
+        assert_eq!(
+            view.snapshot(50)["items"][1]["kind"],
+            json!({"type": "read", "path": "a.rs", "lines": 2})
+        );
+    }
+
+    /// A result's status prefix decides its status over pi's error flag and leaves the preview, live and rebuilt.
+    #[test]
+    fn status_prefixes_decide_and_are_not_shown() {
+        let call = |id: &str| json!({"type":"toolCall","id":id,"name":"edit","arguments":{"path":"a","edits":[]}});
+        let assistant = json!({"role":"assistant","content":[call("a"), call("r"), call("x")],"timestamp":3});
+        let result = |id: &str, text: &str, is_error: bool| json!({"role":"toolResult","toolCallId":id,"toolName":"edit","content":[{"type":"text","text":text}],"isError":is_error,"timestamp":4});
+        let results = [
+            result("a", "[accepted] User approved the edit.", false),
+            result("r", "[rejected] User rejected the edit.", false),
+            result("x", "[aborted] Stopped.", true),
+        ];
+        let check = |view: &View| {
+            let snap = view.snapshot(50);
+            let tools: Vec<(String, String)> = snap["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["type"] == "tool")
+                .map(|i| {
+                    (
+                        i["status"].as_str().unwrap().into(),
+                        i["preview"].as_str().unwrap().into(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                tools,
+                [
+                    ("done".into(), "User approved the edit.".into()),
+                    ("rejected".into(), "User rejected the edit.".into()),
+                    ("aborted".into(), "Stopped.".into()),
+                ]
+            );
+        };
+        let mut live = View::new(1);
+        let mut records = vec![json!({"type":"message_end","message":assistant})];
+        records.extend(results.iter().map(|r| json!({"type":"message_end","message":r})));
+        apply_all(&mut live, records);
+        check(&live);
+        // A late `running` update doesn't move a rejected call back.
+        apply_all(
+            &mut live,
+            vec![json!({"type":"tool_execution_start","toolCallId":"r","toolName":"edit","args":{}})],
+        );
+        check(&live);
+
+        let mut list = vec![json!({"type":"message","id":"e1","parentId":null,"message":assistant})];
+        for (i, r) in results.iter().enumerate() {
+            let parent = list.last().unwrap()["id"].clone();
+            list.push(json!({"type":"message","id":format!("e{}", i + 2),"parentId":parent,"message":r}));
+        }
+        let mut rebuilt = View::new(1);
+        rebuilt.begin_reset();
+        rebuilt.finish_reset(&entries(list), &[]);
+        check(&rebuilt);
+    }
+
+    /// A `codemode` script's calls aren't items: pi 1.5.2 marks their events with `parentToolCallId`. The script's call
+    /// lists them from `details.calls`, live and from its persisted result.
+    #[test]
+    fn codemode_lists_its_calls_and_they_are_not_items() {
+        let call = json!({"type":"toolCall","id":"cm","name":"codemode","arguments":{"code":"await tools.bash({command:'ls'})"}});
+        let assistant = json!({"role":"assistant","content":[call],"timestamp":3});
+        let details =
+            json!({"calls":[{"id":"cm/1","name":"bash","args":"{\"command\":\"ls\"}","status":"ok","durationMs":5}]});
+        let content = json!([{"type":"text","text":"Script completed"}]);
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":assistant}),
+                json!({"type":"tool_execution_start","toolCallId":"cm","toolName":"codemode","args":call["arguments"]}),
+                json!({"type":"tool_execution_start","toolCallId":"cm/1","toolName":"bash","args":{"command":"ls"},"parentToolCallId":"cm"}),
+                json!({"type":"tool_execution_update","toolCallId":"cm","toolName":"codemode","args":{},"partialResult":{"content":[],"details":{"calls":[{"id":"cm/1","name":"bash","args":"{}","status":"running"}]}}}),
+                json!({"type":"tool_execution_end","toolCallId":"cm/1","toolName":"bash","result":{"content":[]},"isError":false,"parentToolCallId":"cm"}),
+            ],
+        );
+        let items = view.snapshot(50)["items"].clone();
+        assert_eq!(
+            items.as_array().unwrap().len(),
+            2,
+            "the nested call isn't an item: {items}"
+        );
+        assert_eq!(items[1]["kind"]["calls"][0]["status"], "running");
+        assert!(view.tool_output("cm/1").is_none());
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"tool_execution_end","toolCallId":"cm","toolName":"codemode","result":{"content":content,"details":details},"isError":false}),
+            ],
+        );
+        let expected = json!([{"name":"bash","args":"{\"command\":\"ls\"}","status":"done","duration_ms":5}]);
+        assert_eq!(view.snapshot(50)["items"][1]["kind"]["calls"], expected);
+
+        let result = json!({"role":"toolResult","toolCallId":"cm","toolName":"codemode","content":content,"details":details,"isError":false,"timestamp":4});
+        let mut rebuilt = View::new(1);
+        rebuilt.begin_reset();
+        rebuilt.finish_reset(
+            &entries(vec![
+                json!({"type":"message","id":"e1","parentId":null,"message":assistant}),
+                json!({"type":"message","id":"e2","parentId":"e1","message":result}),
+            ]),
+            &[],
+        );
+        assert_eq!(rebuilt.snapshot(50)["items"][1]["kind"]["calls"], expected);
+    }
+
+    /// A view the result declares goes on the item, live and rebuilt, and stays through a later result without one; an
+    /// invalid one is no view.
+    #[test]
+    fn tool_items_carry_the_view_their_result_declares() {
+        let call = json!({"type":"toolCall","id":"rv","name":"review","arguments":{"target":{"kind":"uncommitted"}}});
+        let assistant = json!({"role":"assistant","content":[call],"timestamp":3});
+        let finding = json!({"id":"F1","title":"T","severity":"note","problem":"P","useCase":"U","impact":"I","resolution":"R","userDecision":null});
+        let details = json!({"view":{"type":"review","findings":[finding],"signoff":"approved"}});
+        let content = json!([{"type":"text","text":"## Review findings"}]);
+        let mut view = View::new(1);
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":assistant}),
+                json!({"type":"tool_execution_end","toolCallId":"rv","toolName":"review","result":{"content":content,"details":details},"isError":false}),
+            ],
+        );
+        let item = &view.snapshot(50)["items"][1];
+        assert_eq!(item["view"]["type"], "review");
+        assert_eq!(item["view"]["findings"][0]["use_case"], "U");
+        assert_eq!(
+            item["kind"]["type"], "other",
+            "the kind stays: the view is drawn in its place"
+        );
+        // The `toolResult` message after the end, without details: the view stays.
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"rv","toolName":"review","content":content,"isError":false,"timestamp":4}}),
+            ],
+        );
+        assert_eq!(view.snapshot(50)["items"][1]["view"]["signoff"], "approved");
+
+        let result = json!({"role":"toolResult","toolCallId":"rv","toolName":"review","content":content,"details":details,"isError":false,"timestamp":4});
+        let mut rebuilt = View::new(1);
+        rebuilt.begin_reset();
+        rebuilt.finish_reset(
+            &entries(vec![
+                json!({"type":"message","id":"e1","parentId":null,"message":assistant}),
+                json!({"type":"message","id":"e2","parentId":"e1","message":result}),
+            ]),
+            &[],
+        );
+        assert_eq!(rebuilt.snapshot(50)["items"][1]["view"]["type"], "review");
+
+        let mut invalid = View::new(1);
+        apply_all(
+            &mut invalid,
+            vec![
+                json!({"type":"message_end","message":assistant}),
+                json!({"type":"tool_execution_end","toolCallId":"rv","toolName":"review","result":{"content":content,"details":{"view":{"type":"review","signoff":"approved"}}},"isError":false}),
+            ],
+        );
+        assert!(invalid.snapshot(50)["items"][1].get("view").is_none());
+    }
+
+    /// An edit's or write's change for `session.tool_diff`: against the file now until the call made it.
+    #[test]
+    fn file_changes_of_calls() {
+        let mut view = View::new(1);
+        let edit = json!({"type":"toolCall","id":"e","name":"edit","arguments":{"path":"a.rs","edits":[{"oldText":"a","newText":"b"}]}});
+        let bash = json!({"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls"}});
+        apply_all(
+            &mut view,
+            vec![json!({"type":"message_end","message":{"role":"assistant","content":[edit, bash],"timestamp":3}})],
+        );
+        assert!(matches!(
+            view.file_change("e"),
+            Some((FileChange::Edit { .. }, Before::InFile))
+        ));
+        assert!(view.file_change("b").is_none());
+        assert!(view.file_change("nope").is_none());
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"tool_execution_end","toolCallId":"e","toolName":"edit","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}),
+            ],
+        );
+        assert!(matches!(
+            view.file_change("e"),
+            Some((FileChange::Edit { .. }, Before::Applied))
+        ));
     }
 
     /// A user message with a pasted screenshot and a tool that returned an image, from a live turn and from entries.
@@ -1745,11 +2970,13 @@ mod tests {
             launch::LaunchMode,
             session::{LiveInfo, SessionStatus},
         };
-        // A fixed view id, so the fixtures don't change with the clock.
+        // A fixed view id and clock, so the fixtures don't change with the time.
         let mut view = View::with_id(7, ViewId::new(1_700_000_000_000_000));
+        view.clock = || 1_700_000_000_000;
         let mut lines: Vec<String> = Vec::new();
         let state = |status, dialogs, questions| StateInput {
             status,
+            working: false,
             workspace: "/Users/me/Projects/app".into(),
             mode: LaunchMode::Sandbox,
             session_id: Some("01a1-session".into()),
@@ -1789,7 +3016,33 @@ mod tests {
             .as_object()
             .unwrap(),
         );
-        for record in tool_turn() {
+        // A run with a pair of its own, and a steer pi delivered after the tool call: the state names the active verb,
+        // the user message says how it was queued, and the run's line (aborted) ends it.
+        view.set_verbs(Verbs::new(false, &[["Cooking spaghetti".into(), "Cooked".into()]]));
+        let steered = [
+            json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"also this"}],"timestamp":5}}),
+            json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"also this"}],"timestamp":5}}),
+        ];
+        let turn = tool_turn().into_iter().filter(|r| r["type"] != "agent_settled");
+        let run = std::iter::once(json!({"type":"agent_start"})).chain(turn);
+        // Queued in the daemon's queue and handed over at the turn's end; and a follow-up with an image, waiting.
+        view.queue_mut()
+            .add(super::super::queue::Lane::Steer, "also this".into(), Vec::new());
+        let image = view.next_image_id();
+        view.queue_mut().add(
+            super::super::queue::Lane::FollowUp,
+            "and then this".into(),
+            vec![super::super::queue::QueuedImage {
+                id: image,
+                mime_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        );
+        view.queue_mut().next(
+            super::super::queue::Boundary::TurnEnd,
+            super::super::queue::Ended::Normally,
+        );
+        for record in run.chain(steered) {
             let (k, m) = rec(record);
             for change in view.apply(&k, &m) {
                 lines.push(view.commit(change).line.to_string());
@@ -1802,6 +3055,9 @@ mod tests {
             .find(|l| l["change"]["op"] == "delta")
             .and_then(|l| l["seq"].as_u64())
             .unwrap();
+        // pi compacts as the run goes on: the state says so, with why.
+        let (k, m) = rec(json!({"type":"compaction_start","reason":"threshold"}));
+        view.apply(&k, &m);
         let dialog = json!({"type":"extension_ui_request","id":"d1","method":"select","title":"Allow?","options":["Allow","Block"],"timeout":30000});
         if let Some(change) = view.publish_state(state(SessionStatus::NeedsInput, vec![dialog], vec![question])) {
             lines.push(view.commit(change).line.to_string());
@@ -1968,6 +3224,32 @@ mod tests {
                 json!({"type":"reply","id":"c9","ok":true,"data":Image { mime_type: Some("image/png".into()), data: "AAAA".into() }}).to_string(),
             ),
             ("conversation-history.json", view.conversation_history(3, 50).to_string()),
+            ("snapshot-compacted.json", {
+                // Two compactions: one this view saw end (its estimate after), and one from before (its count before
+                // only).
+                let mut compacted = View::with_id(9, ViewId::new(1_700_000_000_000_002));
+                apply_all(
+                    &mut compacted,
+                    vec![
+                        json!({"type":"compaction_start","reason":"manual"}),
+                        json!({"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"result":
+                            {"summary":"We fixed the login.","firstKeptEntryId":"e3","tokensBefore":150000,"estimatedTokensAfter":32000}}),
+                    ],
+                );
+                compacted.begin_reset();
+                compacted.finish_reset(
+                    &tests::entries(vec![
+                        json!({"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"fix login","timestamp":1}}),
+                        json!({"type":"compaction","id":"e2","parentId":"e1","summary":"We looked at the login.","firstKeptEntryId":"e1","tokensBefore":90000}),
+                        json!({"type":"message","id":"e3","parentId":"e2","message":{"role":"user","content":"go on","timestamp":2}}),
+                        json!({"type":"compaction","id":"e4","parentId":"e3","summary":"We fixed the login.","firstKeptEntryId":"e3","tokensBefore":150000}),
+                        json!({"type":"branch_summary","id":"e5","parentId":"e4","summary":"Tried another way.","fromId":"e3"}),
+                    ]),
+                    &[],
+                );
+                compacted.snapshot(50).to_string()
+            }),
+            ("entries.json", entries_fixture()),
             ("changes.jsonl", lines.join("\n")),
             ("context.json", {
                 use crate::session::{context::*, limits::WindowNow};
@@ -2457,6 +3739,16 @@ mod tests {
                 .to_string(),
             ),
             (
+                // Durations as `runs::human` words them, for PitonKit's own (a running call's time ticks on the client).
+                "durations.json",
+                Value::Array(
+                    [0, 4, 59, 60, 63, 3_600, 30_420, 86_400, 183_600]
+                        .map(|secs| json!([secs, crate::session::runs::human(std::time::Duration::from_secs(secs))]))
+                        .to_vec(),
+                )
+                .to_string(),
+            ),
+            (
                 // The names `[keyboard]` takes, for PitonKit to check against its own context, action, modifier, and
                 // key enums.
                 "keyboard.json",
@@ -2525,6 +3817,34 @@ mod tests {
         );
     }
 
+    /// Items covering every grouping case, and the entries the core makes of them (each as its items' ids): PitonKit's
+    /// grouping is checked against it, so the apps draw the entries the windows count.
+    fn entries_fixture() -> String {
+        let mut view = View::with_id(9, ViewId::new(1_700_000_000_000_002));
+        let call = |id: &str| json!({"type":"toolCall","id":id,"name":"bash","arguments":{"command":"ls"}});
+        let agent = |content: Value| json!({"type":"message_end","message":{"role":"assistant","content":content}});
+        apply_all(
+            &mut view,
+            vec![
+                json!({"type":"message_end","message":{"role":"user","content":"go"}}),
+                // A silent message and its calls, and another inside the same run.
+                agent(json!([call("a"), call("b")])),
+                agent(json!([call("c")])),
+                // Text ends the run; its own call starts the next.
+                agent(json!([{"type":"text","text":"Done."}, call("d")])),
+                // An error shows something of its own.
+                json!({"type":"message_end","message":{"role":"assistant","content":[],"errorMessage":"overloaded"}}),
+                agent(json!([call("e")])),
+                json!({"type":"extension_error","extensionPath":"x","error":"boom"}),
+                // Silent messages with no call after them stand alone: an empty text block is no text.
+                agent(json!([{"type":"text","text":""}])),
+                agent(json!([{"type":"thinking","thinking":"hm"}])),
+                json!({"type":"message_end","message":{"role":"user","content":"again"}}),
+            ],
+        );
+        json!({"items": view.items, "entries": entries::spans(&view.items)}).to_string()
+    }
+
     #[test]
     fn conversation_history_pages_backwards() {
         let mut view = View::new(1);
@@ -2541,5 +3861,42 @@ mod tests {
         assert_eq!(page["items"].as_array().unwrap().len(), 5);
         assert_eq!(page["has_more"], true);
         assert_eq!(page["items"][4]["content"], "m6");
+    }
+
+    /// A busy turn's run is one entry: the window opens with the turns before it, not only the run.
+    #[test]
+    fn windows_count_entries() {
+        let mut view = View::new(1);
+        let mut records = Vec::new();
+        for turn in 0..3 {
+            records.push(json!({"type":"message_end","message":{"role":"user","content":format!("turn {turn}")}}));
+            let calls: Vec<Value> = (0..60)
+                .map(|n| json!({"type":"toolCall","id":format!("t{turn}-{n}"),"name":"bash","arguments":{"command":"ls"}}))
+                .collect();
+            records.push(json!({"type":"message_end","message":{"role":"assistant","content":calls}}));
+            records.push(
+                json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+            );
+        }
+        apply_all(&mut view, records);
+        // Per turn: the prompt, a silent message with its 60 calls (one entry), the answer.
+        assert_eq!(view.items.len(), 3 * 63);
+        let snap = view.snapshot(4);
+        let items = snap["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1 + 62 + 1, "the previous answer, then the last turn");
+        assert_eq!(items[1]["type"], "user");
+        assert_eq!(snap["has_more"], true);
+        assert_eq!(view.snapshot(50)["items"].as_array().unwrap().len(), 3 * 63);
+        assert_eq!(view.snapshot(50)["has_more"], false);
+        // A page before a call inside the last run: the rest of the run, then the entries before it.
+        let inside = items[30]["id"].as_u64().unwrap();
+        let page = view.conversation_history(inside, 2);
+        let page = page["items"].as_array().unwrap();
+        assert_eq!(
+            page.len(),
+            1 + 28,
+            "the prompt, and the run's silent message and calls before the cut"
+        );
+        assert_eq!(page[0]["type"], "user");
     }
 }

@@ -23,9 +23,12 @@ struct ContextPanel: View {
                     PitonProgressBar(active: true)
                 }
             }
-            // No inset above: it starts where the conversation's area does. The conversation's inset on the far side; its
-            // own cards' inset is the gap on this side.
+            // No inset above: it starts where the conversation's area does. The conversation's inset on the far side; on
+            // this side its own cards' inset, and on the Mac, docked beside it, a little more so the two read apart.
             .padding(.trailing, theme.space.l)
+            #if os(macOS)
+                .padding(.leading, theme.space.xs)
+            #endif
             .padding(.bottom, theme.space.l)
         }
         .scrollIndicators(.never)
@@ -41,22 +44,28 @@ struct ContextPanel: View {
             if let work = context.work {
                 // The tracker and forge feed this box alone: their failed reads are its warning mark.
                 WorkBox(
-                    work: work, checkedAt: context.checkedAt, problems: context.problems, extended: extended(.work))
+                    work: work, checkedAt: context.checkedAt, problems: context.problems,
+                    extended: extended(.work, context), extends: ContextBox.work.extends(in: context))
             }
         case .diff:
-            if let diff = context.diff { DiffBox(diff: diff, extended: extended(.diff)) }
+            if let diff = context.diff {
+                DiffBox(
+                    diff: diff, extended: extended(.diff, context), extends: ContextBox.diff.extends(in: context))
+            }
         case .context:
-            if let usage = context.context { ContextUseBox(usage: usage, extended: extended(.context)) }
+            if let usage = context.context { ContextUseBox(usage: usage, extended: extended(.context, context)) }
         case .limits:
             if let limits = context.limits { LimitsBox(limits: limits) }
         case .environment:
-            EnvironmentBox(environment: context.environment, extended: extended(.environment))
+            EnvironmentBox(environment: context.environment, extended: extended(.environment, context))
         }
     }
 
-    /// A box's mode in this session: switched here, or the setting's.
-    private func extended(_ panel: ContextBox) -> Binding<Bool> {
-        Binding(
+    /// A box's mode in this session: switched here, or the setting's. Default while extending would show nothing more
+    /// (`ContextBox.extends(in:)`), so an extended box with nothing to add draws as its default form.
+    private func extended(_ panel: ContextBox, _ context: SessionContext) -> Binding<Bool> {
+        guard panel.extends(in: context) else { return .constant(false) }
+        return Binding(
             get: {
                 store.contextModes.extended(
                     panel, in: session, defaults: ContextPreferences().extended(store.daemon))

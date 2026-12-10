@@ -31,9 +31,11 @@ struct PitonBox<Content: View>: View {
 
     @ViewBuilder
     private var header: some View {
+        // A header that switches the mode takes every click in it: its marks' tooltips show on hover alone on the Mac.
+        let tap: TooltipTap = extended == nil ? .toggles : .containerClicks
         let row = HStack(spacing: theme.space.s) {
             SectionLabel(title)
-            if let problem { ProblemMark(details: problem) }
+            if let problem { ProblemMark(details: problem, tap: tap) }
             Spacer(minLength: theme.space.s)
             if let note {
                 // Ages are relative to now: they tick every minute, not only when the box's facts change.
@@ -43,18 +45,19 @@ struct PitonBox<Content: View>: View {
                         .font(theme.typography.data(.label))
                         .foregroundStyle(theme.dim)
                         .lineLimit(1)
-                        .pitonTooltip(note.details(now: context.date))
+                        .pitonTooltip(note.details(now: context.date), tap: tap)
                 }
             }
             if let extended {
-                // The size of the `chevron.down` symbol it replaced at the label's size: about 0.7 of the size wide,
-                // 0.4 tall, a stroke as light as the label's text beside it (heavier read brighter in the same color).
+                // About as wide as the `chevron.down` symbol it replaced at the label's size (0.7 of the size), and
+                // flatter: 0.3 tall, its arms rising about 41° (the symbol's 46–48° read too sharp at this size); a
+                // stroke as light as the label's text beside it (heavier read brighter in the same color).
                 let size = theme.length("font.label.size")
                 ModeMark(flat: extended.wrappedValue ? 1 : 0)
                     .stroke(
                         theme.dim, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round, lineJoin: .round)
                     )
-                    .frame(width: size * 0.7, height: size * 0.4)
+                    .frame(width: size * 0.7, height: size * 0.3)
                     .frame(width: theme.length("font.body.size"))
             }
         }
@@ -118,13 +121,14 @@ private struct ModeMark: Shape {
 /// A box's warning: a small mark in the warning color whose tooltip holds the details.
 private struct ProblemMark: View {
     let details: String
+    let tap: TooltipTap
     @Environment(\.theme) private var theme
 
     var body: some View {
         Image(systemName: "exclamationmark.triangle.fill")
             .font(theme.typography.data(.label))
             .foregroundStyle(theme.warning.fg)
-            .pitonTooltip(details)
+            .pitonTooltip(details, tap: tap)
             .accessibilityLabel("Out of date: \(details)")
     }
 }
@@ -166,7 +170,7 @@ struct PitonBoxRow<Trailing: View>: View {
             labelView
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .tooltipWhenCut(label.full, tap: link == nil ? .showsFullText : .belongsToRow)
+                .tooltipWhenCut(label.full, tap: link == nil ? .toggles : .containerTaps)
             Spacer(minLength: theme.space.s)
             // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
             trailing()
@@ -199,15 +203,52 @@ struct PitonBoxRow<Trailing: View>: View {
                 }
             }
         case .flow(let from, let to):
-            // The target (`main`) keeps its width; a long source is what's cut.
-            HStack(spacing: theme.space.xs) {
+            // Both names share the room (`SourceTargetLayout`): a long target (an Epic's umbrella branch) is cut too,
+            // rather than squeezing the source to an empty badge.
+            SourceTargetLayout(spacing: theme.space.xs) {
                 PitonBadge(from, lettering: .verbatim)
                 Image(systemName: "arrow.right")
                     .font(theme.typography.data(.label))
                     .foregroundStyle(theme.dim)
-                PitonBadge(to, lettering: .verbatim).fixedSize()
+                PitonBadge(to, lettering: .verbatim)
             }
         }
+    }
+}
+
+/// A source, an arrow, and a target in one line. Uncut when they fit. When they don't, the source keeps its whole width
+/// if it can and the target takes the rest, but a target never gets less than `targetShare` of the room: a long source
+/// is cut to what's left. A target shorter than its share stays whole. Neither name is squeezed to nothing.
+private struct SourceTargetLayout: Layout {
+    var spacing: CGFloat
+    /// The least of the room the target keeps when both can't fit.
+    var targetShare: CGFloat = 0.4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = self.widths(proposal.width, subviews)
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: widths.reduce(0, +) + spacing * CGFloat(max(subviews.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(bounds.width, subviews)) {
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
+    }
+
+    /// Each subview's width: the source, the arrow, the target.
+    private func widths(_ available: CGFloat?, _ subviews: Subviews) -> [CGFloat] {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard subviews.count == 3, let available else { return ideal }
+        let (source, arrow, target) = (ideal[0], ideal[1], ideal[2])
+        let room = max(available - arrow - spacing * 2, 0)
+        guard source + target > room else { return ideal }
+        let targetWidth = min(target, max(room - source, room * targetShare))
+        return [max(room - targetWidth, 0), arrow, targetWidth]
     }
 }
 

@@ -14,11 +14,13 @@ struct WorkBox: View {
     /// Failed tracker or forge reads: the live facts shown are the last good ones. A warning mark in the header says so.
     let problems: [SessionContext.Problem]
     @Binding var extended: Bool
+    /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
+    let extends: Bool
 
     var body: some View {
         PitonBox(
             title: "Work", note: checkedAt.map { PitonBoxNote(updated: date($0)) }, problem: problem,
-            extended: $extended
+            extended: extends ? $extended : nil
         ) {
             if let current = work.current {
                 currentRows(current)
@@ -73,22 +75,15 @@ struct WorkBox: View {
             PitonBoxRow("Tasks", systemImage: "checklist") {
                 Text(doneLabel(current.children)).font(.caption).monospacedDigit()
             }
-            ForEach(Array(listedChildren(current.children).enumerated()), id: \.offset) { _, child in
+            ForEach(Array(listedChildren(current).enumerated()), id: \.offset) { _, child in
                 childRow(child)
             }
         }
     }
 
-    /// The children's rows: all of them when extended; otherwise the open ones, since a parent's finished children can
-    /// be many.
-    private func listedChildren(_ children: [SessionContext.WorkChild]) -> [SessionContext.WorkChild] {
-        guard !extended else { return children }
-        return children.filter { child in
-            switch child.progress {
-            case .open: true
-            case .done, .canceled: false
-            }
-        }
+    /// The children's rows: all of them when extended; otherwise the default form's (`collapsedChildren`).
+    private func listedChildren(_ current: SessionContext.CurrentItem) -> [SessionContext.WorkChild] {
+        extended ? current.children : current.collapsedChildren
     }
 
     /// How many are done of all, canceled ones left out of both: `3/5 done`.
@@ -182,10 +177,12 @@ extension SessionContext.PullState {
 struct DiffBox: View {
     let diff: SessionContext.Diff
     @Binding var extended: Bool
+    /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
+    let extends: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(title: "Diff", extended: $extended) {
+        PitonBox(title: "Diff", extended: extends ? $extended : nil) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space.m) {
                 Text("+\(diff.added)").foregroundStyle(theme.success.fg)
                 Text("−\(diff.removed)").foregroundStyle(theme.danger.fg)
@@ -241,7 +238,7 @@ struct ContextUseBox: View {
             if extended {
                 PitonBoxDivider()
                 HStack(spacing: 0) {
-                    stat(Self.compact(usage.totalTokens), "tokens")
+                    stat(TokenCount.text(usage.totalTokens), "tokens")
                     stat(Self.dollars(usage.cost), "cost")
                     stat("\(usage.toolCalls)", "tool calls")
                 }
@@ -250,9 +247,9 @@ struct ContextUseBox: View {
     }
 
     private var windowValue: String {
-        let window = Self.compact(usage.window)
+        let window = TokenCount.text(usage.window)
         switch (usage.tokens, usage.percent) {
-        case (let tokens?, let percent?): return "\(Self.compact(tokens)) / \(window) · \(Int(percent.rounded()))%"
+        case (let tokens?, let percent?): return "\(TokenCount.text(tokens)) / \(window) · \(Int(percent.rounded()))%"
         case (nil, _), (_, nil): return "— / \(window)"
         }
     }
@@ -273,15 +270,6 @@ struct ContextUseBox: View {
     /// (the region's own format put `104,53 US$` on two lines).
     static func dollars(_ amount: Double) -> String {
         amount.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
-    }
-
-    /// 1900000 → "1.9M", 412000 → "412k".
-    static func compact(_ n: UInt64) -> String {
-        switch n {
-        case 1_000_000...: String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
-        case 1_000...: "\(n / 1_000)k"
-        default: "\(n)"
-        }
     }
 }
 

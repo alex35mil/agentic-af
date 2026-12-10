@@ -15,38 +15,65 @@ public struct LongConversation: Sendable {
     public static let model = "claude-opus"
     static let time: Int64 = 1_700_000_000_000
 
-    /// The items, every one finished, oldest first. Ids run from 1.
+    /// The items the snapshot sends, every one finished, oldest first. Their ids follow `older`'s.
     public let items: [JSON]
+    /// Older items, before `items`: what loading earlier history pages through (`conversation.history`). Ids run from 1.
+    public let older: [JSON]
 
-    /// The conversation with `count` items: 200 is the daemon's largest window (`MAX_WINDOW`).
-    public init(count: Int = 200) {
+    /// The conversation with `count` items in its window (200 is the daemon's largest, `MAX_WINDOW`), and `older` items
+    /// before them. The window's items are the same text for any `older`; only their ids move up.
+    public init(count: Int = 200, older: Int = 0) {
         var random = SeededRandom(seed: 0x5EED_0577)
+        self.items = Self.turns(count: count, from: older + 1, calls: "call", &random)
+        var earlier = SeededRandom(seed: 0x01DE_0582)
+        self.older = Self.turns(count: older, from: 1, calls: "older-call", &earlier)
+    }
+
+    /// `count` items in turns, ids from `first`.
+    private static func turns(count: Int, from first: Int, calls prefix: String, _ random: inout SeededRandom)
+        -> [JSON]
+    {
         var items: [JSON] = []
         var call = 0
+        let id = { first + items.count }
         while items.count < count {
-            items.append(Self.user(id: items.count + 1, text: Words.prompt(&random)))
+            items.append(Self.user(id: id(), text: Words.prompt(&random)))
             for _ in 0..<2 {
-                let message = items.count + 1
+                let message = id()
                 let calls = (0..<random.next(in: 3...8)).map { _ -> ToolCall in
                     call += 1
-                    return ToolCall.random(id: "call-\(call)", &random)
+                    return ToolCall.random(id: "\(prefix)-\(call)", &random)
                 }
                 items.append(
                     Self.assistant(
                         id: message, text: Words.markdown(&random, paragraphs: 1...3), calls: calls, streaming: false))
                 for tool in calls {
-                    items.append(tool.item(id: items.count + 1, message: message, status: .finished))
+                    items.append(tool.item(id: id(), message: message, status: .finished))
                 }
             }
             items.append(
                 Self.assistant(
-                    id: items.count + 1, text: Words.markdown(&random, paragraphs: 3...7), calls: [], streaming: false))
+                    id: id(), text: Words.markdown(&random, paragraphs: 3...7), calls: [], streaming: false))
         }
-        self.items = Array(items.prefix(count))
+        return Array(items.prefix(count))
     }
 
     /// The next item id after the conversation's.
-    public var nextID: Int { items.count + 1 }
+    public var nextID: Int { older.count + items.count + 1 }
+
+    /// A busy session's items, ids from 1: `older` items of turns, then a prompt and one agent message running `calls`
+    /// tool calls, every one finished. The conversation draws the run as one block, so a window of raw items opens on
+    /// little but that block.
+    public static func busy(older: Int = 300, calls: Int = 300) -> [JSON] {
+        var random = SeededRandom(seed: 0xB05E_0624)
+        var items = turns(count: older, from: 1, calls: "busy-older", &random)
+        items.append(user(id: items.count + 1, text: Words.prompt(&random)))
+        let message = items.count + 1
+        let run = (0..<calls).map { ToolCall.random(id: "busy-\($0)", &random) }
+        items.append(assistant(id: message, text: nil, calls: run, streaming: false))
+        for call in run { items.append(call.item(id: items.count + 1, message: message, status: .finished)) }
+        return items
+    }
 
     // MARK: Lines
 
@@ -55,20 +82,40 @@ public struct LongConversation: Sendable {
     /// The view every snapshot is of: one fixed view for the whole run.
     public static let view: ViewID = 1
 
-    /// The `snapshot` line, with every item.
+    /// The `snapshot` line, with every item of the window.
     public func snapshot(seq: Int, status: SessionStatus) -> JSON {
-        Self.snapshot(session: Self.session, seq: seq, items: items, title: Self.title, status: status)
+        Self.snapshot(
+            session: Self.session, seq: seq, items: items, hasMore: !older.isEmpty, title: Self.title, status: status)
     }
 
-    /// A `snapshot` line of `session` with `items`, all of them (nothing older to load).
+    /// A `snapshot` line of `session` with `items`; `hasMore` when older items can be loaded.
     public static func snapshot(
-        session: SessionKey, seq: Int, items: [JSON], title: String, status: SessionStatus
+        session: SessionKey, seq: Int, items: [JSON], hasMore: Bool, title: String, status: SessionStatus
     ) -> JSON {
         .object([
             "type": .string("snapshot"), "session": .integer(Int64(session)), "view": .integer(Int64(view)),
-            "seq": .integer(Int64(seq)), "items": .array(items), "has_more": .bool(false),
+            "seq": .integer(Int64(seq)), "items": .array(items), "has_more": .bool(hasMore),
             "state": state(status: status, title: title),
         ])
+    }
+
+    /// The reply to `conversation.history` with `items`, a slice of the session's items: more remain before it unless it
+    /// starts at the first.
+    public static func history(session: SessionKey, _ items: ArraySlice<JSON>) -> JSON {
+        .object([
+            "type": .string("conversation_history"), "session": .integer(Int64(session)),
+            "items": .array(Array(items)), "has_more": .bool(items.startIndex > 0),
+        ])
+    }
+
+    /// Where the items before item `before` end in `items`: the index of the first item at or after it.
+    public static func end(of items: [JSON], before: Int) -> Int {
+        items.firstIndex { item in
+            switch item["id"] {
+            case .integer(let id)?: id >= before
+            case .null?, .bool?, .number?, .string?, .array?, .object?, nil: false
+            }
+        } ?? items.count
     }
 
     /// The `sessions` line: the one live session.
@@ -83,31 +130,51 @@ public struct LongConversation: Sendable {
         ])
     }
 
-    /// A live session's entry in the `sessions` line.
-    public static func entry(session: SessionKey, title: String, status: SessionStatus) -> JSON {
-        .object([
+    /// A live session's entry in the `sessions` line, with `draft` in its prompt box when given.
+    public static func entry(
+        session: SessionKey, title: String, status: SessionStatus, draft: String? = nil
+    ) -> JSON {
+        var fields: [String: JSON] = [
             "key": .integer(Int64(session)), "project": .string(workspace),
             "checkout": .object(["kind": .string("source")]), "workspace": .string(workspace),
             "mode": .string("host"), "title": .string(title), "state": .string("live"),
             "status": .string(status.rawValue), "active_at": .integer(time), "clients": .integer(1),
             "updated_at": .integer(time), "message_at": .integer(time),
-        ])
+        ]
+        if let draft {
+            fields["draft"] = .object([
+                "key": .string("bench-draft-\(session)"), "text": .string(draft), "images": .array([]),
+                "updated_at": .integer(time),
+            ])
+        }
+        return .object(fields)
     }
 
-    /// The session view's state.
-    public static func state(status: SessionStatus, title: String = title) -> JSON {
-        .object([
-            "status": .string(status.rawValue), "workspace": .string(workspace), "mode": .string("host"),
-            "session_id": .string("bench"), "session_file": .null, "session_name": .null,
-            "title": .string(title),
-            "model": .object([
-                "provider": .string("anthropic"), "id": .string(model), "name": .string("Claude Opus"),
-                "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
-            ]),
-            "thinking_level": .string("high"),
-            "queue": .object(["steering": .array([]), "follow_up": .array([])]),
-            "dialogs": .array([]), "questions": .array([]),
-        ])
+    /// A prompt box's text of a few lines, as a user mid-message has it: what `--draft` puts in the bench's box.
+    public static let draft =
+        "Let me check one more thing first:\n- the scroll position after a page lands\n- the box's height"
+
+    /// The session view's state: a working session has a run, so the conversation shows its verb, and what it's doing
+    /// (`doing`, the core's `RunActivity`: `{type: thinking}`, `{type: tool, name}`) when given.
+    public static func state(status: SessionStatus, title: String = title, doing: JSON = .null) -> JSON {
+        let run: JSON =
+            switch status {
+            case .working: .object(["verb": .string("Cooking spaghetti"), "doing": doing])
+            case .idle, .needsInput, .stopping: .null
+            }
+        return
+            .object([
+                "status": .string(status.rawValue), "workspace": .string(workspace), "mode": .string("host"),
+                "session_id": .string("bench"), "session_file": .null, "session_name": .null,
+                "title": .string(title),
+                "model": .object([
+                    "provider": .string("anthropic"), "id": .string(model), "name": .string("Claude Opus"),
+                    "thinking": .array(["off", "low", "medium", "high"].map(JSON.string)),
+                ]),
+                "thinking_level": .string("high"),
+                "queue": .object(["messages": .array([])]),
+                "dialogs": .array([]), "questions": .array([]), "run": run,
+            ])
     }
 
     /// A `change` line.
@@ -174,11 +241,53 @@ public struct LongConversation: Sendable {
                 case .running(let preview): ("running", preview)
                 case .finished: (failed ? "error" : "done", output)
                 }
-            return .object([
+            var fields: [String: JSON] = [
                 "type": .string("tool"), "id": .integer(Int64(id)), "call_id": .string(self.id),
-                "message": .integer(Int64(message)), "name": .string(self.name), "args": args,
+                "message": .integer(Int64(message)), "name": .string(self.name), "kind": kind(finished: status),
                 "status": .string(name), "preview": preview.map(JSON.string) ?? .null, "truncated": .bool(truncated),
-            ])
+                "actions": .array([action]),
+            ]
+            // When it ran, as the core says: a running call ticks from its start; a finished one took a few seconds.
+            switch status {
+            case .pending: break
+            case .running:
+                fields["started_at"] = .integer(Int64(Date().timeIntervalSince1970 * 1000))
+            case .finished:
+                fields["started_at"] = .integer(time - 4_000)
+                fields["duration_ms"] = .integer(3_200)
+            }
+            return .object(fields)
+        }
+
+        /// What it does, as the core says it (`ToolAction::all`).
+        private var action: JSON {
+            switch name {
+            case "bash": .object(["type": .string("ran")])
+            case "read": .object(["type": .string("read")])
+            case "edit":
+                .object([
+                    "type": .string("edited"),
+                    "file": .string(URL(fileURLWithPath: args["path"]?.string ?? "").lastPathComponent),
+                ])
+            default: .object(["type": .string("used"), "tool": .string(name)])
+            }
+        }
+
+        /// Its kind, as the core works it out (`cli/src/session/tool_call.rs`): a finished read counts its lines.
+        private func kind(finished status: Status) -> JSON {
+            let text = { (key: String) in args[key]?.string ?? "" }
+            switch name {
+            case "bash": return .object(["type": .string("bash"), "command": .string(text("command"))])
+            case "read":
+                var kind: [String: JSON] = ["type": .string("read"), "path": .string(text("path"))]
+                if case .finished = status, !failed {
+                    kind["lines"] = .integer(
+                        Int64(output.split(separator: "\n", omittingEmptySubsequences: false).count))
+                }
+                return .object(kind)
+            case "edit": return .object(["type": .string("edit"), "path": .string(text("path"))])
+            default: return .object(["type": .string("other"), "input": .string(text("pattern"))])
+            }
         }
 
         /// A `bash` call printing `lines` lines, as the streaming phase runs it.

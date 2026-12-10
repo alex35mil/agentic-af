@@ -186,6 +186,10 @@ danger = 90
 warning = 70
 danger = 90
 
+[verbs]                   # a run's verbs, picked at random per run (below)
+use_defaults = true       # your pairs are added to the defaults; false: they replace them
+pairs = []                # [active, done], e.g. [["Brewing coffee", "Brewed coffee"]]
+
 [integrations.mise]       # `mise env -C <workspace>` for every launch, trust for workers
 enabled = true            # unset: used when installed, off otherwise
 command = ["mise"]        # found through the login shell's PATH
@@ -206,6 +210,18 @@ log_level = "info"        # host logging level ("info" or "debug"); `piton loggi
                           # until it expires or the daemon restarts
 session_analysis = true   # development installs only (development.md)
 ```
+
+**Run verbs** (`[verbs]`, as pi.nvim's): the daemon picks one pair when a run starts, so every device shows the same.
+While the run works, the conversation shows the active verb with a spinner ("Cooking spaghetti…"); when it ends, a line
+with the done verb and how long it took ("Cooked in 1m 3s"; "8h 27m", never "507m 8s"), or "Aborted" or "Failed". Every
+run gets its line: one under a second reads in milliseconds ("Cooked in 450ms"), and one with no time to measure "in no
+time". The defaults are pi.nvim's (at `17684b4`) without "Opening
+kournikova.jpg" and "Agently replacing you": rm -rf'ing /, Cooking spaghetti, Burning tokens, Shaving yaks, Racking up debt, Mining bitcoins,
+Stacking overflow, Deploying on Friday (picked only on Fridays, this Mac's time), Jiggling wiggling, Rewriting in Rust,
+Git blaming, Tail-recursing, Making no mistakes, Making your codebase great again, Dangerously skipping permissions.
+With no pairs at all (`use_defaults = false` and none of your own), a run is "Working" and
+"Completed". A change applies to the next run. The lines exist only for runs the daemon saw: pi doesn't record runs, so a
+conversation opened after pi or the daemon restarted has none for its earlier runs.
 
 Durations are a whole number and one unit: `ms`, `s`, `m`, or `h` (`"500ms"`, `"10s"`, `"10m"`, `"1h"`). Only
 `approval_timeout` also takes `"never"`; zero isn't a duration.
@@ -239,35 +255,58 @@ panels = { default = ["work", "diff", "context", "limits", "environment"], iphon
 extended = ["diff"]                       # the boxes that start extended; unset: none
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
-bindings = { "command+k" = "command_palette", "command+p" = false, "control+command+n" = "new_session", "option+j" = "next_session" }
+bindings = {
+    "command+k" = "command_palette",
+    "command+p" = false,
+    "control+command+n" = "new_session",
+    "option+j" = "next_session",
+}
 
 [[keyboard.shortcuts]]
 device = "ipad"                           # mac, mobile, iphone, ipad; absent: every device
-bindings = { "shift+command+n" = "new_session" }
+bindings = {
+    "shift+command+n" = "new_session",
+}
 
 [[keyboard.shortcuts]]
 context = ["session_list"]                # while focus is in the session list (on the Mac: no prompt box shown)
-bindings = { x = "stop_session" }
+bindings = {
+    x = "stop_session",
+}
 
 [[keyboard.shortcuts]]
 context = ["conversation"]
 override = true                           # takes keys from other actions on purpose
-bindings = { "command+j n" = "new_session", "command+j s" = "stop_session" }
+bindings = {
+    "command+j n" = "new_session",
+    "command+j s" = "stop_session",
+}
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`, `selector`, `prompt`; absent: the window), an optional `device`, an optional `override`,
+`conversation`, `selector`, `prompt`, `inspector`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
 `rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `switch_session`, `next_session`,
 `previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
 `selector_menu`, the new-session project row's `new_session_existing_worker`, and the new-session flow's
-`change_project` (⌘O); in `prompt`, a prompt box's
-`change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), and `focus_images` (⇧⌘I)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+`change_project` (⌘O); in `conversation` (so from its prompt box too), the conversation's `scroll_lines_up` and
+`scroll_lines_down` (15 lines, ⌥⌘↑ and ⌥⌘↓), `scroll_line_up` and `scroll_line_down` (⇧⌥⌘↑ and ⇧⌥⌘↓),
+`scroll_to_first_response` and `scroll_to_last_response` (the latest turn's, ⌥⌘← and ⌥⌘→), and `scroll_to_bottom`
+(⌥⌘B); in `prompt`, a prompt box's
+`change_model` (⇧⌘M), `change_thinking` (⇧⌘T), `attach_images` (⇧⌘A), `focus_images` (⇧⌘I), `steer` (↩: sends,
+steering while the agent works), `follow_up` (⌥↩: sends, as a follow-up while it works), `edit_queued` (↑: in an empty box, opens the
+queued message closest to it), and `cancel_edit` (Esc: while a queued message is open in the box, leaves it as it was);
+in `inspector`, `close_inspector` (Esc: back to the session; ⌘W closes it too, and can't be rebound),
+`toggle_inspector_view` (⇥: a diagram's drawing or source), and `copy_inspected` (⌘C on the Mac, the Edit menu's, so
+not a binding: copies what the Inspector shows unless text is selected, which ⌘C copies as usual; bind it to another
+key to add one)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
 separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from
-another action without `override` are shown in Settings > Keyboard, which also edits the blocks; `docs/design.md`
+another action without `override` are shown in Settings > Keyboard, which also edits the blocks: it writes `bindings`
+one per line, as above (a TOML 1.1 multi-line inline table), and lays out a one-line `bindings = { … }` that way the
+first time it changes it. A `[keyboard.shortcuts.bindings]` sub-table stays a sub-table; `docs/design.md`
 ("Keyboard and actions") has the defaults and the rules.
 
 A client setting is one value for every device, or a table of device sections: `default` (every device), `mac`,

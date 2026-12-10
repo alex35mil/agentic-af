@@ -124,6 +124,7 @@ pub const PAIRS: &[Pair] = &[
         TEXT,
         "text on a danger fill",
     ),
+    pair("color.text.primary", "markdown.code.background", TEXT, "inline code"),
     pair(
         "row.selected.text.color",
         "row.selected.background",
@@ -149,7 +150,9 @@ pub const PAIRS: &[Pair] = &[
 pub const SYNTAX_PAIRS: &[Pair] = &syntax_pairs([
     "color.syntax.keyword",
     "color.syntax.type",
+    "color.syntax.module",
     "color.syntax.function",
+    "color.syntax.variable",
     "color.syntax.property",
     "color.syntax.constant",
     "color.syntax.number",
@@ -167,10 +170,10 @@ pub const SYNTAX_PAIRS: &[Pair] = &syntax_pairs([
 
 const SYNTAX_SURFACES: [&str; 3] = ["color.surface.base", "color.surface.raised", "color.surface.overlay"];
 
-const fn syntax_pairs(tokens: [&'static str; 16]) -> [Pair; 48] {
-    let mut pairs = [pair("", "", TEXT, "code"); 48];
+const fn syntax_pairs(tokens: [&'static str; 18]) -> [Pair; 54] {
+    let mut pairs = [pair("", "", TEXT, "code"); 54];
     let mut i = 0;
-    while i < 48 {
+    while i < 54 {
         pairs[i] = pair(tokens[i / 3], SYNTAX_SURFACES[i % 3], TEXT, "code");
         i += 1;
     }

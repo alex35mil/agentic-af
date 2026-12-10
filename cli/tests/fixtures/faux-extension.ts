@@ -5,11 +5,14 @@
 //   "tool"       call the built-in bash tool with `sleep 2; echo done`, then answer
 //   "bash <cmd>" call the bash tool with <cmd>; "rerun <reason>|<cmd>" with <cmd> and a sandbox rerun;
 //                "rerun-host <reason>|<cmd>" with a host rerun
+//   "codemode <script>" call pi's `codemode` tool with <script> (pi must run with `--tools` naming `codemode`)
+//   "edit <path>|<old>|<new>" call pi's `edit` tool on <path>, replacing <old> with <new>
 //   "write <path>" call the `faux_write` tool: pi's own process writes <path> (a block that isn't a bash call), once a
 //                second for up to 10 s while it's refused: macOS may not report a process's first refusals for a
 //                few seconds (docs/pi-findings.md)
 //   "lift <path>" call the `faux_lift` tool: asks the daemon to widen pi's sandbox for writing <path>, writes it, and
 //                releases (piton's `lift`), then checks the write is refused again
+//   "flaky"      fail once with a retryable error ("overloaded"), then answer: pi retries the run
 //   "ask"        ask a select dialog through the `faux_ask` tool, then answer with the choice
 //   "picture"    call the `faux_picture` tool, which returns a 2 MB image (larger than a phone's WebSocket message)
 //   "status"     call the `faux_status` tool, which sets a status line and a widget, then clears them on "status clear"
@@ -79,6 +82,7 @@ export default async function (pi: ExtensionAPI) {
         tokensPerSecond: Number(process.env.PITON_FAUX_TPS ?? 200),
     });
 
+    const flaked = new Set<string>();
     const reply = (context: { messages: Array<{ role: string; content: unknown }> }) => {
         const last = context.messages[context.messages.length - 1];
         if (last?.role === "toolResult") {
@@ -93,6 +97,15 @@ export default async function (pi: ExtensionAPI) {
         const bash = /^bash (.+)$/s.exec(text);
         if (bash) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: bash[1] })], { stopReason: "toolUse" });
+        }
+        const edit = /^edit ([^|]+)\|([^|]*)\|(.*)$/s.exec(text);
+        if (edit) {
+            const edits = [{ oldText: edit[2], newText: edit[3] }];
+            return fauxAssistantMessage([fauxToolCall("edit", { path: edit[1], edits })], { stopReason: "toolUse" });
+        }
+        const codemode = /^codemode (.+)$/s.exec(text);
+        if (codemode) {
+            return fauxAssistantMessage([fauxToolCall("codemode", { code: codemode[1] })], { stopReason: "toolUse" });
         }
         const rerun = /^rerun(-host)? ([^|]*)\|(.+)$/s.exec(text);
         if (rerun) {
@@ -109,6 +122,10 @@ export default async function (pi: ExtensionAPI) {
         const lifted = /^lift (.+)$/.exec(text);
         if (lifted) {
             return fauxAssistantMessage([fauxToolCall("faux_lift", { path: lifted[1] })], { stopReason: "toolUse" });
+        }
+        if (text.startsWith("flaky") && !flaked.has(text)) {
+            flaked.add(text);
+            return fauxAssistantMessage([], { stopReason: "error", errorMessage: "overloaded" });
         }
         if (text.startsWith("tool")) {
             return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 2; echo done" })], {
@@ -137,6 +154,15 @@ export default async function (pi: ExtensionAPI) {
     refill();
 
     pi.registerProvider(faux.provider);
+
+    // A slow turn boundary: pi has already taken a queued message from its agent queue when `turn_start` runs, and
+    // reports it delivered only at its `message_start` (docs/pi-findings.md, "Editing the queue").
+    const turnStartDelay = Number(process.env.PITON_FAUX_TURN_START_MS ?? 0);
+    if (turnStartDelay > 0) {
+        pi.on("turn_start", async () => {
+            await new Promise((resolve) => setTimeout(resolve, turnStartDelay));
+        });
+    }
 
     pi.registerTool({
         name: "faux_ask",

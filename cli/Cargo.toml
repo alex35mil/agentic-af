@@ -14,7 +14,9 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.23.1"
 deunicode = "1.6.2"
+fastrand = "2.5.0"
 futures-util = "0.3.34"
+jiff = "0.2.46"
 libc = "0.2.191"
 nix = { version = "0.31", features = ["fs", "net", "signal", "user"] }
 nono = { version = "0.82", default-features = false }

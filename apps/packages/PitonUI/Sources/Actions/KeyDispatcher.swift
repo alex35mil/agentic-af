@@ -91,8 +91,14 @@ private struct KeyDispatch: ViewModifier {
                         {
                             return true
                         }
-                        // Only the window's own keys go to the keymap.
-                        guard event.window === window else { return false }
+                        // ⌘W and ⌘C with no modal: the Inspector's, before the window and Edit menus (⌘C only with no
+                        // text selected: a selection is the Edit menu's to copy). Its other keys are keymap bindings.
+                        let selected = (event.window?.firstResponder as? NSTextView).map {
+                            $0.selectedRanges.contains { $0.rangeValue.length > 0 }
+                        }
+                        if handler.pressInInspector(chord, textSelected: selected ?? false) { return true }
+                        // Only the window's own keys go to the keymap; Esc while composing is the composition's.
+                        guard event.window === window, !(composing && chord == KeyChord(.escape)) else { return false }
                         switch handler.press(chord) {
                         case .passThrough: return false
                         case .run, .pending, .cancelled, .off: return true
@@ -136,6 +142,16 @@ private struct KeyDispatch: ViewModifier {
                     // Esc and ⌘W close the topmost modal (an overlay in this window; a sheet has its own
                     // `.modalKeys()`).
                     ModalKeyButtons(modals: handler.modals)
+                } else if handler.inspector != nil {
+                    // ⌘W, as on the Mac (its other keys are keymap bindings, registered above). ⌘C stays the
+                    // system's: a shortcut here would take it from a selection it can't see; the bar's copy button
+                    // copies what the Inspector shows.
+                    Button("") {
+                        _ = handler.pressInInspector(KeyChord(.w, [.command]), textSelected: false)
+                    }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .opacity(0)
+                    .accessibilityHidden(true)
                 }
                 if handler.pending != nil {
                     PendingKeyCatcher(handler: handler)
@@ -152,14 +168,21 @@ private struct KeyDispatch: ViewModifier {
             return Array(Set(bound + [KeyChord(.escape), KeyChord(.w, [.command])]))
         }
 
-        /// The first chords of the active bindings, except those a menu item registers (`AppCommands`).
+        /// The first chords of the active bindings, except those a menu item registers (`AppCommands`). A binding whose
+        /// action passes its key on when it can't run (↑ to edit a queued message) is registered only while it can: a
+        /// shortcut takes its key whatever it returns, so otherwise ↑ would never reach the text's caret.
         private var chords: [KeyChord] {
             guard handler.dispatching, handler.pending == nil else { return [] }
             let keymap = handler.keymap
             let path = handler.path
             let menu = Set(AppCommands.menuActions.compactMap { keymap.menuChord(for: $0, on: path) })
             var seen: Set<KeyChord> = []
-            return keymap.active(on: path).map(\.sequence.first).filter { chord in
+            return keymap.active(on: path).filter { binding in
+                guard case .action(let action) = binding.binding, action.passesThroughWhenUnavailable else {
+                    return true
+                }
+                return handler.canRun(action, on: path)
+            }.map(\.sequence.first).filter { chord in
                 !menu.contains(chord) && !chord.key.isFunctionKey && seen.insert(chord).inserted
             }
         }

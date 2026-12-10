@@ -10,9 +10,18 @@ import SwiftUI
 public final class ActionHandler {
     let store: Store
     /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt. Changing it closes the
-    /// touch context panel: it was the old session's.
+    /// touch context panel and the Inspector: they were the old session's.
     var selected: Selected? {
-        didSet { if selected != oldValue { contextShown = false } }
+        didSet {
+            guard selected != oldValue else { return }
+            contextShown = false
+            if let inspector, !inspector.belongs(to: selection) { self.inspector = nil }
+        }
+    }
+    /// The Inspector over the whole window, while one is open: one part of the selected session, looked into on its own
+    /// (`RootView` shows it and hides the sidebar).
+    var inspector: SessionInspector? {
+        didSet { if inspector != oldValue { matcher.cancel() } }
     }
     /// On touch, the context panel is slid in over the conversation (`SessionLayout`). The Mac's is always shown.
     var contextShown = false
@@ -36,6 +45,11 @@ public final class ActionHandler {
     var tooltip: WindowTooltip?
     /// The prompt box's keys: each run bumps its count, and the box on screen opens what it names.
     private(set) var promptRequests = PromptRequests()
+    /// What the prompt box on screen allows, as it last said: whether ↑ opens a queued message (empty, and something
+    /// queued to open). Observed: iOS registers ↑'s shortcut only while it does (`TouchKeyShortcuts`).
+    var promptBox = PromptBoxState()
+    /// The conversation's keys: the last move asked for, which the conversation on screen makes.
+    private(set) var scrollRequest: ScrollRequest?
     /// Projects whose stopped sessions the session list shows: the rows ⌥↓ and ⌥↑ move through follow it.
     private(set) var unfoldedProjects: Set<String> = []
     /// The palette is open, with the focus path it was opened from: it lists and runs what that path allows.
@@ -57,8 +71,13 @@ public final class ActionHandler {
 
     var keymap: Keymap { store.keymap }
 
-    /// From `app` to the focused context.
-    var path: [KeymapContext] { focused.path }
+    /// From `app` to the focused context. While the Inspector shows, its context is the path's whatever keyboard focus
+    /// says (a diagram has nothing to focus, and the hidden session's views mustn't take its keys); a later context
+    /// inside it (a code browser's) is kept when focus is there.
+    var path: [KeymapContext] {
+        guard inspector != nil else { return focused.path }
+        return focused.isWithin(.inspector) ? focused.path : KeymapContext.inspector.path
+    }
 
     /// The chords of a sequence waiting for its next key.
     var pending: [KeyChord]? {
@@ -119,6 +138,18 @@ public final class ActionHandler {
             return activeSelector?.model.action(for: action) != nil
         // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
+        // The box on the focus path sends, unless a menu or a modal is open.
+        case .steer, .followUp: return modals.isEmpty && menu == nil
+        // The box on the focus path is empty, and its session has a queued message to open.
+        case .editQueued: return modals.isEmpty && menu == nil && promptBox.editable
+        // The box on the focus path holds a queued message.
+        case .cancelEdit: return modals.isEmpty && menu == nil && promptBox.editing
+        // The conversation on screen: a live session's, with no modal over it.
+        case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom,
+            .scrollToFirstResponse, .scrollToLastResponse:
+            return modals.isEmpty && activeSession != nil
+        // An Inspector is open, with no modal over it.
+        case .closeInspector, .toggleInspectorView, .copyInspected: return modals.isEmpty && inspector != nil
         }
     }
 
@@ -145,7 +176,52 @@ public final class ActionHandler {
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
         case .focusImages: promptRequests.focusImages += 1
+        case .editQueued: promptRequests.editQueued += 1
+        case .cancelEdit: promptRequests.cancelEdit += 1
+        case .steer: promptRequests.send = PromptRequests.Send(mode: .steer, count: promptRequests.send.count + 1)
+        case .followUp:
+            promptRequests.send = PromptRequests.Send(mode: .followUp, count: promptRequests.send.count + 1)
+        case .scrollLineUp: scroll(.lines(-1))
+        case .scrollLineDown: scroll(.lines(1))
+        case .scrollLinesUp: scroll(.lines(-AppAction.scrollStep))
+        case .scrollLinesDown: scroll(.lines(AppAction.scrollStep))
+        case .scrollToBottom: scroll(.bottom)
+        case .scrollToFirstResponse: scroll(.firstResponse)
+        case .scrollToLastResponse: scroll(.lastResponse)
+        case .closeInspector: inspector = nil
+        case .toggleInspectorView: inspector = inspector?.toggled()
+        case .copyInspected:
+            guard let inspector else { return }
+            Pasteboard.copy(inspector.copyText)
+            copiedInspected += 1
         }
+    }
+
+    /// Opens `subject` of the selected session in the Inspector.
+    func inspect(_ subject: SessionInspector.Subject) {
+        guard let selection else { return }
+        inspector = SessionInspector(session: selection, subject: subject)
+    }
+
+    /// The keys the window and Edit menus own (reserved: no binding may take them) that the Inspector answers while it's
+    /// open and no modal is over it: ⌘W closes it, ⌘C copies what it shows unless text is selected (part of a
+    /// diagram's source), which the Edit menu's Copy copies. The window's key handling asks here before the menus, as it
+    /// asks the modals; false lets the key go on.
+    func pressInInspector(_ chord: KeyChord, textSelected: Bool) -> Bool {
+        guard modals.isEmpty, inspector != nil else { return false }
+        switch chord {
+        case KeyChord(.w, [.command]): perform(.closeInspector, on: path)
+        case KeyChord(.c, [.command]) where !textSelected: perform(.copyInspected, on: path)
+        default: return false
+        }
+        return true
+    }
+
+    /// Bumped by each Copy Inspected (⌘C): the Inspector's copy button shows its check.
+    private(set) var copiedInspected = 0
+
+    private func scroll(_ move: ScrollRequest.Move) {
+        scrollRequest = ScrollRequest(move: move, count: (scrollRequest?.count ?? 0) + 1)
     }
 
     /// Runs `action` from a button or menu in the focused path.
@@ -248,7 +324,12 @@ public final class ActionHandler {
     func press(_ chord: KeyChord) -> SequenceMatcher.Outcome {
         guard dispatching else { return .passThrough }
         let outcome = matcher.press(chord, keymap: keymap, path: path)
-        if case .run(let action) = outcome { perform(action, on: path) }
+        if case .run(let action) = outcome {
+            // A key that only sometimes means an action (↑ edits a queued message only in an empty box) goes on to the
+            // focused view when it can't run.
+            if action.passesThroughWhenUnavailable, !canRun(action, on: path) { return .passThrough }
+            perform(action, on: path)
+        }
         return outcome
     }
 
@@ -372,12 +453,46 @@ struct NewPrompt: Hashable, Identifiable {
     }
 }
 
+/// A move the keys asked of the conversation on screen. `count` tells a repeat of the same move from the last one.
+struct ScrollRequest: Equatable {
+    /// What the conversation works out into a `ConversationMove`: a line is its body text's.
+    enum Move: Equatable {
+        /// Down by this many lines, up when negative.
+        case lines(Int)
+        case bottom
+        case firstResponse
+        case lastResponse
+    }
+
+    let move: Move
+    let count: Int
+}
+
+/// What the prompt box on screen allows the keys.
+struct PromptBoxState: Equatable {
+    /// ↑ opens the queued message closest to it: the box is empty, and its session has one that can be edited.
+    var editable = false
+    /// Esc cancels: a queued message is open in it.
+    var editing = false
+}
+
 /// Requests from the keys for the prompt box on screen: each count's change opens that control.
 struct PromptRequests: Equatable {
     var model = 0
     var thinking = 0
     var images = 0
     var focusImages = 0
+    /// The box sends: as a steer or a follow-up while the agent works, a message when it's idle.
+    var send = Send(mode: .steer, count: 0)
+    /// The box opens the queued message closest to it.
+    var editQueued = 0
+    /// The box leaves the queued message open in it as it was.
+    var cancelEdit = 0
+
+    struct Send: Equatable {
+        let mode: SendMode
+        let count: Int
+    }
 }
 
 /// The new-session flow opening: how it was entered, and the project on screen, if any.

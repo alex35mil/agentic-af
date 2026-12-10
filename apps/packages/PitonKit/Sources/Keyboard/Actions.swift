@@ -11,11 +11,14 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     /// A prompt box with keyboard focus: a new session's, a failed first run's, a live session's (inside its
     /// conversation).
     case prompt
+    /// The Inspector: the full-window view of one part of a session (a diagram). Active while it shows, wherever
+    /// keyboard focus is; a later kind (code, a diff) is a context inside it that binds its keys its own way.
+    case inspector
 
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
-        case .sessionList, .conversation, .selector: .app
+        case .sessionList, .conversation, .selector, .inspector: .app
         // A live session's box is in its conversation; a new session's box has no conversation around it, and the
         // conversation's bindings apply to any box all the same.
         case .prompt: .conversation
@@ -41,11 +44,25 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .selector: true
         // The box's text.
         case .prompt: true
+        // A diagram: nothing to type in.
+        case .inspector: false
         }
     }
 
     /// Whether `self` is `other` or inside it.
     public func isWithin(_ other: KeymapContext) -> Bool { path.contains(other) }
+
+    /// Whether binding `action` to a sequence starting with `chord` here would take a key the focused text field types:
+    /// one without ⌘, ⌃, or ⌥ that isn't a function key, where a field can have focus. In the prompt box, Return types
+    /// nothing (it sends; ⇧↩ breaks the line), and an action that passes its key on when it can't run (↑ to edit a
+    /// queued message, only in an empty box) leaves the caret its keys.
+    public func takesTyping(_ chord: KeyChord, for action: AppAction) -> Bool {
+        guard !chord.hasCommandModifier, !chord.key.isFunctionKey, acceptsText else { return false }
+        switch self {
+        case .prompt: return chord != KeyChord(.return) && !action.passesThroughWhenUnavailable
+        case .app, .sessionList, .conversation, .selector, .inspector: return true
+        }
+    }
 
     public var title: String {
         switch self {
@@ -54,6 +71,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .conversation: "Conversation"
         case .selector: "Selectors"
         case .prompt: "Prompt box"
+        case .inspector: "Inspector"
         }
     }
 }
@@ -101,6 +119,34 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case attachImages = "attach_images"
     /// The prompt box's images, by keyboard: the first one selected, to move over and delete.
     case focusImages = "focus_images"
+    /// Sends the prompt box: a steer while the agent works, a message when it's idle.
+    case steer
+    /// Sends the prompt box as a follow-up while the agent works (after its run), a message when it's idle.
+    case followUp = "follow_up"
+    /// In an empty prompt box: opens the queued message closest to the box for editing.
+    case editQueued = "edit_queued"
+    /// While a queued message is open in the prompt box: leaves it as it was, and the box gets back what it had.
+    case cancelEdit = "cancel_edit"
+    /// The conversation on screen, up or down by one line (`ConversationMove`).
+    case scrollLineUp = "scroll_line_up"
+    case scrollLineDown = "scroll_line_down"
+    /// The conversation on screen, up or down by `AppAction.scrollStep` lines.
+    case scrollLinesUp = "scroll_lines_up"
+    case scrollLinesDown = "scroll_lines_down"
+    /// The conversation on screen to its end, following it again.
+    case scrollToBottom = "scroll_to_bottom"
+    /// The first or last agent response of the latest turn to the top of the conversation on screen.
+    case scrollToFirstResponse = "scroll_to_first_response"
+    case scrollToLastResponse = "scroll_to_last_response"
+    /// Back to the session from the Inspector.
+    case closeInspector = "close_inspector"
+    /// The Inspector's other view of what it shows (a diagram's drawing or source).
+    case toggleInspectorView = "toggle_inspector_view"
+    /// Copies what the Inspector shows (a diagram's source).
+    case copyInspected = "copy_inspected"
+
+    /// The lines `scrollLinesUp` and `scrollLinesDown` move, as pi.nvim's history scroll.
+    public static let scrollStep = 15
 
     public var id: Self { self }
 
@@ -127,6 +173,20 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .changeThinking: "Change Thinking Level…"
         case .attachImages: "Attach Images…"
         case .focusImages: "Select Images"
+        case .steer: "Send or Steer"
+        case .followUp: "Send or Follow Up"
+        case .editQueued: "Edit Last Queued Message"
+        case .cancelEdit: "Cancel Editing Queued Message"
+        case .scrollLineUp: "Scroll Up a Line"
+        case .scrollLineDown: "Scroll Down a Line"
+        case .scrollLinesUp: "Scroll Up \(Self.scrollStep) Lines"
+        case .scrollLinesDown: "Scroll Down \(Self.scrollStep) Lines"
+        case .scrollToBottom: "Scroll to Bottom"
+        case .scrollToFirstResponse: "Scroll to First Response"
+        case .scrollToLastResponse: "Scroll to Last Response"
+        case .closeInspector: "Close Inspector"
+        case .toggleInspectorView: "Toggle Inspector View"
+        case .copyInspected: "Copy Inspected"
         }
     }
 
@@ -139,7 +199,12 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSessionExistingWorker, .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions,
             .selectorMenu:
             .selector
-        case .changeModel, .changeThinking, .attachImages, .focusImages: .prompt
+        case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit:
+            .prompt
+        case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
+            .scrollToLastResponse:
+            .conversation
+        case .closeInspector, .toggleInspectorView, .copyInspected: .inspector
         }
     }
 
@@ -151,8 +216,26 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .newSessionExistingWorker,
             .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
             .changeThinking,
-            .attachImages, .focusImages:
+            .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit, .scrollLineUp, .scrollLineDown,
+            .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse,
+            .closeInspector, .toggleInspectorView, .copyInspected:
             Set(ClientDevice.allCases)
+        }
+    }
+
+    /// Whether its key goes on to the focused view when it can't run, instead of being taken: an action bound to a key
+    /// the view has its own meaning for (↑ moves the caret in a box with text; Esc ends an input method's composition, and
+    /// on iOS hides the keyboard).
+    public var passesThroughWhenUnavailable: Bool {
+        switch self {
+        case .editQueued, .cancelEdit: true
+        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .newSessionExistingWorker,
+            .changeProject, .renameSession, .stopSession, .refreshCredentials, .commandPalette, .switchSession,
+            .nextSession, .previousSession, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu,
+            .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .scrollLineUp,
+            .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
+            .scrollToLastResponse, .closeInspector, .toggleInspectorView, .copyInspected:
+            false
         }
     }
 

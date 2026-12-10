@@ -168,6 +168,9 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) {
                 }
             };
         }
+        Authorized::Queue { session, op } => {
+            send(&mut write, &super::queue::serve(&daemon, session, op).await).await;
+        }
     }
 }
 

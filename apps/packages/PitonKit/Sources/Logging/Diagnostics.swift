@@ -39,4 +39,38 @@ struct Diagnostics: Sendable {
         }
         return codes.joined(separator: " <- ")
     }
+
+    /// Why a line didn't decode, without its content: the line's `type`, the error's kind, and the path to the field
+    /// that failed (`type=snapshot missing items[12].actions`). Array positions show as `[n]`; a name shows only when it
+    /// looks like a protocol field, so a dictionary key the daemon sent (a path, a message's text) reads as `?`.
+    static func decoding(_ error: any Error, line: Data) -> String {
+        let type =
+            ((try? JSONSerialization.jsonObject(with: line)) as? [String: Any])?["type"] as? String
+        let head = "type=\(type.map(field) ?? "?")"
+        guard let error = error as? DecodingError else { return "\(head) \(failure(error))" }
+        let kind: String
+        let path: [any CodingKey]
+        switch error {
+        case .typeMismatch(_, let context): (kind, path) = ("type_mismatch", context.codingPath)
+        case .valueNotFound(_, let context): (kind, path) = ("null", context.codingPath)
+        case .keyNotFound(let key, let context): (kind, path) = ("missing", context.codingPath + [key])
+        case .dataCorrupted(let context): (kind, path) = ("invalid", context.codingPath)
+        // Foundation's enum, not Piton's: a case a later SDK adds still logs.
+        @unknown default: return "\(head) decoding_error"
+        }
+        if path.isEmpty { return "\(head) \(kind)" }
+        let location = path.reduce(into: "") { text, key in
+            if let index = key.intValue {
+                text += "[\(index)]"
+            } else {
+                text += (text.isEmpty ? "" : ".") + field(key.stringValue)
+            }
+        }
+        return "\(head) \(kind) \(location)"
+    }
+
+    /// A protocol field's name as is; anything else (daemon-provided text) as `?`.
+    private static func field(_ name: String) -> String {
+        name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]{0,39}/) != nil ? name : "?"
+    }
 }

@@ -355,7 +355,8 @@ pub static TOKENS: &[Token] = &[
         "Behind an overlay over the window: the command palette.",
     ),
     // Code: one color per meaning the core tags code with (`code::Meaning`). Plain code is `color.text.primary`. The
-    // colors are Draftist's code theme (keywords cyan, functions soft yellow, strings olive, near-text punctuation).
+    // colors are Draftist's code theme (keywords cyan, functions soft yellow, strings olive, near-text punctuation),
+    // with warm beige variables and teal modules.
     token("color.syntax.keyword", Color, "\"#66D9EF\"", "Code: keywords."),
     token(
         "color.syntax.type",
@@ -364,10 +365,22 @@ pub static TOKENS: &[Token] = &[
         "Code: types and constructors.",
     ),
     token(
+        "color.syntax.module",
+        Color,
+        "\"#4EC9B0\"",
+        "Code: module and namespace paths.",
+    ),
+    token(
         "color.syntax.function",
         Color,
         "\"#DCDCAA\"",
         "Code: functions and methods.",
+    ),
+    token(
+        "color.syntax.variable",
+        Color,
+        "\"#E6D2B5\"",
+        "Code: variables and parameters.",
     ),
     token(
         "color.syntax.property",
@@ -736,7 +749,12 @@ pub static TOKENS: &[Token] = &[
         "\"{color.accent.fg}\"",
         "The bar at the selected tile's leading edge: its only accent.",
     ),
-    token("tile.selected.indicator.width", Length, "3", "That bar's width."),
+    token(
+        "tile.selected.indicator.width",
+        Length,
+        "\"{marker.width}\"",
+        "That bar's width: the session list's project marker's, so the selected card's bar lines up with it.",
+    ),
     token(
         "meter.normal.color",
         Color,
@@ -936,6 +954,38 @@ pub static TOKENS: &[Token] = &[
         Color,
         "\"{color.text.secondary}\"",
         "A prompt box's controls' text and symbols.",
+    ),
+    // Queued messages: the user's messages waiting for the agent, drawn as pending, not as sent.
+    token(
+        "queued.border.color",
+        Color,
+        "\"{color.ink} @ 0.24\"",
+        "A queued message's dashed outline.",
+    ),
+    token(
+        "queued.border.dash",
+        Length,
+        "4",
+        "The length of a queued message's outline's dashes, and of the gaps between them.",
+    ),
+    token(
+        "queued.text.color",
+        Color,
+        "\"{color.text.secondary}\"",
+        "A queued message's text: dimmer than a sent one's.",
+    ),
+    token(
+        "queued.paused.color",
+        Color,
+        "\"{color.warning.fg}\"",
+        "The queue's divider after an abort, while what waits is kept.",
+    ),
+    // Markdown in messages.
+    token(
+        "markdown.code.background",
+        Color,
+        "\"{color.ink} @ 0.12\"",
+        "Inline code's fill: a wash of the ink, so it stands out on every surface and a selection shows through it.",
     ),
     token(
         "layout.panel.width",

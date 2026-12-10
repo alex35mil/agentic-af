@@ -249,6 +249,9 @@ usage = '''
 flag "--runs <n>" help="Runs, each in its own process; each phase reports their median" default="3"
 flag "--json <path>" help="Also write the report as JSON"
 flag "--screenshots <dir>" help="Save the window as each phase starts and ends measuring (the first run)"
+flag "--paging <how>" help="How the fake daemon cuts windows and pages: entries (the daemon's), or items (before #624)" default="entries"
+flag "--phase <name>" var=#true help="Measure only this phase (repeat for several), with the phases it builds on run first"
+flag "--draft" help="The conversation's prompt box holds a few lines of text, as a user mid-message has it"
 '''
 run = """
 #!/usr/bin/env bash
@@ -256,9 +259,15 @@ set -euo pipefail
 flag=
 [ "$("{{config_root}}/cli/target/debug/piton" sandbox inside)" != true ] || flag=--disable-sandbox
 swift build -c release --product piton-bench $flag
-args=(--runs "${usage_runs?}" --commit "$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo -dirty)")
+args=(--runs "${usage_runs?}" --paging "${usage_paging?}" --commit "$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo -dirty)")
 [ -z "${usage_json:-}" ] || args+=(--json "$usage_json")
 [ -z "${usage_screenshots:-}" ] || args+=(--screenshots "$usage_screenshots")
+[ "${usage_draft:-false}" != true ] || args+=(--draft)
+# A repeated flag's values arrive space-separated, each shell-quoted.
+if [ -n "${usage_phase:-}" ]; then
+  eval "phases=($usage_phase)"
+  for phase in "${phases[@]}"; do args+=(--phase "$phase"); done
+fi
 # AppKit logs a harmless line for each table row the session list sizes before it has a height: left out.
 .build/release/piton-bench "${args[@]}" 2> >(grep -v setRowHeight >&2)
 """
@@ -375,12 +384,13 @@ echo "uploaded build $build ($(git rev-parse --short HEAD)); TestFlight shows it
 [tasks."apps:format"]
 description = "Format Swift sources (swift-format from the Xcode toolchain, config in .swift-format)"
 dir = "apps"
-run = "swift format --in-place --recursive --parallel Package.swift packages ios macos"
+# Piton's own sources: the vendored Mermaid renderer and ElkSwift keep their upstream style (only Mermaid's tests are ours).
+run = "swift format --in-place --recursive --parallel Package.swift packages/PitonKit packages/PitonUI packages/PitonBench packages/Mermaid/Tests ios macos"
 
 [tasks."apps:lint"]
 description = "Check Swift formatting without changing files"
 dir = "apps"
-run = "swift format lint --strict --recursive --parallel Package.swift packages ios macos"
+run = "swift format lint --strict --recursive --parallel Package.swift packages/PitonKit packages/PitonUI packages/PitonBench packages/Mermaid/Tests ios macos"
 
 # Neovim plugin (nvim/): no user configuration or installed plugin dependencies in tests.
 

@@ -98,6 +98,7 @@ impl SessionTask {
             let shared = lock(&self.shared);
             StateInput {
                 status: shared.status,
+                working: self.replay.working(),
                 workspace: shared.workspace.clone(),
                 mode: shared.mode,
                 session_id: shared.id.clone(),
@@ -138,6 +139,12 @@ impl SessionTask {
                         return;
                     }
                     None => {}
+                }
+                // The box held a queued message: it's saved as edited, in its place and lane, whichever key sent it.
+                if let Some(data) = self.send_edited(&text, &images) {
+                    self.remember_sent(message, Sent::Accepted(data.clone()));
+                    let _ = reply.send(Ok(data));
+                    return;
                 }
                 // pi decides whether a run is active: it starts a run when idle and applies `streamingBehavior` only
                 // during one. The session's status can't decide it: it follows pi's events, which lag behind (a
@@ -286,7 +293,18 @@ impl SessionTask {
                 }
                 return;
             }
-            "prompt" | "steer" | "follow_up" | "abort" | "bash" => self.writer = Some(client),
+            // The daemon holds the queue: it answers, and pi's (empty but for a hand-off) stays.
+            "clear_queue" => {
+                self.clear_queue(client, &command);
+                return;
+            }
+            "prompt" | "steer" | "follow_up" => {
+                self.writer = Some(client);
+                // A send resumes what an abort kept.
+                self.view.queue_mut().resume();
+                self.queue_changed();
+            }
+            "abort" | "bash" => self.writer = Some(client),
             _ => {}
         }
         self.next_internal += 1;

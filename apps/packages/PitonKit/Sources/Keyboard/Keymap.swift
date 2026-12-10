@@ -326,6 +326,19 @@ public struct Keymap: Sendable, Hashable {
             (KeySequence(KeyChord(.down, [.option])), .action(.nextSession)),
             (KeySequence(KeyChord(.up, [.option])), .action(.previousSession)),
         ]),
+        // The conversation's, so they work from its prompt box too. ⌥⌘ and the arrows: ⌘↑ and ⌘↓ are the box's own
+        // (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
+        KeymapBlock(
+            context: [.conversation],
+            bindings: [
+                (KeySequence(KeyChord(.up, [.option, .command])), .action(.scrollLinesUp)),
+                (KeySequence(KeyChord(.down, [.option, .command])), .action(.scrollLinesDown)),
+                (KeySequence(KeyChord(.up, [.option, .shift, .command])), .action(.scrollLineUp)),
+                (KeySequence(KeyChord(.down, [.option, .shift, .command])), .action(.scrollLineDown)),
+                (KeySequence(KeyChord(.left, [.option, .command])), .action(.scrollToFirstResponse)),
+                (KeySequence(KeyChord(.right, [.option, .command])), .action(.scrollToLastResponse)),
+                (KeySequence(KeyChord(.b, [.option, .command])), .action(.scrollToBottom)),
+            ]),
         KeymapBlock(
             context: [.prompt],
             bindings: [
@@ -333,6 +346,13 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.t, [.shift, .command])), .action(.changeThinking)),
                 (KeySequence(KeyChord(.a, [.shift, .command])), .action(.attachImages)),
                 (KeySequence(KeyChord(.i, [.shift, .command])), .action(.focusImages)),
+                // ↩ sends (steering while the agent works), ⌥↩ follows up; ⇧↩ breaks the line.
+                (KeySequence(KeyChord(.return)), .action(.steer)),
+                (KeySequence(KeyChord(.return, [.option])), .action(.followUp)),
+                // In an empty box only; with text, ↑ moves the caret.
+                (KeySequence(KeyChord(.up)), .action(.editQueued)),
+                // Only while a queued message is open in the box: Cancel's key.
+                (KeySequence(KeyChord(.escape)), .action(.cancelEdit)),
             ]),
         // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
@@ -346,6 +366,15 @@ public struct Keymap: Sendable, Hashable {
                 (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
                 // The new-session flow's: the projects over the step it's on.
                 (KeySequence(KeyChord(.o, [.command])), .action(.changeProject)),
+            ]),
+        // The Inspector's: Esc goes back to the session, ⇥ toggles its view. ⌘W closes it and ⌘C copies what it shows
+        // too, in the window's key handling before the keymap (they're the window and Edit menus', so no binding can
+        // take them). A kind inside the Inspector that wants these keys binds them in its own context.
+        KeymapBlock(
+            context: [.inspector],
+            bindings: [
+                (KeySequence(KeyChord(.escape)), .action(.closeInspector)),
+                (KeySequence(KeyChord(.tab)), .action(.toggleInspectorView)),
             ]),
     ]
 
@@ -470,9 +499,7 @@ public struct Keymap: Sendable, Hashable {
         if !binding.context.isWithin(action.context) { issues.append(.outsideContext) }
         let first = binding.sequence.first
         if device.reservedChords.contains(first) { issues.append(.reserved) }
-        if !first.hasCommandModifier && !first.key.isFunctionKey && binding.context.acceptsText {
-            issues.append(.plainKey)
-        }
+        if binding.context.takesTyping(first, for: action) { issues.append(.plainKey) }
         return issues
     }
 }

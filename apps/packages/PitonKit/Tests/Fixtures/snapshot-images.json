@@ -45,12 +45,18 @@
       "call_id": "c1",
       "message": 2,
       "name": "read",
-      "args": {
+      "kind": {
+        "type": "read",
         "path": "a.png"
       },
       "status": "done",
       "preview": "",
-      "truncated": true
+      "truncated": true,
+      "actions": [
+        {
+          "type": "read"
+        }
+      ]
     }
   ],
   "has_more": false,

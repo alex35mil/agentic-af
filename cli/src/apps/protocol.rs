@@ -227,9 +227,12 @@ pub enum ViewRequest {
     /// One image's data, by the id in its reference block (items and tool outputs never carry image data).
     #[serde(rename = "session.image")]
     SessionImage { session: u64, image: u64 },
-    /// A pending file review's diff, highlighted (`session::file_review::Review`), by the dialog's id.
+    /// A pending file review's diff, highlighted (`session::file_change::FileDiff`), by the dialog's id.
     #[serde(rename = "session.file_review")]
     SessionFileReview { session: u64, dialog: String },
+    /// An `edit` or `write` call's diff, highlighted (`session::file_change::FileDiff`), by its call id.
+    #[serde(rename = "session.tool_diff")]
+    SessionToolDiff { session: u64, call_id: String },
     /// `code` highlighted as `language` (a Markdown fence's name, say): `{language?, lines}`, plain when there is no
     /// language or no grammar for it. `language` in the reply is the one it resolved to.
     #[serde(rename = "code.highlight")]
@@ -253,6 +256,31 @@ pub enum ViewRequest {
     },
     #[serde(rename = "session.abort")]
     SessionAbort { session: u64 },
+    /// Removes a queued message (the state's `queue`). Refused with a `code` (`already_sent`, `sending`,
+    /// `being_edited`) when it can't be.
+    #[serde(rename = "queue.remove")]
+    QueueRemove { session: u64, message: u64 },
+    /// Moves a queued message to the other lane (steer or follow-up), at that lane's end.
+    #[serde(rename = "queue.switch")]
+    QueueSwitch { session: u64, message: u64 },
+    /// Opens a queued message in the session's prompt box: the box's draft (`draft`, the box's key) takes its text and
+    /// images, and what the box had comes back when the edit ends. It's never sent while it's open; sending the box
+    /// (`session.send`) sends it as edited.
+    #[serde(rename = "queue.edit")]
+    QueueEdit {
+        session: u64,
+        message: u64,
+        draft: crate::session::DraftKey,
+    },
+    /// Leaves the edit: the message stays as it was, and the box gets back what it had.
+    #[serde(rename = "queue.cancel_edit")]
+    QueueCancelEdit {
+        session: u64,
+        draft: crate::session::DraftKey,
+    },
+    /// Sends a queued message now: first at the next boundary while the agent works, a run of its own when idle.
+    #[serde(rename = "queue.send")]
+    QueueSend { session: u64, message: u64 },
     /// Answer a pending dialog with pi's `extension_ui_response` fields: `value`, `confirmed`, or `cancelled`.
     #[serde(rename = "session.answer")]
     SessionAnswer {
@@ -468,6 +496,11 @@ mod tests {
         let request = parse(serde_json::json!({"id": 3, "type": "session.file_review", "session": 4, "dialog": "d1"}));
         assert!(
             matches!(&request, ViewRequest::SessionFileReview { session: 4, dialog } if dialog == "d1"),
+            "{request:?}"
+        );
+        let request = parse(serde_json::json!({"id": 4, "type": "session.tool_diff", "session": 4, "call_id": "c1"}));
+        assert!(
+            matches!(&request, ViewRequest::SessionToolDiff { session: 4, call_id } if call_id == "c1"),
             "{request:?}"
         );
     }

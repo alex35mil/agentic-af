@@ -21,7 +21,11 @@ pub use self::{
 pub enum Meaning {
     Keyword,
     Type,
+    /// A module or namespace path (`std::fmt`, Go's `fmt.`, `import os`).
+    Module,
     Function,
+    /// A variable or a parameter.
+    Variable,
     Property,
     Constant,
     Number,
@@ -45,10 +49,12 @@ pub enum Meaning {
 /// For the theme's test that every meaning has a checked token.
 #[cfg(test)]
 impl Meaning {
-    pub const ALL: [Meaning; 16] = [
+    pub const ALL: [Meaning; 18] = [
         Meaning::Keyword,
         Meaning::Type,
+        Meaning::Module,
         Meaning::Function,
+        Meaning::Variable,
         Meaning::Property,
         Meaning::Constant,
         Meaning::Number,
@@ -69,7 +75,9 @@ impl Meaning {
         match self {
             Meaning::Keyword => "keyword",
             Meaning::Type => "type",
+            Meaning::Module => "module",
             Meaning::Function => "function",
+            Meaning::Variable => "variable",
             Meaning::Property => "property",
             Meaning::Constant => "constant",
             Meaning::Number => "number",

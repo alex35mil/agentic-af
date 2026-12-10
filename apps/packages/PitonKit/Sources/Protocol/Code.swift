@@ -1,12 +1,12 @@
 import Foundation
 
-// Highlighted code and file review diffs: `code.highlight` and `session.file_review` replies.
-// Mirrored from the daemon: see `Protocol.swift` (`cli/src/code/`, `cli/src/session/file_review.rs`).
+// Highlighted code and file diffs: `code.highlight`, `session.file_review`, and `session.tool_diff` replies.
+// Mirrored from the daemon: see `Protocol.swift` (`cli/src/code/`, `cli/src/session/file_change.rs`).
 
 /// What a run of code is: one fixed set across every language. Themes color each (`color.syntax.<meaning>`).
 public enum CodeMeaning: String, Codable, Sendable, Hashable, CaseIterable {
-    case keyword, type, function, property, constant, number, string, escape, comment, `operator`, punctuation, tag,
-        attribute, label, heading, link
+    case keyword, type, module, function, variable, property, constant, number, string, escape, comment, `operator`,
+        punctuation, tag, attribute, label, heading, link
 }
 
 /// A run of one line's text with one meaning; nil is plain text.
@@ -42,8 +42,8 @@ public struct FileReview: Codable, Sendable, Hashable {
     public static let reject = "Reject"
 }
 
-/// A file review's diff (`session.file_review`).
-public struct FileReviewDiff: Decodable, Sendable, Hashable {
+/// A file change's diff: a pending review's (`session.file_review`) or an `edit` or `write` call's (`session.tool_diff`).
+public struct FileDiff: Decodable, Sendable, Hashable {
     public enum Diff: Sendable, Hashable {
         /// Both versions of the whole file were known: each line highlighted as part of its version.
         case files([DiffLine])
@@ -80,7 +80,7 @@ public struct FileReviewDiff: Decodable, Sendable, Hashable {
     }
 }
 
-extension FileReviewDiff.Diff: Decodable {
+extension FileDiff.Diff: Decodable {
     private enum CodingKeys: String, CodingKey {
         case kind, lines, hunks
     }
@@ -92,13 +92,13 @@ extension FileReviewDiff.Diff: Decodable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(Kind.self, forKey: .kind) {
-        case .files: self = .files(try container.decode([FileReviewDiff.DiffLine].self, forKey: .lines))
-        case .hunks: self = .hunks(try container.decode([FileReviewDiff.Hunk].self, forKey: .hunks))
+        case .files: self = .files(try container.decode([FileDiff.DiffLine].self, forKey: .lines))
+        case .hunks: self = .hunks(try container.decode([FileDiff.Hunk].self, forKey: .hunks))
         }
     }
 }
 
-extension FileReviewDiff.DiffLine: Decodable {
+extension FileDiff.DiffLine: Decodable {
     private enum CodingKeys: String, CodingKey {
         case kind, old, new, runs, lines
     }

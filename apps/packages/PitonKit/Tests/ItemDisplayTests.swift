@@ -30,9 +30,8 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
         return
     }
     #expect(user.text == "run it" && user.images.isEmpty)
-    #expect(message.activity == .finished)
     #expect(message.markdown?.blocks == [.paragraph(AttributedString("Running"))])
-    #expect(tool.summary == "ls" && tool.preview == "a\nb")
+    #expect(tool.item.kind == .bash(command: "ls") && tool.preview == "a\nb")
 }
 
 /// Each change recomputes the item it touches: an append, a replace, a delta, older items prepended; a reset drops them.
@@ -57,18 +56,19 @@ private func line(_ seq: UInt64, _ change: Change) -> ChangeLine {
     try model.apply(line(snapshot.seq + 2, .append(streaming)))
     try model.apply(line(snapshot.seq + 3, .delta(item: 10, index: 0, field: .text, text: "**bold**")))
     guard case .assistant(let message) = model.displays.last else { throw Unexpected() }
-    #expect(message.activity == .responding)
     guard case .paragraph(let text)? = message.markdown?.blocks.first else { throw Unexpected() }
     #expect(String(text.characters) == "bold", "a delta reparses the message's Markdown")
 
     let tool = try JSON.object([
         "type": .string("tool"), "id": .integer(3), "call_id": .string("c1"), "message": .integer(2),
-        "name": .string("bash"), "args": .object(["command": .string("pwd")]), "status": .string("running"),
+        "name": .string("bash"), "kind": .object(["type": .string("bash"), "command": .string("pwd")]),
+        "status": .string("running"),
         "preview": .string("/tmp\n\(note)"), "truncated": .bool(false),
+        "actions": .array([.object(["type": .string("ran")])]),
     ]).decode(Item.self)
     try model.apply(line(snapshot.seq + 4, .replace(tool)))
     guard case .tool(let call) = model.displays[2] else { throw Unexpected() }
-    #expect(call.summary == "pwd" && call.preview == "/tmp")
+    #expect(call.item.kind == .bash(command: "pwd") && call.preview == "/tmp")
     #expect(model.tools(of: 2).map(\.status) == [.running])
 
     model.prepend(ConversationHistory(items: [user], hasMore: true))

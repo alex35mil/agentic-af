@@ -7,9 +7,10 @@ import PitonKit
 /// own `Store` and transport connect to it as they do to a host over the tailnet (`Endpoint.remote`). A sandboxed worker
 /// can't connect to a Unix socket, but loopback TCP is open.
 ///
-/// It answers the hello and every request: `code.highlight` with highlighted code (`highlight`), anything else with an
-/// empty success, then for `sessions.subscribe` the session list, and for
-/// `session.watch` the session's snapshot, or what changed since `from` as the daemon resumes a client. It sends a
+/// It answers the hello and every request: `code.highlight` with highlighted code (`highlight`), `conversation.history`
+/// with a page of the session's older items, anything else with an empty success, then for `sessions.subscribe` the
+/// session list, and for `session.watch` the session's snapshot, or what changed since `from` as the daemon resumes a
+/// client. It sends a
 /// watched session's changes when the bench makes them, and can drop the connection to make the app reconnect.
 /// Everything runs on its own queue, off the main thread the bench measures; its CPU time still counts in the process's.
 final class FakeDaemon: @unchecked Sendable {
@@ -23,6 +24,17 @@ final class FakeDaemon: @unchecked Sendable {
     private var watch = Watch.waiting(nil)
     /// When the last resuming watch (one with `from`) arrived.
     private var resumedAt: ContinuousClock.Instant?
+    /// Whether `conversation.history` replies go at once, or wait for the bench (`releaseHistory`).
+    private var history = HistoryReplies.immediate
+    /// How many `conversation.history` requests came, per session.
+    private var historyRequests: [SessionKey: Int] = [:]
+
+    /// How `conversation.history` is answered.
+    private enum HistoryReplies {
+        case immediate
+        /// Each reply is held until the bench releases it, so it can look at the window just before a page lands.
+        case held([JSON])
+    }
 
     /// Whether the app has the first snapshot yet, and who waits for it.
     private enum Watch {
@@ -90,13 +102,13 @@ final class FakeDaemon: @unchecked Sendable {
         }
     }
 
-    /// The conversation's status: its list entry and its view's state.
-    func set(status: SessionStatus) {
+    /// The conversation's status: its list entry and its view's state, with what its run is doing.
+    func set(status: SessionStatus, doing: JSON = .null) {
         queue.async {
             self.sessions[LongConversation.session]?.status = status
             self.sendSessions()
             self.commit(
-                .object(["op": .string("state"), "state": LongConversation.state(status: status)]),
+                .object(["op": .string("state"), "state": LongConversation.state(status: status, doing: doing)]),
                 to: LongConversation.session)
         }
     }
@@ -112,6 +124,47 @@ final class FakeDaemon: @unchecked Sendable {
                 for change in changes { self.commit(change, to: LongConversation.session) }
                 continuation.resume(returning: UInt64(self.sessions[LongConversation.session]?.seq ?? 0))
             }
+        }
+    }
+
+    /// Holds every `conversation.history` reply from now on, until `releaseHistory` sends it.
+    func holdHistory() {
+        queue.async {
+            switch self.history {
+            case .immediate: self.history = .held([])
+            case .held: break
+            }
+        }
+    }
+
+    /// How many `conversation.history` replies are held.
+    func heldHistory() async -> Int {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                switch self.history {
+                case .immediate: continuation.resume(returning: 0)
+                case .held(let replies): continuation.resume(returning: replies.count)
+                }
+            }
+        }
+    }
+
+    /// Sends the held replies, and holds the next ones too.
+    func releaseHistory() {
+        queue.async {
+            switch self.history {
+            case .immediate: break
+            case .held(let replies):
+                self.history = .held([])
+                for reply in replies { self.send(reply) }
+            }
+        }
+    }
+
+    /// How many `conversation.history` requests `session` got so far.
+    func historyRequests(_ session: SessionKey) async -> Int {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.historyRequests[session] ?? 0) }
         }
     }
 
@@ -141,6 +194,24 @@ final class FakeDaemon: @unchecked Sendable {
         guard let id = request["id"] else { return }
         if request["type"]?.string == "code.highlight" {
             send(.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": Self.highlight(request)]))
+            return
+        }
+        if request["type"]?.string == "conversation.history" {
+            guard case .integer(let key)? = request["session"], let session = sessions[SessionKey(key)],
+                case .integer(let before)? = request["before"]
+            else { return }
+            let limit: Int =
+                switch request["limit"] {
+                case .integer(let limit)?: Int(limit)
+                case .null?, .bool?, .number?, .string?, .array?, .object?, nil: Paging.limit
+                }
+            historyRequests[session.key, default: 0] += 1
+            let page = session.history(before: Int(before), limit: limit)
+            let reply = JSON.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": page])
+            switch history {
+            case .immediate: send(reply)
+            case .held(let replies): history = .held(replies + [reply])
+            }
             return
         }
         send(.object(["type": .string("reply"), "id": id, "ok": .bool(true), "data": .object([:])]))
@@ -215,28 +286,53 @@ final class FakeDaemon: @unchecked Sendable {
 }
 
 /// A session as the fake daemon keeps it: its items, kept current with every change it makes, and the `seq` each item
-/// last changed at, for catching a client up as the daemon does (`View::catch_up`).
+/// last changed at, for catching a client up as the daemon does (`View::catch_up`). It opens with a window of them and
+/// pages back through the rest, cut by `paging`.
 struct BenchSession {
     let key: SessionKey
     let title: String
     var status: SessionStatus = .idle
+    /// Every item, oldest first.
     private(set) var items: [JSON]
+    let paging: Paging
+    /// How many items a snapshot holds, when fixed: the bench's main conversation opens on its whole `count` window, so
+    /// every phase draws the same items whatever the paging. Nil: the paging's window, as the daemon cuts it.
+    let window: Int?
     private(set) var seq = 0
     /// The `seq` each item last changed at, by its id.
     private var changed: [JSON: Int] = [:]
     private var state: JSON?
+    /// What its prompt box holds, when anything.
+    let draft: String?
 
-    init(key: SessionKey, title: String, items: [JSON]) {
+    init(
+        key: SessionKey, title: String, items: [JSON], paging: Paging = .entries, window: Int? = nil,
+        draft: String? = nil
+    ) {
         self.key = key
         self.title = title
         self.items = items
+        self.paging = paging
+        self.window = window
+        self.draft = draft
     }
 
     var snapshot: JSON {
-        LongConversation.snapshot(session: key, seq: seq, items: items, title: title, status: status)
+        let start =
+            window.map { max(items.count - $0, 0) }
+            ?? paging.start(end: items.count, limit: Paging.limit, starts: Paging.entryStarts(items))
+        return LongConversation.snapshot(
+            session: key, seq: seq, items: Array(items[start...]), hasMore: start > 0, title: title, status: status)
     }
 
-    var entry: JSON { LongConversation.entry(session: key, title: title, status: status) }
+    /// The `conversation.history` reply: the page of `limit` before item `before`.
+    func history(before: Int, limit: Int) -> JSON {
+        let end = LongConversation.end(of: items, before: before)
+        let start = paging.start(end: end, limit: limit, starts: Paging.entryStarts(Array(items[..<end])))
+        return LongConversation.history(session: key, items[start..<end])
+    }
+
+    var entry: JSON { LongConversation.entry(session: key, title: title, status: status, draft: draft) }
 
     /// The `catch_up` line for a client that has `view` up to `seq`, or nil when it needs a snapshot.
     func catchUp(view: ViewID, since seq: Int) -> JSON? {

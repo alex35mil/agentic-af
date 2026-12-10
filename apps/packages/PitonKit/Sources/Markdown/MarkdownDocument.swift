@@ -5,6 +5,14 @@ import Foundation
 /// by a delta parses only the segments that changed: the last one, as a rule. Foundation's parser
 /// (`AttributedString(markdown:)`, full syntax) reads each segment; fenced code at the top level never goes through it.
 public struct MarkdownDocument: Sendable, Hashable {
+    /// What a single newline inside a paragraph is.
+    public enum Breaks: Sendable, Hashable {
+        /// A space, as CommonMark reads it: the agent's text.
+        case soft
+        /// A line break: a user's prompt, typed with Enter as a new line.
+        case hard
+    }
+
     /// The blocks, in order.
     public let blocks: [MarkdownBlock]
     private let parsed: [Parsed]
@@ -31,7 +39,7 @@ public struct MarkdownDocument: Sendable, Hashable {
     /// fence whose closing fence arrived; everything else is closed, a fence never closed in a finished message too
     /// (CommonMark ends it with the text). `previous`, the same message's document before its text grew, lends the blocks
     /// of every segment that's unchanged.
-    public init(_ text: String, streaming: Bool, reusing previous: MarkdownDocument? = nil) {
+    public init(_ text: String, streaming: Bool, breaks: Breaks = .soft, reusing previous: MarkdownDocument? = nil) {
         let segments = MarkdownSegment.split(text)
         var reusable: [MarkdownSegment: Parsed] = [:]
         for parsed in previous?.parsed ?? [] { reusable[parsed.segment] = parsed }
@@ -44,7 +52,8 @@ public struct MarkdownDocument: Sendable, Hashable {
                 parsed.append(kept.open == open ? kept : kept.reopened(open))
             } else {
                 count += 1
-                parsed.append(Parsed(segment: segment, open: open, blocks: Self.parse(segment, open: open)))
+                parsed.append(
+                    Parsed(segment: segment, open: open, blocks: Self.parse(segment, open: open, breaks: breaks)))
             }
         }
         self.parsed = parsed
@@ -61,15 +70,46 @@ public struct MarkdownDocument: Sendable, Hashable {
         hasher.combine(parsed)
     }
 
-    private static func parse(_ segment: MarkdownSegment, open: Bool) -> [MarkdownBlock] {
+    private static func parse(_ segment: MarkdownSegment, open: Bool, breaks: Breaks) -> [MarkdownBlock] {
         switch segment {
         case .fence(let language, let code, let closed):
-            return [.code(MarkdownCode(language: language, code: code, closed: closed || !open))]
+            return [.fenced(language: language, code: code, closed: closed || !open)]
         case .markdown(let text):
-            guard let attributed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full))
+            let source =
+                switch breaks {
+                case .soft: text
+                case .hard: hardBreaks(text)
+                }
+            guard let attributed = try? AttributedString(markdown: source, options: .init(interpretedSyntax: .full))
             else { return [.paragraph(AttributedString(text))] }
             return MarkdownTree(attributed).blocks(closed: !open)
         }
+    }
+
+    /// `text` with CommonMark's hard break (two trailing spaces) on every line, so each newline breaks the line. The
+    /// parser drops them where a line ends a block (a heading, a table row, a paragraph's last line). Code keeps its
+    /// lines as written: an indented code line (four spaces or a tab), and a fence inside a list or a quote, from its
+    /// opening line to its closing one (a top-level fence never gets here: it's its own segment).
+    private static func hardBreaks(_ text: String) -> String {
+        var fence: (character: Character, length: Int)?
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            // The line past its quote markers and indentation: where a nested fence's marker would be.
+            let content = line.drop { $0 == " " || $0 == ">" || $0 == "\t" }
+            let mark = content.first.flatMap { $0 == "`" || $0 == "~" ? $0 : nil }
+            let run = mark.map { mark in content.prefix { $0 == mark }.count } ?? 0
+            if let open = fence {
+                if mark == open.character, run >= open.length, content.dropFirst(run).allSatisfy(\.isWhitespace) {
+                    fence = nil
+                }
+                return String(line)
+            }
+            if let mark, run >= 3 {
+                fence = (mark, run)
+                return String(line)
+            }
+            if line.hasPrefix("    ") || line.hasPrefix("\t") || line.allSatisfy(\.isWhitespace) { return String(line) }
+            return line + "  "
+        }.joined(separator: "\n")
     }
 }
 
@@ -84,12 +124,22 @@ public enum MarkdownBlock: Sendable, Hashable {
     case table(MarkdownTable)
     case rule
     case code(MarkdownCode)
+    /// A closed `mermaid` fence: drawn as a diagram. While it may still grow it's `.code`.
+    case diagram(MarkdownDiagram)
 
-    /// The block with its code (its own or nested) closed or open.
+    /// A fenced or indented code block: a diagram once a `mermaid` fence is closed, else code.
+    static func fenced(language: String?, code: String, closed: Bool) -> MarkdownBlock {
+        if closed, language?.lowercased() == MarkdownDiagram.language { return .diagram(MarkdownDiagram(source: code)) }
+        return .code(MarkdownCode(language: language, code: code, closed: closed))
+    }
+
+    /// The block with its code (its own or nested) closed or open: a `mermaid` fence turns into a diagram as it closes,
+    /// and back into code if it opens again.
     func closingCode(_ closed: Bool) -> MarkdownBlock {
         switch self {
         case .heading, .paragraph, .table, .rule: self
-        case .code(let code): .code(MarkdownCode(language: code.language, code: code.code, closed: closed))
+        case .code(let code): .fenced(language: code.language, code: code.code, closed: closed)
+        case .diagram(let diagram): .fenced(language: MarkdownDiagram.language, code: diagram.source, closed: closed)
         case .quote(let blocks): .quote(blocks.map { $0.closingCode(closed) })
         case .list(let list):
             .list(
@@ -114,6 +164,35 @@ public struct MarkdownCode: Sendable, Hashable {
         self.language = language
         self.code = code
         self.closed = closed
+    }
+}
+
+/// A Mermaid diagram's source: a closed fence whose language is `mermaid` (any case). Identified by its source (the
+/// viewer presents one).
+public struct MarkdownDiagram: Sendable, Hashable, Identifiable {
+    public var id: String { source }
+
+    /// How a diagram shows: its drawing, or its Mermaid source as code. A message's block and the Inspector each show
+    /// one, and toggle between them.
+    public enum Page: Sendable, Hashable {
+        case drawing, source
+
+        /// The other page: what a toggle shows next.
+        public var toggled: Page {
+            switch self {
+            case .drawing: .source
+            case .source: .drawing
+            }
+        }
+    }
+
+    /// The fence language that marks a diagram, lowercased.
+    static let language = "mermaid"
+
+    public let source: String
+
+    public init(source: String) {
+        self.source = source
     }
 }
 
@@ -216,7 +295,7 @@ private struct MarkdownTree {
         case .codeBlock(let language):
             var code = String(node.text.characters)
             if code.hasSuffix("\n") { code.removeLast() }
-            return .code(MarkdownCode(language: language, code: code, closed: closed))
+            return .fenced(language: language, code: code, closed: closed)
         case .blockQuote:
             return .quote(node.children.compactMap { block($0, closed: closed) })
         case .thematicBreak:

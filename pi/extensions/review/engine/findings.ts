@@ -68,6 +68,13 @@ export interface ReviewReport {
     signoff: ReviewSignoff
 }
 
+/** The view a review declares in its tool result (`__lib/tool-view.ts`): its validated report, for the apps' card. */
+export type ReviewView = { type: "review" } & ReviewReport
+
+export function reviewView(report: ReviewReport): ReviewView {
+    return { type: "review", findings: report.findings, signoff: report.signoff }
+}
+
 const FINDING_KEYS = [...Object.keys(ReviewResponseFindingSchema.properties), "severity"]
 const REPORT_KEYS = ["findings", "signoff"] as const
 const SEVERITIES = new Set<ReviewSeverity>(REVIEW_SEVERITIES)

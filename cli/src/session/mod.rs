@@ -4,8 +4,11 @@
 
 pub mod attachments;
 mod commands;
+mod compaction;
 pub mod context;
 mod draft;
+mod entries;
+pub mod file_change;
 pub mod file_review;
 pub mod groups;
 mod lifecycle;
@@ -16,10 +19,14 @@ mod network;
 mod notice;
 mod prompts;
 mod questions;
+pub mod queue;
 mod record;
 mod replay;
+pub mod runs;
 pub mod scope;
 mod task;
+mod tool_call;
+mod tool_view;
 mod view;
 
 use std::{
@@ -126,6 +133,32 @@ pub enum ViewCommand {
     SetThinking(crate::pi::models::ThinkingLevel),
 }
 
+/// What a client does with a queued message. The session's prompt box (its draft) is the daemon's: an edit's content
+/// goes there, and what it had comes back, through the outcome.
+#[derive(Debug, Clone)]
+pub enum QueueCommand {
+    Remove(queue::MessageId),
+    /// Moves it to the other lane.
+    Switch(queue::MessageId),
+    /// Opens it in the session's prompt box, which had `previous`: [`QueueOutcome::Content`] is what the box shows now.
+    Edit {
+        message: queue::MessageId,
+        previous: queue::BoxContent,
+    },
+    /// Leaves the edit: the message stays as it was; [`QueueOutcome::Content`] is what the box had.
+    CancelEdit,
+    /// Sends it now: first at the next boundary while the agent works, a run of its own when idle.
+    SendNow(queue::MessageId),
+}
+
+/// What a queue command did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueueOutcome {
+    Done,
+    /// What the prompt box shows now.
+    Content(queue::BoxContent),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum SendMode {
     /// A prompt when idle; queued as a follow-up when a run is active.
@@ -206,6 +239,8 @@ pub enum SessionCmd {
     ContextLimits(Option<context::LimitsBox>),
     /// `[zones.window]` changed: the context window's use is zoned by these from now on.
     WindowZones(crate::config::Zones),
+    /// `[verbs]` changed: the next runs' verbs are picked from these.
+    Verbs(runs::Verbs),
     Unwatch {
         watcher: ClientId,
     },
@@ -227,6 +262,12 @@ pub enum SessionCmd {
     FileReview {
         dialog: String,
         reply: oneshot::Sender<Result<(file_review::ReviewTitle, PathBuf), String>>,
+    },
+    /// An `edit` or `write` call's change, where its earlier version is, and the session's workspace, for its diff
+    /// (`session.tool_diff`). The diff is worked out by the caller, off the session's task.
+    ToolDiff {
+        call_id: String,
+        reply: oneshot::Sender<Result<(file_change::FileChange, file_change::Before, PathBuf), String>>,
     },
     View {
         watcher: ClientId,
@@ -285,6 +326,16 @@ pub enum SessionCmd {
     },
     /// pi's `lifts` stream.
     Lifts(LiftsEvent),
+    /// The queue extension's request (agent.sock `queue`): a message to hold, or the one to hand pi at a boundary.
+    Queue {
+        op: crate::agent::queue::QueueOp,
+        reply: oneshot::Sender<crate::agent::queue::QueueResponse>,
+    },
+    /// A client's change to a queued message (`queue.*`, and `session.send` while one is being edited).
+    QueueChange {
+        command: QueueCommand,
+        reply: oneshot::Sender<Result<QueueOutcome, queue::QueueError>>,
+    },
 }
 
 /// What happens on pi's `lifts` stream.

@@ -804,13 +804,63 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
 `switch_session`/`new_session`/`fork`/`clone` and successful compactions, and kept current from the event stream.
 
 - **Items** (flat list, conversation order, each with a daemon-assigned `id`):
-  - `user {content}`: pi's content (string or blocks).
+  - `user {content, delivery?}`: pi's content (string or blocks). `delivery` (`steer`, `follow_up`) says how a message
+    from the queue ("The queue") was sent: the view tags the user message that starts after a hand-off with its lane.
+    pi persists no such mark, so it's there only for messages this view saw delivered.
   - `assistant {content, streaming, stop_reason, error, model}`: pi's content blocks (`text`, `thinking`, `toolCall`).
-  - `tool {call_id, message, name, args, status, preview, truncated}`: one per tool call, `message` = the assistant
-    item that made it. `status`: `pending`, `running`, `done`, `error`. `preview` is the output's text tail (40 lines,
-    4 KB); the full result via `session.tool_output`. `truncated` is also set when the output has images.
-  - `summary {kind: compaction|branch, text}`, `notice {level, text}` (retries, failures, aborts, extension errors),
-    `other {role, message}` (roles the view doesn't model, passed through).
+  - `tool {call_id, message, name, kind, view?, status, preview, truncated, started_at?, duration_ms?, summary?,
+    actions}`: one per tool call, `message` = the assistant item that made it. `preview` is the output's text tail (40 lines, 4 KB);
+    the full result via `session.tool_output`. `truncated` is also set when the output has images. The core decides
+    what each call shows (`cli/src/session/tool_call.rs`), and clients only draw it:
+    - `started_at` (Unix ms) and `duration_ms`: when the view saw `tool_execution_start`, and `tool_execution_end`'s
+      `durationMs`; rebuilt from entries, the persisted result's `timestamp` (taken at the call's end) less its
+      `durationMs`. Without a `durationMs`, neither (a running call seen live has `started_at` alone).
+    - `summary`: a finished call's result in a few words: `read`'s lines ("42 lines"), a failed `bash`'s exit code
+      ("exit 2", from pi's "Command exited with code N"), an `edit`'s or a `write`'s lines added and removed ("+3 −1",
+      from its arguments). None for other tools.
+    - `actions`, each tagged by `type`: what the call does, as a tool block's collapsed line counts it: `read`, `ran` (a
+      shell command), `edited {file}` (an `edit` or a `write`, by its file's name), `searched` (`web_search`),
+      `fetched` (`fetch`), `called {server}` (an MCP tool, `mcp__<server>__<tool>`, by its server as people read it:
+      "GitHub"), `reviewed {signoff?}` (the `review` tool, by its report's signoff), `used {tool}` (any other tool). One
+      action for most calls; a `codemode` call is never one, but the calls its script made, each by its name.
+    - `kind`, tagged by `type`: `read {path, lines?}` (the lines it returned, once done: pi's count when pi cut the
+      file, else the text's, at most the `limit` asked for), `bash {command}`, `edit {path}`, `write {path}` (their
+      diff via `session.tool_diff`), `codemode {code, calls}`, and `other {input?}` for every other tool (its first
+      string argument among `url`, `path`, `file_path`, `query`, `command`, `cmd`, `pattern`, else its arguments as
+      compact JSON). pi's arguments stay in the core.
+    - `calls`: the calls a `codemode` script made, from pi's `details.calls` while it runs and in its persisted
+      result: `{name, args, status, duration_ms?, error?}`, `status` `running`, `done`, `error`, `cancelled`,
+      `rejected`, or `aborted`. Those calls emit their own tool events with `parentToolCallId`; the view ignores them,
+      so they're never items (as pi keeps them out of the transcript).
+    - `view`: a view the tool declared in its result's `details.view`, tagged by `type`
+      (`cli/src/session/tool_view.rs`; the pi package's convention is `extensions/__lib/tool-view.ts`). The core keys on
+      what the result declares, never on the tool's name, and sends a view only when it's one the core knows and it
+      matches exactly; otherwise there's none and the call draws by its kind. A later result without one keeps it.
+      Today's one view is `review {findings: [{id, title, severity: blocking|note, problem, use_case, impact,
+      resolution, user_decision?}], signoff: approved|blocked}`, which the `review` tool declares from its validated
+      report.
+    - `status`: `pending`, `running`, `done`, `error`, `rejected`, `aborted`. A finished result whose text starts with
+      `[accepted]`, `[rejected]`, or `[aborted]` (pi.nvim's convention, which the permissions extension follows) is
+      `done`, `rejected`, or `aborted` whatever pi's error flag says, and the prefix is cut from the preview;
+      otherwise the error flag decides. A finished call never goes back to running.
+  - `summary {kind: compaction|branch, text, tokens?}`, `notice {level, text}` (retries, failures, extension errors),
+    `other {role, message}` (roles the view doesn't model, passed through). A compaction's `tokens` is `{before,
+    after?}` (`cli/src/session/compaction.rs`): `before` is pi's entry's `tokensBefore` (none for an extension's
+    boundary draft, which has no count); `after` is pi's `estimatedTokensAfter`, which only `compaction_end` reports,
+    so it's there only for compactions this view saw end. Like run lines, a rebuild of the same conversation keeps it,
+    and a switch, new session, fork, or clone forgets it. A failed or aborted compaction is a `notice`.
+  - `run {outcome: done|aborted|failed, text}`: a run's end (`cli/src/session/runs.rs`), from its first `agent_start`
+    to its `agent_settled` (a retry's second `agent_start` is the same run): "Cooked in 1m 3s" with the done verb of the
+    pair picked at its start (`[verbs]`, docs/daemon.md) and the duration in at most two units, or "Aborted" or
+    "Failed" (the last agent message's error). Every run has one: under a second it reads in milliseconds ("Cooked in
+    450ms"), and with no time to measure (a rebuilt turn whose messages share a timestamp) "in no time". pi doesn't
+    record runs: a
+    rebuild of the same conversation (a compaction) puts this view's lines and deliveries back, each line before the
+    first message after its run's end, dropped when no message from before it is left; a switch, new session, fork, or
+    clone forgets them. Every other turn a rebuild finds (a conversation loaded from pi's entries) gets its line
+    rebuilt: from its user message to the start of its last message (pi records no end, so it reads a little short),
+    with a done verb picked by the turn's start (`Verbs::pick_past`), so every rebuild and device shows the same; a
+    steer delivered mid-run stays in its run, and the turn pi is still working on gets none.
   - System messages aren't shown.
 - **Images:** no image data travels in items, changes, or `session.tool_output`. Each pi image block, at any depth,
   becomes `{type: "image", image: <id>, mime_type}`, and `session.image` returns one image's data. A pasted screenshot
@@ -821,20 +871,66 @@ sends a snapshot plus numbered changes. It's built from pi's entries (`get_entri
   `state {state}`, `reset` (conversation replaced; a new snapshot follows).
 - **State:** `status` (`idle`, `working`, `needs_input`, `stopping`), workspace, mode, session id/file/name, `title`
   (name, else the first line of the first user message), `model` (`{provider, id, name, thinking}`: the levels it
-  supports), `thinking_level`, queue (`steering`, `follow_up`),
-  pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
+  supports), `thinking_level`, `queue` (`{messages: [{id, lane: steer|follow_up, text, images: [{image, mime_type}],
+  state: waiting|paused|editing|sending, sendable}]}`, `sendable` when Send Now applies (the agent idle, the message waiting or paused), see "The queue"; images come by `session.image`), `run` (`{verb, doing?}`, the active verb while a run works,
+  the same on every client, and what it's doing now: `{type: thinking}`, `{type: writing}`, or `{type: tool, name}`,
+  from the newest running call, else the streaming message's newest block), `compaction` (`{reason: manual|threshold|overflow}`, from pi's `compaction_start` until
+  its `compaction_end`: the apps show it at the history's end, over the run's verb, since pi refuses a manual
+  compaction's prompts), pending dialogs (pi's `extension_ui_request` records; a file review also carries `review {path, language?}`, see
   "Code highlighting"), and pending Piton questions (`questions`, typed; today the block question for a command,
   `kind: "command"`, see "The block question").
-- **Window:** the newest `limit` items (default 50, max 200); `conversation.history` pages back.
+- **Window:** the items of the newest `limit` entries (default 50, max 200); `conversation.history` pages back the same
+  way from `before`. An entry is what the apps draw as one unit (`cli/src/session/entries.rs`): a run of consecutive tool
+  calls, with the silent agent messages among them (no non-empty text block, no error), is one; every other item is
+  its own, and a silent message with no call after it stands alone. Counting items, a busy session's 50 newest were
+  often one run, so it opened on a block and a message. A window never splits a run, except at its cap of 400 items
+  (`MAX_ITEMS`): a run that would pass it is cut to the room left, its newest calls, and the app joins a run that
+  continues across pages. 400 of the bench's items weigh about 0.87 MB. A `before` inside a run counts the rest of the
+  run as one entry. The apps group by the same rule, checked against the core's through the `entries.json` fixture.
 - **Resume:** every change has a `seq`, and every view an id (`view`, new whenever the session's pi starts: a launch, a
   resume, a daemon restart). A client coming back with a copy (a dropped connection, a session it watches again) sends
   `session.watch {from: {view, seq}}` and gets one `catch_up` line: the items changed after `seq` in their final form,
   in conversation order, and the state now. It isn't a replay of the changes: a busy session's thousands of streamed
   deltas become the few items they changed, applied in one update. The daemon keeps no change log, only each item's
-  last change `seq`. A copy of another view, ahead of this one, from before a reset, or behind by more items than the
-  largest window (200) gets a snapshot instead.
+  last change `seq`. A copy of another view, ahead of this one, from before a reset, or behind by more items than a
+  window holds (400) gets a snapshot instead.
 
 The same model drives the session list's titles and status; notifications next.
+
+#### The queue
+
+Messages sent while the agent works wait in a queue Piton holds, not pi's, so every client shows each one and can edit,
+remove, or switch it until it's delivered. pi's RPC can only clear its whole queue, and a clear races its delivery
+(`docs/pi-findings.md`, "Editing the queue"). The pi package's `queue` extension (`pi/extensions/queue/`) is the
+hand-off: it takes each message pi would have queued (an `input` with a `streamingBehavior`, from any source but
+`extension`) and sends it to the daemon (agent.sock `queue` `add`), and at each of pi's boundaries (`turn_end`,
+`agent_end`, `agent_settled`) it asks for the one message to deliver there (`queue` `next`, with how the turn ended) and
+gives it to pi with `sendUserMessage`, which pi delivers at that boundary. So a message is in one place at a time: the
+daemon's until it's handed over, pi's after. The model is `cli/src/session/queue.rs`.
+
+- **What's handed over:** at a turn's end, the steers waiting, merged into one message (texts joined by a blank line,
+  images in order); a steer starting with `/` (a skill or prompt template, which pi expands only at a message's start)
+  goes alone. When the run would stop, the steers, else one follow-up; when it settled, the same, starting a run. One
+  message per hand-off, so pi's own queue modes never apply and Piton never writes pi's settings.
+- **After an error pi may retry, or a cut-off reply,** nothing until the run settles: pi's retry or compaction first.
+- **After an abort,** nothing: every waiting message is kept, `paused`, until the user sends something (`queue.send`
+  or a new message), which resumes them all. Saving or cancelling an edit isn't a send. A hand-off pi never delivered
+  (an abort right after it) runs with pi's next run.
+- **Editing** (as pi-queue-steer does): `queue.edit` loads a message into the session's prompt box (its draft, so every
+  device's box shows it), keeping what the box had. It stays in its place, and its lane is held from it on: the messages
+  before it in its lane still go, it and those after it wait, so nothing overtakes it. A steer being edited holds the
+  follow-ups too (steers go first); a follow-up being edited doesn't hold steers. Sending the box (`session.send`, ↩
+  or ⌥↩ alike) saves it as edited in its place and lane (`queue.switch` changes the lane); `queue.cancel_edit` leaves
+  it as it was. Either way the box gets back what it had, and when the agent is idle what's next goes at once, as it
+  would have when the run ended. One message at a time per session.
+- **Each message's state:** `waiting`, `paused`, `editing`, or `sending` (handed over, until its user message starts;
+  that message's item says how it was queued, `delivery`). A change to one that's gone or with pi is refused with a
+  code: `already_sent`, `sending`, `being_edited`, `other_editing`.
+- **Attached clients (pi.nvim)** get the queue as pi's `queue_update` records, made by the daemon whenever it changes
+  and kept in the replay; pi's own `queue_update`s are dropped. Their `clear_queue` is answered by the daemon with
+  what it held.
+- The queue lives in the session's task: it survives a client's reconnect, not a restart of pi or the daemon, as pi's
+  own doesn't. An extension's queued custom messages (`sendMessage` with `deliverAs`) still go through pi's queue.
 
 ### The `view` protocol
 
@@ -887,9 +983,12 @@ arrive out of request order.
 | `session.tool_output {session, call_id}` | pi's full tool result, images as references |
 | `session.image {session, image}` | `{mime_type, data}`: one image's base64 data, by the id in its reference |
 | `session.file_review {session, dialog}` | `{path, language?, diff}`: a pending file review's diff, highlighted. `diff` is `{kind: "files", lines}` (each `{kind: "same", old, new, runs}`, `{kind: "removed", old, runs}`, `{kind: "added", new, runs}`, or `{kind: "gap", lines}`) or `{kind: "hunks", hunks: [{removed, added}]}`, each side `{lines}`. Refused when the dialog isn't pending or isn't a file review. See "Code highlighting" |
+| `session.tool_diff {session, call_id}` | `{path, language?, diff}`, as `session.file_review`: an `edit` or `write` call's diff, highlighted, against the file before the change. Refused for an unknown call or another tool. See "Code highlighting" |
 | `code.highlight {language?, code}` | `{language?, lines}`: `code` as lines of runs `{text, meaning?}`; `language` is the one the name resolved to, absent when the code came back plain. See "Code highlighting" |
-| `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it |
+| `session.send {session, message_id, text, mode?}` | pi's response data. Always pi's `prompt` with a `streamingBehavior`, so pi, not the daemon's view of its status, decides whether a run is active: `prompt` (default) and `follow_up` start a run when idle and queue a follow-up during one; `steer` steers a run. pi gets one prompt at a time (see "pi version"). `message_id` is the client's id for the message: a repeat with the same id reaches pi once and gets the first reply (see "Lost replies"). `draft`: the box's draft, whose images go with the message (pi's `images`); the draft goes once pi accepts it. When the box holds a queued message (`queue.edit`), it's saved as edited instead: `{disposition: "edited", draft}`, in its place and lane whatever `mode` says (while idle, what's next goes at once), and the box gets back what it had (`draft`) |
 | `session.abort {session}` | `{}` |
+| `queue.remove {session, message}`, `queue.switch {session, message}`, `queue.send {session, message}` | `{}`, or `{refused: {code}, message}` when it can't (`already_sent`, `sending`, `being_edited`). Switch moves it to the other lane's end; send sends it now, only while the agent is idle (a run of its own, which releases what an abort kept); while it works it's refused (`agent_working`), since the message goes at its boundary anyway. See "The queue" |
+| `queue.edit {session, message, draft}`, `queue.cancel_edit {session, draft}` | `{draft}`: the session's prompt box (its draft, under `draft`) with the message's text and images, or, on cancel, what the box had (and, while idle, what's next goes); `null` when empty. `{refused: {code}, message}` as above, or `other_editing` |
 | `session.answer {session, request_id, answer}` | `{}`; `answer` has pi's `value`, `confirmed`, or `cancelled`. Refused when already answered |
 | `credentials.list` | `{state: "fnox_off"}`, or `{state: "ready", secrets: [{secret, sessions}], sessions: [{session, title?, status}]}`: the secrets the live sessions' fnox proxies use. See "Credential proxy" |
 | `credentials.refresh {secrets, wait?}` | `secrets` is `{kind: "all"}` or `{kind: "named", names}`. `{state: "busy", sessions}` (some are busy and `wait` is false: nothing changed), `{state: "waiting", sessions}` (the daemon state shows it), or `{state: "done", restarted, failed}`. Refused when no session runs behind the proxy, none uses those secrets, another refresh waits or restarts, or clearing fnox's daemon fails |
@@ -910,7 +1009,10 @@ symbol; at a row's trailing end (`glyphEdge()`) that room reaches past the row's
 cards under it. Cards are tiles (`PitonTile`): solid fills without an outline; nothing lightens under the pointer, the
 Mac's pointer becomes a hand over what's clickable (`pointingCursor`), a card or a panel link; selection
 is the selected fill, square leading corners in every corner style (`PitonShape.squaredLeading`), and a straight
-accent bar the card's full height at its leading edge, without the native Mac row highlight. A card's symbols (draft,
+accent bar the card's full height at its leading edge, without the native Mac row highlight; the bar is as wide as the
+project header's marker (`tile.selected.indicator.width` defaults to `{marker.width}`), so a top-level card's bar
+continues the header's line. The list leaves room after its last row and shows no scroll bar, as the conversation
+doesn't (below). A card's symbols (draft,
 host, clients) take no height of their own and each line keeps its text's height, so a mark appearing never changes a
 card's height (some symbols are taller than the text in some fonts). Their density is `[layout] session_cards` (per
 device; Settings > Appearance > Layout):
@@ -1020,6 +1122,37 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   wait, and catches it up in one update ("Resume" under "Session view"). The bench's `switching` phase measures its
   first frame 0 pt short of where it settles. Stopping watching still happens on every switch: watching costs the host
   (streamed changes, the context panel's Git, tracker, and forge work). A kept session that stops or ends is let go.
+- **Where the user was reading:** a session left reading returns to the same line, on every device, for as long as the
+  app runs (`Store.readingSpots`, dropped when the session ends). A spot is an entry and how far the visible top is into
+  it (`ReadingSpot`), not a content y: a lazy stack estimates the heights of entries it hasn't drawn, differently in
+  each view, and a probe restoring a spot by y landed about 400 pt off. It's kept with the view its item is of
+  (`SavedSpot`): ids mean something only in one view. It's saved as the conversation changes (the user's scroll at
+  rest, a keyboard move, a spot placed), never as the view goes away, which the iPhone's split view reports while the
+  detail still shows. Coming back, the conversation opens hidden and:
+  - **finds the spot:** the entry that holds its item now (`SessionModel.locate`: a run's id can change when its items
+    are grouped anew, its calls' ids don't). An item older than what's loaded (the model was let go, and the snapshot
+    doesn't reach back that far) loads earlier pages, hidden, one at a time, up to 10 (500 entries). The opening's waits
+    don't run meanwhile. A spot of another view, not found, past the bound, or a failed page opens at the end.
+  - **starts at its entry:** the scroll view's initial position is the entry's top, not the conversation's end, and once
+    the entry is found after the scroll view started (the snapshot came, or a page loaded toward it), the hidden scroll
+    view is made again starting there. Started at the end, the entry sat among heights the lazy stack only estimated for
+    rows it hadn't drawn: the scroll to it landed where they put it, the entry never laid out, and the conversation
+    opened at its end or far from the spot (#636: the bench's `restoring` phase showed 900 pt off, out of view; 0 after).
+  - **scrolls to its entry,** and sends that scroll again every 30 ms until the entry reports a frame from within the
+    view. iOS ignores the initial position while the split view pushes the conversation (a simulator probe: it opens at
+    the top, also when the scroll view is made again after the push), so the iPhone reaches the entry this way. iOS drops a scroll sent while the compact split view pushes the conversation: in a probe on the iPhone
+    simulator, one sent on appear, its first geometry, or its view task never landed, and the same scroll 30–40 ms
+    later did. The iPhone's log showed every return falling back to the end this way. The iPad and the Mac took the
+    first scroll.
+  - **adds the offset, unclamped:** while the stack measures the entries below, the content's end is an estimate (a Mac
+    log: a spot 2,300 pt into its entry, the end at 2,319, then 11,724 two seconds later). Clamping the spot to it took
+    that end for the spot and followed. Short of the spot, it goes as far as the content reaches and places the spot as
+    the content grows. When the opening settles first, it shows reading there, never following, and the next rest ends
+    the wait: a spot that's really past the end (a tool block that reopened collapsed) reads from where the content
+    ends.
+  The `scroll` log (debug) records each step: `spot saved` (the entry, offset, its top, the content height), `spot seek`
+  (each scroll to the entry, the first and every fifth resend, with the entry's frame or none), and `spot placed`.
+  A session left following has no spot and opens following.
 - **Following:** after that it follows, staying at its end as the conversation streams, items measure themselves
   after they show (markdown, images), and the box resizes.
 - **Scrolling:** while the user scrolls (a wheel, a trackpad, a drag, its momentum: the scroll view's phase), nothing
@@ -1031,8 +1164,20 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   trailing edge in line with the send button's, in a compact one (the iPhone, a narrow iPad window) centered. It's on
   the box's own surface and outline (`PromptControl`'s
   `floatingIcon`), goes back to the end and follows again, as do scrolling back to the end and sending a message.
+- **Older history** loads by itself: within one visible height of the top, with more above (`has_more`), the next
+  `conversation.history` page is asked for, one at a time, with a spinner over the conversation's top meanwhile (an
+  overlay, so nothing moves). It's asked for on a geometry change, and once as an opening conversation shows: one shorter
+  than its frame (a run of more than 400 calls opens on its newest calls, one block) has no geometry change after to ask.
+  A failed load waits for the user's next scroll. When the page goes in above, the spot at
+  the visible top is placed again as a returning session's is: to its entry, then its offset once the entry reports a
+  frame from within the view. A frame reported before the entry is in view is among estimated heights (a page of 50 put
+  the reading entry about 10,000 pt short of where it laid out) and is ignored. The bench's `loading` phase measures
+  each page landing 0 pt from what was shown (900, the whole view, with the earlier button).
+- **Keyboard:** the conversation's actions scroll it by a line (the content font's line, measured) or 15, put the first
+  or last agent response of the latest turn at the top, or go to the bottom. A move that ends at the end follows; any
+  other reads. A revealed entry that isn't laid out is scrolled to, then placed as a spot.
 
-Only the user's scroll changes the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
+Only the user's scroll and keyboard moves change the mode: the scroll view reports a phase for a wheel, a trackpad, a drag, the scroll
 bar, and a page key alike (checked in an AppKit probe), and where that movement leaves the conversation decides. Geometry
 alone never does: a lazy conversation shifts its own offset as items measure themselves, and content that grows under the
 end as a scroll comes to rest would otherwise leave it short. The end is `content − containerSize`: SwiftUI's container
@@ -1059,7 +1204,7 @@ spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, te
 `prompt.image.size`), and a conversation's box lines up with its cards in the conversation column. A
 picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
 (`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
-comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return sends; Shift+Return and Option+Return break the line. A box is `enabled` or `disabled`: a disabled box keeps
+comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return (`steer`) sends, steering while the agent works; Option+Return (`follow_up`) sends, as a follow-up while it works; Shift+Return breaks the line. A queued message open in the box ("The queue") shows an "Editing a queued steer" or "follow-up" bar with Cancel above its text. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
 when the last modal (the palette, a selector, a sheet, a dialog) closes, when a click on the session list's empty
@@ -1141,10 +1286,14 @@ app's memory until it quits; the setting is never written from there. A box with
   of badges (`PitonFlow`): the presets, each client by name with its kind's symbol (the kind in its tooltip), each
   secret the proxy injects.
 
-A click anywhere on a box's header switches its mode; its mark is a chevron that bends into a flat line when Extended.
-Tooltips are Piton's, drawn over the window in the menus' colors and never taking a click: on the Mac after the
-pointer rests briefly, on touch for a few seconds after a tap; a text cut off with … shows in full in one, only while
-it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
+A click anywhere on a box's header switches its mode; its mark is a flat chevron (about 41°, flatter than SF Symbols'
+`chevron.down`) that bends into a flat line when Extended. A box whose extended form would show nothing more (a Work box without a plan,
+checks, finished children, or History to add; a Diff box without files or a footer; `ContextBox.extends(in:)`) has no
+chevron and its header switches nothing. Tooltips are Piton's, drawn over the window in the menus' colors and never
+taking a click: on the Mac after the pointer rests briefly, gone when it leaves; a click on the view, or a tap on touch,
+toggles it (on touch it also hides after a few seconds). Where the click is the container's (`TooltipTap`), the Mac
+shows it on hover alone: a mode-switching header's age and warning mark (a tap on touch still toggles them), a link
+row's cut label (on touch the tap opens the link). A text cut off with … shows in full in one, only while it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
 (`Updated 10:42`); the age ticks every minute, like a session card's time (`PitonBoxNote`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
 forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
 cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
@@ -1260,9 +1409,12 @@ An app opens the sessions it creates from its own reply; asking the apps to open
 
 The daemon highlights code for the apps (`cli/src/code/`), so every client shows the same thing and the apps carry no
 grammars. Tree-sitter's grammars parse it; each grammar's highlight captures map onto one fixed set of meanings:
-`keyword`, `type`, `function`, `property`, `constant`, `number`, `string`, `escape`, `comment`, `operator`,
-`punctuation`, `tag`, `attribute`, `label`, `heading`, `link`. A run without a meaning is plain. The wire carries
-meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonUI's code view draws them.
+`keyword`, `type`, `module`, `function`, `variable`, `property`, `constant`, `number`, `string`, `escape`, `comment`,
+`operator`, `punctuation`, `tag`, `attribute`, `label`, `heading`, `link`. A run without a meaning is plain: prose
+(Markdown paragraphs, HTML text) and Bash command arguments. Where a bundled query leaves identifiers, module paths,
+operators, or punctuation uncaptured, or captures them too broadly, Piton adds its own patterns around it
+(`code/highlight.rs`'s additions). The wire carries meanings, never colors: themes color them
+(`color.syntax.<meaning>`), and PitonUI's code view draws them.
 
 - **Languages:** Rust, Swift, TypeScript, TSX, JavaScript (with JSX), Lua, Python, Bash, JSON, TOML, YAML, Markdown,
   HTML, CSS, Go, C. A name resolves case-insensitively with common aliases (`rs`, `ts`, `js`, `py`, `sh`, `zsh`,
@@ -1285,9 +1437,17 @@ meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonU
     but still correct.
   - `hunks` otherwise (the file is outside the workspace or unreadable, an edit that only pi's fuzzy matching would
     apply, a file that changed since): each replacement's own text, highlighted by itself.
-- **The apps** draw every piece of code with one PitonUI component, `PitonCode`: lines of runs in the code font, with
-  optional line numbers (one, or a diff's old and new), diff markers and backgrounds, folded gaps, and sideways
-  scrolling, rows built lazily. PitonKit's `CodeRow` turns a `code.highlight` reply or a review's diff into its rows.
+- **Tool diffs:** an `edit` or `write` call in the conversation shows its change through `session.tool_diff`, in the
+  same shape and with the same reading rules (`cli/src/session/file_change.rs` owns both). Until the call made its
+  change (pending, running, failed, rejected, aborted), the earlier version is the file now, as for a review. Once it
+  did (`done`), an edit is taken back out of the file (each `newText` found once, none overlapping, replaced by its
+  `oldText`), so the diff keeps the file's own line numbers; when that fails (the text changed since, or the edit
+  deleted it), `hunks`. A finished write's earlier content is gone: every line shows as added.
+- **The apps** draw every piece of code from the same text (`CodeText`): lines of runs in the code font in one native
+  text view (TextKit 2), with optional line numbers (one, or a diff's old and new), diff markers and backgrounds drawn
+  beside the text, folded gaps, and sideways scrolling. A selection spans the whole file or diff; numbers, markers, and
+  gaps are never part of it or of a copy. Tool diffs and the file review card use PitonUI's `PitonCode`; a message's
+  code block is drawn natively inside the message's text (`CodeBlockView`). PitonKit's `CodeRow` turns a `code.highlight` reply or a review's diff into its rows.
   The file review card shows the path at once and the diff when it arrives; Accept and Reject work while it loads or
   when it fails.
 
@@ -1415,22 +1575,81 @@ session or section. Each keeps its selection while the other is shown, and the s
 window (Slide Over, a narrow Split View) gets the phone's tabs. Settings use the system's
 type, and each row carries its description under its title, as System Settings does, instead of section footers.
 
-Conversation: an assistant message shows its text, never its thinking. Its text renders as Markdown blocks
-(`PitonMarkdown`): headings, paragraphs, lists and task lists, quotes, tables that scroll sideways, rules, and code
-blocks highlighted by the core once they're complete (code still streaming stays plain). The app parses a message when
-its text changes, one top-level segment at a time, so a streaming delta parses only the last segment. A user message
-shows its text as typed. While the newest block of a streaming message
-is thinking, an `ellipsis.bubble` in the dim color sits next to the model name; while it streams text or a tool call,
-a spinner does; nothing once it finishes. Consecutive tool calls form one block: agent text (or an agent error) between
-calls starts a new block, and an agent message that only calls tools adds no break. Its header shows the number of
-calls as a badge, and the number that failed as a red badge when any did. The indicator of a tool-only message
-that's thinking or responding is shown there too. Collapsed, as it starts, a block shows the call running now with its
-command or path and its newest output lines, or its last call once the run finishes. Expanded, it lists every call
-as its own expandable card, in a container that scrolls past 60% of the conversation's visible height. A block keeps
-its expanded state while calls join it, including when an earlier history page continues it. PitonKit groups the
-items (`ConversationEntry`) as they change; the views only draw the groups. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
-Return sends (steers while the session works) and Shift+Return or Option+Return breaks the line; the on-screen
-keyboard's Return breaks the line and the send button sends. Images show as thumbnails under a count
+Conversation: an assistant message shows its text, never its thinking. Its text renders as Markdown (`PitonMarkdown`)
+in one native text view per message (TextKit 2: `NSTextView` on the Mac, `UITextView` on iOS), so the system's drag,
+⌘A, and copy span the whole message and never cross into the next: SwiftUI selects within one `Text` only. Headings,
+paragraphs, lists and task lists, quotes, rules, and tables that fit the message's width are its text; list markers,
+task boxes, quote bars, rules, table lines (an outline, a line under each row, and lines between columns, each drawn
+once), and inline code's rounded fill (`markdown.code.background`, room on its sides, a selection showing through) are
+drawn around it, so a copy has only the text as written (table cells tab-separated). On the Mac, a message's text view
+takes the keyboard only once some of its text is selected (a drag, a double-click), so a plain click leaves the prompt
+box's focus and scroll alone; the prompt box keeps only its own field editor's caret, since a window's text views'
+selection changes all reach it. Code blocks and tables too wide for the message keep their own views inside the text and scroll
+sideways: a selection that crosses one takes it whole, and its copy has the block's code or rows. Code blocks are
+highlighted by the core once they're complete (code still streaming stays plain), each with its language and a copy
+button. A complete `mermaid` fence is drawn as a diagram (flowchart, state, sequence, class, ER, and XY chart) in the
+code block's panel, in the theme's colors, type, and line width (node labels at the footnote size), laid out once per source and theme by the vendored renderer
+(`apps/packages/Mermaid`, beautiful-mermaid-swift over ELK); it scrolls sideways when wider than the message, its copy
+button and a selection's copy give its source, its header's toggle icon shows its source in place (as code, kept
+while the message's view lives), and its expand button, or a click (a tap) on the drawing, opens it in the Inspector. A fence still streaming shows as code; one the renderer can't draw (an unsupported type, a
+parse error) shows as code with a short note after its label. Neovim shows the source.
+
+The Inspector: one part of a session looked into on its own, in a view that takes the whole window: the sidebar is
+hidden and the conversation is under it, still watched (`SessionInspector`: the session and what it inspects, a
+diagram now; code at the session's checkout and diffs are later kinds). It's pushed on the detail column's navigation
+stack, so the system's back closes it (iPhone's button and edge swipe), as do its bar's back button, Esc, and ⌘W;
+showing another session closes it too. Its bar has a quiet back button and the kind's title, the kind's view switch
+centered (a diagram's Diagram | Source, ⇥), and its actions at the end (copy, ⌘C); the diagram zooms and pans (on the Mac, dragging it with the mouse moves it). The bar's
+controls never take keyboard focus: every one has its key. It isn't a modal, and has its own keymap context, so
+a later kind can give Esc its own meaning. The prompt box gives up focus while it shows.
+
+Blocks sit apart, more around lists, quotes, tables, code, and headings than between paragraphs. The agent
+message that ends a turn (the last before the next user message) offers a copy of its whole
+text, on the turn's footer: leading the run's line after it ("⧉ Cooked in 1m 3s"), else under the message
+(`SessionModel.turnCopies`). On the Mac it shows while the pointer is over the footer or the message, the latest turn's
+always; on touch, always. A user message's card has a copy of its text as typed in its top-right corner, revealed the
+same way. The app parses a message when its
+text changes, one top-level segment at a time, so a streaming delta parses only the last segment. A user message
+renders as Markdown too, each newline a line break (CommonMark's hard break), where the agent's single newline is a
+space; so does a queued message, dimmed while it waits. The agent's header is pi.nvim's robot (Material Design Icons' `robot`, Apache 2.0, its notice shipped beside it),
+"Agent", and the time; nothing in it animates. The run's line at the conversation's end carries the one live
+indicator: its spinner, the verb, and "· thinking", muted, while the model thinks ("Cooking spaghetti… · thinking");
+text being written and a tool running show right above it, so it doesn't repeat them. Notices and an agent message's error are rows by level (`PitonBanner`'s `.row`): the level's icon, the
+message in readable text, the level's tint and a full-height marker. Consecutive tool calls form one block: agent text
+(or an agent error) between calls starts a new block, and an agent message that only calls tools adds no break. It
+takes two lines: its header (the number of calls as a badge, and the number that failed as a red badge when any did),
+then where it stands (`ToolRunProgress`). While a call runs, its tool and what it works on (a command, a path; for
+`codemode`, its newest nested call) with its time ticking, and a light sweeping along the block's bottom edge
+(`PitonEdgeLight`, Core Animation, as the spinner), the marker in the accent. Once every call ended, what its calls
+did (`ToolRunSummary`, from their `actions`): a clause per kind of action in the order each first shows, edits and
+other tools named (three, then "+N more"), reads, commands, searches, fetches, and each MCP server's calls counted, a
+review by its signoff ("Read 4 files · Ran 3 commands · Called GitHub 5 times · Edited view.rs, runs.rs · Used
+publish_plan · Review: approved"), in the dim color, the marker dim, and at the right edge, where the running time was,
+the calls' times added up (`ToolRunSummary.duration`, as precise as a row's): failures show in the red badge, and each
+call's time in its row. A
+run stopped mid-call reads "Stopped · …" in the warning color. Expanded, in a container that scrolls past 60% of
+the conversation's visible height, each call is a row: a status dot, the tool, what it works on, and its `summary`
+and time, finer under 10 seconds ("exit 101 · 9.2s", "42 lines · 52ms", "+1 −1"); a row opens to the call's full view by kind, as pi.nvim does: `read`
+its path; `bash` and other tools their input and output, collapsed to the first input line and the last output line
+when longer; `codemode` its script (10 lines), its nested calls (status, name, arguments, duration, error), and its
+output (5 lines), likewise; `edit` and `write` their path and diff in `PitonCode` (the first 20 rows until expanded).
+A call that declared a view draws it instead of its kind: a review shows its signoff as a badge with its findings'
+counts and each finding with its severity badge, id, and title, opening to its problem, use case, impact, resolution,
+and any decision it needs. One view (`ToolCallView`) picks the renderer: the declared view, else the call's kind. A
+block keeps its expanded state while calls join it, including when an earlier history page continues it. PitonKit
+groups the items (`ConversationEntry`) and works out a block's progress (`ToolRun.progress`) as they change; the views
+only draw them. Durations read as the core words them (`Durations`, pinned to `runs::human` by the `durations.json`
+fixture). The grouping rule is the core's
+(`cli/src/session/entries.rs`, which counts windows by it; "Window" under "Session view"), and PitonKit's tests check
+it against the core's `entries.json`. The composer is a multi-line field: on a hardware keyboard (Mac, iPad),
+Return sends (steers while the session works), Option+Return sends (a follow-up while it works), and Shift+Return
+breaks the line; ↑ in an empty box opens the queued message closest to it. The on-screen keyboard's Return breaks the
+line and the send button sends. The queue ("The queue") shows after the conversation's items, drawn as pending: a
+"Queued · N" divider ("Paused · N" in `queued.paused.color` after an abort), then each message with a dashed outline
+(`queued.border.color`, `queued.border.dash`), no fill, its text in `queued.text.color`, and its Steer or Follow-up
+badge with a short state (next turn, after this run, paused). Its menu has Edit, Send Now (only while the agent is
+idle: the state's `sendable`), Switch, and Remove; the one open in the prompt box shows `bubble.and.pencil` in the
+menu's place, a plain indicator. Images show as thumbnails under a count
 (`photo.on.rectangle.angled`, "N images"); pi's notes for the model about resizing or converting an image (`[Image:
 original WxH, displayed at …]`) are hidden. A clicked image opens at its natural size in points (pixels over the
 screen's scale), fitted to 80% of the screen's visible area on the Mac and to the whole screen on the phone. Both show
@@ -1492,7 +1711,7 @@ and controls `control.<part or state>.<property>`
   and overlay surfaces). A user's theme that falls short is used, with a warning in Settings > Appearance.
 - **Code colors:** one `color.syntax.<meaning>` token per meaning code is tagged with (see "Code highlighting"), in
   every palette. The colors are Draftist's code theme: the dark palettes share its dark set, Light uses its light
-  set. Plain code is the primary text color.
+  set; variables are a warm beige and modules a teal, deepened in Light. Plain code is the primary text color.
 - **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
   list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`). Only the
   keys select; a click or tap runs the row. The pointer shows a fainter wash (`row.hover.*`), and only once it moves
@@ -1519,7 +1738,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
 - **Contexts follow focus.** `app` is the window; views inside it add theirs while keyboard focus is inside them:
   `session_list`, `conversation`, and `prompt` (a prompt box, under `conversation`: Change Model ⇧⌘M, Change Thinking
   Level ⇧⌘T, Attach Images ⇧⌘A open its pickers and file picker as a click does; Select Images ⇧⌘I focuses its
-  images). The tree is fixed in code; a diff view or picker adds a case under the context it
+  images), and `inspector` (the Inspector, active while it shows whatever focus says: Close Inspector on Esc, Toggle
+  Inspector View on ⇥; ⌘W closes it, and on the Mac ⌘C copies what it shows unless text is selected (then the Edit
+  menu copies the selection), both before the window and Edit menus). The tree is fixed in code; a diff view or picker adds a case under the context it
   lives in. An action can be bound in its context or any context inside it (Stop Session on `x` in the list).
 - **The keymap is blocks.** `Keymap.defaults` is one list of blocks in Swift; the user's `[[keyboard.shortcuts]]`
   blocks in `config.client.toml` (all devices', sent in `daemon.state`, cached for offline start) follow it. A block
@@ -1535,7 +1756,15 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   new-session flow (Refresh Credentials has none: it
   clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
   the Mac the prompt box keeps focus, and the list never takes it), through the rows the list shows: drafts and
-  sessions, a project's stopped sessions only while they're unfolded. The composer's Return, Shift+Return, and Option+Return aren't actions yet.
+  sessions, a project's stopped sessions only while they're unfolded. In `prompt`, Send or Steer ↩ (`steer`) and Send
+  or Follow Up ⌥↩ (`follow_up`), and Edit Last Queued Message ↑ (`edit_queued`), which runs only in an empty box
+  with a queued message to open: otherwise ↑ goes on to the box (the caret). Cancel Editing Queued Message Esc
+  (`cancel_edit`) runs only while a queued message is open in the box, as its Cancel does: otherwise, or while an input
+  method composes, Esc goes on to the box. These two are the actions whose keys do. Shift+Return breaks the line and
+  isn't an action.
+  In `conversation` (so from its prompt box too), scrolling the conversation on screen: 15 lines up and down ⌥⌘↑ and
+  ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
+  ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
@@ -1549,7 +1778,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   window registers hidden shortcuts for the active first chords (a plain key only while its context has focus), and
   while a sequence is pending an invisible view takes first responder so typing can't reach the composer.
 - **Issues,** shown in Settings: a binding outside its action's context, one whose first chord is reserved, a plain
-  first key (no ⌘, ⌃, or ⌥, function keys excepted) in a context that holds text, or a sequence that's both bound and
+  first key (no ⌘, ⌃, or ⌥, function keys excepted) in a context that holds text (Return excepted in `prompt`, where
+  it types nothing: it sends), or a sequence that's both bound and
   the prefix of another active binding isn't bound. A user binding that takes a key an earlier layer gives another
   action still applies, with a warning unless its block says `override = true`.
 - **Reserved chords:** the system's (⌘Tab, ⌘Space, screenshots, ⌃ + arrows on the Mac) and the standard app-menu and

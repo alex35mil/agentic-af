@@ -5,6 +5,7 @@ mod asking;
 mod bash_runs;
 mod clients;
 mod context;
+mod handover;
 mod pi_io;
 mod protected_writes;
 mod sandbox_events;
@@ -155,6 +156,8 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         session_grants: HashMap::new(),
     });
     let window_zones = config.zones.window;
+    let mut view = View::new(spec.key);
+    view.set_verbs(config.verbs.clone());
     let task = SessionTask {
         config,
         window_zones,
@@ -182,7 +185,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
         stopping: None,
         stop_waiters: Vec::new(),
         pgid: child.id().map(|pid| Pid::from_raw(pid as i32)),
-        view: View::new(spec.key),
+        view,
         watchers: BTreeMap::new(),
         sent: HashMap::new(),
         sent_order: VecDeque::new(),
@@ -206,6 +209,7 @@ pub fn spawn(config: Arc<DaemonConfig>, mut spec: LaunchSpec, hooks: Hooks) -> R
             ..Default::default()
         },
         context_sent: None,
+        queue_sent: None,
     };
     tokio::spawn(task.run(
         child,
@@ -315,6 +319,8 @@ struct SessionTask {
     context_sent: Option<Arc<str>>,
     /// `[zones.window]` as last handed (`WindowZones`): the task's `config` is the one it started with.
     window_zones: crate::config::Zones,
+    /// The queue as attached clients last got it (pi's `queue_update`, made from the daemon's queue).
+    queue_sent: Option<Value>,
 }
 
 struct Watcher {
@@ -599,6 +605,7 @@ impl SessionTask {
                 self.context.stats = self.context.stats.take().map(|stats| stats.rezoned(zones));
                 self.publish_context();
             }
+            SessionCmd::Verbs(verbs) => self.view.set_verbs(verbs),
             SessionCmd::ConversationHistory { before, limit, reply } => {
                 let _ = reply.send(Ok(self.view.conversation_history(before, limit)));
             }
@@ -632,6 +639,14 @@ impl SessionTask {
                     .map(|review| (review, lock(&self.shared).workspace.clone()));
                 let _ = reply.send(review);
             }
+            SessionCmd::ToolDiff { call_id, reply } => {
+                let change = self
+                    .view
+                    .file_change(&call_id)
+                    .ok_or_else(|| format!("tool call {call_id} isn't an edit or a write"))
+                    .map(|(change, before)| (change, before, lock(&self.shared).workspace.clone()));
+                let _ = reply.send(change);
+            }
             SessionCmd::View {
                 watcher,
                 command,
@@ -649,6 +664,12 @@ impl SessionTask {
             SessionCmd::NetworkEntrySaved { target, file } => self.network_entry_saved(target, file),
             SessionCmd::Lift { request, reply } => self.lift(request, reply),
             SessionCmd::Lifts(event) => self.lifts_event(event),
+            SessionCmd::Queue { op, reply } => {
+                let _ = reply.send(self.queue_request(op));
+            }
+            SessionCmd::QueueChange { command, reply } => {
+                let _ = reply.send(self.queue_change(command));
+            }
             SessionCmd::Stop { .. } => unreachable!("handled in run"),
         }
     }
@@ -704,6 +725,8 @@ impl SessionTask {
         };
         if status_changed {
             self.hooks.status_changed.notify_one();
+            // The view state has the status, and what it allows (a queued message's Send Now only while idle).
+            self.publish_view_state();
         }
         if list_changed {
             let _ = self.hooks.list_changed.send(());

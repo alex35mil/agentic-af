@@ -228,6 +228,116 @@ const scenarios = {
         await pi.close();
     },
 
+    // How a queued message is delivered (#581): the order of queue_update and the user message's events for a steer, a
+    // follow-up, and one with an image; what clear_queue emits; and a retried run's agent_start/agent_end/agent_settled.
+    async "delivery"() {
+        const s = scratch();
+        const pi = startPi(s, [], { PITON_FAUX_TPS: "20" });
+        await pi.call({ type: "get_state" });
+        const settled = (n) => pi.wait((r) => r.type === "agent_settled" && pi.records.filter((x) => x.type === "agent_settled").length === n, 60000);
+        const order = (from) =>
+            pi.records
+                .slice(from)
+                .filter((r) => ["queue_update", "message_start", "message_end", "agent_start", "agent_end", "agent_settled", "auto_retry_start", "auto_retry_end"].includes(r.type))
+                .map((r) => {
+                    const o = short(r);
+                    if (r.type === "queue_update") Object.assign(o, { steering: r.steering, followUp: r.followUp });
+                    if (r.message?.role === "user") o.text = JSON.stringify(r.message.content).slice(0, 160);
+                    if (r.message?.role === "assistant") o.stop = r.message.stopReason;
+                    if (r.type === "agent_settled") o.aborted = r.aborted;
+                    if (r.type === "agent_end") o.willRetry = r.willRetry;
+                    return JSON.stringify(o);
+                })
+                .join("\n");
+        // 1x1 PNG.
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+        let from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 30" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta");
+        await pi.call({ type: "prompt", message: "steer me", streamingBehavior: "steer" });
+        await pi.call({ type: "prompt", message: "follow me", streamingBehavior: "followUp" });
+        await pi.call({ type: "prompt", message: "with image", streamingBehavior: "followUp", images: [{ type: "image", data: png, mimeType: "image/png" }] });
+        await settled(1);
+        log("--- steer, follow-up, image:\n" + order(from));
+
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 30" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "cleared", streamingBehavior: "followUp" });
+        const cleared = await pi.call({ type: "clear_queue" });
+        await settled(2);
+        log("--- clear_queue:", JSON.stringify(cleared.data) + "\n" + order(from));
+
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "flaky" });
+        await settled(3);
+        log("--- retry:\n" + order(from));
+        await pi.close();
+    },
+
+    // Editing the queue over RPC (#586): clear_queue and send again, mid-stream and while pi takes a message. The faux
+    // extension's slow `turn_start` holds the turn boundary open: pi has taken the queued message from its agent
+    // queue (after `turn_end`) but still lists it until the message starts.
+    async "edit-queue"() {
+        const s = scratch();
+        const pi = startPi(s, [], { PITON_FAUX_TPS: "20", PITON_FAUX_TURN_START_MS: "1500" });
+        await pi.call({ type: "get_state" });
+        let runs = 0;
+        const settled = () => {
+            runs += 1;
+            const n = runs;
+            return pi.wait((r) => r.type === "agent_settled" && pi.records.filter((x) => x.type === "agent_settled").length === n, 60000);
+        };
+        const order = (from) =>
+            pi.records
+                .slice(from)
+                .filter((r) => ["response", "queue_update", "message_start", "turn_start", "turn_end", "agent_end"].includes(r.type))
+                .filter((r) => r.type !== "message_start" || r.message.role === "user")
+                .map((r) => {
+                    const o = short(r);
+                    if (r.type === "response") Object.assign(o, { data: r.data });
+                    if (r.type === "queue_update") Object.assign(o, { steering: r.steering, followUp: r.followUp });
+                    if (r.message?.role === "user") o.text = r.message.content[0]?.text;
+                    return JSON.stringify(o);
+                })
+                .join("\n");
+
+        // Mid-stream: the queue_update for a queued prompt comes before its response; clear and send again.
+        let from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 40" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "s1", streamingBehavior: "steer" });
+        await pi.call({ type: "prompt", message: "f1", streamingBehavior: "followUp" });
+        await pi.call({ type: "prompt", message: "f2", streamingBehavior: "followUp" });
+        await pi.call({ type: "clear_queue" });
+        await pi.call({ type: "prompt", message: "s1 edited", streamingBehavior: "steer" });
+        await pi.call({ type: "prompt", message: "f2", streamingBehavior: "followUp" });
+        await settled();
+        log("--- mid-stream edit of s1, removal of f1:\n" + order(from));
+
+        // A steer pi took at the boundary: clear_queue after turn_end, before the message starts.
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 10" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "taken steer", streamingBehavior: "steer" });
+        await pi.wait((r) => r.type === "turn_end" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "clear_queue" });
+        await settled();
+        log("--- clear_queue while pi takes a steer:\n" + order(from));
+
+        // A follow-up pi took when the run would stop.
+        from = pi.records.length;
+        pi.send({ type: "prompt", message: "slow 10" });
+        await pi.wait((r) => r.assistantMessageEvent?.type === "text_delta" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "prompt", message: "taken follow-up", streamingBehavior: "followUp" });
+        await pi.wait((r) => r.type === "turn_end" && pi.records.indexOf(r) >= from);
+        await pi.call({ type: "clear_queue" });
+        await settled();
+        log("--- clear_queue while pi takes a follow-up:\n" + order(from));
+        await pi.close();
+    },
+
     // Compaction: its events, and get_entries after it.
     async "compaction"() {
         const s = scratch();
@@ -320,6 +430,29 @@ const scenarios = {
         await pi.wait((r) => r.type === "agent_settled");
         const ent2 = await pi.call({ type: "get_entries" });
         log("entries after a new prompt:", JSON.stringify(ent2.data.entries.filter((e) => e.message).map((e) => e.message.role)), "leaf parent chain ok:", ent2.data.leafId != null);
+        await pi.close();
+    },
+
+    // A codemode script's calls: their own tool events (with parentToolCallId), the script's details.calls while it runs
+    // and when it ends, and what the persisted toolResult keeps.
+    async "nested"() {
+        const s = scratch();
+        const pi = startPi(s, ["--tools", "codemode,bash,read"]);
+        await pi.call({ type: "get_state" });
+        pi.send({ type: "prompt", message: "codemode await tools.bash({command: 'echo hi'}); return 1" });
+        await pi.wait((r) => r.type === "agent_settled", 30000);
+        const tools = pi.records.filter((r) => r.type?.startsWith("tool_execution"));
+        for (const r of tools) {
+            log(JSON.stringify({
+                type: r.type, id: r.toolCallId, tool: r.toolName, parent: r.parentToolCallId ?? null,
+                calls: (r.partialResult ?? r.result)?.details?.calls ?? null,
+            }));
+        }
+        const ent = await pi.call({ type: "get_entries" });
+        const results = ent.data.entries.filter((e) => e.message?.role === "toolResult").map((e) => e.message);
+        log("persisted results:", JSON.stringify(results.map((m) => ({
+            id: m.toolCallId, tool: m.toolName, details: m.details ?? null, nestedCalls: m.nestedCalls ?? null,
+        }))));
         await pi.close();
     },
 

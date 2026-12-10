@@ -31,7 +31,7 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 /// A whole file's diff: each line with its old and new numbers, gaps kept.
 @Test func aFilesDiffKeepsNumbersAndGaps() throws {
     let review = try decode(
-        FileReviewDiff.self,
+        FileDiff.self,
         #"""
         {"path": "/w/a.rs", "language": "rust", "diff": {"kind": "files", "lines": [
             {"kind": "gap", "lines": 4},
@@ -56,7 +56,7 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 /// Each replacement's own text: its removed lines, then its added ones, unnumbered, hunks apart.
 @Test func aHunksDiffListsEachReplacement() throws {
     let review = try decode(
-        FileReviewDiff.self,
+        FileDiff.self,
         #"""
         {"path": "/x", "diff": {"kind": "hunks", "hunks": [
             {"removed": {"lines": [[{"text": "a"}]]}, "added": {"lines": [[{"text": "b"}]]}},

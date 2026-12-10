@@ -78,6 +78,10 @@ public final class Store {
     public private(set) var contexts: [SessionKey: SessionContext] = [:]
     /// The context boxes switched in each session, kept while the app runs; a session's switches outlive its watch.
     public var contextModes = ContextBoxModes()
+    /// Where the user left each conversation reading, while the app runs: it opens there again. A conversation left
+    /// following its end has none. Not observed: the conversation reads it as it opens, and writes it as it scrolls. Kept
+    /// with the view its item is of, so a spot from before pi started again is never looked for among new ids.
+    @ObservationIgnored public var readingSpots: [SessionKey: SavedSpot] = [:]
     /// The last failed request, for the UI to show.
     public var lastError: String?
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it
@@ -95,7 +99,7 @@ public final class Store {
         return try await connection.highlight(language: language, code: code)
     }
     /// Pending file reviews' diffs, by session and dialog (`fileReview`).
-    @ObservationIgnored private var reviews: [ReviewKey: FileReviewDiff] = [:]
+    @ObservationIgnored private var reviews: [ReviewKey: FileDiff] = [:]
     private struct ReviewKey: Hashable {
         let session: SessionKey
         let dialog: String
@@ -258,6 +262,7 @@ public final class Store {
         models[session] = nil
         _ = kept.take(session)
         contexts[session] = nil
+        readingSpots[session] = nil
         for index in outbox.indices where outbox[index].session == session && outbox[index].state == .sending {
             outbox[index].state = .failed("the session ended")
         }
@@ -359,6 +364,29 @@ public final class Store {
 
     public func abort(_ session: SessionKey) async -> Bool {
         await attempt { try await self.require().abort(session) }
+    }
+
+    /// Saves the queued message open in `session`'s prompt box as edited (`text`; the box's images, under `draft`, go
+    /// with it): it keeps its place and lane. The box's content as it is after (what it had before the edit), or nil when
+    /// the request failed (`lastError` says why). Not through the outbox: the edit is this box's, now.
+    public func saveEdit(_ session: SessionKey, text: String, draft: String) async -> SentMessage? {
+        do {
+            return try await require().sendMessage(session, text: text, draft: draft)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+
+    /// Changes a queued message: nil when the request failed (`lastError` says why). A refusal (the message was sent or
+    /// removed meanwhile) is an outcome to show.
+    public func changeQueue(_ session: SessionKey, _ change: QueueChange) async -> QueueOutcome? {
+        do {
+            return try await require().changeQueue(session, change)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
     }
 
     public func answer(_ session: SessionKey, dialog: String, with answer: DialogAnswer) async -> Bool {
@@ -621,8 +649,16 @@ public final class Store {
         try await require().workspaceTree()
     }
 
-    public func loadEarlier(_ session: SessionKey) async {
-        await attempt { try await self.require().loadEarlier(session) }
+    /// Loads the page of older items before the watched model's first. The model with the page comes after, as every
+    /// change does: `models` may not have it yet when this returns.
+    public func loadEarlier(_ session: SessionKey) async -> EarlierLoad {
+        do {
+            guard let page = try await require().loadEarlier(session) else { return .loaded(more: false) }
+            return .loaded(more: page.hasMore)
+        } catch {
+            lastError = String(describing: error)
+            return .failed
+        }
     }
 
     public func toolOutput(_ session: SessionKey, callID: String) async -> JSON? {
@@ -656,7 +692,7 @@ public final class Store {
     }
 
     /// A pending file review's highlighted diff, kept per dialog: a dialog's content never changes while it's pending.
-    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileReviewDiff {
+    public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileDiff {
         let key = ReviewKey(session: session, dialog: dialog)
         if let kept = reviews[key] { return kept }
         let diff = try await require().fileReview(session, dialog: dialog)
@@ -666,6 +702,12 @@ public final class Store {
         reviews = reviews.filter { pending.contains($0.key) }
         reviews[key] = diff
         return diff
+    }
+
+    /// An `edit` or `write` call's highlighted diff. Not kept here: the view that shows it keeps it, and the core keeps
+    /// what it highlighted.
+    public func toolDiff(_ session: SessionKey, callID: String) async throws -> FileDiff {
+        try await require().toolDiff(session, callID: callID)
     }
 
     // MARK: Connection

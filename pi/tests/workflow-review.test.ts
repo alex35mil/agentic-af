@@ -16,7 +16,9 @@ import {
     renderReviewDocument,
     renderReviewFindings,
     type ReviewReport,
+    reviewView,
 } from "../extensions/review/engine/findings.ts"
+import { withView } from "../extensions/__lib/tool-view.ts"
 import registerReviewTools, {
     assertReviewPreconditions,
     buildDeliverableReviewPrompt,
@@ -1506,13 +1508,13 @@ describe("standalone review", () => {
         }
     })
 
-    it("returns rendered findings and keeps no round files", async () => {
+    it("returns rendered findings with its validated report, and keeps no round files", async () => {
         const { root } = repository()
         const pi = { getSettings: () => ({}), getCommands: () => [] } as never
         const ctx = { cwd: root, modelRegistry: { getRegisteredNativeProvider: () => undefined } as never }
         let directory = ""
         try {
-            const text = await runStandaloneReview(
+            const { text, report } = await runStandaloneReview(
                 pi,
                 ctx,
                 { target: { kind: "uncommitted" } },
@@ -1527,6 +1529,11 @@ describe("standalone review", () => {
             )
             assert.match(text, /F1/)
             assert.match(text, /blocked/)
+            assert.deepEqual(report, reviewReport("blocked"))
+            // The view the tool declares (`__lib/tool-view.ts`): the report, tagged `review`.
+            assert.deepEqual(withView(reviewView(report)), {
+                view: { type: "review", ...reviewReport("blocked") },
+            })
             assert.equal(fs.existsSync(directory), false)
             assert.equal(fs.existsSync(path.join(root, ".piton")), false)
 

@@ -369,6 +369,56 @@ impl Daemon {
         }
     }
 
+    /// The key of `session`'s prompt box's draft, when it has one.
+    pub(crate) fn session_box_key(&self, session: SessionKey) -> Option<DraftKey> {
+        self.drafts.of_session(session).map(|d| d.key)
+    }
+
+    /// What `session`'s prompt box holds: its draft's text and images (pi's blocks), or nothing.
+    pub(crate) fn session_box(&self, session: SessionKey) -> Result<crate::session::queue::BoxContent> {
+        match self.drafts.of_session(session) {
+            Some(draft) => Ok(crate::session::queue::BoxContent {
+                text: draft.text.clone(),
+                images: self.attachments.for_pi(&draft.key, &draft.images)?,
+            }),
+            None => Ok(crate::session::queue::BoxContent::default()),
+        }
+    }
+
+    /// Replaces what `session`'s prompt box holds with `content` (a queued message opened for editing, or what the box
+    /// had before it): the draft `key` takes its text and images, and every device's box follows. Empty, the draft goes.
+    pub(crate) fn fill_session_box(
+        &self,
+        session: SessionKey,
+        key: DraftKey,
+        content: &crate::session::queue::BoxContent,
+    ) -> Result<Option<Draft>> {
+        if let Some(old) = self.drafts.of_session(session) {
+            self.drop_draft(&old.key)?;
+        }
+        let at = crate::session::now_ms();
+        let target = TargetRequest::Session { session };
+        let mut kept = self
+            .save_draft(
+                key.clone(),
+                target.clone(),
+                content.text.clone(),
+                at,
+                super::Caller::Apps,
+            )?
+            .draft;
+        for image in &content.images {
+            let (Some(mime_type), Some(data)) = (
+                image.get("mimeType").and_then(serde_json::Value::as_str),
+                image.get("data").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            kept = Some(self.attach_image(key.clone(), target.clone(), mime_type, data, at, super::Caller::Apps)?);
+        }
+        Ok(kept)
+    }
+
     /// Moves a submitted new-session draft to the session it created: its text is the first prompt until it's sent.
     pub(super) fn attach_draft(&self, draft: &Draft, session: SessionKey) -> Result<()> {
         let moved = Draft {

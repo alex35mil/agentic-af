@@ -70,6 +70,17 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(KeymapContext.prompt.path == inBox)
 }
 
+/// Esc closes the Inspector in its context, and only there; a kind inside it can take Esc in its own block.
+@Test func escClosesTheInspector() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    #expect(keymap.resolve(try seq("escape"), on: KeymapContext.inspector.path) == .action(.closeInspector))
+    #expect(keymap.resolve(try seq("escape"), on: conversation) != .action(.closeInspector))
+    #expect(KeymapContext.inspector.path == [.app, .inspector])
+    #expect(AppAction.closeInspector.context == .inspector)
+    // ⌘W is the window menu's on the Mac: no binding takes it (the window closes the Inspector before the keymap).
+    #expect(ClientDevice.mac.reservedChords.contains(try chord("command+w")))
+}
+
 @Test func theDaemonsBlocksDecode() throws {
     let url = try #require(Bundle.module.url(forResource: "daemon.json", withExtension: nil, subdirectory: "Fixtures"))
     let message = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))
@@ -89,7 +100,7 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 @Test func theDefaultsAreValid() {
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
-        for path in [window, list, conversation, KeymapContext.prompt.path] {
+        for path in [window, list, conversation, KeymapContext.prompt.path, KeymapContext.inspector.path] {
             let clean = keymap.resolved(on: path).allSatisfy { $0.issues.isEmpty }
             #expect(clean, "\(device) \(path)")
         }
@@ -99,7 +110,8 @@ private let conversation: [KeymapContext] = [.app, .conversation]
             if case .action(let action) = binding.1 { return action }
             return nil
         })
-    #expect(bound == Set(AppAction.allCases).subtracting([.refreshCredentials]))
+    // Copy Inspected's default is ⌘C, the Edit menu's: reserved, so the window answers it, not a binding.
+    #expect(bound == Set(AppAction.allCases).subtracting([.refreshCredentials, .copyInspected]))
 }
 
 @Test func precedenceIsDepthThenDeviceThenOrder() throws {
@@ -368,4 +380,42 @@ private let conversation: [KeymapContext] = [.app, .conversation]
             "on \(device)")
         #expect(keymap.resolve(try seq("escape"), on: path) == .unbound)
     }
+}
+
+/// The prompt box sends on ↩ (a steer while the agent works) and follows up on ⌥↩, by default; ↩ binds nowhere else a
+/// field types, and other plain keys stay refused in the box.
+@Test func returnSendsFromTheBox() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let prompt: [KeymapContext] = [.app, .conversation, .prompt]
+    #expect(keymap.resolve(try seq("return"), on: prompt) == .action(.steer))
+    #expect(keymap.resolve(try seq("option+return"), on: prompt) == .action(.followUp))
+    #expect(keymap.resolve(try seq("shift+return"), on: prompt) == .unbound, "⇧↩ breaks the line")
+    #expect(keymap.resolved(on: prompt).flatMap(\.issues).isEmpty)
+    #expect(
+        keymap.check(try seq("return"), for: .followUp, in: .prompt, device: nil) == .conflict(.steer, .prompt, .mac))
+    #expect(keymap.check(try seq("k"), for: .steer, in: .prompt, device: nil) == .plainKey)
+    #expect(keymap.check(try seq("return"), for: .newSession, in: .conversation, device: nil) == .plainKey)
+}
+
+/// ↑ in the prompt box edits the queued message closest to it, by default; it's the one action whose key goes on to the
+/// box (the caret) when it can't run.
+@Test func upEditsTheLastQueuedMessage() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let prompt: [KeymapContext] = [.app, .conversation, .prompt]
+    #expect(keymap.resolve(try seq("up"), on: prompt) == .action(.editQueued))
+    #expect(keymap.resolve(try seq("up"), on: [.app, .conversation]) == .unbound, "only in the box")
+    #expect(keymap.resolved(on: prompt).flatMap(\.issues).isEmpty)
+    #expect(keymap.check(try seq("down"), for: .editQueued, in: .prompt, device: nil) == .ok)
+    // Another action on ↑ in the box would take the caret's key: refused.
+    #expect(keymap.check(try seq("up"), for: .changeModel, in: .prompt, device: nil) == .plainKey)
+    #expect(AppAction.allCases.filter(\.passesThroughWhenUnavailable) == [.editQueued, .cancelEdit])
+}
+
+/// Esc in the prompt box cancels editing a queued message, by default; when no message is open, it goes on to the box.
+@Test func escapeCancelsEditingAQueuedMessage() throws {
+    let keymap = Keymap(file: [], device: .mac)
+    let prompt: [KeymapContext] = [.app, .conversation, .prompt]
+    #expect(keymap.resolve(try seq("escape"), on: prompt) == .action(.cancelEdit))
+    #expect(keymap.resolve(try seq("escape"), on: [.app, .conversation]) == .unbound, "only in the box")
+    #expect(keymap.resolved(on: prompt).flatMap(\.issues).isEmpty)
 }

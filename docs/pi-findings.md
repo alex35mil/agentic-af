@@ -70,12 +70,70 @@ For one prompt, in order: the `prompt` response (`disposition: "started"`), `age
 - Follow-ups queued together become user messages with the same `timestamp` as the run's first prompt (one
   millisecond). A message's timestamp doesn't identify it.
 
+## Delivering queued messages (`delivery`, pi 1.5.2, 2026-12-08)
+
+- When pi takes a message from its queue, it emits the shorter `queue_update` immediately before that user message's
+  `message_start`, for a steer and a follow-up alike. A steer is delivered after the assistant message's `message_end`
+  (between turns); follow-ups one at a time after the run would stop. The delivered user message's first text block is
+  the queued text (an image block follows it; the faux model adds no image hint; pi appends hints after `\n\n` when it
+  resizes, per `_normalizeQueuedMessageImages`).
+- Nothing in the persisted entry says the message was queued, or how: the steer/follow-up kind is known only live.
+- `clear_queue` emits one `queue_update` with the queues empty, and no user message follows for what it removed.
+
+## Editing the queue (`edit-queue`, pi 1.5.2, 2026-12-08)
+
+pi's RPC can't edit or remove one queued message: it has `prompt` (with `streamingBehavior`), `steer`, `follow_up`,
+and `clear_queue`, which empties both lanes and returns their text. `queue_update` and `clear_queue` list text only: a
+queued message's images are on pi's agent queue, and an extension's queued custom messages (`sendMessage` with
+`deliverAs`) aren't in the lists at all, so a clear drops them silently.
+
+- **Clear-and-resend races delivery.** pi's agent loop takes the next steer from its queue right after `turn_end`
+  (follow-ups when the run would stop, and at a run's start and after `agent_end` when it continues), but removes its
+  text from the lists only at that message's `message_start`. In between (the `turn_start` handlers and
+  `prepareNextTurn`, which auto-compacts: milliseconds, or as long as a compaction takes) a `clear_queue` response
+  still lists the message, and pi delivers it anyway, with no `queue_update` before it. The probe holds `turn_start`
+  (the faux extension's `PITON_FAUX_TURN_START_MS`) and shows it for a steer and a follow-up. Mid-stream, with nothing
+  taken, a clear and resend delivers exactly the new queue.
+- **What pi-queue-steer and pi-queue-picker do:** both keep their own queue in an extension (an `input` handler takes
+  queued input as `handled`) and hand each message to pi at a boundary with `sendUserMessage(..., {deliverAs})`.
+  Neither uses RPC; pi-queue-steer limits itself to the TUI.
+- **Handing over at a boundary works** (a throwaway extension, real pi): pi awaits `turn_end` and `agent_end` handlers,
+  async ones too (a 300 ms wait), before it reads its queue, so a steer handed over at `turn_end` is delivered at that
+  boundary, and a follow-up handed over at `agent_end` continues the same run (one `agent_settled`). The `input`
+  handler must leave `source: "extension"` alone, or it takes its own hand-off. An `input` handler that waits lets the
+  run pass its boundaries meanwhile (a follow-up then starts a second run), so taking input answers at once.
+- pi drains its own queue by its `steeringMode`/`followUpMode` (`one-at-a-time` by default), which only
+  `set_steering_mode`/`set_follow_up_mode` change, and those save to pi's settings. Handing over one message per
+  boundary works whatever the mode.
+- `sendUserMessage` defaults to `expandPromptTemplates: false`; a queued `/skill:` or template expands only with it
+  `true`, as a queued `prompt` does. pi expands only at a message's start.
+- A retried run (a retryable error): `message_end` (`stopReason: "error"`), `agent_end {willRetry: true}`,
+  `auto_retry_start`, a second `agent_start` (no `agent_settled` before it), the retried turn, `auto_retry_end`,
+  `agent_end {willRetry: false}`, `agent_settled`. One `agent_start`..`agent_settled` span can hold several
+  `agent_start`s; the faux extension's `flaky` directive makes one.
+
 ## Tools (`tool`)
 
 - `tool_execution_start` has `toolCallId`, `toolName`, `args`; `tool_execution_update` adds `partialResult`;
   `tool_execution_end` has `result`, `isError`, `durationMs`.
 - While a tool runs, `isStreaming` is true and `get_entries` already contains the assistant message with the tool
   call; the tool result appears only after the tool ends.
+- The persisted `toolResult` message carries `durationMs` (when pi measured it) and `timestamp`, taken when the result
+  is made, at the call's end (pi 1.5.2, `agent-loop.js` `createToolResultMessage`; 84 of 85 results in a real session
+  file had `durationMs`, 2026-12-08).
+- A `bash` call that exits non-zero ends its result's text with `Command exited with code N` and is an error
+  (`isError: true`); its `details` hold only truncation (pi 1.5.2 `tools/bash.js`, seen in a real session file).
+
+## Nested tool calls (`nested`, pi 1.5.2, 2026-12-07)
+
+- A `codemode` script's calls emit their own `tool_execution_start`, `_update`, and `_end`, with `parentToolCallId`
+  set to the `codemode` call's id and `toolCallId` `<parent>/<n>`. They're never in the transcript: `get_entries` has
+  only the `codemode` call's `toolResult`.
+- The `codemode` call's updates and end carry `details.calls`: `[{id, name, args, status, durationMs?, error?}]`,
+  `args` compact JSON (cut at 200 characters), `status` `running`, `ok`, `error`, or `cancelled`. Its first update
+  has `calls: []`; a call still running has the id `<parent>/?`.
+- The persisted `toolResult` keeps `details.calls`, and adds `nestedCalls {calls: [{id, name, status, arguments,
+  durationMs}], complete}` (pi's record for any tool that calls others).
 
 ## Dialogs (`dialog`)
 
@@ -105,7 +163,9 @@ For one prompt, in order: the `prompt` response (`disposition: "started"`), `age
   willRetry}` with either `result {summary, firstKeptEntryId, tokensBefore, estimatedTokensAfter, usage, details}`
   or `errorMessage`. The error message is complete ("Compaction failed: Nothing to compact (session too small)").
 - After a successful compaction `get_entries` still lists every entry, with a `compaction` entry (`summary`,
-  `firstKeptEntryId`) appended on the active branch; the view rebuilds from it.
+  `firstKeptEntryId`, `tokensBefore`) appended on the active branch; the view rebuilds from it. The entry has no count
+  after: `estimatedTokensAfter` is only on `compaction_end` (pi 1.5.2's `CompactionEntry` type and its `compact` code,
+  read 2026-12-08; not run in the probe).
 - Short sessions don't compact (keepRecentTokens, default 20k); the probe sets `compaction.keepRecentTokens: 1` in
   the scratch agent dir's `settings.json`.
 
