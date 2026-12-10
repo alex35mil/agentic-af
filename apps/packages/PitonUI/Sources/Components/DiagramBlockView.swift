@@ -24,7 +24,7 @@ final class DiagramBlockView: PlatformView, EmbeddedBlockView {
         let show: @MainActor (MarkdownDiagram.Page) -> Void
     }
 
-    private let look: CodeBlockLook
+    private var look: CodeBlockLook
     private let header: BlockHeader
     private let scroll = SidewaysScroll.make()
     private let canvas = ClickableCanvas()
@@ -59,15 +59,21 @@ final class DiagramBlockView: PlatformView, EmbeddedBlockView {
         addSubview(header)
         addSubview(scroll)
         addSubview(code)
-        show(diagram, drawn: drawn, page: page)
+        show(diagram, drawn: drawn, page: page, look: look)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a coder") }
 
-    /// Shows `diagram`, laid out as `drawn`, on `page`.
-    func show(_ diagram: MarkdownDiagram, drawn: MermaidDiagram, page: MarkdownDiagram.Page) {
+    /// Shows `diagram`, laid out as `drawn`, on `page`, in `look`: a new one (the theme changed) redraws the panel and
+    /// the header, and `drawn` is already laid out in the new theme's colors.
+    func show(_ diagram: MarkdownDiagram, drawn: MermaidDiagram, page: MarkdownDiagram.Page, look: CodeBlockLook) {
         self.diagram = diagram
         self.page = page
+        if look != self.look {
+            self.look = look
+            setNeedsDisplayCompat()
+            setNeedsLayoutCompat()
+        }
         let show = actions.show
         // One toggle: the other page's symbol and name.
         let toggle: BlockHeader.Action =
@@ -92,9 +98,10 @@ final class DiagramBlockView: PlatformView, EmbeddedBlockView {
                         self.actions.open(.diagram(self.diagram, self.page))
                     }),
                 .init(kind: .copy(label: "Copy diagram source", text: { [weak self] in self?.diagram.source ?? "" })),
-            ])
+            ],
+            look: look)
         canvas.show(drawn)
-        code.show(Self.source(diagram))
+        code.show(Self.source(diagram), look: look)
         switch page {
         case .drawing:
             scroll.isHidden = false
@@ -250,14 +257,6 @@ class DiagramCanvas: PlatformView {
     func show(_ diagram: MermaidDiagram) {
         self.diagram = diagram
         setNeedsDisplayCompat()
-    }
-
-    private func setNeedsDisplayCompat() {
-        #if os(macOS)
-            needsDisplay = true
-        #else
-            setNeedsDisplay()
-        #endif
     }
 
     #if os(macOS)

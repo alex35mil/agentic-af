@@ -6,8 +6,8 @@ import SwiftUI
     import UIKit
 #endif
 
-// The parts a block embedded in a message's text shares (`CodeBlockView`, `DiagramBlockView`): its header and its
-// sideways scrolling.
+// The parts a block embedded in a message's text shares (`CodeBlockView`, `DiagramBlockView`): its header, its
+// sideways scrolling, and marking a view to draw or lay out again.
 
 #if os(macOS)
     typealias PlatformLabel = NSTextField
@@ -18,6 +18,26 @@ import SwiftUI
     typealias PlatformButton = UIButton
     typealias PlatformScrollView = UIScrollView
 #endif
+
+extension PlatformView {
+    /// Marks the view to draw again, on either platform.
+    func setNeedsDisplayCompat() {
+        #if os(macOS)
+            needsDisplay = true
+        #else
+            setNeedsDisplay()
+        #endif
+    }
+
+    /// Marks the view to lay out again, on either platform.
+    func setNeedsLayoutCompat() {
+        #if os(macOS)
+            needsLayout = true
+        #else
+            setNeedsLayout()
+        #endif
+    }
+}
 
 /// A block's own scroll view: sideways only, its contents as wide as they draw. Up and down belong to the conversation,
 /// so a vertical scroll goes on to it and never moves the contents inside their block (which left a block looking empty,
@@ -132,7 +152,7 @@ final class BlockHeader: PlatformView {
         let kind: Kind
     }
 
-    private let look: CodeBlockLook
+    private var look: CodeBlockLook
     private let label = PlatformLabel()
     private var buttons: [PlatformButton] = []
     private var actions: [Action] = []
@@ -157,8 +177,13 @@ final class BlockHeader: PlatformView {
 
     required init?(coder: NSCoder) { fatalError("not from a coder") }
 
-    /// Shows `title` (and `note` after it, dimmer) and `actions`, the last at the trailing edge.
-    func show(title: String, note: String?, actions: [Action]) {
+    /// Shows `title` (and `note` after it, dimmer) and `actions`, the last at the trailing edge, in `look`: a new one (the
+    /// theme changed) draws them in its colors.
+    func show(title: String, note: String?, actions: [Action], look: CodeBlockLook) {
+        if look != self.look {
+            self.look = look
+            setNeedsLayoutCompat()
+        }
         let text = NSMutableAttributedString(
             string: title.uppercased(),
             attributes: [.font: look.label, .foregroundColor: look.dim, .kern: look.tracking])
@@ -249,14 +274,6 @@ final class BlockHeader: PlatformView {
                 UIImage(systemName: name, withConfiguration: configuration)?.withTintColor(
                     color, renderingMode: .alwaysOriginal), for: .normal)
             button.accessibilityLabel = label
-        #endif
-    }
-
-    private func setNeedsLayoutCompat() {
-        #if os(macOS)
-            needsLayout = true
-        #else
-            setNeedsLayout()
         #endif
     }
 
