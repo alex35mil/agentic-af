@@ -7,7 +7,13 @@ import { compile, parse } from "../../../extensions/__lib/schema.js"
 import * as Git from "../../../extensions/__lib/git.js"
 import { getMcpToolName, mcpResponseValue, requireMcpTool, type McpToolCatalog } from "../../../extensions/__lib/mcp.js"
 import * as project from "../../../extensions/__lib/project.js"
-import { type Delivery, readEntityStatus, requireDelivery, resolveEntityDirectory } from "../__lib/entity.js"
+import {
+    type Delivery,
+    type EntityStatus,
+    readEntityStatus,
+    requireDelivery,
+    resolveEntityDirectory,
+} from "../__lib/entity.js"
 import { assertWorkerArtifactsLinked } from "../__lib/project-config.js"
 import type { ReadRequired, Ready, Step, Stop } from "../__lib/steps.js"
 import { activityWrites } from "../integrations/activity.js"
@@ -69,7 +75,7 @@ export async function submitTask(
     // The PR intent and its IDs must land in the source checkout's artifacts, never a worker's own copy.
     assertWorkerArtifactsLinked(root)
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     const delivery = requireDelivery(status, "Submission")
     const roles = loadIntegrationRoles(root)
     if (roles.forge.state !== "on")
@@ -89,7 +95,7 @@ export async function submitTask(
     const reads = input.reads === undefined ? undefined : parse(ReadsValidator, input.reads)
 
     // The board writes first, so a missing Linear label read is asked for before any intent is saved.
-    const board = activityWrites(cwd, input.entityDir, "inReview", null, input.labels, tools)
+    const board = await activityWrites(cwd, input.entityDir, "inReview", null, input.labels, tools)
     switch (board.state) {
         case "ready":
             break
@@ -98,7 +104,7 @@ export async function submitTask(
             return board
     }
 
-    const body = pullRequestBody(cwd, input.entityDir, directory)
+    const body = await pullRequestBody(cwd, input.entityDir, directory)
     if (body === undefined)
         return { state: "stop", reason: "the completion artifact (result.md or report.md) is missing" }
 
@@ -136,10 +142,10 @@ async function repeatSubmission(
     delivery: Delivery,
     tools: McpToolCatalog,
 ): Promise<SubmitTask> {
-    const context = resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
+    const context = await resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
     if (context.scope.kind !== "github-pull-request") throw new Error("unreachable: the PR intent is saved")
     const scope = context.scope
-    const recorded = readCachedResourceIds(context.directory, scope)
+    const recorded = await readCachedResourceIds(context.directory, scope)
     if (recorded && isResourceIdsKind(recorded, "github-pull-request"))
         return { state: "stop", reason: `the PR is already open and recorded: ${recorded.value.url}` }
 
@@ -184,7 +190,7 @@ async function repeatSubmission(
             ],
         }
 
-    const board = activityWrites(cwd, input.entityDir, "inReview", null, input.labels, tools)
+    const board = await activityWrites(cwd, input.entityDir, "inReview", null, input.labels, tools)
     switch (board.state) {
         case "ready":
             break
@@ -195,10 +201,10 @@ async function repeatSubmission(
     const listing = pullRequestListing(scope, listed, Git.run(cwd, ["rev-parse", `refs/heads/${scope.head}`]))
     switch (listing.state) {
         case "absent": {
-            const body = pullRequestBody(cwd, input.entityDir, directory)
+            const body = await pullRequestBody(cwd, input.entityDir, directory)
             if (body === undefined)
                 return { state: "stop", reason: "the completion artifact (result.md or report.md) is missing" }
-            const create = pendingPullRequestCreation(cwd, input.entityDir, tools)
+            const create = await pendingPullRequestCreation(cwd, input.entityDir, tools)
             return {
                 state: "ready",
                 next: [pushStep(input.entityDir, delivery), createStep(input.entityDir, create, body), ...board.next],
@@ -232,7 +238,7 @@ async function repeatSubmission(
 }
 
 /** The PR body, rendered from the completion artifact; undefined when there's none yet. */
-function pullRequestBody(cwd: string, entityDir: string, directory: string): string | undefined {
+async function pullRequestBody(cwd: string, entityDir: string, directory: string): Promise<string | undefined> {
     const artifact = ["result.md", "report.md"]
         .map((name) => path.join(directory, name))
         .find((file) => fs.existsSync(file))
@@ -263,11 +269,7 @@ function createStep(
     }
 }
 
-function issueRead(
-    status: ReturnType<typeof readEntityStatus>,
-    roles: ReturnType<typeof loadIntegrationRoles>,
-    tools: McpToolCatalog,
-) {
+function issueRead(status: EntityStatus, roles: ReturnType<typeof loadIntegrationRoles>, tools: McpToolCatalog) {
     const record = status.tracker
     if (roles.tracker.state !== "on") throw new Error("unreachable: the tracker is on")
     const server = roles.tracker.config.mcpServer

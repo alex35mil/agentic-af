@@ -200,7 +200,10 @@ await runTests({
         const created = await once;
         assert.equal(created.type, "worker_created", JSON.stringify(created));
         assert.equal(created.worker.item_id, "github:7");
-        assert.equal(git(created.worker.path, "config", "--local", "agent.itemId"), "github:7");
+        // The item is the worker's `workers` row, not its Git config: `piton worker info` reads it without the daemon.
+        assert.throws(() => git(created.worker.path, "config", "--local", "agent.itemId"));
+        const info = await cli(ctx, ["worker", "info", created.worker.path, "--json"]);
+        assert.equal(info.json.worker.item_id, "github:7", info.err);
 
         // A call that stops waiting after the user approved still gets its worker.
         const abandoned = ask({ type: "worker_create", name: "two" }, (sock) => (c.abandon = sock));
@@ -255,6 +258,107 @@ await runTests({
         await deleting.catch(() => null);
         for (let i = 0; i < 100 && existsSync(worker); i++) await sleep(100);
         assert.ok(!existsSync(worker), "deleted though the requester ended");
+        c.close();
+    },
+
+    // The workflow tools record relations over the channel, from pi's process; each answer is what's stored.
+    async "a session records and reads work relations"(ctx) {
+        const trusted = await cli(ctx, ["trust", "status", "--json"]);
+        await cli(ctx, ["trust", "allow", "--grants", JSON.stringify(trusted.json.trust.grants)]);
+        const c = viewClient(join(ctx.dir, "state/piton.sock"));
+        const { key, token, relay } = await piSession(c, ctx.source);
+        const ask = (request) => agentRequest(relay, token, request);
+        const local = join(ctx.source, ".piton/.local");
+        const item = (n) => ({ id: `github:o/r#${n}`, reference: `#${n}`, title: `Item ${n}` });
+
+        const epic = await ask({
+            type: "workflow_entity_started",
+            directory: join(local, "epics/10-e"),
+            owner: { kind: "tracked", item: item(10) },
+            shape: { kind: "epic", branches: { base: "main", umbrella: "10-e", relation: "umbrella" } },
+            workflow: { kind: "epic" },
+        });
+        assert.equal(epic.type, "relations", JSON.stringify(epic));
+        assert.equal(epic.workflow_entity.directory, "epics/10-e");
+        assert.deepEqual(epic.workflow_entity.sessions, [key]);
+        assert.deepEqual([epic.workflow_entity.workflow, epic.workflow_entity.revision], [{ kind: "epic" }, 1]);
+        // A write over a revision the tool didn't read changes nothing.
+        const stale = await ask({ type: "workflow_entity_workflow", directory: join(local, "epics/10-e"), revision: 0, workflow: {} });
+        assert.deepEqual(stale.refusal, { why: "stale_state", revision: 1 });
+        const written = await ask({
+            type: "workflow_entity_workflow",
+            directory: join(local, "epics/10-e"),
+            revision: 1,
+            workflow: { kind: "epic", accepted: true },
+        });
+        assert.deepEqual([written.workflow_entity.workflow, written.workflow_entity.revision], [{ kind: "epic", accepted: true }, 2]);
+        const planned = await ask({ type: "children_planned", parent: "github:o/r#10", children: [item(11)] });
+        assert.deepEqual(planned.workflow_entity.children.map((child) => child.id), ["github:o/r#11"]);
+        const task = await ask({
+            type: "workflow_entity_started",
+            directory: join(local, "epics/10-e/tasks/11-t"),
+            owner: { kind: "tracked", item: item(11) },
+            shape: { kind: "task", branch: { name: "11-t", start: "10-e", target: "10-e" } },
+            parent: "github:o/r#10",
+            workflow: { kind: "feature" },
+        });
+        assert.equal(task.workflow_entity.parent.directory, "epics/10-e");
+        const pull = await ask({
+            type: "pull_request_recorded",
+            directory: join(local, "epics/10-e/tasks/11-t"),
+            repository: "o/r",
+            number: 3,
+            url: "https://github.com/o/r/pull/3",
+            head: "11-t",
+            target: "10-e",
+        });
+        assert.deepEqual(pull.workflow_entity.pull_requests.map((p) => p.number), [3]);
+        const status = await ask({ type: "tracker_item_status", item: "github:o/r#11", status: "in_review" });
+        assert.equal(status.type, "tracker_item");
+        assert.deepEqual(status.tracker_item.status.value, { kind: "lifecycle", lifecycle: "in_review" });
+        assert.deepEqual(status.tracker_item.status.source, { kind: "intent", session: key });
+        const merged = await ask({ type: "pull_request_state", repository: "O/R", number: 3, state: "merged" });
+        assert.equal(merged.pull_request.state.value, "merged");
+        const read = await ask({ type: "relations", by: { kind: "directory", directory: join(local, "epics/10-e") } });
+        assert.deepEqual(read.workflow_entity.children.map((child) => [child.id, child.status.value.lifecycle, child.directory]), [
+            ["github:o/r#11", "in_review", "epics/10-e/tasks/11-t"],
+        ]);
+        const listed = await ask({ type: "workflow_entities" });
+        assert.deepEqual(listed.workflow_entities.map((e) => [e.directory, e.shape.kind, e.item]), [
+            ["epics/10-e", "epic", "github:o/r#10"],
+            ["epics/10-e/tasks/11-t", "task", "github:o/r#11"],
+        ]);
+        const forgotten = await ask({
+            type: "pull_request_forgotten",
+            directory: join(local, "epics/10-e/tasks/11-t"),
+            repository: "o/r",
+            number: 3,
+        });
+        assert.deepEqual(forgotten.workflow_entity.pull_requests, []);
+
+        // Refusals name why; nothing changes.
+        const outside = await ask({ type: "plan_published", directory: join(ctx.source, "src"), url: "https://p" });
+        assert.equal(outside.type, "refused_relation");
+        assert.equal(outside.refusal.why, "outside_shared");
+        const unknown = await ask({ type: "tracker_item_phase", item: "github:o/r#99", phase: "planning" });
+        assert.equal(unknown.refusal.why, "unknown_tracker_item");
+        const invalid = await ask({ type: "tracker_item_phase", item: "KID-5", phase: "planning" });
+        assert.equal(invalid.type, "refused");
+        assert.equal(invalid.why, "invalid");
+
+        // A worker's base comes from the relations: #11 starts from the umbrella branch, which this remote doesn't have.
+        const umbrella = await cli(ctx, ["worker", "create", "umbrella", "--item-id", "github:o/r#11", "--json"]);
+        assert.equal(umbrella.json?.refusal?.kind, "fetch", umbrella.err);
+        assert.match(umbrella.json.refusal.message, /10-e/);
+        // A worker the daemon creates and deletes keeps its row in step.
+        const created = await cli(ctx, ["worker", "create", "rel", "--item-id", "github:o/r#99", "--json"]);
+        assert.equal(created.code, 0, created.err);
+        const rows = () =>
+            execFileSync("sqlite3", [join(ctx.dir, "state/piton.db"), "SELECT path, item, base FROM workers"], { encoding: "utf8" }).trim();
+        assert.equal(rows(), `${created.json.worker.path}|github:o/r#99|${created.json.worker.base.branch}`);
+        const deleted = await cli(ctx, ["worker", "delete", created.json.worker.path, "--json"]);
+        assert.equal(deleted.code, 0, deleted.err);
+        assert.equal(rows(), "");
         c.close();
     },
 });

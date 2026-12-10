@@ -272,8 +272,6 @@ pub enum TrackerError {
     Http(#[from] http::HttpError),
     #[error("{0}")]
     NotFound(String),
-    #[error("can't read the project's workers: {0}")]
-    Workers(String),
 }
 
 /// What reading a tracker needs from the daemon.
@@ -288,6 +286,8 @@ pub struct Context<'a> {
                 + Send
                 + Sync
         ),
+    /// The workers the daemon recorded for a source checkout: which items already have one.
+    pub workers: &'a (dyn Fn(&std::path::Path) -> Vec<crate::relations::WorkerRow> + Send + Sync),
 }
 
 /// What a request reads from its workspace: nothing to read, or the roles that are on, each with its credential (or
@@ -410,7 +410,7 @@ async fn target(
         false => resolved.mcp_global?,
     };
     let workers = timed(&mut timings.workers, async {
-        crate::project::worker_items(workspace.source()).map_err(|e| TrackerError::Workers(e.to_string()))
+        Ok::<_, TrackerError>(crate::project::worker_items(&(context.workers)(workspace.source())))
     })
     .await?;
     let mut active: Vec<String> = workers.iter().map(|w| w.item_id.clone()).collect();

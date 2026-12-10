@@ -16,12 +16,21 @@ import Testing
     }
     #expect(full.session == 7)
     let context = full.context
-    #expect(context.work?.item.reference == "#514")
-    #expect(context.work?.item.status == "In Progress")
-    #expect(context.work?.pullRequests.map(\.number) == [560, 563])
-    #expect(context.work?.pullRequests.last?.checks == .passing)
-    #expect(context.work?.pullRequests.map(\.child) == [nil, "#531"], "a child's PR names its child")
-    #expect(context.work?.branch?.target == "main")
+    let current = context.work?.current
+    #expect(current?.item.reference == "#514")
+    #expect(current?.item.status == "In Progress")
+    #expect(current?.pullRequests.map(\.number) == [560, 563])
+    #expect(current?.pullRequests.last?.checks == .passing)
+    #expect(current?.children.map(\.progress) == [.done, .open])
+    #expect(current?.children.first?.pullRequest?.state == .merged, "a child carries its latest PR")
+    #expect(context.work?.branch == .working(name: "514-context", target: "main"))
+    #expect(
+        context.work?.history?.items.map(\.state) == [
+            .finished(status: "Done", changedAt: 1_793_000_000_000),
+            .open(status: "In Review"), .current,
+        ])
+    #expect(context.work?.history?.items.first?.pullRequests.map(\.number) == [501], "an item carries its PRs")
+    #expect(context.work?.history.map { [$0.tasks, $0.pullRequests] } == [3, 1])
     #expect(context.diff?.added == 412)
     #expect(context.diff?.listed.first?.path == "src/a.rs")
     #expect(context.context?.percent == 41.2)
@@ -122,9 +131,26 @@ private func context(work: JSON = .null, diff: JSON = .null) throws -> SessionCo
     ]).decode(SessionContext.self)
 }
 
-private func work(plan: JSON = .null, pulls: [JSON] = []) -> JSON {
+/// A Work slice: the current item (with its plan, pull requests, and children), its branch row, and History.
+private func work(
+    plan: JSON = .null, pulls: [JSON] = [], children: [String] = [], current: Bool = true, history: Bool = false
+) -> JSON {
     .object([
-        "item": .object(["title": .string("Fix it")]), "plan": plan, "pull_requests": .array(pulls),
+        "current": current
+            ? .object([
+                "item": .object(["title": .string("Fix it")]), "plan": plan, "pull_requests": .array(pulls),
+                "children": .array(
+                    children.map { .object(["title": .string("Child"), "progress": .string($0)]) }),
+            ]) : .null,
+        "branch": .object(["kind": .string("base"), "name": .string("main")]),
+        "history": history
+            ? .object([
+                "items": .array([
+                    .object(["title": .string("First"), "state": .string("open")]),
+                    .object(["title": .string("Fix it"), "state": .string("current")]),
+                ]),
+                "tasks": .integer(2), "pull_requests": .integer(0),
+            ]) : .null,
     ])
 }
 
@@ -155,13 +181,14 @@ private func diff(listed: Int, files: Int, uncommitted: Int = 0, ahead: Int = 0,
 
     #expect(ContextBox.work.extends(in: try context(work: work(plan: .string("https://example.com/plan")))))
     #expect(ContextBox.work.extends(in: try context(work: work(pulls: [pull(1, state: "open", checks: "passing")]))))
-    let finished = try context(work: work(pulls: [pull(1, state: "open"), pull(2, state: "merged")]))
-    #expect(ContextBox.work.extends(in: finished), "a merged PR the sublist leaves out")
-    #expect(finished.work?.collapsedPullRequests.map(\.number) == [1])
-    let open = try context(work: work(pulls: [pull(1, state: "open"), pull(2, state: nil)]))
-    #expect(!ContextBox.work.extends(in: open), "every PR listed already")
-    let one = try context(work: work(pulls: [pull(1, state: "merged")]))
-    #expect(!ContextBox.work.extends(in: one), "a single PR always shows, merged or not")
+    let merged = try context(work: work(pulls: [pull(1, state: "open"), pull(2, state: "merged")]))
+    #expect(!ContextBox.work.extends(in: merged), "every PR of the current item listed already, merged or not")
+    let finished = try context(work: work(children: ["open", "done", "canceled"]))
+    #expect(ContextBox.work.extends(in: finished), "finished children the default form leaves out")
+    #expect(finished.work?.current?.collapsedChildren.map(\.progress) == [.open])
+    #expect(!ContextBox.work.extends(in: try context(work: work(children: ["open", "open"]))), "every child listed")
+    #expect(ContextBox.work.extends(in: try context(work: work(history: true))), "History's every item")
+    #expect(!ContextBox.work.extends(in: try context(work: work(current: false))), "only the branch row")
 
     #expect(ContextBox.diff.extends(in: try context(diff: diff(listed: 2, files: 2))), "its files")
     #expect(ContextBox.diff.extends(in: try context(diff: diff(listed: 0, files: 0, uncommitted: 1))), "its footer")

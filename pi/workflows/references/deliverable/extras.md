@@ -4,10 +4,10 @@ Read the matching section only when that situation arises.
 
 ## Changing kind
 
-When the user requests or approves a kind change, update `kind` in `metadata.json`.
+When the user requests or approves a kind change, record it with `set_task_kind`.
 
 - Any supported kind can change to any other, at any lifecycle, including `done` and `canceled`.
-- With a configured `kind` label group, swap the item's `kind` label to match through `prepare_label_mutation`, keeping every other label ([labels](../integrations/shared.md#labels)). Otherwise Kind stays in metadata only.
+- With a configured `kind` label group, swap the item's `kind` label to match through `prepare_label_mutation`, keeping every other label ([labels](../integrations/shared.md#labels)). Otherwise only the workflow tools keep it.
 - A kind-only update leaves lifecycle, Phase, identity, branch, Task parent, `brief.md`, and existing artifacts unchanged. Future work follows the new kind's strategy.
 - Actual scope or behavior changes follow the normal [planning](../planning.md#changing-a-plan) rules, separately from the kind change.
 

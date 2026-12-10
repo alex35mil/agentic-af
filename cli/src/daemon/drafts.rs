@@ -52,7 +52,7 @@ pub enum TargetRequest {
         #[serde(default)]
         mode: Option<LaunchMode>,
         #[serde(default)]
-        item: Option<crate::session::TrackerItem>,
+        item: Option<crate::relations::TrackerItem>,
         /// The model and thinking level; left out, pi's defaults.
         #[serde(default)]
         choice: crate::pi::models::ModelChoice,
@@ -122,7 +122,7 @@ impl Daemon {
                     (NewCheckout::NewWorker, _) => NewCheckout::NewWorker,
                     (NewCheckout::Worker { name }, _) => {
                         let path = crate::project::workers_dir(&project).map(|dir| dir.join(&name));
-                        match path.map(|p| crate::project::worker_info(&p)) {
+                        match path.map(|p| self.worker_info(&p)) {
                             Some(Ok(_)) => NewCheckout::Worker { name },
                             Some(Err(refusal)) => {
                                 return Err(RouteError::Project {

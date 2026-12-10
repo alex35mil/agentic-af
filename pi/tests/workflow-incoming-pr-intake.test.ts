@@ -206,14 +206,14 @@ describe("fork-only incoming PR intake", () => {
         const rendered = await renderer.execute("fixture", input())
         assert.deepEqual(rendered.details, renderIncomingPrIntake(input()))
     })
-    it("includes the managed file in inspection while preserving unrelated workflows", () => {
+    it("includes the managed file in inspection while preserving unrelated workflows", async () => {
         const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "intake-setup-")))
         try {
             cp.execFileSync("git", ["init", "-q"], { cwd: root })
             fs.mkdirSync(path.join(root, ".github/workflows"), { recursive: true })
             fs.writeFileSync(path.join(root, INCOMING_PR_WORKFLOW_PATH), "existing intake\n")
             fs.writeFileSync(path.join(root, ".github/workflows/other.yml"), "unrelated\n")
-            const inspected = inspectProjectSetup(root, true)
+            const inspected = await inspectProjectSetup(root, true)
             const existing = inspected.files.find((file) => file.path === INCOMING_PR_WORKFLOW_PATH)
             if (!existing?.exists) assert.fail("Existing managed workflow must appear in setup inspection")
             assert.equal(existing.content, "existing intake\n")

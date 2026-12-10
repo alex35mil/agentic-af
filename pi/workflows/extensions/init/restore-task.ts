@@ -23,8 +23,9 @@ import {
     LOCAL_REVIEWS_DIR,
     LOCAL_SCRATCH_DIR,
     readEntityStatus,
-    writeEntityStatus,
+    startEntity,
 } from "../__lib/entity.js"
+import { entityRelations } from "../__lib/entity-record.js"
 import { parsePlanBranching, planAcceptance } from "../__lib/plan-tasks.js"
 import { writeTextAtomically } from "../__lib/files.js"
 import * as Git from "../../../extensions/__lib/git.js"
@@ -45,7 +46,7 @@ import { resourceIdsFromTrackerObject } from "./resource-ids.js"
 import { epicIssue, startedTask } from "./route.js"
 import { partBranchPrefix } from "../__lib/parts.js"
 import type { PartPullRequest } from "../integrations/forge/github/task-parts.js"
-import { trackerReference } from "../integrations/records.js"
+import { type EntityTracker, publishedPlanUrl, trackerReference } from "../integrations/records.js"
 import { parseResourceIds, type ResourceIds } from "../integrations/resource-ids/resource-ids.js"
 import { listsParentTasks, parentPlan, plannedTask, requireParent, restoredChildStart } from "../__lib/parent.js"
 
@@ -100,7 +101,7 @@ export async function restoreTask(
     assertWorkerArtifactsLinked(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "Task restore")
 
-    const resolved = issueParent(tracker, input.reads, tools, (reference) => localParent(root, reference))
+    const resolved = await issueParent(tracker, input.reads, tools, (reference) => localParent(root, reference))
     switch (resolved.state) {
         case "readRequired":
             throw new Error(
@@ -118,13 +119,13 @@ export async function restoreTask(
             break
     }
     const { facts, parent } = resolved
-    const existing = startedTask(root, facts.label)
+    const existing = await startedTask(root, facts.label)
     if (existing) throw new Error(`${facts.label} already has a local Task: ${existing}`)
-    const epic = epicIssue(root, tracker, facts)
+    const epic = await epicIssue(root, tracker, facts)
     if (epic) throw new Error(`${epic}; it can't be restored as a Task`)
 
     // The parent decides where the Task lives, its Kind's source, and where its branch starts.
-    const owner = ownerFor(root, parent, facts.label)
+    const owner = await ownerFor(root, parent, facts.label)
     const kind = owner.kind ?? kindFromLabels(tracker.labels?.groups?.kind?.values, facts.labels, facts.label)
 
     // A published plan that lists subtasks is a parent Task: it has no branch to find, so it restores from the tracker.
@@ -205,11 +206,12 @@ export async function restoreTask(
         )
         fs.writeFileSync(path.join(directory, LOCAL_PENDING_FILE), "# Pending\n")
         if (plan.state === "found") writeTextAtomically(path.join(directory, "plan.md"), plan.source)
-        writeEntityStatus(directory, status)
+        await startEntity(directory, status)
+        await recordPublishedPlan(directory, status.tracker)
         // The local branch tracks the pushed one; nothing is checked out or changed in the working tree.
         Git.run(root, ["branch", "--track", name, `origin/${name}`])
         createdBranch = true
-        readEntityStatus(directory)
+        await readEntityStatus(directory)
     } catch (error) {
         fs.rmSync(directory, { recursive: true, force: true })
         if (createdBranch) Git.tryRun(root, ["branch", "-D", name])
@@ -247,10 +249,10 @@ interface ParentTaskRestore {
  * plan names one, is recorded but not fetched (sync_umbrella_branch does that). Its slug comes from its title, as the
  * clone that started it had no branch name to keep.
  */
-function restoreParentTask(
+async function restoreParentTask(
     root: string,
     input: ParentTaskRestore,
-): RestoreTaskResult & { resourceIds: ReturnType<typeof resourceIdsFromTrackerObject> } {
+): Promise<RestoreTaskResult & { resourceIds: ReturnType<typeof resourceIdsFromTrackerObject> }> {
     const { facts, kind, owner, parent, plan, tracker } = input
     const document = parentPlan("parentTask").document
     const accepted = planAcceptance(plan.source, document)
@@ -282,8 +284,9 @@ function restoreParentTask(
             "# Notes\n\nRestored from the tracker and its published plan. Review rounds and earlier notes stay in the clone that wrote them.\n",
         )
         writeTextAtomically(path.join(directory, "plan.md"), plan.source)
-        writeEntityStatus(directory, status)
-        readEntityStatus(directory)
+        await startEntity(directory, status)
+        await recordPublishedPlan(directory, status.tracker)
+        await readEntityStatus(directory)
     } catch (error) {
         fs.rmSync(directory, { recursive: true, force: true })
         throw error
@@ -317,7 +320,10 @@ interface PartsRestore {
  * list; the first part's branch is the Task's. One open part is the current one, with a local branch tracking origin
  * and its PR's intent and IDs; with none open, the Task is between parts and needs no branch at all.
  */
-function restoreTaskInParts(root: string, input: PartsRestore): RestoreTaskResult & { resourceIds: ResourceIds[] } {
+async function restoreTaskInParts(
+    root: string,
+    input: PartsRestore,
+): Promise<RestoreTaskResult & { resourceIds: ResourceIds[] }> {
     const { facts, owner, pullRequests } = input
     const forge = input.forge.state === "on" ? input.forge.config : undefined
     if (!forge) throw new Error("restoring a Task in parts needs the forge its PRs live on")
@@ -402,12 +408,13 @@ function restoreTaskInParts(root: string, input: PartsRestore): RestoreTaskResul
         )
         fs.writeFileSync(path.join(directory, LOCAL_PENDING_FILE), "# Pending\n")
         if (input.plan !== undefined) writeTextAtomically(path.join(directory, "plan.md"), input.plan)
-        writeEntityStatus(directory, status)
+        await startEntity(directory, status)
+        await recordPublishedPlan(directory, status.tracker)
         if (current) {
             Git.run(root, ["branch", "--track", current.head, `origin/${current.head}`])
             createdBranch = current.head
         }
-        readEntityStatus(directory)
+        await readEntityStatus(directory)
     } catch (error) {
         fs.rmSync(directory, { recursive: true, force: true })
         if (createdBranch) Git.tryRun(root, ["branch", "-D", createdBranch])
@@ -440,13 +447,20 @@ function restoreTaskInParts(root: string, input: PartsRestore): RestoreTaskResul
     }
 }
 
-function ownerFor(root: string, parent: TaskTrackerParent, label: string): Owner {
+/** A restored entity's published plan, as the daemon keeps it: its page. */
+async function recordPublishedPlan(directory: string, tracker: EntityTracker): Promise<void> {
+    if (tracker.provider === "local") return
+    const url = publishedPlanUrl(tracker)
+    if (url) await entityRelations(directory).planPublished(directory, url)
+}
+
+async function ownerFor(root: string, parent: TaskTrackerParent, label: string): Promise<Owner> {
     switch (parent.kind) {
         case "none":
-            return { directory: TASK_ROOT, start: resolveDefaultBranch(root) }
+            return { directory: TASK_ROOT, start: await resolveDefaultBranch(root) }
         case "epic":
         case "task": {
-            const local = requireParent(root, parent, label)
+            const local = await requireParent(root, parent, label)
             // The planned Task's Kind and start come from its parent; it started in another clone, so the start
             // needn't be a local branch.
             return {

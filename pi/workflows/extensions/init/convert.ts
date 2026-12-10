@@ -9,17 +9,18 @@ import * as project from "../../../extensions/__lib/project.js"
 import { EPIC_ROOT, entityName, type LifecycleState, slugify } from "../__lib/domain.js"
 import {
     type ConvertedFrom,
+    type Entity,
     type EntityStatus,
-    ENTITY_METADATA_FILE,
     LOCAL_DESIGNS_DIR,
     LOCAL_NOTES_FILE,
     LOCAL_PENDING_FILE,
     LOCAL_REVIEWS_DIR,
     LOCAL_SCRATCH_DIR,
     localParent,
+    moveEntity,
+    readEntity,
     readEntityStatus,
     resolveEntityDirectory,
-    writeEntityStatus,
 } from "../__lib/entity.js"
 import * as Git from "../../../extensions/__lib/git.js"
 import * as Branch from "../__lib/branch.js"
@@ -58,8 +59,8 @@ const INTO_SCRATCH: Readonly<Record<string, string>> = {
     [LOCAL_DESIGNS_DIR]: "task-designs",
 }
 const CARRIED = new Set(["brief.md", LOCAL_NOTES_FILE, LOCAL_SCRATCH_DIR])
-// Replaced by the Epic's own, or disposable.
-const REMOVED = new Set([ENTITY_METADATA_FILE, "resource-ids.json", LOCAL_REVIEWS_DIR])
+// The Task's review rounds reviewed a Task plan the Epic doesn't have.
+const REMOVED = new Set([LOCAL_REVIEWS_DIR])
 
 export const TaskConversionPreflightSchema = Type.Object({ entityDir: TaskDirSchema }, { additionalProperties: false })
 export const TaskConversionPreflightValidator = compile(TaskConversionPreflightSchema)
@@ -128,6 +129,7 @@ type TaskStatus = Extract<EntityStatus, { entity: "task" }>
 interface Convertible {
     root: string
     directory: string
+    entity: Entity
     status: TaskStatus
     tracker: TrackerRecord
     /** The Task branch's commit, for deleting it only if it hasn't moved. */
@@ -136,12 +138,13 @@ interface Convertible {
 }
 
 /** Every check a started Task must pass to become an Epic. Changes nothing. */
-function convertible(cwd: string, entityDir: string): Convertible {
+async function convertible(cwd: string, entityDir: string): Promise<Convertible> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     assertWorkerArtifactsLinked(root)
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const read = readEntityStatus(directory)
+    const entity = await readEntity(directory)
+    const read = entity.status
     const status = (() => {
         switch (read.entity) {
             case "epic":
@@ -193,6 +196,7 @@ function convertible(cwd: string, entityDir: string): Convertible {
     return {
         root,
         directory,
+        entity,
         status,
         tracker,
         branchCommit: Git.run(root, ["rev-parse", "--verify", branchRef]),
@@ -205,10 +209,8 @@ function conversionPlan(directory: string): ConversionPlan {
     const scratch = path.join(directory, LOCAL_SCRATCH_DIR)
     for (const entry of fs.readdirSync(directory).sort()) {
         if (CARRIED.has(entry)) plan.carried.push(entry)
-        else if (REMOVED.has(entry)) {
-            if (entry === LOCAL_REVIEWS_DIR) plan.removed.push(...listed(directory, entry))
-            else if (entry !== ENTITY_METADATA_FILE) plan.removed.push(entry)
-        } else {
+        else if (REMOVED.has(entry)) plan.removed.push(...listed(directory, entry))
+        else {
             // Anything else the Task holds is context too; nothing is dropped without a name.
             if (entry === LOCAL_DESIGNS_DIR && fs.readdirSync(path.join(directory, entry)).length === 0) {
                 plan.removed.push(entry)
@@ -229,8 +231,8 @@ function listed(directory: string, entry: string): string[] {
 }
 
 /** The conversion a started Task would get, for the user's confirmation. Changes nothing. */
-export function preflightTaskConversion(cwd: string, entityDir: string) {
-    const task = convertible(cwd, entityDir)
+export async function preflightTaskConversion(cwd: string, entityDir: string) {
+    const task = await convertible(cwd, entityDir)
     const { status, tracker } = task
     const epicDirectory = (() => {
         switch (tracker.provider) {
@@ -279,13 +281,13 @@ export interface ConvertedTask {
  * with the umbrella relation is accepted, so the Task's branch, empty by the checks, is deleted.
  */
 export async function convertGitHubTask(entityDir: string, options: ConversionOptions): Promise<ConvertedTask> {
-    const task = convertible(options.cwd, entityDir)
+    const task = await convertible(options.cwd, entityDir)
     if (task.tracker.provider !== "github") throw new Error("convert_github_task_to_epic needs a GitHub Task")
     assertBranchNotCheckedOut(task)
     const name = path.basename(task.directory)
     const epic = epicStatus(task.status, task.tracker, {})
     const relative = path.join(EPIC_ROOT, name)
-    buildEpic(task, relative, epic)
+    await buildEpic(task, relative, epic)
     const leftOver = await removeTask(task, options.runner)
     return { directory: relative, status: epic, artifacts: task.artifacts, leftOver, resourceIds: [] }
 }
@@ -310,7 +312,7 @@ export async function convertLinearTask(
     options: ConversionOptions,
 ): Promise<ConvertedTask> {
     parse(LinearTaskConversionValidator, input)
-    const task = convertible(options.cwd, input.entityDir)
+    const task = await convertible(options.cwd, input.entityDir)
     const record = task.tracker
     if (record.provider !== "linear" || record.resource !== "issue")
         throw new Error("convert_linear_task_to_epic needs a Linear Task")
@@ -324,7 +326,7 @@ export async function convertLinearTask(
     const relative = path.join(EPIC_ROOT, name)
     const convertedFrom: ConvertedFrom = { issueId: record.external.issueId, identifier: record.external.identifier }
     const epic = epicStatus(task.status, trackerRecordFromObject(object, undefined), { convertedFrom })
-    buildEpic(task, relative, epic)
+    await buildEpic(task, relative, epic)
     const leftOver = await removeTask(task, options.runner)
     return {
         directory: relative,
@@ -340,8 +342,11 @@ function epicStatus(task: TaskStatus, tracker: TrackerRecord, origin: { converte
     return { slug: task.slug, title: task.title, tracker, entity: "epic", base: task.branch.start, ...origin }
 }
 
-/** Step 1: the complete Epic from copies, or nothing. The Task stays untouched either way. */
-function buildEpic(task: Convertible, relative: string, status: EntityStatus): void {
+/**
+ * Step 1: the complete Epic from copies, then the entity's record moved to it in piton's daemon (one record, its
+ * sessions and relations kept), or nothing. The Task's files stay untouched either way.
+ */
+async function buildEpic(task: Convertible, relative: string, status: EntityStatus): Promise<void> {
     const target = path.join(task.root, relative)
     if (fs.existsSync(target)) throw new Error(`entity directory already exists: ${relative}`)
     try {
@@ -355,8 +360,8 @@ function buildEpic(task: Convertible, relative: string, status: EntityStatus): v
             fs.writeFileSync(path.join(target, LOCAL_NOTES_FILE), "# Notes\n")
         for (const { from, to } of task.artifacts.movedToScratch)
             fs.cpSync(path.join(task.directory, from), path.join(target, to), { recursive: true })
-        writeEntityStatus(target, status)
-        readEntityStatus(target)
+        await moveEntity(task.entity, target, status)
+        await readEntityStatus(target)
     } catch (error) {
         fs.rmSync(target, { recursive: true, force: true })
         throw error
@@ -405,17 +410,17 @@ const ISSUE_NEXT: Record<TrackerConfig["provider"], string> = {
  * a queue Status, and not already an Epic or a started Task. A failed check is `refused` with the reason; only invalid
  * evidence throws. Changes nothing.
  */
-export function preflightIssueConversion(
+export async function preflightIssueConversion(
     cwd: string,
     input: IssueConversionPreflightInput,
     tools: McpToolCatalog,
-): IssueConversionPreflight {
+): Promise<IssueConversionPreflight> {
     parse(IssueConversionPreflightValidator, input)
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "issue conversion")
     const { status, ...reads } = input
-    const result = issueParent(tracker, reads, tools, (reference) => localParent(root, reference))
+    const result = await issueParent(tracker, reads, tools, (reference) => localParent(root, reference))
     switch (result.state) {
         case "readRequired":
             return { state: "readRequired", as: result.as, call: result.read }
@@ -441,9 +446,9 @@ export function preflightIssueConversion(
         case "none":
             break
     }
-    const epic = epicIssue(root, tracker, result.facts)
+    const epic = await epicIssue(root, tracker, result.facts)
     if (epic) return { state: "refused", reason: epic }
-    const started = startedTask(root, label)
+    const started = await startedTask(root, label)
     if (started)
         return {
             state: "refused",
@@ -476,7 +481,7 @@ export async function convertLinearIssue(
 ): Promise<InitializedEntity> {
     parse(LinearIssueConversionValidator, input)
     const tools = options.tools ?? new Map()
-    const checked = preflightIssueConversion(options.cwd, { ...input.reads, status: input.status }, tools)
+    const checked = await preflightIssueConversion(options.cwd, { ...input.reads, status: input.status }, tools)
     switch (checked.state) {
         case "readRequired":
             throw new Error(`issue conversion needs the ${checked.as} read first`)
@@ -487,7 +492,7 @@ export async function convertLinearIssue(
     }
     const root = project.resolveRootDir(options.cwd)
     const tracker = requireTracker(loadIntegrationRoles(root), "issue conversion")
-    const facts = issueParent(tracker, input.reads, tools, () => ({ kind: "none" })).facts
+    const facts = (await issueParent(tracker, input.reads, tools, () => ({ kind: "none" }))).facts
     if (facts.object.provider !== "linear") throw new Error("convert_linear_issue_to_epic needs a Linear issue")
     return initializeEntity(
         { entity: "epic", title: input.title, slug: slugify(input.slug), request: input.request, object: input.object },

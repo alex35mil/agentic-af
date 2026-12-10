@@ -2,7 +2,7 @@
 
 Read this when a parent (an Epic or a parent Task) has accepted the `umbrella` [branch relation](./plan-tasks.md#branch-relation), or has an umbrella branch from an earlier one.
 
-The parent's umbrella branch starts from its base. Its children branch from it and deliver into it, and it merges into the base at the end. The parent's metadata records the branch, and its plan's `**Umbrella branch:**` line names it for every clone. Never delete it while a child targets it.
+The parent's umbrella branch starts from its base. Its children branch from it and deliver into it, and it merges into the base at the end. The parent's record keeps the branch, and its plan's `**Umbrella branch:**` line names it for every clone. Never delete it while a child targets it.
 
 ## Creation
 

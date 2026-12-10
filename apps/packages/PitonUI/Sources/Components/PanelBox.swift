@@ -133,23 +133,28 @@ private struct ProblemMark: View {
     }
 }
 
-/// What a row says: text with an optional dim detail, or a flow from one name to another as two badges (a branch into
-/// its target), names kept as written.
+/// What a row says: text with an optional dim detail, text with a name as a badge at the row's end (`Base main`), or a
+/// flow from one name to another as two badges (a branch into its target), names kept as written.
 enum PitonBoxLabel {
     case text(String, detail: String?)
+    /// The text stays whole; a long name is what's cut.
+    case named(String, name: String)
     case flow(from: String, to: String)
 
     /// The whole of it, for the tooltip when it's cut.
     var full: String {
         switch self {
         case .text(let label, let detail): [label, detail].compactMap { $0 }.joined(separator: " ")
+        case .named(let label, let name): "\(label) \(name)"
         case .flow(let from, let to): "\(from) → \(to)"
         }
     }
 }
 
-/// A row of a box: an optional leading symbol, its label, and trailing content. A link row opens its page; on the Mac
-/// the pointer turns into a hand over it. A label cut off with … shows in full in a tooltip.
+/// A row of a box: an optional leading symbol, its label, and trailing content. An indented row starts one symbol's width
+/// in, so its label lines up with the labels of rows that have a symbol; one with a symbol too nests a level deeper (a
+/// History item's pull requests). A link row opens its page; on the Mac the pointer turns into a hand over it. A label
+/// cut off with … shows in full in a tooltip.
 struct PitonBoxRow<Trailing: View>: View {
     let label: PitonBoxLabel
     var systemImage: String?
@@ -160,18 +165,25 @@ struct PitonBoxRow<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: theme.space.s + 2) {
+            if indent {
+                Color.clear.frame(width: theme.length("font.body.size"))
+            }
             if let systemImage {
                 Image(systemName: systemImage)
                     .foregroundStyle(theme.secondary)
                     .frame(width: theme.length("font.body.size"))
-            } else if indent {
-                Color.clear.frame(width: theme.length("font.body.size"))
             }
             labelView
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .tooltipWhenCut(label.full, tap: link == nil ? .toggles : .containerTaps)
-            Spacer(minLength: theme.space.s)
+            switch label {
+            case .named:
+                // The label fills the row and ends with its name, at the trailing edge where a chip sits.
+                EmptyView()
+            case .text, .flow:
+                Spacer(minLength: theme.space.s)
+            }
             // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
             trailing()
                 .fixedSize()
@@ -202,6 +214,16 @@ struct PitonBoxRow<Trailing: View>: View {
                         .foregroundStyle(theme.dim)
                 }
             }
+        case .named(let text, let name):
+            HStack(spacing: theme.space.s) {
+                Text(text)
+                    .font(theme.typography.content(.callout))
+                    .foregroundStyle(theme.text)
+                    .fixedSize()
+                Spacer(minLength: 0)
+                PitonBadge(name, lettering: .verbatim)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .flow(let from, let to):
             // Both names share the room (`SourceTargetLayout`): a long target (an Epic's umbrella branch) is cut too,
             // rather than squeezing the source to an empty badge.

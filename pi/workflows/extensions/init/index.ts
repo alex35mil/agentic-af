@@ -99,7 +99,7 @@ export default function (pi: ExtensionAPI): void {
                     ...parse(preflightValidator, params),
                     entity: variant.entity,
                 })
-                const result = preflightEntity(input, { cwd: ctx.cwd, tools: mcpTools })
+                const result = await preflightEntity(input, { cwd: ctx.cwd, tools: mcpTools })
                 return {
                     content: [{ type: "text" as const, text: JSON.stringify(result) }],
                     details: result,
@@ -189,7 +189,7 @@ export default function (pi: ExtensionAPI): void {
             "Decide how a /task request starts: resume an existing Task, start a planned Task (an Epic's Task or a parent Task's subtask, with its parent, marker, plan Kind, and start), restore a missing Epic or parent Task first, start a standalone Task, start new standalone work, ask for one more read, or stop with a reason. Takes a Task path, a tracker issue's reads, or new work. Reads local artifacts and the given evidence only; never calls providers or writes.",
         parameters: RouteTaskSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = routeTask(ctx.cwd, parse(RouteTaskValidator, params), mcpTools)
+            const result = await routeTask(ctx.cwd, parse(RouteTaskValidator, params), mcpTools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -201,7 +201,7 @@ export default function (pi: ExtensionAPI): void {
             "On every Task resume with a tracker item: compare the parent the Task recorded at start with the one its fresh issue reads give (GitHub get and get_parent; Linear get_issue). Returns `unchanged`, `readRequired` with the read to run, or `changed` with what moved; a changed parent stops the Task for the user. Writes nothing.",
         parameters: CheckTaskParentSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = checkTaskParent(ctx.cwd, parse(CheckTaskParentValidator, params), mcpTools)
+            const result = await checkTaskParent(ctx.cwd, parse(CheckTaskParentValidator, params), mcpTools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -263,7 +263,10 @@ export default function (pi: ExtensionAPI): void {
             "Check that a started standalone Task can become an Epic (a tracker item, no commits on its branch, no PR intent, no publication in flight) and list what moves and what's removed, for the user's one confirmation. Changes nothing.",
         parameters: TaskConversionPreflightSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = preflightTaskConversion(ctx.cwd, parse(TaskConversionPreflightValidator, params).entityDir)
+            const result = await preflightTaskConversion(
+                ctx.cwd,
+                parse(TaskConversionPreflightValidator, params).entityDir,
+            )
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -307,7 +310,11 @@ export default function (pi: ExtensionAPI): void {
             "Before a queued standalone issue becomes an Epic, and before anything is created: check it isn't an Epic's Task, already an Epic, or started, and that it's in Backlog or Todo. Takes the issue's reads, as route_task does, and its native Status. Changes nothing.",
         parameters: IssueConversionPreflightSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = preflightIssueConversion(ctx.cwd, parse(IssueConversionPreflightValidator, params), mcpTools)
+            const result = await preflightIssueConversion(
+                ctx.cwd,
+                parse(IssueConversionPreflightValidator, params),
+                mcpTools,
+            )
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -338,7 +345,7 @@ export default function (pi: ExtensionAPI): void {
             "Recreate a missing local Epic from its tracker read and its single published plan: directory, metadata, brief, and epic.md. Never runs over an existing local Epic for the same tracker item, and creates no branch.",
         parameters: RestoreEpicSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = restoreEpic(ctx.cwd, parse(RestoreEpicValidator, params), mcpTools)
+            const result = await restoreEpic(ctx.cwd, parse(RestoreEpicValidator, params), mcpTools)
             return {
                 content: [{ type: "text" as const, text: `Restored ${result.directory}.` }],
                 details: result,
@@ -353,7 +360,7 @@ export default function (pi: ExtensionAPI): void {
             "Return an existing local Epic's published plan as epic.md source, for comparing with the local copy. Writes nothing.",
         parameters: RestoreEpicPlanSourceSchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const result = restoreEpicPlanSource(ctx.cwd, parse(RestoreEpicPlanSourceValidator, params), mcpTools)
+            const result = await restoreEpicPlanSource(ctx.cwd, parse(RestoreEpicPlanSourceValidator, params), mcpTools)
             return { content: [{ type: "text" as const, text: result.source }], details: result }
         },
     })

@@ -16,4 +16,4 @@ Settle the title and a standalone Request, Priority (a configured value or `not 
 - Keep the user's meaning, intent, scope, emphasis, uncertainty, and level of detail. Keep code, commands, identifiers, paths, URLs, names, and quotes unchanged.
 - Don't add requirements, facts, rationale, acceptance criteria, or technical decisions. When a correction could change meaning, keep the original and ask.
 
-The title goes to `metadata.json` and the Request to `brief.md`. A slug is concise lowercase kebab-case, about 48 characters at most, shortened at word boundaries.
+The workflow tools keep the title, and the Request goes to `brief.md`. A slug is concise lowercase kebab-case, about 48 characters at most, shortened at word boundaries.

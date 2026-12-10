@@ -1,6 +1,6 @@
 # Ship a Task in parts
 
-Read this when a plan expects a Task to ship in several PRs, when the user asks to ship work as a part, or when a Task's metadata has `parts`.
+Read this when a plan expects a Task to ship in several PRs, when the user asks to ship work as a part, or when a Task's record has `parts`.
 
 A Task in parts ships several PRs from one issue, one after another. The issue stays open until the user says the Task is done. A Task with one PR never needs this file.
 

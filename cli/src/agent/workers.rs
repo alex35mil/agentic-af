@@ -401,7 +401,12 @@ pub async fn serve(daemon: std::sync::Arc<Daemon>, session: SessionKey, request:
             detached(create(daemon.clone(), session, request)).await
         }
         WorkerRequest::Delete { path } => {
-            let worker = match tokio::task::spawn_blocking(move || crate::project::worker_info(&path)).await {
+            let worker = match tokio::task::spawn_blocking({
+                let daemon = daemon.clone();
+                move || daemon.worker_info(&path)
+            })
+            .await
+            {
                 Ok(Ok(worker)) => worker,
                 Ok(Err(refusal)) => return WorkerResponse::WorkerRefused { refusal },
                 Err(e) => return not_done(e.to_string()),

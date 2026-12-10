@@ -56,7 +56,8 @@ A worker's folder is its name as a slug: letters transliterated to ASCII (`Ünï
 nothing left (only emoji) is refused.
 
 `--item-id` records the stable ID of the work item (a tracker issue or Project, an incoming pull request) the worker is
-for, as `agent.itemId` in the worker's Git config.
+for, in the worker's row in the state database, with its base branch. `piton worker info` reads that row without the
+daemon. A worker made before the daemon kept rows has no item and the default branch as its base.
 
 An agent in a session can create, list, and delete its own project's workers too, through the `create_worker`,
 `list_workers`, and `delete_worker` tools (the pi package's `workers` extension). Piton asks you in the session first,
@@ -1242,8 +1243,9 @@ them as `untrusted`.
 ### State
 
 Facts about this host, as opposed to what you decide, are in the daemon's SQLite database next to its socket
-(`~/.local/state/piton/piton.db`): this host's identity (`host_id`), your trust decision per repository (above), and
-later sessions and drafts. It holds no
+(`~/.local/state/piton/piton.db`): this host's identity (`host_id`), your trust decision per repository (above), your
+sessions and drafts, and the work relations the workflows record (tracker items, Tasks and Epics, pull requests, the workers
+Piton made). It holds no
 preferences. Deleting it resets this host's state; configuration is unaffected. A database newer than the binary
 refuses to start; an older one is migrated after a `.v<N>.bak` copy.
 

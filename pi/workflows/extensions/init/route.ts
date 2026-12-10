@@ -105,8 +105,12 @@ export const NEXT: Record<TaskRoute["route"], string> = {
     blocked: "Stop and tell the user why.",
 }
 
-export function routeTask(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): TaskRoute & { next: string } {
-    const route = decide(cwd, input, tools)
+export async function routeTask(
+    cwd: string,
+    input: RouteTaskInput,
+    tools: McpToolCatalog,
+): Promise<TaskRoute & { next: string }> {
+    const route = await decide(cwd, input, tools)
     return { ...route, next: nextStep(route) }
 }
 
@@ -133,7 +137,7 @@ function nextStep(route: TaskRoute): string {
     throw new Error("unreachable: every route has a next step")
 }
 
-function decide(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): TaskRoute {
+async function decide(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): Promise<TaskRoute> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const roles = loadIntegrationRoles(root)
@@ -141,7 +145,7 @@ function decide(cwd: string, input: RouteTaskInput, tools: McpToolCatalog): Task
     switch (target.kind) {
         case "path": {
             const directory = resolveEntityDirectory(root, cwd, target.path)
-            const status = readEntityStatus(directory)
+            const status = await readEntityStatus(directory)
             switch (status.entity) {
                 case "epic":
                     throw new Error(`${target.path} is an Epic; resume it with /epic`)
@@ -167,20 +171,20 @@ type IssueTarget = Extract<RouteTaskInput["target"], { kind: "issue" }>
  * How a Task issue starts, from its reads and its native Status name: the configured Project's Status on GitHub, the
  * issue's status on Linear. `route_task` and `start_task` both decide through it.
  */
-export function routeIssue(
+export async function routeIssue(
     root: string,
     tracker: TrackerConfig,
     target: Pick<IssueTarget, "issue" | "hierarchy" | "parent" | "parentPlan" | "status">,
     tools: McpToolCatalog,
-): TaskRoute {
+): Promise<TaskRoute> {
     const { issue, hierarchy, parent, parentPlan } = target
-    const result = issueParent(tracker, { issue, hierarchy, parent, parentPlan }, tools, (reference) =>
+    const result = await issueParent(tracker, { issue, hierarchy, parent, parentPlan }, tools, (reference) =>
         localParent(root, reference),
     )
     const label = result.facts.label
-    const started = startedTask(root, label)
+    const started = await startedTask(root, label)
     if (started) return { route: "resume", entityDir: started }
-    const epic = epicIssue(root, tracker, result.facts)
+    const epic = await epicIssue(root, tracker, result.facts)
     if (epic) return { route: "blocked", reason: "epic", detail: `${epic}; resume it with /epic` }
     switch (result.state) {
         case "readRequired":
@@ -221,7 +225,7 @@ export function routeIssue(
             return { route: "standalone" }
         case "epic":
         case "task": {
-            const lookup = findParent(root, owner)
+            const lookup = await findParent(root, owner)
             switch (lookup.state) {
                 case "found":
                     return routePlanTask(root, lookup.parent, label)
@@ -249,8 +253,8 @@ function blockedChild(child: Extract<PlannedChild, { state: "blocked" }>): TaskR
 }
 
 /** A queued planned Task of a local parent: tagged in its plan, not canceled, with a start the clone has. */
-function routePlanTask(root: string, parent: Parent, marker: string): TaskRoute {
-    const child = plannedChild(parent, marker)
+async function routePlanTask(root: string, parent: Parent, marker: string): Promise<TaskRoute> {
+    const child = await plannedChild(parent, marker)
     if (child.state === "blocked") return blockedChild(child)
     const start = parentStart(root, parent)
     const planTask = (branch: string) => ({
@@ -283,12 +287,12 @@ function lifecycleOf(tracker: TrackerConfig, status: string): LifecycleState {
  * Why a Task issue is an Epic now, when it is: a local Epic is on it (or, on Linear, replaced it), or it carries the
  * Epic Kind label. Every path that would start or restore a Task from an issue refuses on it.
  */
-export function epicIssue(root: string, tracker: TrackerConfig, facts: IssueFacts): string | undefined {
+export async function epicIssue(root: string, tracker: TrackerConfig, facts: IssueFacts): Promise<string | undefined> {
     const identity: TaskIssueIdentity =
         facts.object.provider === "github"
             ? { provider: "github", issueNumber: facts.object.issueNumber }
             : { provider: "linear", issueId: facts.object.issueId }
-    const local = findLocalEpicForIssue(root, identity)
+    const local = await findLocalEpicForIssue(root, identity)
     if (local) return `${facts.label} was converted to the Epic ${local}`
     const epicLabel = tracker.labels?.groups?.kind?.values.epic?.name
     if (epicLabel && facts.labels.includes(epicLabel)) return `${facts.label} carries ${epicLabel}, so it's an Epic`
@@ -296,8 +300,8 @@ export function epicIssue(root: string, tracker: TrackerConfig, facts: IssueFact
 }
 
 /** The local Task directory (standalone, an Epic's, or a subtask; deliverable or parent) for `label`. */
-export function startedTask(root: string, label: string): string | undefined {
-    return findLocalTask(root, label)?.directory
+export async function startedTask(root: string, label: string): Promise<string | undefined> {
+    return (await findLocalTask(root, label))?.directory
 }
 
 export const CheckTaskParentSchema = Type.Object(
@@ -321,14 +325,18 @@ export type TaskParentCheck =
  * Compares a resumed Task's recorded parent with the one its fresh tracker reads give. A Task never changes
  * its parent, so a difference stops the work; nothing here moves or rewrites the Task.
  */
-export function checkTaskParent(cwd: string, input: CheckTaskParentInput, tools: McpToolCatalog): TaskParentCheck {
+export async function checkTaskParent(
+    cwd: string,
+    input: CheckTaskParentInput,
+    tools: McpToolCatalog,
+): Promise<TaskParentCheck> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const roles = loadIntegrationRoles(root)
     if (roles.tracker.state !== "on")
         throw new Error(`a parent check needs the tracker, which is off: ${roles.tracker.reason}`)
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     switch (status.entity) {
         case "epic":
             throw new Error("a parent check needs a Task")
@@ -337,7 +345,9 @@ export function checkTaskParent(cwd: string, input: CheckTaskParentInput, tools:
             break
     }
     if (status.tracker.provider === "local") throw new Error("a local Task has no tracker item to check")
-    const result = issueParent(roles.tracker.config, input.reads, tools, (reference) => localParent(root, reference))
+    const result = await issueParent(roles.tracker.config, input.reads, tools, (reference) =>
+        localParent(root, reference),
+    )
     if (result.facts.label !== trackerReferenceLabel(trackerReference(status.tracker)))
         throw new Error(`the reads are for ${result.facts.label}, not this Task's issue`)
     const recorded = status.parent

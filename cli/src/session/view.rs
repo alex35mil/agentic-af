@@ -3106,8 +3106,7 @@ mod tests {
         // protected-files question, a stopped one, and a failed resume.
         let entries = {
             use crate::session::{
-                Lifecycle, PendingWorkerStatus, Placement, Record, Run, SessionEntry, Step, StepError, TrackerItem,
-                WorkerPlacement,
+                Lifecycle, PendingWorkerStatus, Placement, Record, Run, SessionEntry, Step, StepError, WorkerPlacement,
             };
             let file = || std::path::PathBuf::from("/s.jsonl");
             let record = |key, placement| Record {
@@ -3144,15 +3143,16 @@ mod tests {
             };
             let mut talked = record(7, worker("fix-login", Lifecycle::Live { file: file() }));
             talked.message_at = Some(1_700_000_000_500);
-            let live = SessionEntry::of(&talked, Some(info.clone()), typed("composer-7", "and then"));
+            let live = SessionEntry::of(&talked, None, Some(info.clone()), typed("composer-7", "and then"));
             let mut drafted = record(8, pending(PendingWorkerStatus::Creating { step: Step::Title }));
             drafted.title = None;
-            drafted.item = Some(TrackerItem {
-                id: "github:me/app#12".into(),
+            drafted.item = Some(crate::relations::TrackerItem {
+                id: "github:me/app#12".parse().unwrap(),
                 reference: Some("#12".into()),
                 title: "Fix login".into(),
+                url: None,
             });
-            let draft = SessionEntry::of(&drafted, None, typed("first-8", "/task #12 Fix login "));
+            let draft = SessionEntry::of(&drafted, None, None, typed("first-8", "/task #12 Fix login "));
             let creating = SessionEntry::of(
                 &record(
                     9,
@@ -3164,6 +3164,7 @@ mod tests {
                         step: Step::Launch,
                     }),
                 ),
+                None,
                 None,
                 typed("first-9", "go"),
             );
@@ -3187,10 +3188,12 @@ mod tests {
                     }),
                 ),
                 None,
+                None,
                 typed("first-10", "go"),
             );
             let stopped = SessionEntry::of(
                 &record(11, worker("done", Lifecycle::Stopped { file: file() })),
+                None,
                 None,
                 None,
             );
@@ -3206,6 +3209,7 @@ mod tests {
                         },
                     }),
                 ),
+                None,
                 None,
                 None,
             );
@@ -3258,37 +3262,98 @@ mod tests {
             ("changes.jsonl", lines.join("\n")),
             ("context.json", {
                 use crate::session::{context::*, limits::WindowNow};
-                // A full context: a Task with two PRs, a diff, stats, limits from another session, a sandbox with
-                // fnox, two apps and an attached client, and a failed forge read.
+                // A full context: an Epic with two PRs and two children, a History of three items, a diff, stats,
+                // limits from another session, a sandbox with fnox, two apps and an attached client, and a failed
+                // forge read.
                 let full = SessionContext {
                     work: Some(Work {
-                        item: WorkItem {
-                            reference: Some("#514".into()),
-                            title: "Add a context panel".into(),
-                            url: Some("https://github.com/me/app/issues/514".into()),
-                            status: Some("In Progress".into()),
-                            phase: Some("Execution".into()),
-                        },
-                        plan: Some("https://github.com/me/app/issues/514#issuecomment-1".into()),
-                        pull_requests: vec![
-                            PullRequest {
-                                number: 560,
-                                url: "https://github.com/me/app/pull/560".into(),
-                                child: None,
-                                state: Some(PullState::Merged),
-                                checks: None,
+                        current: Some(CurrentItem {
+                            item: WorkItem {
+                                reference: Some("#514".into()),
+                                title: "Add a context panel".into(),
+                                url: Some("https://github.com/me/app/issues/514".into()),
+                                status: Some("In Progress".into()),
+                                phase: Some("Execution".into()),
                             },
-                            PullRequest {
-                                number: 563,
-                                url: "https://github.com/me/app/pull/563".into(),
-                                child: Some("#531".into()),
-                                state: Some(PullState::Open),
-                                checks: Some(Checks::Passing),
-                            },
-                        ],
-                        branch: Some(BranchInfo {
+                            plan: Some("https://github.com/me/app/issues/514#issuecomment-1".into()),
+                            pull_requests: vec![
+                                PullRequest {
+                                    number: 560,
+                                    url: "https://github.com/me/app/pull/560".into(),
+                                    state: Some(PullState::Merged),
+                                    checks: None,
+                                },
+                                PullRequest {
+                                    number: 563,
+                                    url: "https://github.com/me/app/pull/563".into(),
+                                    state: Some(PullState::Open),
+                                    checks: Some(Checks::Passing),
+                                },
+                            ],
+                            children: vec![
+                                WorkChild {
+                                    reference: Some("#531".into()),
+                                    title: "Read the relations".into(),
+                                    url: Some("https://github.com/me/app/issues/531".into()),
+                                    status: Some("Done".into()),
+                                    progress: ChildProgress::Done,
+                                    pull_request: Some(PullRequest {
+                                        number: 570,
+                                        url: "https://github.com/me/app/pull/570".into(),
+                                        state: Some(PullState::Merged),
+                                        checks: None,
+                                    }),
+                                },
+                                WorkChild {
+                                    reference: Some("#532".into()),
+                                    title: "Draw the panel".into(),
+                                    url: None,
+                                    status: None,
+                                    progress: ChildProgress::Open,
+                                    pull_request: None,
+                                },
+                            ],
+                        }),
+                        branch: Some(BranchRow::Working {
                             name: "514-context".into(),
                             target: "main".into(),
+                        }),
+                        history: Some(WorkHistory {
+                            items: vec![
+                                HistoryItem {
+                                    reference: Some("#500".into()),
+                                    title: "First".into(),
+                                    url: Some("https://github.com/me/app/issues/500".into()),
+                                    pull_requests: vec![PullRequest {
+                                        number: 501,
+                                        url: "https://github.com/me/app/pull/501".into(),
+                                        state: Some(PullState::Merged),
+                                        checks: None,
+                                    }],
+                                    state: HistoryState::Finished {
+                                        status: Some("Done".into()),
+                                        changed_at: Some(1_793_000_000_000),
+                                    },
+                                },
+                                HistoryItem {
+                                    reference: Some("#510".into()),
+                                    title: "Second".into(),
+                                    url: None,
+                                    pull_requests: vec![],
+                                    state: HistoryState::Open {
+                                        status: Some("In Review".into()),
+                                    },
+                                },
+                                HistoryItem {
+                                    reference: Some("#514".into()),
+                                    title: "Add a context panel".into(),
+                                    url: Some("https://github.com/me/app/issues/514".into()),
+                                    pull_requests: vec![],
+                                    state: HistoryState::Current,
+                                },
+                            ],
+                            tasks: 3,
+                            pull_requests: 1,
                         }),
                     }),
                     diff: Some(crate::project::diff::Diff {
@@ -3372,10 +3437,11 @@ mod tests {
                         project: "/Users/me/Projects/app".into(),
                         checkout: crate::session::NewCheckout::NewWorker,
                         mode: LaunchMode::Sandbox,
-                        item: Some(crate::session::TrackerItem {
-                            id: "github:me/app#12".into(),
+                        item: Some(crate::relations::TrackerItem {
+                            id: "github:me/app#12".parse().unwrap(),
                             reference: Some("#12".into()),
                             title: "Fix login".into(),
+                            url: None,
                         }),
                         choice: Default::default(),
                     },
@@ -3388,7 +3454,7 @@ mod tests {
                         id: "github:me/app#10".into(),
                         reference: Some("#10".into()),
                         title: "Login rework".into(),
-                        kind: crate::project::ParentKind::Epic,
+                        kind: crate::relations::ParentKind::Epic,
                     },
                     session: Some(7),
                     children: vec![
@@ -3399,7 +3465,7 @@ mod tests {
                                     id: "github:me/app#13".into(),
                                     reference: Some("#13".into()),
                                     title: "Sessions API".into(),
-                                    kind: crate::project::ParentKind::Task,
+                                    kind: crate::relations::ParentKind::Task,
                                 },
                                 session: Some(9),
                                 children: vec![crate::session::groups::GroupChild::Session { session: 10 }],

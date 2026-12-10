@@ -29,6 +29,7 @@ import {
     setInstallationForTests,
 } from "../workflows/extensions/__lib/project-config.ts"
 import registerProjectSetup, { inspectProjectSetup } from "../workflows/extensions/project-setup/index.ts"
+import { writeRawEntity } from "./fake-daemon.ts"
 
 function repository(): string {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-project-config-"))
@@ -192,7 +193,7 @@ describe("workflow project configuration", () => {
             assert.match(sent, /"path": "\.piton\/config\.local\.toml"/)
             assert.match(sent, /"globalConfig":/)
             assert.match(sent, /"name": "existing"/)
-            assert.match(sent, /"boundEntityTrackers": \[\]/)
+            assert.match(sent, /"boundEntityTrackers": \{\s*"state": "listed",\s*"entities": \[\]/)
             assert.match(sent, /"projectPathsInGit": \[\]/)
             assert.doesNotMatch(sent, /top-secret|defaultBranch/)
             assert.equal(fs.existsSync(path.join(root, ".piton/.local")), false)
@@ -201,10 +202,10 @@ describe("workflow project configuration", () => {
         }
     })
 
-    it("extracts only safe GitHub identities from fetch remotes without changing Git state", () => {
+    it("extracts only safe GitHub identities from fetch remotes without changing Git state", async () => {
         const root = repository()
         try {
-            assert.deepEqual(inspectProjectSetup(root, true).repositoryIdentity.githubCandidates, [])
+            assert.deepEqual((await inspectProjectSetup(root, true)).repositoryIdentity.githubCandidates, [])
             const remotes = [
                 [
                     "origin",
@@ -221,7 +222,7 @@ describe("workflow project configuration", () => {
             git(root, ["remote", "set-url", "--push", "origin", "https://github.com/PushOnly/Example.git"])
             const before = fs.readFileSync(path.join(root, ".git/config"))
             const index = git(root, ["ls-files", "--stage"])
-            const snapshot = inspectProjectSetup(root, true)
+            const snapshot = await inspectProjectSetup(root, true)
             assert.deepEqual(snapshot.repositoryIdentity.githubCandidates, [
                 { owner: "Owner", repo: "Example", remotes: ["origin", "ssh", "url"] },
                 { owner: "Upstream", repo: "Example", remotes: ["upstream"] },
@@ -237,13 +238,13 @@ describe("workflow project configuration", () => {
         }
     })
 
-    it("tells setup whether to append or keep the project-local ignore rule", () => {
+    it("tells setup whether to append or keep the project-local ignore rule", async () => {
         const root = repository()
         try {
-            const ignore = () => inspectProjectSetup(root, true).projectLocalIgnore
-            assert.deepEqual(ignore(), { state: "append", rule: PROJECT_LOCAL_IGNORE })
+            const ignore = async () => (await inspectProjectSetup(root, true)).projectLocalIgnore
+            assert.deepEqual(await ignore(), { state: "append", rule: PROJECT_LOCAL_IGNORE })
             fs.writeFileSync(path.join(root, ".gitignore"), `${PROJECT_LOCAL_IGNORE}\n`)
-            assert.deepEqual(ignore(), { state: "present", rule: PROJECT_LOCAL_IGNORE })
+            assert.deepEqual(await ignore(), { state: "present", rule: PROJECT_LOCAL_IGNORE })
         } finally {
             fs.rmSync(root, { recursive: true, force: true })
         }
@@ -312,13 +313,12 @@ describe("workflow project configuration", () => {
                     fs.writeFileSync(path.join(root, ".piton/config.toml"), scenario.project)
                 }
                 if (scenario.name === "existing") {
-                    fs.mkdirSync(path.join(root, ".piton/.local/tasks/example"), { recursive: true })
-                    fs.writeFileSync(
-                        path.join(root, ".piton/.local/tasks/example/metadata.json"),
-                        JSON.stringify({
-                            tracker: { provider: "github", external: { issueNumber: 2 } },
-                        }),
-                    )
+                    // A Task bound to a GitHub issue, as piton's daemon keeps it.
+                    writeRawEntity(path.join(root, ".piton/.local/tasks/2-example"), {
+                        owner: { kind: "tracked", item: { id: "github:o/r#2", reference: "#2", title: "Example" } },
+                        shape: { kind: "task", branch: { name: "2-example", start: "main", target: "main" } },
+                        workflow: {},
+                    })
                     git(root, ["add", ".piton/config.toml"])
                 }
                 const observedPaths = [
@@ -346,7 +346,7 @@ describe("workflow project configuration", () => {
                     isProjectTrusted: () => true,
                 } as never)
                 assert.equal(sent, "", "inspection must not inject a user message")
-                const snapshot = inspected.details as ReturnType<typeof inspectProjectSetup>
+                const snapshot = inspected.details as Awaited<ReturnType<typeof inspectProjectSetup>>
                 const text = inspected.content.map((block) => (block.type === "text" ? block.text : "")).join("\n")
                 assert.deepEqual(JSON.parse(text), snapshot)
                 assert.equal(snapshot.repositoryRoot, fs.realpathSync(root))
@@ -377,14 +377,17 @@ describe("workflow project configuration", () => {
                 assert.doesNotMatch(text, /literal-setup-secret/)
                 assert.doesNotMatch(JSON.stringify(snapshot), /literal-setup-secret/)
                 if (scenario.name === "existing") {
-                    assert.deepEqual(snapshot.boundEntityTrackers, [
-                        {
-                            path: ".piton/.local/tasks/example/metadata.json",
-                            entity: "example",
-                            provider: "github",
-                            reference: "#2",
-                        },
-                    ])
+                    assert.deepEqual(snapshot.boundEntityTrackers, {
+                        state: "listed",
+                        entities: [
+                            {
+                                path: ".piton/.local/tasks/2-example",
+                                entity: "2-example",
+                                provider: "github",
+                                reference: "#2",
+                            },
+                        ],
+                    })
                     assert.ok(snapshot.projectPathsInGit.includes(".piton/config.toml"))
                     assert.ok(snapshot.stagedProjectPaths.includes(".piton/config.toml"))
                 }
@@ -398,7 +401,6 @@ describe("workflow project configuration", () => {
                 assert.deepEqual(fileContents(), filesBefore)
                 assert.equal(git(root, ["ls-files", "--stage"]), indexBefore)
                 assert.equal(git(root, ["status", "--porcelain=v1"]), statusBefore)
-                assert.equal(fs.existsSync(path.join(root, ".piton/.local")), scenario.name === "existing")
             } finally {
                 fs.rmSync(root, { recursive: true, force: true })
             }
@@ -843,7 +845,7 @@ describe("workflow project configuration", () => {
             git(path.dirname(root), ["clone", "-q", root, worker])
             git(worker, ["config", "--local", "agent.source", root])
             const refusal = /run it in .*workflow-project-config-/
-            assert.throws(() => inspectProjectSetup(worker, true), refusal)
+            await assert.rejects(() => inspectProjectSetup(worker, true), refusal)
             await assert.rejects(
                 async () =>
                     configureProjectPermissions(worker, { target: "local", allow: ["read"], ask: [] }, new Map()),
@@ -872,7 +874,7 @@ describe("workflow project configuration", () => {
             fs.writeFileSync(path.join(root, ".gitignore"), `${PROJECT_LOCAL_IGNORE}\n`)
             const taskDir = path.join(root, ".piton", ".local", "tasks", "example")
             fs.mkdirSync(taskDir, { recursive: true })
-            fs.writeFileSync(path.join(taskDir, "metadata.json"), "{}\n")
+            fs.writeFileSync(path.join(taskDir, "notes.md"), "# Notes\n")
             prepareArtifactPersistence(root)
             git(root, ["add", ".gitignore", ".piton"])
             assert.deepEqual(git(root, ["diff", "--cached", "--name-only"]).split("\n"), [

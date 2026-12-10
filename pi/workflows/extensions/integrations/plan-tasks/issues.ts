@@ -12,14 +12,15 @@ import {
 } from "../../../../extensions/__lib/mcp.js"
 import * as project from "../../../../extensions/__lib/project.js"
 import { type LifecycleState, PRIORITY_NOT_SET } from "../../__lib/domain.js"
+import type { TrackerItem } from "../../../../extensions/__lib/agent.js"
 import {
-    readEntityStatus,
+    entityItem,
     readPlanTaskDirectories,
     resolveEntityDirectory,
     type TaskIssue,
     TaskIssueSchema,
-    writeEntityStatus,
 } from "../../__lib/entity.js"
+import { entityRelations, githubItemId, linearIssueId } from "../../__lib/entity-record.js"
 import { type Parent, type ParentItem, parentItem, readParent, readParentTasks } from "../../__lib/parent.js"
 import { assertAcceptedTaskList } from "../../__lib/plan-task-acceptance.js"
 import { type PlanTask, planTaskMarker, tagPlanTask } from "../../__lib/plan-tasks.js"
@@ -206,12 +207,12 @@ export interface ParentContext {
 }
 type Context = ParentContext
 
-export function parentContext(cwd: string, entityDir: string, tools: McpToolCatalog): ParentContext {
+export async function parentContext(cwd: string, entityDir: string, tools: McpToolCatalog): Promise<ParentContext> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "Task issue processing")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const parent = readParent(root, directory)
+    const parent = await readParent(root, directory)
     assertEntityTracker(parent.status, tracker)
     if (!fs.existsSync(parent.planPath)) throw new Error(`the parent has no ${parent.plan.file}`)
     // Only an accepted Task list creates, links, or cancels issues.
@@ -226,12 +227,12 @@ export function readPlanTasks(ctx: ParentContext): PlanTask[] {
 
 // Reconciles the whole accepted plan against fresh tracker facts. It keeps no saved
 // progress, so a first run and every retry apply the same rules to each Task in order.
-export function reconcilePlanTaskIssues(
+export async function reconcilePlanTaskIssues(
     cwd: string,
     input: ReconcilePlanTaskIssuesInput & { candidates?: LinkCandidate[] },
     tools: McpToolCatalog,
-): PlanTaskIssuePlan {
-    const ctx = parentContext(cwd, input.entityDir, tools)
+): Promise<PlanTaskIssuePlan> {
+    const ctx = await parentContext(cwd, input.entityDir, tools)
     const candidates = new Map((input.candidates ?? []).map((candidate) => [candidate.marker, candidate]))
     assertConfiguredPriority(ctx.tracker, input.parentPriority)
     const tasks = readPlanTasks(ctx)
@@ -275,13 +276,13 @@ function linearChildren(item: ParentItem, issues: LinearPlanChild[]): LinearPlan
     }
 }
 
-function reconcile<C extends ChildFacts>(
+async function reconcile<C extends ChildFacts>(
     ctx: Context,
     tasks: PlanTask[],
     issues: C[],
     native: NativeCalls<C>,
     candidates: Map<string, LinkCandidate> = new Map(),
-): PlanTaskIssuePlan {
+): Promise<PlanTaskIssuePlan> {
     const children = new Map<string, C>()
     for (const child of issues) {
         if (children.has(child.marker)) throw new Error(`children list repeats ${child.marker}`)
@@ -290,7 +291,7 @@ function reconcile<C extends ChildFacts>(
     const r: Reconciliation<C> = {
         children,
         planned: new Set(tasks.flatMap((task) => planTaskMarker(task) ?? [])),
-        started: readPlanTaskDirectories(ctx.directory),
+        started: await readPlanTaskDirectories(ctx.directory),
         native,
         lifecycle: lifecycleOf(ctx),
         candidates,
@@ -307,11 +308,13 @@ function reconcile<C extends ChildFacts>(
     // Creates append new children, so the order is settled only once every Task is.
     if (steps.length === 0) steps.push(...native.order(tasks, issues))
     if (steps.length) return { state: "steps-needed", steps }
-    writeTaskIssues(
+    await recordPlannedChildren(
         ctx,
         tasks.flatMap((task) => {
             const marker = planTaskMarker(task)
-            return marker ? [{ marker, item: native.item(requireChild(marker, r)) }] : []
+            if (!marker) return []
+            const child = requireChild(marker, r)
+            return [{ marker, item: native.item(child), title: child.title }]
         }),
     )
     return {
@@ -322,33 +325,67 @@ function reconcile<C extends ChildFacts>(
     }
 }
 
-/** Saves which issue each tagged Task is in the parent's metadata, when it changed (`TaskIssueSchema`). */
-function writeTaskIssues(ctx: Context, taskIssues: TaskIssue[]): void {
-    const status = readEntityStatus(ctx.directory)
-    switch (status.entity) {
-        case "epic":
-        case "parentTask":
-            if (JSON.stringify(status.taskIssues ?? []) === JSON.stringify(taskIssues)) return
-            writeEntityStatus(ctx.directory, { ...status, taskIssues })
-            return
-        case "task":
-            throw new Error("only a parent records its Task issues")
+/** A tagged Task's issue as the parent's children name it: its marker, stable identity, and title. */
+type PlannedChild = TaskIssue & { title: string }
+
+/**
+ * Records the parent's planned children in piton's daemon (`children_planned`), in plan order, when they changed. Every
+ * child recorded before stays listed (the daemon refuses a dropped one): one the plan no longer tags keeps its place
+ * after the tagged ones.
+ */
+async function recordPlannedChildren(ctx: Context, planned: PlannedChild[]): Promise<void> {
+    const view = await entityRelations(ctx.directory).byDirectory(ctx.directory)
+    const items = planned.map((child) => plannedItem(ctx, child))
+    const listed = new Set(items.map((item) => item.id))
+    const kept = view.children
+        .filter((child) => !listed.has(child.id))
+        .map((child) => ({
+            id: child.id,
+            title: child.title,
+            ...(child.reference ? { reference: child.reference } : {}),
+        }))
+    const next = [...items, ...kept]
+    const same =
+        next.length === view.children.length &&
+        next.every((item, index) => {
+            const child = view.children[index]
+            return child.id === item.id && child.title === item.title && child.reference === item.reference
+        })
+    if (same) return
+    await entityRelations(ctx.directory).childrenPlanned(parentItemId(ctx), next)
+}
+
+/** Adds or replaces one Task's issue among the parent's recorded children, keeping the rest in their order. */
+async function recordTaskIssue(ctx: Context, child: PlannedChild): Promise<void> {
+    const view = await entityRelations(ctx.directory).byDirectory(ctx.directory)
+    const item = plannedItem(ctx, child)
+    const others = view.children
+        .filter((existing) => existing.id !== item.id)
+        .map((existing) => ({
+            id: existing.id,
+            title: existing.title,
+            ...(existing.reference ? { reference: existing.reference } : {}),
+        }))
+    await entityRelations(ctx.directory).childrenPlanned(parentItemId(ctx), [...others, item])
+}
+
+function plannedItem(ctx: Context, child: PlannedChild): TrackerItem {
+    switch (child.item.provider) {
+        case "github": {
+            if (ctx.tracker.provider !== "github") throw new Error("a GitHub child needs the GitHub tracker")
+            const id = githubItemId(ctx.tracker.repository, child.item.issueNumber)
+            return { id, reference: child.marker, title: child.title }
+        }
+        case "linear":
+            return { id: linearIssueId(child.item.issueId), reference: child.marker, title: child.title }
     }
 }
 
-/** Adds or replaces one Task's issue in the parent's recorded list. */
-function recordTaskIssue(ctx: Context, taskIssue: TaskIssue): void {
-    const status = readEntityStatus(ctx.directory)
-    switch (status.entity) {
-        case "epic":
-        case "parentTask": {
-            const others = (status.taskIssues ?? []).filter((entry) => entry.marker !== taskIssue.marker)
-            writeTaskIssues(ctx, [...others, taskIssue])
-            return
-        }
-        case "task":
-            throw new Error("only a parent records its Task issues")
-    }
+/** The parent's own item ID. */
+function parentItemId(ctx: Context): string {
+    const item = entityItem(ctx.parent.status)
+    if (!item) throw new Error("a parent has a tracker item")
+    return item.id
 }
 
 /**
@@ -815,7 +852,7 @@ export async function orderLinearPlanTaskIssues(
     tools: McpToolCatalog,
     options: LinearPlanOrderOptions,
 ): Promise<LinearPlanOrder> {
-    const ctx = parentContext(cwd, input.entityDir, tools)
+    const ctx = await parentContext(cwd, input.entityDir, tools)
     const item = ctx.item
     if (ctx.tracker.provider !== "linear" || item.provider !== "linear")
         throw new Error(
@@ -909,8 +946,8 @@ async function childIssues(client: LinearClient, scope: LinearOrderScope): Promi
 
 // Tags one untagged plan Task with its issue's marker: a clear-success create, or the
 // single matching existing child the plan reconciliation reported.
-export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput, tools: McpToolCatalog) {
-    const ctx = parentContext(cwd, input.entityDir, tools)
+export async function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput, tools: McpToolCatalog) {
+    const ctx = await parentContext(cwd, input.entityDir, tools)
     const task = readPlanTasks(ctx).find((candidate) => candidate.title === input.title)
     if (!task) throw new Error(`the parent's ${ctx.parent.plan.file} has no Task titled ${JSON.stringify(input.title)}`)
     let created: CreatedIssue | undefined
@@ -924,7 +961,7 @@ export function recordPlanTaskIssue(cwd: string, input: RecordPlanTaskIssueInput
     const result = tagPlanTask(ctx.parent.planPath, input.title, marker, ctx.parent.plan.document)
     // So a worker for the new Task finds its base before the next reconcile completes, which records every Task.
     const item = input.item ?? taskIssueItem(ctx, marker, created)
-    if (item) recordTaskIssue(ctx, { marker, item })
+    if (item) await recordTaskIssue(ctx, { marker, item, title: input.title })
     return { state: result, title: input.title, marker }
 }
 

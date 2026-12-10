@@ -82,14 +82,14 @@ function remergeDiff(root: string, merge: string): string {
  * Validates the pushed merge against local state and returns the PR comment call as `mutation`.
  * Reads only local Git and workflow state; makes no provider call.
  */
-export function prepareMergeResolutionComment(
+export async function prepareMergeResolutionComment(
     cwd: string,
     input: MergeResolutionCommentInput,
     catalog: McpToolCatalog,
 ) {
-    const context = resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
+    const context = await resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
     if (context.scope.kind !== "github-pull-request") throw new Error("merge-resolution comment requires PR addressing")
-    const saved = readCachedResourceIds(context.directory, context.scope)
+    const saved = await readCachedResourceIds(context.directory, context.scope)
     if (!saved || !isResourceIdsKind(saved, "github-pull-request"))
         throw new Error("merge-resolution comment requires the locally recorded PR; investigate and record it first")
     const root = project.resolveRootDir(cwd)

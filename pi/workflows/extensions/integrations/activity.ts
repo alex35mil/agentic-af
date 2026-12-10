@@ -8,7 +8,8 @@ import { readEntityStatus, resolveEntityDirectory } from "../__lib/entity.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import type { ReadRequired, Ready, Stop } from "../__lib/steps.js"
 import { loadIntegrationRoles } from "./config.js"
-import { LinearPhaseInputSchema, linearPhaseFacts, planActivityWrites, trackerPhase } from "./phase.js"
+import { reportItemState } from "./kept-state.js"
+import { activityState, LinearPhaseInputSchema, linearPhaseFacts, planActivityWrites, trackerPhase } from "./phase.js"
 import { assertEntityTracker } from "./policy.js"
 import { requireTrackerItem } from "./records.js"
 
@@ -32,25 +33,31 @@ const LabelFactsValidator = compile(LinearPhaseInputSchema)
 /** `set_activity` asks only for the Linear label facts, an input the agent passes, never a read under a key. */
 export type SetActivity = ReadRequired<never> | Stop | Ready
 
-export function setActivity(cwd: string, input: Static<typeof SetActivitySchema>, tools: McpToolCatalog): SetActivity {
+export function setActivity(
+    cwd: string,
+    input: Static<typeof SetActivitySchema>,
+    tools: McpToolCatalog,
+): Promise<SetActivity> {
     return activityWrites(cwd, input.entityDir, "inProgress", input.activity, input.labels, tools)
 }
 
 /**
  * The Status-and-Phase writes for an entity: `lifecycle`, and `activity` while In Progress. `submit_task` and
- * `ship_task` use it for In Review and Done, which clear Phase.
+ * `ship_task` use it for In Review and Done, which clear Phase. Once the writes are ready, the state they set is
+ * reported to piton's daemon (`kept-state.ts`); a report that fails says so in the reply and changes nothing else.
  */
-export function activityWrites(
+export async function activityWrites(
     cwd: string,
     entityDir: string,
     lifecycle: LifecycleState,
     activity: Phase | null,
     labels: unknown,
     tools: McpToolCatalog,
-): SetActivity {
+): Promise<SetActivity> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
-    const status = readEntityStatus(resolveEntityDirectory(root, cwd, entityDir))
+    const directory = resolveEntityDirectory(root, cwd, entityDir)
+    const status = await readEntityStatus(directory)
     // A local Task has no tracker item, and a tracker that's off has no board: nothing to write.
     if (status.tracker.provider === "local") return { state: "ready", next: [] }
     const roles = loadIntegrationRoles(root)
@@ -75,5 +82,7 @@ export function activityWrites(
         if (native.provider !== "linear") throw new Error("unreachable: Linear label facts")
         facts = native
     }
-    return { state: "ready", next: planActivityWrites(tracker, item, lifecycle, activity, resolveTool, facts) }
+    const next = planActivityWrites(tracker, item, lifecycle, activity, resolveTool, facts)
+    const reported = await reportItemState(directory, status, activityState(tracker, lifecycle, activity))
+    return { state: "ready", next, ...reported }
 }

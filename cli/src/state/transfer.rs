@@ -51,6 +51,27 @@ pub fn read_trust(path: &Path, source: &Path) -> Result<Option<super::TrustRecor
     }
 }
 
+/// `source`'s worker rows, read-only, for `piton worker info` outside the daemon: none when there's no database yet, or
+/// it predates the `workers` table.
+pub fn read_workers(path: &Path, source: &Path) -> Result<Vec<crate::relations::WorkerRow>, StateError> {
+    let conn = match open_existing(path) {
+        Ok(conn) => conn,
+        Err(StateError::Missing { .. }) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workers')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|source| sqlite(path, source))?;
+    match has_table {
+        true => super::workers::workers(&conn, path, source),
+        false => Ok(Vec::new()),
+    }
+}
+
 /// Opens an existing database read-only after checking its version.
 fn open_existing(path: &Path) -> Result<Connection, StateError> {
     use rusqlite::OpenFlags;

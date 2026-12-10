@@ -33,12 +33,16 @@ export interface ResourceIdsContext {
     scope: ResourceIdsScope
 }
 
-export function resolveResourceIdsContext(cwd: string, entityDir: string, resource: ResourceKind): ResourceIdsContext {
+export async function resolveResourceIdsContext(
+    cwd: string,
+    entityDir: string,
+    resource: ResourceKind,
+): Promise<ResourceIdsContext> {
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const roles = loadIntegrationRoles(root)
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     const tracker = status.tracker
     const common = { entity: path.basename(directory) }
     let scope: ResourceIdsScope
@@ -161,16 +165,16 @@ function evidenceFor(resource: ResourceKind, server: string, purpose: EvidencePu
  * The resource kind that evidence identifies, from its registered tool and `method`, among the kinds
  * this entity's tracker and forge have. A rejection lists every accepted tool and method.
  */
-export function evidenceResourceKind(
+export async function evidenceResourceKind(
     cwd: string,
     entityDir: string,
     evidence: Pick<ProviderEvidence, "tool" | "arguments">,
     purpose: EvidencePurpose,
     tools: McpToolCatalog,
-): ResourceKind {
+): Promise<ResourceKind> {
     const root = project.resolveRootDir(cwd)
     const roles = loadIntegrationRoles(root)
-    const tracker = readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)).tracker
+    const tracker = (await readEntityStatus(resolveEntityDirectory(root, cwd, entityDir))).tracker
     const kinds: Array<{ resource: ResourceKind; server: string }> = []
     if (roles.tracker.state === "on") {
         const server = roles.tracker.config.mcpServer

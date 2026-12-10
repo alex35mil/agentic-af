@@ -4,21 +4,29 @@
 //!
 //! - [`db`]: opening, the schema's migrations, and the backup before migrating.
 //! - [`sessions`]: Piton sessions, their drafts, and recent projects.
-//! - [`transfer`]: `piton state export|import`, and the read-only check `piton setup` uses.
+//! - [`relations`]: work relations: tracker items, workflow entities, pull requests, state changes, and sessions'
+//!   tracker items.
+//! - [`workers`]: the workers the daemon made.
+//! - [`transfer`]: `piton state export|import`, the read-only check `piton setup` uses, and the read-only reads the
+//!   CLI makes without the daemon (trust, workers).
 //!
 //! Tables are added by the work that needs them: `host` (this host's identity), `trust` (the user's decision about
-//! each repository's grants, `crate::trust`), `sessions`, `drafts`, and `projects` (`crate::session`).
+//! each repository's grants, `crate::trust`), `sessions`, `drafts`, and `projects` (`crate::session`), and the
+//! relations `tracker_items`, `workflow_entities`, `pull_requests`, `state_changes`, `session_tracker_items`, and
+//! `workers` (`crate::relations`).
 
 mod db;
+mod relations;
 mod sessions;
 mod transfer;
+mod workers;
 
 use std::path::PathBuf;
 
 pub use self::{
     db::{Decision, FILE, State, TrustRecord},
     sessions::check_draft,
-    transfer::{check, export, import, read_trust},
+    transfer::{check, export, import, read_trust, read_workers},
 };
 
 #[derive(Debug, thiserror::Error)]

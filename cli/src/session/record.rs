@@ -9,18 +9,7 @@ use super::{
     SessionKey,
     lifecycle::{Lifecycle, PendingWorkerStatus, Placement, Run, Step, StepError, WorkerPlacement},
 };
-use crate::launch::LaunchMode;
-
-/// The tracker item a session was created for: it names the new worker and becomes its item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrackerItem {
-    /// Its stable ID (`github:<owner>/<repo>#<n>`, `linear:issue:<uuid>`, `linear:project:<uuid>`).
-    pub id: String,
-    /// `#12` or `ENG-12`; none for a Linear Project.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference: Option<String>,
-    pub title: String,
-}
+use crate::{launch::LaunchMode, relations::TrackerItem};
 
 /// A session as the daemon keeps it.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +19,7 @@ pub struct Record {
     pub project: PathBuf,
     pub mode: LaunchMode,
     pub title: Option<String>,
+    /// The tracker item it was created for: it names the new worker and becomes its item.
     pub item: Option<TrackerItem>,
     /// Where it runs and its state there.
     pub placement: Placement,
@@ -135,6 +125,7 @@ pub struct SessionEntry {
     pub mode: LaunchMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Its current item: the latest it took up, else the one it was created for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<TrackerItem>,
     #[serde(flatten)]
@@ -175,9 +166,15 @@ impl From<&super::Draft> for ListedDraft {
 }
 
 impl SessionEntry {
-    /// `record`'s entry, or `None` for an archived session (History lists it): `live` is its running pi's, `draft` its
+    /// `record`'s entry, or `None` for an archived session (History lists it): `current` is its current item (the latest
+    /// it took up, from the relations; without one, the item it was created for), `live` its running pi's, `draft` its
     /// prompt box's draft.
-    pub fn of(record: &Record, live: Option<super::LiveInfo>, draft: Option<ListedDraft>) -> Option<Self> {
+    pub fn of(
+        record: &Record,
+        current: Option<TrackerItem>,
+        live: Option<super::LiveInfo>,
+        draft: Option<ListedDraft>,
+    ) -> Option<Self> {
         let failed = |run: ListedRun, step: Step, error: &StepError| ListedState::Failed {
             run,
             step,
@@ -225,7 +222,7 @@ impl SessionEntry {
             workspace: record.workspace(),
             mode: record.mode,
             title: record.title.clone(),
-            item: record.item.clone(),
+            item: current.or_else(|| record.item.clone()),
             state,
             choice: record.placement.choice().filter(|c| !c.is_empty()).cloned(),
             draft,
@@ -327,14 +324,14 @@ mod tests {
                 file: "/s.jsonl".into(),
             },
         });
-        assert_eq!(SessionEntry::of(&archived, None, None), None);
+        assert_eq!(SessionEntry::of(&archived, None, None, None), None);
         let draft = ListedDraft {
             key: crate::session::DraftKey::parse("d1").unwrap(),
             text: "hi".into(),
             images: Vec::new(),
             updated_at: 3,
         };
-        let pending = SessionEntry::of(&record(pending()), None, Some(draft.clone())).unwrap();
+        let pending = SessionEntry::of(&record(pending()), None, None, Some(draft.clone())).unwrap();
         assert_eq!(pending.checkout, ListedCheckout::NewWorker);
         assert_eq!(
             pending.state,

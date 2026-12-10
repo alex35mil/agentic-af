@@ -43,18 +43,18 @@ export interface LinearIssueRetirement {
 }
 
 /** The calls that retire an Epic's converted Linear issue. Validates the read against `convertedFrom`; runs nothing. */
-export function prepareLinearIssueRetirement(
+export async function prepareLinearIssueRetirement(
     cwd: string,
     input: LinearIssueRetirementInput,
     tools: McpToolCatalog,
-): LinearIssueRetirement {
+): Promise<LinearIssueRetirement> {
     parse(LinearIssueRetirementValidator, input)
     const root = project.resolveRootDir(cwd)
     assertArtifactPersistencePrepared(root)
     const tracker = requireTracker(loadIntegrationRoles(root), "issue retirement")
     if (tracker.provider !== "linear") throw new Error("only a Linear Task issue is retired: GitHub keeps the issue")
     const directory = resolveEntityDirectory(root, cwd, input.entityDir)
-    const status = readEntityStatus(directory)
+    const status = await readEntityStatus(directory)
     if (status.entity !== "epic" || !status.convertedFrom)
         throw new Error(`${input.entityDir} is no Epic converted from a Linear issue`)
     if (status.tracker.provider !== "linear" || status.tracker.resource !== "project")
@@ -70,7 +70,7 @@ export function prepareLinearIssueRetirement(
     if (issue.uuid !== issueId) throw new Error(`the read is for another issue, not ${identifier}`)
     if (!inConfiguredTeam(tracker, issue)) throw new Error(`${identifier} isn't in the configured team ${tracker.team}`)
 
-    const projectUrl = projectUrlOf(directory, tracker.mcpServer, tracker.team, status.tracker.external.projectId)
+    const projectUrl = await projectUrlOf(directory, tracker.mcpServer, tracker.team, status.tracker.external.projectId)
     const call = (operation: string, args: Record<string, unknown>): ProviderCall => ({
         tool: getMcpToolName(tracker.mcpServer, operation, tools),
         arguments: args,
@@ -103,8 +103,8 @@ function statusName(issue: Record<string, unknown>): string | undefined {
     return typeof name === "string" ? name : undefined
 }
 
-function projectUrlOf(directory: string, mcpServer: string, team: string, projectId: string): string {
-    const ids = readCachedResourceIds(directory, {
+async function projectUrlOf(directory: string, mcpServer: string, team: string, projectId: string): Promise<string> {
+    const ids = await readCachedResourceIds(directory, {
         entity: path.basename(directory),
         kind: "linear-project",
         mcpServer,

@@ -22,10 +22,11 @@ use crate::{
         name::Naming,
         update::{CreateUpdate, Sha},
     },
+    relations::TrackerItem,
     session::{
         self, CheckoutOf, DraftKey, DraftTarget, Event, Identity, Lifecycle, NewCheckout, Next, PendingWorkerStatus,
-        Placement, Record, Run, SessionCmd, SessionEntry, SessionHandle, SessionKey, Step, StepError, TrackerItem,
-        ViewCommand, WorkerPlacement, lock,
+        Placement, Record, Run, SessionCmd, SessionEntry, SessionHandle, SessionKey, Step, StepError, ViewCommand,
+        WorkerPlacement, lock,
     },
 };
 
@@ -55,7 +56,7 @@ pub enum CreateRequest {
         draft: DraftKey,
     },
     Direct {
-        target: super::drafts::TargetRequest,
+        target: Box<super::drafts::TargetRequest>,
         text: String,
         /// The session's title; else the tracker item's, else one generated from the first prompt.
         #[serde(default)]
@@ -431,12 +432,13 @@ impl Daemon {
         Ok(())
     }
 
-    /// The session list: every record but archived ones.
+    /// The session list: every record but archived ones, each with its current item (the latest it took up).
     pub fn session_entries(&self) -> Vec<SessionEntry> {
         let live: BTreeMap<SessionKey, session::LiveInfo> = lock(&self.sessions)
             .iter()
             .map(|(key, handle)| (*key, handle.snapshot().info()))
             .collect();
+        let current = self.current_tracker_items();
         let records = lock(&self.records.records);
         let drafts = self.drafts.all();
         let draft_of = |key: SessionKey| {
@@ -447,23 +449,29 @@ impl Daemon {
         };
         records
             .values()
-            .filter_map(|r| SessionEntry::of(r, live.get(&r.key).cloned(), draft_of(r.key)))
+            .filter_map(|r| {
+                SessionEntry::of(
+                    r,
+                    current.get(&r.key).cloned(),
+                    live.get(&r.key).cloned(),
+                    draft_of(r.key),
+                )
+            })
             .collect()
     }
 
-    /// The session list's groups: each Epic's or parent Task's child sessions, from each project's workflow records
-    /// (`session::groups`). The records are read at most every few seconds per project (`parents_cache`): the list is
-    /// rebuilt on every change, and a parent's Tasks change rarely.
+    /// The session list's groups: each Epic's or parent Task's child sessions, from each project's work relations
+    /// (`session::groups`).
     pub fn session_groups(&self, sessions: &[SessionEntry]) -> Vec<session::groups::SessionGroup> {
         let projects: std::collections::BTreeSet<PathBuf> = sessions
             .iter()
             .filter(|s| s.item.is_some())
             .map(|s| s.project.clone())
             .collect();
-        let parents: BTreeMap<PathBuf, Vec<crate::project::ParentRecord>> = projects
+        let parents: BTreeMap<PathBuf, Vec<crate::relations::ParentRecord>> = projects
             .into_iter()
             .map(|project| {
-                let parents = self.parents_cache.read(&project);
+                let parents = self.parents(&project);
                 (project, parents)
             })
             .collect();
@@ -540,7 +548,7 @@ impl Daemon {
                 if let Some(needed) = self.trust_question(&target)? {
                     return Ok(Created::TrustNeeded(needed));
                 }
-                (self.new_draft(target, text, caller)?, title)
+                (self.new_draft(*target, text, caller)?, title)
             }
         };
         if draft.text.trim().is_empty() && draft.images.is_empty() {
@@ -597,6 +605,9 @@ impl Daemon {
         };
         let held = self.records.lock_of(key).lock_owned().await;
         self.insert(&record)?;
+        if let Some(item) = &record.item {
+            self.session_took_up(key, item);
+        }
         self.attach_draft(&draft, key)?;
         if let Err(e) = lock(&self.state).use_project(&project, now) {
             crate::log!("sessions: can't record {} as recent: {e}", project.display());
@@ -1225,7 +1236,7 @@ impl Daemon {
             source: record.project.clone(),
             name: slug.as_str().to_string(),
             label: record.title.clone(),
-            item_id: record.item.as_ref().map(|item| item.id.clone()),
+            item_id: record.item.as_ref().map(|item| item.id.to_string()),
             update: match approve {
                 Some(target) => CreateUpdate::Approve { target },
                 None => CreateUpdate::Ask,
@@ -1349,7 +1360,7 @@ impl Daemon {
             .ok()
             .and_then(|ws| self.trust_state(&ws).ok())
             .is_some_and(|t| t.pi_trusts());
-        let checkouts = super::projects::checkouts_of(project);
+        let checkouts = self.checkouts_of(project);
         let file = file.to_path_buf();
         tokio::task::spawn_blocking(move || {
             checkouts.iter().any(|(_, path)| {

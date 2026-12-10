@@ -110,6 +110,16 @@ impl SourceLocks {
 }
 
 impl Daemon {
+    /// The worker at `path`, its item and base from the recorded rows. Blocking: Git config and the layout.
+    pub fn worker_info(&self, path: &std::path::Path) -> Result<WorkerInfo> {
+        crate::project::worker_info(path, &|source| self.worker_rows(source))
+    }
+
+    /// The workers of `from`'s source, their items and bases from the recorded rows. Blocking.
+    pub fn source_workers(&self, from: &std::path::Path) -> Result<Vec<WorkerInfo>> {
+        crate::project::list_workers(from, &|source| self.worker_rows(source))
+    }
+
     async fn source_lock(&self, source: &std::path::Path) -> tokio::sync::OwnedMutexGuard<()> {
         self.worker_locks.hold(source).await
     }
@@ -127,7 +137,13 @@ impl Daemon {
         let mise = self.worker_mise()?;
         let paths = self.config().paths.clone();
         let filter = self.source_filter(&source);
-        let cloned = blocking(move || crate::project::clone_worker(&request, mise.as_ref(), &paths, &filter)).await?;
+        let found = request
+            .item_id
+            .as_deref()
+            .and_then(crate::relations::TrackerItemId::parse)
+            .and_then(|item| self.work_base(&source, &item));
+        let cloned =
+            blocking(move || crate::project::clone_worker(&request, found, mise.as_ref(), &paths, &filter)).await?;
         // As a launch in the worker resolves it, so the reset's sandbox is that launch's.
         let workspace = crate::project::resolve(&cloned.worker().path).map_err(WorkerRefusal::from);
         let git = match workspace {
@@ -145,7 +161,9 @@ impl Daemon {
                 return Err(refusal);
             }
         };
-        blocking(move || cloned.reset(&git)).await
+        let worker = blocking(move || cloned.reset(&git)).await?;
+        self.worker_created(&worker);
+        Ok(worker)
     }
 
     /// The live sessions in `worker` or a folder inside it.
@@ -158,8 +176,9 @@ impl Daemon {
     }
 
     /// The workers of `from`'s source, each with its live sessions.
-    pub async fn list_workers(&self, from: PathBuf) -> Result<Vec<WorkerEntry>> {
-        let workers = blocking(move || crate::project::list_workers(&from)).await?;
+    pub async fn list_workers(self: &Arc<Self>, from: PathBuf) -> Result<Vec<WorkerEntry>> {
+        let daemon = self.clone();
+        let workers = blocking(move || daemon.source_workers(&from)).await?;
         let sessions: Vec<_> = lock(&self.sessions).values().map(|s| s.snapshot().info()).collect();
         Ok(workers
             .into_iter()
@@ -175,8 +194,9 @@ impl Daemon {
     }
 
     /// What deleting the worker at `path` would do: its sessions and the work it would lose.
-    pub async fn worker_delete_check(&self, path: PathBuf) -> Result<DeleteCheck> {
-        let worker = blocking(move || crate::project::worker_info(&path)).await?;
+    pub async fn worker_delete_check(self: &Arc<Self>, path: PathBuf) -> Result<DeleteCheck> {
+        let daemon = self.clone();
+        let worker = blocking(move || daemon.worker_info(&path)).await?;
         let name = worker_name(&worker)?;
         let live: std::collections::BTreeSet<SessionKey> = lock(&self.sessions).keys().copied().collect();
         let sessions: Vec<DeleteCheckSession> = self
@@ -225,8 +245,14 @@ impl Daemon {
 
     /// Checks a deletion and plans the source's update, so every question comes before anything changes; then stops
     /// the worker's sessions, deletes its files, and archives or deletes its sessions.
-    pub async fn delete_worker(&self, path: PathBuf, consent: DeleteConsent, update: DeleteUpdate) -> Result<Deleted> {
-        let worker = blocking(move || crate::project::worker_info(&path)).await?;
+    pub async fn delete_worker(
+        self: &Arc<Self>,
+        path: PathBuf,
+        consent: DeleteConsent,
+        update: DeleteUpdate,
+    ) -> Result<Deleted> {
+        let daemon = self.clone();
+        let worker = blocking(move || daemon.worker_info(&path)).await?;
         let name = worker_name(&worker)?;
         let _held = self.source_lock(&worker.source).await;
         // Every session in the worker, held until it's archived: a running step ends first, and none starts meanwhile
@@ -280,6 +306,7 @@ impl Daemon {
         // without the user seeing them, but check again unless forced.
         let warning =
             blocking(move || crate::project::remove_worker(&removal, mise.as_ref(), source_git(&git))).await?;
+        self.worker_deleted(&worker.path);
         self.archive_worker_sessions(&name, held, sessions);
         Ok(Deleted { stopped, warning })
     }

@@ -1,5 +1,6 @@
-//! `piton worker create|ls|delete`: workers through the daemon. `piton worker info` answers here, without it: it only
-//! reads the checkout's Git config and the layout, as the daemon does. With `--json` each prints the response for
+//! `piton worker create|ls|delete`: workers through the daemon. `piton worker info` answers here, without it: it reads
+//! the checkout's Git config and the layout as the daemon does, and the worker's row from the state database read-only.
+//! With `--json` each prints the response for
 //! scripts and editor tooling (nvim's `cli.lua`); refusals exit 4 so callers can tell them from failures.
 
 use std::{path::PathBuf, process::ExitCode};
@@ -27,11 +28,20 @@ pub async fn run(config: &DaemonConfig, action: WorkerAction, json: bool) -> Exi
     let request = match action {
         WorkerAction::Info { path } => {
             let path = path.unwrap_or_else(here);
-            let response = match tokio::task::spawn_blocking(move || crate::project::worker_containing(&path)).await {
-                Ok(Ok(worker)) => ControlResponse::Worker { worker },
-                Ok(Err(refusal)) => ControlResponse::WorkerRefused { refusal },
-                Err(e) => return report(Err(e.to_string())),
+            let db = config.state_db();
+            let rows = move |source: &std::path::Path| match crate::state::read_workers(&db, source) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    eprintln!("piton: can't read the workers piton recorded: {e}");
+                    Vec::new()
+                }
             };
+            let response =
+                match tokio::task::spawn_blocking(move || crate::project::worker_containing(&path, &rows)).await {
+                    Ok(Ok(worker)) => ControlResponse::Worker { worker },
+                    Ok(Err(refusal)) => ControlResponse::WorkerRefused { refusal },
+                    Err(e) => return report(Err(e.to_string())),
+                };
             return print(response, json, is_delete);
         }
         WorkerAction::Create {

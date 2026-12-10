@@ -615,11 +615,13 @@ async fn workspaces_without_a_tracker_read_nothing() {
     );
     let base_env = crate::launch::Env::new();
     let trust = |_: &crate::project::Workspace| Ok(crate::trust::TrustState::NothingToTrust);
+    let workers = |_: &std::path::Path| Vec::new();
     let context = Context {
         config: &config,
         integrations: &integrations,
         base_env: &base_env,
         trust: &trust,
+        workers: &workers,
     };
 
     let (absent, timings) = list(&context, &repo, List::Priority).await;
@@ -763,11 +765,13 @@ async fn real_tracker() {
         .expect("the login shell's environment");
     let integrations = crate::integrations::Integrations::resolve(&config, &base_env);
     let trust = |_: &crate::project::Workspace| Ok(crate::trust::TrustState::NothingToTrust);
+    let workers = |_: &std::path::Path| Vec::new();
     let context = Context {
         config: &config,
         integrations: &integrations,
         base_env: &base_env,
         trust: &trust,
+        workers: &workers,
     };
     let items =
         |what: &str, started: std::time::Instant, (result, timings): (Result<Listing, TrackerError>, Timings)| {
@@ -1243,4 +1247,233 @@ async fn linear_links_to_another_team_are_refused() {
         .unwrap_err()
         .to_string();
     assert!(theirs.contains("ENG's") && theirs.contains("(ALE)"), "{theirs}");
+}
+
+/// The panel's live read asks for the current item and its children in one query. A child the tracker answers as
+/// missing (GitHub: an error and a null alias; Linear: an error that nulls the whole answer) is left out and the others
+/// are kept; the current item missing fails the read.
+#[tokio::test]
+async fn the_live_read_keeps_the_items_a_partial_answer_has() {
+    use crate::relations::{Lifecycle, TrackerItemId, TrackerItemStatus};
+    let issue = |status: &str| {
+        json!({"url": "https://u", "projectItems": {"nodes": [
+            {"project": {"number": 2, "owner": {"login": "o"}}, "status": {"name": status}, "phase": null}
+        ]}})
+    };
+    // Issue #2 is gone; #1 is In Progress, #3 Done. Each alias answers by its number.
+    let (url, seen) = graphql_server(move |_, body| {
+        let query = body["query"].as_str().unwrap_or("");
+        let mut repository = serde_json::Map::new();
+        let mut errors = Vec::new();
+        for (alias, number) in query
+            .split(": issue(number: ")
+            .zip(query.split(": issue(number: ").skip(1))
+            .map(|(before, after)| {
+                let alias = before.rsplit(' ').next().unwrap_or("").to_string();
+                let number: u64 = after.split(')').next().unwrap_or("0").parse().unwrap_or(0);
+                (alias, number)
+            })
+        {
+            let value = match number {
+                1 => issue("In Progress"),
+                3 => issue("Done"),
+                _ => {
+                    errors.push(json!({"type": "NOT_FOUND", "path": ["repository", alias], "message": "Could not resolve to an Issue"}));
+                    Value::Null
+                }
+            };
+            repository.insert(alias, value);
+        }
+        (200, json!({"data": {"repository": repository}, "errors": errors}))
+    })
+    .await;
+    let github = TrackerProvider::GitHub(Box::new(github_config(false)));
+    let ids: Vec<TrackerItemId> = [
+        "github:o/r#1",
+        "github:o/r#2",
+        "github:o/r#3",
+        "github:other/r#4",
+        "linear:issue:x",
+    ]
+    .iter()
+    .map(|id| id.parse().unwrap())
+    .collect();
+    let states = live::item_states(&client(&url, "http://unused"), &github, &ids)
+        .await
+        .unwrap();
+    let statuses: Vec<_> = states
+        .iter()
+        .map(|(id, s)| (id.to_string(), s.status.clone()))
+        .collect();
+    let lifecycle = |lifecycle| Some(TrackerItemStatus::Lifecycle { lifecycle });
+    assert_eq!(
+        statuses,
+        [
+            ("github:o/r#1".to_string(), lifecycle(Lifecycle::InProgress)),
+            ("github:o/r#3".to_string(), lifecycle(Lifecycle::Done)),
+        ]
+    );
+    {
+        let seen = seen.lock().unwrap();
+        let query = seen[0].1["query"].as_str().unwrap();
+        assert_eq!(seen.len(), 1, "one query");
+        assert!(
+            query.contains("i0: issue(number: 1)") && query.contains("i2: issue(number: 3)"),
+            "{query}"
+        );
+        assert!(
+            !query.contains("i3:") && !query.contains("i4:"),
+            "other repositories' and providers' items aren't asked"
+        );
+    }
+
+    // The current item missing fails the read.
+    let first = live::item_states(&client(&url, "http://unused"), &github, &ids[1..2]).await;
+    assert!(matches!(first, Err(TrackerError::NotFound(_))), "{first:?}");
+
+    // Linear nulls the whole answer for a missing issue: asked again without it.
+    let (url, seen) = graphql_server(|_, body| {
+        let query = body["query"].as_str().unwrap_or("");
+        match query.contains("i1:") {
+            true => (
+                200,
+                json!({"data": null, "errors": [{"path": ["i1"], "message": "Entity not found: Issue"}]}),
+            ),
+            false => (
+                200,
+                json!({"data": {"i0": {"url": "https://l", "state": {"name": "In Review"}}}}),
+            ),
+        }
+    })
+    .await;
+    let linear = TrackerProvider::Linear(Box::new(linear_config()));
+    let ids: Vec<TrackerItemId> = ["linear:issue:a", "linear:issue:gone"]
+        .iter()
+        .map(|id| id.parse().unwrap())
+        .collect();
+    let states = live::item_states(&client("http://unused", &url), &linear, &ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        states
+            .iter()
+            .map(|(id, s)| (id.to_string(), s.status.clone()))
+            .collect::<Vec<_>>(),
+        [("linear:issue:a".to_string(), lifecycle(Lifecycle::InReview))]
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "asked, then asked again without the missing issue"
+    );
+}
+
+/// The panel's live read asks the forge, in one query under the tracker's repository, for each issue's timeline: a part
+/// is a PR in the forge's repository whose body has the exact `Part of` line for it (`#N` in its own repository,
+/// `owner/repo#N` from another), each once, finished ones first in the order they closed, then open ones. An issue the
+/// forge can't see is left out.
+#[tokio::test]
+async fn the_live_read_finds_an_issues_part_prs() {
+    use crate::{
+        relations::{Repository, TrackerItemId},
+        session::context::{Checks, PullState},
+    };
+    let pr = |number: u64, repository: &str, body: &str, state: &str, closed: Option<&str>| {
+        json!({"source": {
+            "__typename": "PullRequest", "number": number, "url": format!("https://github.com/{repository}/pull/{number}"),
+            "title": format!("Part {number}"), "body": body, "state": state, "isDraft": false,
+            "headRefName": format!("7-part-{number}"), "baseRefName": "main",
+            "mergedAt": closed, "closedAt": closed, "repository": {"nameWithOwner": repository},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}
+        }})
+    };
+    let (url, seen) = graphql_server(move |_, _| {
+        let timeline = json!({"timelineItems": {"nodes": [
+            // Open, so last.
+            pr(13, "o/r", "Does c.\n\nPart of #7", "OPEN", None),
+            // Merged after #11, so after it.
+            pr(12, "O/R", "Does b.\r\n  Part of #7  ", "MERGED", Some("2026-12-02T00:00:00Z")),
+            pr(11, "o/r", "Part of #7", "CLOSED", Some("2026-12-01T00:00:00Z")),
+            // The same PR twice: once.
+            pr(11, "o/r", "Part of #7", "CLOSED", Some("2026-12-01T00:00:00Z")),
+            // Not parts: it closes the issue, names another, sits in another repository, or is an issue.
+            pr(20, "o/r", "Closes #7", "MERGED", Some("2026-12-03T00:00:00Z")),
+            pr(21, "o/r", "Part of #70", "OPEN", None),
+            pr(22, "o/other", "Part of #7", "OPEN", None),
+            pr(23, "o/r", "See: Part of #7", "OPEN", None),
+            {"source": {"__typename": "Issue"}},
+        ]}});
+        (
+            200,
+            json!({
+                "data": {"repository": {"i0": timeline, "i1": null}},
+                "errors": [{"path": ["repository", "i1"], "message": "Could not resolve to an Issue"}]
+            }),
+        )
+    })
+    .await;
+    let forge = Repository::try_from("o/r".to_string()).unwrap();
+    let issues = live::Issues {
+        repository: ("o".into(), "r".into()),
+        items: vec!["github:o/r#7".parse().unwrap(), "github:o/r#8".parse().unwrap()],
+    };
+    let parts = live::issue_parts(&client(&url, "http://unused"), &forge, &issues)
+        .await
+        .unwrap();
+    assert_eq!(parts.len(), 1, "the issue the forge can't see is left out");
+    let (item, found) = &parts[0];
+    assert_eq!(*item, "github:o/r#7".parse::<TrackerItemId>().unwrap());
+    assert_eq!(
+        found
+            .iter()
+            .map(|p| (p.number, p.state, p.title.as_str(), p.head.as_str(), p.target.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (11, PullState::Closed, "Part 11", "7-part-11", "main"),
+            (12, PullState::Merged, "Part 12", "7-part-12", "main"),
+            (13, PullState::Open, "Part 13", "7-part-13", "main"),
+        ]
+    );
+    assert!(
+        found
+            .iter()
+            .all(|p| p.checks == Some(Checks::Passing) && p.repository == forge)
+    );
+    let query = seen.lock().unwrap()[0].1.clone();
+    assert_eq!(
+        query["variables"],
+        json!({"owner": "o", "repo": "r"}),
+        "the tracker's repository"
+    );
+    let text = query["query"].as_str().unwrap();
+    assert!(
+        text.contains("i0: issue(number: 7)") && text.contains("i1: issue(number: 8)"),
+        "{text}"
+    );
+    assert!(text.contains("CROSS_REFERENCED_EVENT"), "{text}");
+
+    // A tracker in another repository: its parts say `Part of owner/repo#N`.
+    let (url, _) = graphql_server(move |_, _| {
+        let timeline = json!({"timelineItems": {"nodes": [
+            // The workflow writes the tracker's names as configured.
+            pr(5, "o/r", "Part of Plan/Board#7", "OPEN", None),
+            pr(6, "o/r", "Part of #7", "OPEN", None),
+            // The line is matched exactly, as restore matches it.
+            pr(7, "o/r", "Part of plan/board#7", "OPEN", None),
+        ]}});
+        (200, json!({"data": {"repository": {"i0": timeline}}}))
+    })
+    .await;
+    let issues = live::Issues {
+        repository: ("Plan".into(), "Board".into()),
+        items: vec!["github:plan/board#7".parse().unwrap()],
+    };
+    let parts = live::issue_parts(&client(&url, "http://unused"), &forge, &issues)
+        .await
+        .unwrap();
+    assert_eq!(
+        parts[0].1.iter().map(|p| p.number).collect::<Vec<_>>(),
+        [5],
+        "only the cross-repository form"
+    );
 }

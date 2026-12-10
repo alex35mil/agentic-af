@@ -12,9 +12,11 @@ import {
     type EntityStatus,
     planParts,
     prDelivery,
+    readEntity,
     readEntityStatus,
     requireDelivery,
     resolveEntityDirectory,
+    startEntity,
 } from "../__lib/entity.js"
 import { partsDoneRefusal } from "../__lib/parts.js"
 import { type EntityTracker, requireTrackerItem } from "./records.js"
@@ -44,7 +46,8 @@ import {
     planLinearLabelUpdate,
     selectedLabelNames,
 } from "./labels/selection.js"
-import { type LifecycleState, LifecycleStateSchema } from "../__lib/domain.js"
+import { type LifecycleState, LifecycleStateSchema, projectedPhase } from "../__lib/domain.js"
+import { reportItemState } from "./kept-state.js"
 import {
     type NativePhaseFacts,
     NativePhaseFactsSchema,
@@ -307,7 +310,7 @@ export default function (pi: ExtensionAPI): void {
                 "Show the current activity on the board: In Progress with the planning, execution, or selfReview Phase.",
             parameters: SetActivitySchema,
             async execute(_id, params, _signal, _onUpdate, ctx) {
-                const result = setActivity(ctx.cwd, parse(SetActivityValidator, params), tools)
+                const result = await setActivity(ctx.cwd, parse(SetActivityValidator, params), tools)
                 return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         },
@@ -321,7 +324,7 @@ export default function (pi: ExtensionAPI): void {
                 "Task issue processing for an Epic or a parent Task; call again after each next until the reply has facts.",
             parameters: ProcessPlanTasksSchema,
             async execute(_id, params, _signal, _onUpdate, ctx) {
-                const result = processPlanTasks(ctx.cwd, parse(ProcessPlanTasksValidator, params), tools)
+                const result = await processPlanTasks(ctx.cwd, parse(ProcessPlanTasksValidator, params), tools)
                 return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         },
@@ -392,7 +395,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: ReconcilePlanTaskIssuesSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(ReconcilePlanTaskIssuesValidator, params)
-            const result = reconcilePlanTaskIssues(ctx.cwd, input, tools)
+            const result = await reconcilePlanTaskIssues(ctx.cwd, input, tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -405,7 +408,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: RecordPlanTaskIssueSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const input = parse(RecordPlanTaskIssueValidator, params)
-            const result = recordPlanTaskIssue(ctx.cwd, input, tools)
+            const result = await recordPlanTaskIssue(ctx.cwd, input, tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -491,7 +494,11 @@ export default function (pi: ExtensionAPI): void {
             "After a Linear Task or queued issue became an Epic: the calls that cancel the issue the Epic records, drop its Phase label, keep its other labels, and comment a link to the Project. An issue already canceled without Phase gets only the comment. Takes a fresh get_issue read and its label facts; runs nothing.",
         parameters: LinearIssueRetirementSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const result = prepareLinearIssueRetirement(ctx.cwd, parse(LinearIssueRetirementValidator, params), tools)
+            const result = await prepareLinearIssueRetirement(
+                ctx.cwd,
+                parse(LinearIssueRetirementValidator, params),
+                tools,
+            )
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -503,7 +510,7 @@ export default function (pi: ExtensionAPI): void {
             "Compare a started Task's issue body (its design), from a fresh issue read, with the design the Task last synced from. Returns `unchanged`, `unrecorded` (nothing synced yet), or `changed` with the new design. Ignores the publication signature and whitespace. Writes nothing.",
         parameters: TaskDesignSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const result = inspectTaskDesign(ctx.cwd, parse(TaskDesignValidator, params), tools)
+            const result = await inspectTaskDesign(ctx.cwd, parse(TaskDesignValidator, params), tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -515,7 +522,7 @@ export default function (pi: ExtensionAPI): void {
             "Record a Task issue's current body, from a fresh issue read, as the design the Task follows: at start, after taking in a changed design, and after the Task rewrites its own issue body. Never calls providers.",
         parameters: TaskDesignSchema,
         async execute(_id, params, _signal, _onUpdate, ctx) {
-            const result = recordTaskDesign(ctx.cwd, parse(TaskDesignValidator, params), tools)
+            const result = await recordTaskDesign(ctx.cwd, parse(TaskDesignValidator, params), tools)
             return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
         },
     })
@@ -528,7 +535,7 @@ export default function (pi: ExtensionAPI): void {
         parameters: RenderProviderBodySchema,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const input = parse(RenderProviderBodyValidator, params)
-            const markdown = renderEntityProviderBody(ctx.cwd, input)
+            const markdown = await renderEntityProviderBody(ctx.cwd, input)
             return { content: [{ type: "text" as const, text: markdown }], details: { markdown } }
         },
     })
@@ -571,7 +578,7 @@ export default function (pi: ExtensionAPI): void {
             const input = parse(InspectGateValidator, params)
             assertArtifactPersistencePrepared(ctx.cwd)
             const tracker = requireTracker(loadIntegrationRoles(ctx.cwd), "inspect_gate")
-            const entity = readWorkflowEntity(ctx.cwd, input.entityDir)
+            const entity = await readWorkflowEntity(ctx.cwd, input.entityDir)
             assertEntityTracker(entity.status, tracker)
             switch (entity.status.entity) {
                 case "epic":
@@ -616,7 +623,7 @@ export default function (pi: ExtensionAPI): void {
             async execute(_id, params, _signal, _onUpdate, ctx) {
                 const input = parse(IntegrationContextValidator, { ...parse(validator, params), operation })
                 resourceIdsMemo.reset()
-                const result = buildIntegrationContext(ctx, input, tools)
+                const result = await buildIntegrationContext(ctx, input, tools)
                 return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
             },
         })
@@ -715,7 +722,7 @@ export default function (pi: ExtensionAPI): void {
     ] as const
     for (const [name, operation, schema, description] of contexts)
         registerContextTool(name, operation, schema, `${description} Never calls a provider or changes configuration.`)
-    const phaseMutation = (
+    const phaseMutation = async (
         ctx: ExtensionContext,
         entityDir: string,
         phase: TargetPhase,
@@ -730,7 +737,7 @@ export default function (pi: ExtensionAPI): void {
             native,
         })
         resourceIdsMemo.reset()
-        const result = buildIntegrationContext(ctx, input, tools)
+        const result = await buildIntegrationContext(ctx, input, tools)
         return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result }
     }
     const githubPhase = "prepare_github_phase_mutation"
@@ -746,7 +753,7 @@ export default function (pi: ExtensionAPI): void {
         async execute(_id, params, _signal, _onUpdate, ctx) {
             const facts = githubPhaseFacts(
                 requireTracker(loadIntegrationRoles(project.resolveRootDir(ctx.cwd)), githubPhase),
-                entityName(readWorkflowEntity(ctx.cwd, params.entityDir)),
+                entityName(await readWorkflowEntity(ctx.cwd, params.entityDir)),
                 parse(GitHubPhaseInputValidator, params.native),
                 tools,
             )
@@ -809,7 +816,7 @@ type WorkflowContextInput = Exclude<
 >
 /** The context one workflow operation returns. */
 type WorkflowContext<I extends WorkflowContextInput = WorkflowContextInput> = ContextFor<
-    ReturnType<typeof readProjectIntegrationContext>,
+    Awaited<ReturnType<typeof readProjectIntegrationContext>>,
     I["operation"]
 > & { target?: "current" | "workflow"; projectRoot?: string }
 /** The response members whose operation covers `O`; a shared case such as `initialize | resume` covers both. */
@@ -843,12 +850,12 @@ export function buildIntegrationContext<I extends WorkflowContextInput>(
     ctx: ExtensionContext,
     input: I,
     tools: McpToolCatalog,
-): WorkflowContext<I>
+): Promise<WorkflowContext<I>>
 export function buildIntegrationContext(
     ctx: ExtensionContext,
     input: IntegrationContextInput,
     tools: McpToolCatalog,
-): IncomingContext | IncomingMergeContext | IncomingProjectContext | WorkflowContext
+): IncomingContext | IncomingMergeContext | IncomingProjectContext | Promise<WorkflowContext>
 export function buildIntegrationContext(ctx: ExtensionContext, input: IntegrationContextInput, tools: McpToolCatalog) {
     if (!IntegrationContextValidator.check(input))
         throw new Error("invalid integration context request: select the exact operation and its required inputs")
@@ -858,7 +865,11 @@ export function buildIntegrationContext(ctx: ExtensionContext, input: Integratio
     return buildWorkflowIntegrationContext(ctx, input, tools)
 }
 
-function buildWorkflowIntegrationContext(ctx: ExtensionContext, input: WorkflowContextInput, tools: McpToolCatalog) {
+async function buildWorkflowIntegrationContext(
+    ctx: ExtensionContext,
+    input: WorkflowContextInput,
+    tools: McpToolCatalog,
+) {
     const selection =
         "target" in input
             ? {
@@ -868,7 +879,7 @@ function buildWorkflowIntegrationContext(ctx: ExtensionContext, input: WorkflowC
             : undefined
     const cwd = selection?.projectRoot ?? ctx.cwd
     try {
-        const result = readProjectIntegrationContext(cwd, input, tools)
+        const result = await readProjectIntegrationContext(cwd, input, tools)
         return { ...result, ...selection }
     } catch (error) {
         if (selection?.target !== "workflow") throw error
@@ -924,7 +935,7 @@ function operationRole(operation: WorkflowContextInput["operation"]): "tracker" 
     }
 }
 
-function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput, tools: McpToolCatalog) {
+async function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput, tools: McpToolCatalog) {
     const operation = input.operation
     const entityDir = "entityDir" in input ? input.entityDir : undefined
     const role = operationRole(operation)
@@ -941,7 +952,7 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
         role === "forge" ? requireForge(roles, name) : roles.forge.state === "on" ? roles.forge.config : undefined
     assertArtifactPersistencePrepared(cwd)
     if (persistsEntityArtifacts(operation)) assertWorkerArtifactsLinked(cwd)
-    const entity = entityDir ? readWorkflowEntity(cwd, entityDir) : undefined
+    const entity = entityDir ? await readWorkflowEntity(cwd, entityDir) : undefined
     // A local Task has no tracker item: tracker steps refuse for it, and others treat the tracker as off.
     const trackedEntity = entity?.status.tracker.provider !== "local"
     if (entity && role === "tracker") requireTrackerItem(entity.status.tracker, name)
@@ -953,9 +964,9 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
     let shipping: GitHubMergeDecision | undefined
     if (input.operation === "shippingMerge") {
         const delivery = requireDelivery(entity!.status, "Shipping")
-        const context = resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
+        const context = await resolveResourceIdsContext(cwd, input.entityDir, "github-pull-request")
         if (context.scope.kind !== "github-pull-request") throw new Error("shipping requires PR addressing")
-        const saved = readCachedResourceIds(context.directory, context.scope)
+        const saved = await readCachedResourceIds(context.directory, context.scope)
         shipping =
             saved && isResourceIdsKind(saved, "github-pull-request")
                 ? shippingReadDecision(
@@ -1012,14 +1023,21 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                 tracker: { ...trackerAddress(configuredTracker!), ...adoptionChecks(configuredTracker!, input.entity) },
             }
         case "initialize":
-        case "resume":
+        case "resume": {
+            // Resuming an entity in this session takes its item up, so the session's list shows it (#562); the daemon
+            // adds nothing when it's already the session's current item. Initialization recorded it when it started.
+            if (input.operation === "resume" && entity)
+                await takeUp(path.join(project.resolveRootDir(cwd), entity.directory))
             return {
                 ...base(input.operation),
+                // The entity's record (Kind, parent, branch, parts, ...) as piton's daemon keeps it: resume reads it here.
+                ...(input.operation === "resume" && entity ? { entity: entity.status } : {}),
                 tracker: trackerCalls(),
                 forge: forgeCalls(),
                 ...(entityTracker ? { phase: phaseSummary(entityTracker, entity!.status.entity) } : {}),
                 blockers: blockerStep("start", entityTracker ? entity!.status.tracker : "trackerOff"),
             }
+        }
         case "artifactProjection":
             return {
                 ...base(input.operation),
@@ -1045,11 +1063,15 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
         case "shippingMerge":
             // A forge operation already required the forge, so shipping always comes with an enabled forge.
             return { ...base(input.operation), shipping: shipping! }
-        case "lifecycleMutation":
-            return {
-                ...base(input.operation),
-                ...lifecycleWrite(entity!.status, configuredTracker!, input.lifecycle, name, resolveTool),
-            }
+        case "lifecycleMutation": {
+            const write = lifecycleWrite(entity!.status, configuredTracker!, input.lifecycle, name, resolveTool)
+            // The Status this write sets is kept as intent now; a blocked Done has no write and nothing to keep.
+            const kept =
+                "mutation" in write
+                    ? await reportItemState(entityPath(cwd, entity!), entity!.status, { lifecycle: input.lifecycle })
+                    : {}
+            return { ...base(input.operation), ...write, ...kept }
+        }
         case "priorityMutation":
             return {
                 ...base(input.operation),
@@ -1060,18 +1082,24 @@ function readProjectIntegrationContext(cwd: string, input: WorkflowContextInput,
                     resolveTool,
                 ),
             }
-        case "phaseMutation":
-            return {
-                ...base(input.operation),
-                ...planPhaseMutation(
-                    configuredTracker!,
-                    trackerItem(entity!.status, name),
-                    targetPhase(input.phase),
-                    input.lifecycle,
-                    input.native,
-                    resolveTool,
-                ),
-            }
+        case "phaseMutation": {
+            const phase = targetPhase(input.phase)
+            const write = planPhaseMutation(
+                configuredTracker!,
+                trackerItem(entity!.status, name),
+                phase,
+                input.lifecycle,
+                input.native,
+                resolveTool,
+            )
+            // The Phase this write sets is kept as intent now; an unchanged Phase has no write and nothing to keep.
+            const kept = write.nativeChanged
+                ? await reportItemState(entityPath(cwd, entity!), entity!.status, {
+                      phase: projectedPhase(input.lifecycle, phase),
+                  })
+                : {}
+            return { ...base(input.operation), ...write, ...kept }
+        }
         case "labelMutation":
             return {
                 ...base(input.operation),
@@ -1251,7 +1279,7 @@ function labelsOrFailure<T>(plan: () => T): T | { state: "invalid"; reason: stri
  */
 function planLabelMutation(
     tracker: TrackerConfig,
-    status: ReturnType<typeof readWorkflowEntity>["status"],
+    status: EntityStatus,
     selection: LabelSelection | undefined,
     current: LabelFacts,
 ) {
@@ -1277,11 +1305,22 @@ function planLabelMutation(
     return { provider: "linear" as const, ...update }
 }
 
-function readWorkflowEntity(cwd: string, raw: string) {
+async function readWorkflowEntity(cwd: string, raw: string) {
     const root = project.resolveRootDir(cwd)
     const resolved = resolveEntityDirectory(root, cwd, raw)
-    return { directory: path.relative(root, resolved), status: readEntityStatus(resolved) }
+    return { directory: path.relative(root, resolved), status: await readEntityStatus(resolved) }
 }
-function entityName(entity: ReturnType<typeof readWorkflowEntity>) {
+
+/** The entity's absolute directory. */
+function entityPath(cwd: string, entity: { directory: string }): string {
+    return path.join(project.resolveRootDir(cwd), entity.directory)
+}
+
+/** The entity, started again in this session: the session takes its item up. */
+async function takeUp(directory: string): Promise<void> {
+    const entity = await readEntity(directory)
+    await startEntity(directory, entity.status, entity)
+}
+function entityName(entity: Awaited<ReturnType<typeof readWorkflowEntity>>) {
     return { name: path.basename(entity.directory), status: entity.status }
 }

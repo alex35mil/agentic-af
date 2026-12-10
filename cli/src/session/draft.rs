@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{SessionKey, record::TrackerItem};
-use crate::{launch::LaunchMode, pi::models::ModelChoice};
+use super::SessionKey;
+use crate::{launch::LaunchMode, pi::models::ModelChoice, relations::TrackerItem};
 
 /// A draft's identity: a UUID the client makes when its prompt box opens, so saves racing the first one never make two.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

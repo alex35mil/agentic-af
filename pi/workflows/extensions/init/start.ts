@@ -31,8 +31,10 @@ import {
     LinearPhaseInputSchema,
     linearPhaseFacts,
     linearPhaseGroup,
+    activityState,
     planActivityWrites,
 } from "../integrations/phase.js"
+import { type KeptStateReport, reportItemState } from "../integrations/kept-state.js"
 import { recordTaskDesign } from "../integrations/plan-tasks/task-design.js"
 import { requireProviderCall } from "../integrations/provider-evidence.js"
 import { EvidenceSchema } from "../integrations/resource-ids/tool.js"
@@ -140,7 +142,7 @@ export type StartTask =
     | Stop
     /** Everything checks out: clean the title and Request and call again with `intake`. */
     | { state: "intakeRequired"; facts: StartFacts; ask?: string }
-    | {
+    | ({
           state: "started"
           directory: string
           branch: { name: string; start: string; target: string }
@@ -148,7 +150,7 @@ export type StartTask =
           next: ProviderMutation[]
           then: string
           skipped?: string[]
-      }
+      } & KeptStateReport)
 
 export interface StartFacts {
     issue: string
@@ -246,17 +248,19 @@ type Routed =
       }
     | Exclude<StartTask, { state: "intakeRequired" | "started" }>
 
-function route(
+async function route(
     root: string,
     tracker: TrackerConfig,
     input: StartTaskInput,
     status: string,
     tools: McpToolCatalog,
-): Routed {
+): Promise<Routed> {
     const { issue, hierarchy, parent, parentPlan } = input.reads
-    const decided = routeIssue(root, tracker, { issue, hierarchy, parent, parentPlan, status }, tools)
-    const facts = issueParent(tracker, { issue, hierarchy, parent, parentPlan }, tools, (reference) =>
-        localParent(root, reference),
+    const decided = await routeIssue(root, tracker, { issue, hierarchy, parent, parentPlan, status }, tools)
+    const facts = (
+        await issueParent(tracker, { issue, hierarchy, parent, parentPlan }, tools, (reference) =>
+            localParent(root, reference),
+        )
     ).facts
     switch (decided.route) {
         case "readRequired":
@@ -375,7 +379,7 @@ async function initialize(
     )
     await seedInitializedEntityResourceIds(initialized, cwd)
     // A planned Task follows its issue's design from the start.
-    if (planned) recordTaskDesign(cwd, { entityDir: initialized.directory, evidence: issue }, tools)
+    if (planned) await recordTaskDesign(cwd, { entityDir: initialized.directory, evidence: issue }, tools)
     return initialized
 }
 
@@ -421,7 +425,7 @@ async function startGitHub(
             state: "stop",
             reason: `#${number} has no item in the configured Project; add it to the Project, or ask the user how to proceed`,
         }
-    const routed = route(root, tracker, input, item.status, tools)
+    const routed = await route(root, tracker, input, item.status, tools)
     if (routed.state !== "ready") return routed
     const priority = item.priority
     if (priority !== undefined && priority !== PRIORITY_NOT_SET && !tracker.fields.priority.values.includes(priority))
@@ -463,7 +467,7 @@ async function startGitHub(
         next.push(call(server, "issue_write", { method: "update", ...address, ...update }, tools))
     next.push(blockerCheckCall(record))
     const gate = planGate(tracker, { provider: "github", names: facts.labels })
-    return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, skipped)
+    return started(tracker, root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, skipped)
 }
 
 /**
@@ -488,7 +492,7 @@ async function startNewGitHub(
         reads.push({ ...asCall(discussion.read, tools), as: "comments", list: true })
     if (reads.length) return { state: "readRequired", reads }
 
-    const routed = route(root, tracker, input, tracker.fields.status.values.todo, tools)
+    const routed = await route(root, tracker, input, tracker.fields.status.values.todo, tools)
     if (routed.state !== "ready") return routed
     const facts: StartFacts = { ...routed.facts, comments: discussionFacts(discussion) }
     const kind = decideKind(routed, tracker, input.intake)
@@ -527,7 +531,7 @@ async function startNewGitHub(
     next.push(...planActivityWrites(tracker, entity, "inProgress", "planning", resolveTool))
     next.push(blockerCheckCall(record))
     const gate = planGate(tracker, { provider: "github", names: facts.labels })
-    return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
+    return started(tracker, root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
 }
 
 function meLogin(server: string, evidence: Static<typeof EvidenceSchema> | undefined, tools: McpToolCatalog) {
@@ -573,7 +577,7 @@ async function startLinear(
     if (reads.length || also.length) return { state: "readRequired", reads, ...(also.length ? { also } : {}) }
 
     // A new issue counts as queued: its create already set In Progress, which routes started work elsewhere.
-    const routed = route(root, tracker, input, created ? tracker.statuses.issues.todo : input.status!, tools)
+    const routed = await route(root, tracker, input, created ? tracker.statuses.issues.todo : input.status!, tools)
     if (routed.state !== "ready") return routed
     const facts: StartFacts = { ...routed.facts, comments: discussionFacts(discussion) }
     const kind = decideKind(routed, tracker, input.intake)
@@ -588,7 +592,14 @@ async function startLinear(
         throw new Error("unreachable: a Linear start records a Linear issue")
     const gate = input.labels ? planGate(tracker, linearGateLabels(input.labels)) : undefined
     if (created)
-        return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, [blockerCheckCall(record)], [])
+        return started(
+            tracker,
+            root,
+            initialized,
+            { ...facts, ...(gate ? { gate } : {}) },
+            [blockerCheckCall(record)],
+            [],
+        )
     // One save: In Progress with Planning (one write with the item's labels), the assignee, and the derived labels.
     const native = input.labels ? linearPhaseFacts(input.labels) : undefined
     const labelFacts = native?.provider === "linear" ? native : undefined
@@ -619,7 +630,7 @@ async function startLinear(
     }
     const next: ProviderMutation[] = [{ tool: activity.tool, arguments: fields }, blockerCheckCall(record)]
     // The label facts are the ones read before this start's writes, so they show a gate the user set.
-    return started(root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
+    return started(tracker, root, initialized, { ...facts, ...(gate ? { gate } : {}) }, next, [])
 }
 
 // Shared ------------------------------------------------------------------------------------------------------------
@@ -645,16 +656,25 @@ function syncUmbrella(root: string, branch: string | undefined): StartTask | und
     }
 }
 
-function started(
+async function started(
+    tracker: TrackerConfig,
     root: string,
     initialized: Awaited<ReturnType<typeof initializeEntity>>,
     facts: StartFacts,
     next: ProviderMutation[],
     skipped: string[],
-): StartTask {
+): Promise<StartTask> {
     const status = initialized.status
     if (status.entity !== "task") throw new Error("unreachable: start_task initializes a Task")
+    // Every start leaves the issue In Progress, with Planning when the tracker shows Phase (its writes, or a new Linear
+    // issue's create): kept now.
+    const kept = await reportItemState(
+        path.join(root, initialized.directory),
+        status,
+        activityState(tracker, "inProgress", "planning"),
+    )
     return {
+        ...kept,
         state: "started",
         directory: path.relative(root, path.join(root, initialized.directory)),
         branch: { name: status.branch.name, start: status.branch.start, target: status.branch.target },

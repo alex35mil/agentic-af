@@ -13,10 +13,11 @@ import { prepareArtifactPersistence } from "../workflows/extensions/__lib/projec
 import { beginPullRequestCreation, recordPullRequestCreation } from "../workflows/extensions/integrations/creation.ts"
 import { buildIntegrationContext } from "../workflows/extensions/integrations/index.ts"
 import {
+    invalidateResourceIds,
     OperationResourceIdsMemo,
-    readResourceIdsCache,
     recordResourceIds,
 } from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
+import { cachedIds, writeEntityStatus, writeRawStatus } from "./fake-daemon.ts"
 import { ResourceIdsToolValidator } from "../workflows/extensions/integrations/resource-ids/tool.ts"
 import {
     readTrackerIssue,
@@ -30,7 +31,7 @@ import {
     pullRequestMismatches,
 } from "../workflows/extensions/integrations/forge/github/find-pull-request.ts"
 import { readTaskPartPullRequests } from "../workflows/extensions/integrations/forge/github/task-parts.ts"
-import { readEntityStatus } from "../workflows/extensions/__lib/entity.ts"
+import { type EntityStatus, readEntity, readEntityStatus, startEntity } from "../workflows/extensions/__lib/entity.ts"
 import {
     evidenceResourceKind,
     shippingReadDecision,
@@ -83,7 +84,7 @@ const issueRead = (title = "Example", issueNumber = 23) => ({
     response: { number: issueNumber, title, body: "Request." },
 })
 
-function fixture() {
+async function fixture() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-resource-ids-")))
     const git = (args: string[]) => cp.execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim()
     git(["init", "-q"])
@@ -130,8 +131,9 @@ function fixture() {
         },
         forge: { provider: "github", repository: repo, head: prScope.head, target: prScope.target },
     }
-    const file = path.join(directory, "metadata.json")
-    fs.writeFileSync(file, JSON.stringify(metadata))
+    await startEntity(directory, metadata as EntityStatus)
+    /** Replaces the Task's status, as a tool's write would. */
+    const write = (status: Record<string, unknown>) => writeEntityStatus(directory, status as EntityStatus)
     // A saved final review round as the review tool leaves it.
     const finalRound = (
         round: number,
@@ -149,17 +151,23 @@ function fixture() {
     return {
         root,
         directory,
-        file,
+        write,
         git,
         metadata,
         finalRound,
         context: () => resolveResourceIdsContext(root, directory, "github-pull-request"),
+        cached: () => cachedIds(directory),
+        /** The Task's status, untyped, as tests poke at its fields. */
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        saved: async (): Promise<any> => structuredClone(await readEntityStatus(directory)),
+        /** The Task's revision: unchanged exactly when nothing wrote it. */
+        revision: async () => (await readEntity(directory)).revision,
         cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
     }
 }
 
 describe("resource ID operations", () => {
-    it("uses native MCP results for exact cached-ID reads", () => {
+    it("uses native MCP results for exact cached-ID reads", async () => {
         const response = { content: [{ type: "text", text: JSON.stringify(pr) }] }
         assert.deepEqual(resourceIdsFromRead(prScope, { ...evidence, response }, mcpTools).value, {
             number: 7,
@@ -172,12 +180,12 @@ describe("resource ID operations", () => {
     })
 
     it("reports missing IDs without lookup instructions or recovery actions", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
-            const result = await resolveResourceIds(f.context(), new OperationResourceIdsMemo())
+            const result = await resolveResourceIds(await f.context(), new OperationResourceIdsMemo())
             assert.equal(result.state, "missing")
             assert.equal("tool" in result, false)
-            assert.equal(readResourceIdsCache(f.directory), undefined)
+            assert.equal(await f.cached(), undefined)
             assert.equal(
                 ResourceIdsToolValidator.check({
                     entityDir: f.directory,
@@ -193,23 +201,23 @@ describe("resource ID operations", () => {
     })
 
     it("uses cached IDs and operation memo without provider capabilities", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             await recordResourceIds(f.directory, [{ scope: prScope, value: { number: 7, url: pr.html_url } }])
             const memo = new OperationResourceIdsMemo()
-            assert.equal((await resolveResourceIds(f.context(), memo)).source, "cache")
-            assert.equal((await resolveResourceIds(f.context(), memo)).source, "operation")
+            assert.equal((await resolveResourceIds(await f.context(), memo)).source, "cache")
+            assert.equal((await resolveResourceIds(await f.context(), memo)).source, "operation")
             memo.reset()
-            assert.equal((await resolveResourceIds(f.context(), memo)).source, "cache")
+            assert.equal((await resolveResourceIds(await f.context(), memo)).source, "cache")
         } finally {
             f.cleanup()
         }
     })
 
     it("records native Project-addition database IDs in the cache and operation memo", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
-            const context = resolveResourceIdsContext(f.root, f.directory, "github-project-item")
+            const context = await resolveResourceIdsContext(f.root, f.directory, "github-project-item")
             const payload = { id: "PVTI_example", item_id: 42, full_database_id: "42" }
             for (const response of [
                 payload,
@@ -238,7 +246,7 @@ describe("resource ID operations", () => {
                 )
                 assert.deepEqual(recorded.value, { itemId: 42 })
                 assert.deepEqual(memo.resolve(context.scope), recorded)
-                assert.deepEqual(readResourceIdsCache(f.directory)!.resourceIds, [recorded])
+                assert.deepEqual((await f.cached())!.resourceIds, [recorded])
             }
         } finally {
             f.cleanup()
@@ -246,13 +254,13 @@ describe("resource ID operations", () => {
     })
 
     it("preserves Project IDs when addition evidence has invalid identity or scope", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
-            const context = resolveResourceIdsContext(f.root, f.directory, "github-project-item")
+            const context = await resolveResourceIdsContext(f.root, f.directory, "github-project-item")
             const memo = new OperationResourceIdsMemo()
             await recordResourceIds(f.directory, [{ scope: itemScope, value: { itemId: 77 } }])
             await resolveResourceIds(context, memo)
-            const before = readResourceIdsCache(f.directory)
+            const before = await f.cached()
             const previous = memo.resolve(context.scope)
             const addition = {
                 tool: "mcp__github__projects_write",
@@ -278,7 +286,7 @@ describe("resource ID operations", () => {
                     ),
                     /invalid Project item ID/,
                 )
-                assert.deepEqual(readResourceIdsCache(f.directory), before)
+                assert.deepEqual(await f.cached(), before)
                 assert.deepEqual(memo.resolve(context.scope), previous)
             }
             for (const invalid of [
@@ -296,7 +304,7 @@ describe("resource ID operations", () => {
                 }).map(([key, value]) => ({ ...addition, arguments: { ...addition.arguments, [key]: value } })),
             ]) {
                 await assert.rejects(recordResourceIdsEvidence(context, invalid, memo, mcpTools))
-                assert.deepEqual(readResourceIdsCache(f.directory), before)
+                assert.deepEqual(await f.cached(), before)
                 assert.deepEqual(memo.resolve(context.scope), previous)
             }
         } finally {
@@ -305,9 +313,9 @@ describe("resource ID operations", () => {
     })
 
     it("records the exact required Project read, and only its Project item ID", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
-            const context = resolveResourceIdsContext(f.root, f.directory, "github-project-item")
+            const context = await resolveResourceIdsContext(f.root, f.directory, "github-project-item")
             await recordResourceIdsEvidence(
                 context,
                 {
@@ -334,7 +342,7 @@ describe("resource ID operations", () => {
                 mcpTools,
             )
             assert.deepEqual(
-                readResourceIdsCache(f.directory)!.resourceIds.map((x) => x.scope.kind),
+                (await f.cached())!.resourceIds.map((x) => x.scope.kind),
                 ["github-project-item"],
             )
             assert.throws(
@@ -359,9 +367,9 @@ describe("resource ID operations", () => {
     })
 
     it("accepts Project evidence without owner_type and rejects a mismatched Project address", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
-            const context = resolveResourceIdsContext(f.root, f.directory, "github-project-item")
+            const context = await resolveResourceIdsContext(f.root, f.directory, "github-project-item")
             const address = { owner: "alex", project_number: 2 }
             const add = {
                 tool: "mcp__github__projects_write",
@@ -395,7 +403,7 @@ describe("resource ID operations", () => {
                     )
                 }, /do not match the required Project/)
 
-            const before = readResourceIdsCache(f.directory)
+            const before = await f.cached()
             for (const changed of mismatches) {
                 const stale = read(24)
                 await assert.rejects(
@@ -407,18 +415,18 @@ describe("resource ID operations", () => {
                     ),
                     /do not match the required Project/,
                 )
-                assert.deepEqual(readResourceIdsCache(f.directory), before)
+                assert.deepEqual(await f.cached(), before)
             }
             const result = await invalidateStaleResourceIds(context, read(24), new OperationResourceIdsMemo(), mcpTools)
             assert.equal(result.state, "missing")
-            assert.deepEqual(readResourceIdsCache(f.directory)!.resourceIds, [])
+            assert.equal(await f.cached(), undefined)
         } finally {
             f.cleanup()
         }
     })
 
-    it("derives the resource kind from the evidence tool and method, naming every accepted one on rejection", () => {
-        const f = fixture()
+    it("derives the resource kind from the evidence tool and method, naming every accepted one on rejection", async () => {
+        const f = await fixture()
         try {
             const kind = (tool: string, method: string | undefined, purpose: "record" | "invalidate" = "record") =>
                 evidenceResourceKind(
@@ -429,12 +437,15 @@ describe("resource ID operations", () => {
                     mcpTools,
                 )
             // An issue read records nothing: GitHub issues are addressed by number.
-            assert.throws(() => kind("mcp__github__issue_read", "get"))
-            assert.equal(kind("mcp__github__projects_get", "get_project_item"), "github-project-item")
-            assert.equal(kind("mcp__github__projects_write", "add_project_item"), "github-project-item")
-            assert.equal(kind("mcp__github__pull_request_read", "get"), "github-pull-request")
-            assert.equal(kind("mcp__github__projects_get", "get_project_item", "invalidate"), "github-project-item")
-            assert.throws(
+            await assert.rejects(() => kind("mcp__github__issue_read", "get"))
+            assert.equal(await kind("mcp__github__projects_get", "get_project_item"), "github-project-item")
+            assert.equal(await kind("mcp__github__projects_write", "add_project_item"), "github-project-item")
+            assert.equal(await kind("mcp__github__pull_request_read", "get"), "github-pull-request")
+            assert.equal(
+                await kind("mcp__github__projects_get", "get_project_item", "invalidate"),
+                "github-project-item",
+            )
+            await assert.rejects(
                 () => kind("mcp__github__projects_list", "list_project_items"),
                 (error: Error) =>
                     /doesn't accept evidence from mcp__github__projects_list \(method list_project_items\)/.test(
@@ -445,38 +456,38 @@ describe("resource ID operations", () => {
                     !/issue_read/.test(error.message.split("accepted evidence:")[1]) &&
                     /mcp__github__pull_request_read \(method get\)/.test(error.message),
             )
-            assert.throws(() => kind("mcp__github__projects_get", "get_project_field"), /accepted evidence/)
+            await assert.rejects(() => kind("mcp__github__projects_get", "get_project_field"), /accepted evidence/)
             // An issue read can't prove stale IDs, so invalidation names only the reads that can.
-            assert.throws(
+            await assert.rejects(
                 () => kind("mcp__github__issue_read", "get", "invalidate"),
                 (error: Error) =>
                     !/issue_read/.test(error.message.split("accepted evidence:")[1]) &&
                     /projects_get \(method get_project_item\)/.test(error.message),
             )
             // Linear tools aren't accepted for a GitHub-tracked entity.
-            assert.throws(() => kind("mcp__linear__get_issue", undefined), /accepted evidence/)
+            await assert.rejects(() => kind("mcp__linear__get_issue", undefined), /accepted evidence/)
         } finally {
             f.cleanup()
         }
     })
 
     it("removes only proven-stale IDs without finding replacements", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             const memo = new OperationResourceIdsMemo()
-            await selectPullRequestResourceIds(f.context(), evidence, memo, mcpTools)
+            await selectPullRequestResourceIds(await f.context(), evidence, memo, mcpTools)
             await recordResourceIds(f.directory, [{ scope: itemScope, value: { itemId: 42 } }])
             await assert.rejects(
-                invalidateStaleResourceIds(f.context(), { ...evidence, response: "403 denied" }, memo, mcpTools),
+                invalidateStaleResourceIds(await f.context(), { ...evidence, response: "403 denied" }, memo, mcpTools),
                 /Provider evidence requires an object response/,
             )
             await assert.rejects(
-                invalidateStaleResourceIds(f.context(), evidence, memo, mcpTools),
+                invalidateStaleResourceIds(await f.context(), evidence, memo, mcpTools),
                 /confirms the cached relationship/,
             )
-            assert.equal(readResourceIdsCache(f.directory)!.resourceIds.length, 2)
+            assert.equal((await f.cached())!.resourceIds.length, 2)
             const result = await invalidateStaleResourceIds(
-                f.context(),
+                await f.context(),
                 { ...evidence, response: { ...pr, head: { ...pr.head, ref: "changed" } } },
                 memo,
                 mcpTools,
@@ -484,17 +495,19 @@ describe("resource ID operations", () => {
             assert.equal(result.state, "missing")
             assert.equal("tool" in result, false)
             assert.deepEqual(
-                readResourceIdsCache(f.directory)!.resourceIds.map((x) => x.scope.kind),
+                (await f.cached())!.resourceIds.map((x) => x.scope.kind),
                 ["github-project-item"],
             )
-            assert.deepEqual(fs.readdirSync(f.directory).sort(), ["metadata.json", "resource-ids.json"])
+            // The stale PR left the Task; nothing lands in its folder.
+            assert.deepEqual((await readEntity(f.directory)).pullRequests, [])
+            assert.deepEqual(fs.readdirSync(f.directory).sort(), [])
         } finally {
             f.cleanup()
         }
     })
 
     it("checks the recorded PR and local head directly for merge and completion", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             f.git(["add", "."])
             f.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Fixture"])
@@ -502,7 +515,7 @@ describe("resource ID operations", () => {
             const sha = f.git(["rev-parse", prScope.head])
             const actual = { ...pr, head: { ...pr.head, sha }, merged: false }
             const read = { ...evidence, response: actual }
-            await selectPullRequestResourceIds(f.context(), read, new OperationResourceIdsMemo(), mcpTools)
+            await selectPullRequestResourceIds(await f.context(), read, new OperationResourceIdsMemo(), mcpTools)
             const decision = shippingReadDecision(prScope, read, sha, 7, mcpTools)
             assert.deepEqual(decision, {
                 state: "merge-needed",
@@ -513,7 +526,7 @@ describe("resource ID operations", () => {
                     expectedHeadSha: sha,
                 },
             })
-            const context = buildIntegrationContext(
+            const context = await buildIntegrationContext(
                 { cwd: f.root } as never,
                 {
                     operation: "shippingMerge",
@@ -535,7 +548,7 @@ describe("resource ID operations", () => {
                 assert.equal(shippingReadDecision(prScope, { ...read, response }, sha, 7, mcpTools).state, "blocked")
             const selected = { ...actual, number: 8, html_url: "https://github.com/alex/example/pull/8" }
             await selectPullRequestResourceIds(
-                f.context(),
+                await f.context(),
                 {
                     ...read,
                     arguments: { ...read.arguments, pullNumber: 8 },
@@ -544,7 +557,7 @@ describe("resource ID operations", () => {
                 new OperationResourceIdsMemo(),
                 mcpTools,
             )
-            const mismatch = buildIntegrationContext(
+            const mismatch = await buildIntegrationContext(
                 { cwd: f.root } as never,
                 {
                     operation: "shippingMerge",
@@ -561,7 +574,7 @@ describe("resource ID operations", () => {
     })
 
     it("refuses a second PR intent and never creates one for an Epic", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             await assert.rejects(
                 beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools),
@@ -569,21 +582,18 @@ describe("resource ID operations", () => {
             )
             const epicDir = path.join(f.root, ".piton/.local/epics/9-rollout")
             fs.mkdirSync(epicDir, { recursive: true })
-            fs.writeFileSync(
-                path.join(epicDir, "metadata.json"),
-                JSON.stringify({
-                    slug: "rollout",
-                    title: "Rollout",
-                    entity: "epic",
-                    base: "main",
-                    tracker: {
-                        provider: "github",
-                        repository: repo,
-                        external: { issueNumber: 9 },
-                        planComment: { state: "unpublished" },
-                    },
-                }),
-            )
+            await startEntity(epicDir, {
+                slug: "rollout",
+                title: "Rollout",
+                entity: "epic",
+                base: "main",
+                tracker: {
+                    provider: "github",
+                    repository: repo,
+                    external: { issueNumber: 9 },
+                    planComment: { state: "unpublished" },
+                },
+            })
             await assert.rejects(
                 beginPullRequestCreation(f.root, epicDir, {}, mcpTools),
                 /this Epic has no umbrella branch/,
@@ -591,24 +601,21 @@ describe("resource ID operations", () => {
             // A parent Task without an umbrella branch has nothing to deliver either: its subtasks deliver.
             const parentDir = path.join(f.root, ".piton/.local/tasks/8-split")
             fs.mkdirSync(parentDir, { recursive: true })
-            fs.writeFileSync(
-                path.join(parentDir, "metadata.json"),
-                JSON.stringify({
-                    slug: "split",
-                    title: "Split",
-                    entity: "parentTask",
-                    kind: "feature",
-                    parent: { kind: "none" },
-                    tracker: {
-                        provider: "github",
-                        repository: repo,
-                        external: { issueNumber: 8 },
-                        planComment: { state: "unpublished" },
-                    },
-                    base: "main",
-                    accepted: { relation: "none", tasks: [] },
-                }),
-            )
+            await startEntity(parentDir, {
+                slug: "split",
+                title: "Split",
+                entity: "parentTask",
+                kind: "feature",
+                parent: { kind: "none" },
+                tracker: {
+                    provider: "github",
+                    repository: repo,
+                    external: { issueNumber: 8 },
+                    planComment: { state: "unpublished" },
+                },
+                base: "main",
+                accepted: { relation: "none", tasks: [] },
+            })
             await assert.rejects(
                 beginPullRequestCreation(f.root, parentDir, {}, mcpTools),
                 /this parent Task has no umbrella branch/,
@@ -619,12 +626,12 @@ describe("resource ID operations", () => {
     })
 
     it("creates a new PR only after the newest final review cycle finished", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             delete f.metadata.forge
-            const reset = () => fs.writeFileSync(f.file, JSON.stringify(f.metadata))
+            const reset = () => f.write(f.metadata)
             const begin = () => beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools)
-            reset()
+            await reset()
             await assert.rejects(begin(), /no final review has run/)
             f.finalRound(1, "blocked")
             await assert.rejects(begin(), /final-001 blocked/)
@@ -635,10 +642,10 @@ describe("resource ID operations", () => {
             f.finalRound(3, "blocked", { kind: "verification", of: 1 })
             assert.equal((await begin()).state, "intent")
             // A newer blocked review without its verification refuses, though an older cycle finished.
-            reset()
+            await reset()
             f.finalRound(4, "blocked", { kind: "review", newReview: "Behavior changed." })
             await assert.rejects(begin(), /final-004 blocked/)
-            assert.equal("forge" in JSON.parse(fs.readFileSync(f.file, "utf8")), false)
+            assert.equal("forge" in (await f.saved()), false)
             f.finalRound(5, "approved", { kind: "verification", of: 4 })
             assert.equal((await begin()).state, "intent")
         } finally {
@@ -647,30 +654,30 @@ describe("resource ID operations", () => {
     })
 
     it("saves no PR intent when the configured create tool is unavailable", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             delete f.metadata.forge
-            fs.writeFileSync(f.file, JSON.stringify(f.metadata))
+            await f.write(f.metadata)
             f.finalRound(1, "approved")
-            const before = fs.readFileSync(f.file, "utf8")
+            const before = await f.revision()
             await assert.rejects(
                 beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, new Map()),
                 /create_pull_request/,
             )
-            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+            assert.equal(await f.revision(), before)
         } finally {
             f.cleanup()
         }
     })
 
     it("opens the PR with the tracker issue's current title and saves it with the intent", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             delete f.metadata.forge
-            const reset = () => fs.writeFileSync(f.file, JSON.stringify(f.metadata))
-            reset()
+            const reset = () => f.write(f.metadata)
+            await reset()
             f.finalRound(1, "approved")
-            const before = fs.readFileSync(f.file, "utf8")
+            const before = await f.revision()
             // Without a read, or with a read of another issue, nothing is written.
             await assert.rejects(beginPullRequestCreation(f.root, f.directory, {}, mcpTools), /fresh read/)
             await assert.rejects(
@@ -682,7 +689,7 @@ describe("resource ID operations", () => {
                 beginPullRequestCreation(f.root, f.directory, { evidence: untitled }, mcpTools),
                 /one-line title/,
             )
-            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+            assert.equal(await f.revision(), before)
 
             // The issue was retitled after initialization: the PR and metadata follow it.
             const begun = await beginPullRequestCreation(
@@ -693,7 +700,7 @@ describe("resource ID operations", () => {
             )
             assert.equal(begun.mutation.arguments.title, "Retitled")
             assert.deepEqual(begun.title, { state: "updated", from: "Example", to: "Retitled" })
-            const saved = JSON.parse(fs.readFileSync(f.file, "utf8"))
+            const saved = await f.saved()
             assert.equal(saved.title, "Retitled")
             assert.equal(saved.forge.head, prScope.head)
             // Recording checks the create against the synced title.
@@ -707,8 +714,9 @@ describe("resource ID operations", () => {
                 1,
             )
 
-            // An unchanged title reports unchanged.
-            reset()
+            // An unchanged title reports unchanged: the PR is forgotten, as a stale one would be, and the intent reset.
+            await invalidateResourceIds(f.directory, prScope)
+            await reset()
             const same = await beginPullRequestCreation(f.root, f.directory, { evidence: issueRead() }, mcpTools)
             assert.deepEqual(same.title, { state: "unchanged" })
         } finally {
@@ -717,19 +725,19 @@ describe("resource ID operations", () => {
     })
 
     it("opens a part's PR with its own title, never the tracker issue's", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             const { forge: _forge, ...whole } = f.metadata
             const working = { ...whole, parts: { shipped: [], current: { state: "working", branch: prScope.head } } }
-            fs.writeFileSync(f.file, JSON.stringify(working))
+            await f.write(working)
             f.finalRound(1, "approved")
-            const before = fs.readFileSync(f.file, "utf8")
+            const before = await f.revision()
             await assert.rejects(beginPullRequestCreation(f.root, f.directory, {}, mcpTools), /needs partTitle/)
             await assert.rejects(
                 beginPullRequestCreation(f.root, f.directory, { evidence: issueRead(), partTitle: "Part" }, mcpTools),
                 /pass partTitle, not a tracker issue read/,
             )
-            assert.equal(fs.readFileSync(f.file, "utf8"), before)
+            assert.equal(await f.revision(), before)
 
             const begun = await beginPullRequestCreation(
                 f.root,
@@ -739,7 +747,7 @@ describe("resource ID operations", () => {
             )
             assert.equal(begun.mutation.arguments.title, "Split the start tool")
             assert.deepEqual(begun.title, { state: "unchanged" })
-            const saved = JSON.parse(fs.readFileSync(f.file, "utf8"))
+            const saved = await f.saved()
             // The Task's own title and top-level intent stay untouched: the part keeps its own.
             assert.equal(saved.title, "Example")
             assert.equal("forge" in saved, false)
@@ -774,17 +782,21 @@ describe("resource ID operations", () => {
                 { number: 7, url: pr.html_url },
             )
 
+            // The part's PR is the Task's part 1, with its title.
+            assert.deepEqual(
+                (await readEntity(f.directory)).pullRequests.map((pull) => [pull.number, pull.part]),
+                [[7, { order: 1, title: "Split the start tool" }]],
+            )
+
             // A whole Task refuses a part title.
-            fs.writeFileSync(f.file, JSON.stringify(whole))
+            await invalidateResourceIds(f.directory, prScope)
+            await f.write(whole)
             await assert.rejects(
                 beginPullRequestCreation(f.root, f.directory, { evidence: issueRead(), partTitle: "Part" }, mcpTools),
                 /partTitle is for a Task that ships in parts/,
             )
             // Between parts there's no branch to open a PR for.
-            fs.writeFileSync(
-                f.file,
-                JSON.stringify({ ...whole, parts: { shipped: [], current: { state: "between" } } }),
-            )
+            await f.write({ ...whole, parts: { shipped: [], current: { state: "between" } } })
             await assert.rejects(
                 beginPullRequestCreation(f.root, f.directory, { partTitle: "Part" }, mcpTools),
                 /between parts/,
@@ -794,7 +806,7 @@ describe("resource ID operations", () => {
         }
     })
 
-    it("reads a standalone Task Linear issue's title by its stored UUID", () => {
+    it("reads a standalone Task Linear issue's title by its stored UUID", async () => {
         const record = {
             provider: "linear" as const,
             resource: "issue" as const,
@@ -817,7 +829,7 @@ describe("resource ID operations", () => {
         )
     })
 
-    it("reads a Linear Epic's title from its Project's name", () => {
+    it("reads a Linear Epic's title from its Project's name", async () => {
         const record = {
             provider: "linear" as const,
             resource: "project" as const,
@@ -842,7 +854,7 @@ describe("resource ID operations", () => {
     })
 
     it("opens, records, and ships an umbrella Epic's PR from its umbrella branch to its base", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             f.git(["add", "."])
             f.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Fixture"])
@@ -864,8 +876,7 @@ describe("resource ID operations", () => {
                     planComment: { state: "unpublished" },
                 },
             }
-            const metadataFile = path.join(epicDir, "metadata.json")
-            fs.writeFileSync(metadataFile, JSON.stringify(epic))
+            await startEntity(epicDir, epic as EntityStatus)
             // Like a Task, a new PR needs the parent's finished final review.
             await assert.rejects(
                 beginPullRequestCreation(f.root, epicDir, { evidence: issueRead("Rollout", 9) }, mcpTools),
@@ -888,7 +899,7 @@ describe("resource ID operations", () => {
                 base: "main",
                 title: "Rollout, retitled",
             })
-            const saved = readEntityStatus(epicDir)
+            const saved = await readEntityStatus(epicDir)
             assert.equal(saved.title, "Rollout, retitled")
             assert.deepEqual(saved.entity === "epic" && saved.umbrella, {
                 name: branch,
@@ -907,7 +918,7 @@ describe("resource ID operations", () => {
             }
             const recorded = await recordPullRequestCreation(f.root, epicDir, created, mcpTools)
             assert.deepEqual(recorded.resourceIds[0].value, { number: 12, url })
-            const scope = resolveResourceIdsContext(f.root, epicDir, "github-pull-request").scope
+            const scope = (await resolveResourceIdsContext(f.root, epicDir, "github-pull-request")).scope
             assert.deepEqual(scope.kind === "github-pull-request" && [scope.head, scope.target], [branch, "main"])
 
             const sha = f.git(["rev-parse", branch])
@@ -922,7 +933,7 @@ describe("resource ID operations", () => {
                     head: { ref: branch, sha, repo: { full_name: "alex/example" } },
                 },
             }
-            const context = buildIntegrationContext(
+            const context = await buildIntegrationContext(
                 { cwd: f.root } as never,
                 { operation: "shippingMerge", entityDir: epicDir, evidence: read },
                 mcpTools,
@@ -933,24 +944,21 @@ describe("resource ID operations", () => {
                 arguments: { ...repo, pullNumber: 12, merge_method: "squash", expectedHeadSha: sha },
             })
             // The intent must run from the umbrella branch to the base.
-            fs.writeFileSync(
-                metadataFile,
-                JSON.stringify({
-                    ...epic,
-                    umbrella: {
-                        name: branch,
-                        forge: { provider: "github", repository: repo, head: branch, target: "dev" },
-                    },
-                }),
-            )
-            assert.throws(() => readEntityStatus(epicDir), /from the umbrella branch to the base/)
+            await writeRawStatus(epicDir, {
+                ...(await readEntityStatus(epicDir)),
+                umbrella: {
+                    name: branch,
+                    forge: { provider: "github", repository: repo, head: branch, target: "dev" },
+                },
+            })
+            await assert.rejects(() => readEntityStatus(epicDir), /from the umbrella branch to the base/)
         } finally {
             f.cleanup()
         }
     })
 
     it("keeps the stored title when there is no tracker issue to read", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             f.finalRound(1, "approved")
             const { forge: _forge, ...withoutForge } = f.metadata
@@ -959,7 +967,8 @@ describe("resource ID operations", () => {
                 read?: ReturnType<typeof issueRead>,
                 directory = f.directory,
             ) => {
-                fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata))
+                fs.mkdirSync(directory, { recursive: true })
+                await writeEntityStatus(directory, metadata as EntityStatus)
                 return beginPullRequestCreation(f.root, directory, read ? { evidence: read } : {}, mcpTools)
             }
             // A local Task has no issue: a read is refused, and the stored title stands.
@@ -985,10 +994,10 @@ describe("resource ID operations", () => {
 
     for (const format of ["payload", "mcpText", "mcpStructured"] as const) {
         it(`records creation and selection locally after one submission commit (${format})`, async () => {
-            const f = fixture()
+            const f = await fixture()
             try {
                 delete f.metadata.forge
-                fs.writeFileSync(f.file, JSON.stringify(f.metadata))
+                await f.write(f.metadata)
                 f.finalRound(1, "approved")
                 f.git(["add", "."])
                 f.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Submission"])
@@ -997,8 +1006,8 @@ describe("resource ID operations", () => {
                     tool: "mcp__github__create_pull_request",
                     arguments: { ...repo, head: prScope.head, base: prScope.target, title: "Example" },
                 })
-                const intent = fs.readFileSync(f.file, "utf8")
-                assert.deepEqual(JSON.parse(intent).forge, {
+                const intent = await f.revision()
+                assert.deepEqual((await f.saved()).forge, {
                     provider: "github",
                     repository: repo,
                     head: prScope.head,
@@ -1027,11 +1036,16 @@ describe("resource ID operations", () => {
                         error.message.includes("mcp__github__create_pull_request") &&
                         error.message.includes("got create_pull_request"),
                 )
-                assert.equal(readResourceIdsCache(f.directory), undefined)
+                assert.equal(await f.cached(), undefined)
                 const result = await recordPullRequestCreation(f.root, f.directory, created, mcpTools)
                 assert.deepEqual(Object.keys(result).sort(), ["entity", "resourceIds"])
+                // Opened: the daemon keeps the PR open, as the tool set it.
+                assert.deepEqual(
+                    (await readEntity(f.directory)).pullRequests.map((pull) => [pull.number, pull.state?.value]),
+                    [[7, "open"]],
+                )
                 assert.deepEqual(result.resourceIds[0].value, { number: 7, url: pr.html_url })
-                const recorded = readResourceIdsCache(f.directory)
+                const recorded = await f.cached()
                 await assert.rejects(
                     recordPullRequestCreation(
                         f.root,
@@ -1045,10 +1059,16 @@ describe("resource ID operations", () => {
                     ),
                     /MCP error/,
                 )
-                assert.deepEqual(readResourceIdsCache(f.directory), recorded)
-                await selectPullRequestResourceIds(f.context(), evidence, new OperationResourceIdsMemo(), mcpTools)
-                assert.equal(fs.readFileSync(f.file, "utf8"), intent)
-                assert.deepEqual(fs.readdirSync(f.directory).sort(), ["metadata.json", "resource-ids.json", "reviews"])
+                assert.deepEqual(await f.cached(), recorded)
+                await selectPullRequestResourceIds(
+                    await f.context(),
+                    evidence,
+                    new OperationResourceIdsMemo(),
+                    mcpTools,
+                )
+                // Recording the PR is a relation; the Task's own state is untouched, and nothing lands in its folder.
+                assert.equal(await f.revision(), intent)
+                assert.deepEqual(fs.readdirSync(f.directory).sort(), ["reviews"])
                 assert.equal(f.git(["rev-list", "--count", "HEAD"]), "1")
                 assert.equal(f.git(["status", "--porcelain"]), "")
                 assert.equal(f.git(["ls-files", "--", ".piton/.local"]), "")
@@ -1059,7 +1079,7 @@ describe("resource ID operations", () => {
     }
 
     it("finds a Task's part PRs by the tracker's native link, never by title", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             fs.writeFileSync(
                 path.join(f.root, ".piton/mcp.json"),
@@ -1217,7 +1237,7 @@ describe("resource ID operations", () => {
     })
 
     it("links the recorded PR to its issue and confirms it from GitHub's closing references", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             fs.writeFileSync(
                 path.join(f.root, ".piton/mcp.json"),
@@ -1230,7 +1250,7 @@ describe("resource ID operations", () => {
                     },
                 }),
             )
-            const status = readEntityStatus(f.directory)
+            const status = await readEntityStatus(f.directory)
             assert.ok(status.entity === "task")
             // A fake GitHub: whether the PR references issue #23, and whether a link request applies or fails.
             const github = (linked: boolean, link: "applies" | "ignored" | "fails") => {
@@ -1302,7 +1322,7 @@ describe("resource ID operations", () => {
     })
 
     it("finds the PR among the issue's linked PRs first, then by head and base", async () => {
-        const f = fixture()
+        const f = await fixture()
         try {
             fs.writeFileSync(
                 path.join(f.root, ".piton/mcp.json"),
@@ -1319,7 +1339,7 @@ describe("resource ID operations", () => {
             f.git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Fixture"])
             f.git(["branch", prScope.head])
             const sha = f.git(["rev-parse", prScope.head])
-            const status = readEntityStatus(f.directory)
+            const status = await readEntityStatus(f.directory)
             assert.ok(status.entity === "task")
             const node = (number: number, overrides: Record<string, unknown> = {}) => ({
                 number,
@@ -1431,7 +1451,7 @@ describe("resource ID operations", () => {
         }
     })
 
-    it("matches a PR by one rule: the head commit counts only when given", () => {
+    it("matches a PR by one rule: the head commit counts only when given", async () => {
         const intent = { repository: { owner: "alex", repo: "example" }, head: "23-example", target: "main" }
         const shape = {
             headRepository: "alex/example",

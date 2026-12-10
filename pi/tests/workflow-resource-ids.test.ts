@@ -1,28 +1,27 @@
 import "./host-runtime.ts"
 
 import assert from "node:assert/strict"
-import * as cp from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { describe, it } from "node:test"
 
+import { readEntity, startEntity } from "../workflows/extensions/__lib/entity.ts"
 import {
     gitHubResourceNumber,
     invalidateResourceIds,
     OperationResourceIdsMemo,
     parseResourceIds,
-    RESOURCE_IDS_CACHE_FILE,
-    ResourceIdsCacheValidator,
-    readResourceIdsCache,
+    readCachedResourceIds,
     recordResourceIds,
     resolveCachedResourceIds,
 } from "../workflows/extensions/integrations/resource-ids/resource-ids.ts"
+import { fakeDaemon } from "./fake-daemon.ts"
 
 const entity = "7-example"
 const common = { entity, mcpServer: "github" }
 const repository = { owner: "alex", repo: "example" }
-// The removed `github-issue` kind, as caches written before its removal hold it: the reader rejects it.
+// The removed `github-issue` kind: the parser rejects it.
 const staleIssue = {
     scope: { ...common, kind: "github-issue", repository, issueNumber: 23 },
     value: { issueId: 5644393424, url: "https://github.com/alex/example/issues/23" },
@@ -38,7 +37,7 @@ const projectItem = {
     value: { itemId: 258514508 },
 }
 const pullRequest = {
-    scope: { ...common, kind: "github-pull-request" as const, repository, head: "task-branch", target: "main" },
+    scope: { ...common, kind: "github-pull-request" as const, repository, head: "7-example", target: "main" },
     value: { number: 3, url: "https://github.com/alex/example/pull/3" },
 }
 const linearProject = {
@@ -63,66 +62,79 @@ const linearIssue = {
     value: { identifier: "ENG-42", url: "https://linear.app/example/issue/ENG-42/work" },
 }
 
-function fixture() {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-resourceIds-"))
-    return { directory, cleanup: () => fs.rmSync(directory, { recursive: true, force: true }) }
+/** A started standalone Task `7-example` with no IDs recorded. */
+async function fixture() {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-resourceIds-")))
+    const directory = path.join(root, ".piton/.local/tasks", entity)
+    fs.mkdirSync(directory, { recursive: true })
+    await startEntity(directory, {
+        entity: "task",
+        slug: "example",
+        title: "Example",
+        kind: "chore",
+        parent: { kind: "none" },
+        branch: { state: "ready", name: "7-example", start: "main", target: "main", source: "generated" },
+        tracker: {
+            provider: "github",
+            repository,
+            external: { issueNumber: 7 },
+            planComment: { state: "unpublished" },
+        },
+    })
+    const stored = async () => (await readEntity(directory)).resourceIds
+    return { root, directory, stored, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
-function writeRaw(directory: string, raw: unknown) {
-    const file = path.join(directory, RESOURCE_IDS_CACHE_FILE)
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify(raw))
-}
-
-describe("local resource IDs storage", () => {
-    it("reads an absent cache without creating files or fetching resources", async () => {
-        const { directory, cleanup } = fixture()
+describe("recorded resource IDs", () => {
+    it("starts with none, and reading writes nothing", async () => {
+        const { directory, stored, cleanup } = await fixture()
         try {
-            assert.equal(readResourceIdsCache(directory), undefined)
+            const revision = (await readEntity(directory)).revision
+            assert.deepEqual(await stored(), [])
             assert.equal(await resolveCachedResourceIds(directory, projectItem.scope), undefined)
-            assert.deepEqual(fs.readdirSync(directory), [])
+            assert.equal(await resolveCachedResourceIds(directory, pullRequest.scope), undefined)
+            assert.equal((await readEntity(directory)).revision, revision)
         } finally {
             cleanup()
         }
     })
 
-    it("records strict provider variants and reuses exact scopes", async () => {
-        const { directory, cleanup } = fixture()
+    it("records each kind under its exact scope; a PR as the entity's PR", async () => {
+        const { root, directory, stored, cleanup } = await fixture()
         try {
             const resourceIds = [projectItem, pullRequest, linearProject, linearIssue]
             await recordResourceIds(directory, resourceIds)
-            assert.equal(ResourceIdsCacheValidator.check(readResourceIdsCache(directory)), true)
-            for (const ids of resourceIds) {
-                assert.deepEqual(await resolveCachedResourceIds(directory, ids.scope), ids)
-            }
+            for (const ids of resourceIds) assert.deepEqual(await resolveCachedResourceIds(directory, ids.scope), ids)
+            // The PR is the entity's, not a cached ID.
+            assert.deepEqual(
+                (await stored()).map((ids) => ids.scope.kind),
+                ["github-project-item", "linear-project", "linear-issue"],
+            )
+            const pulls = fakeDaemon.source(root).pullRequests.map((pull) => [pull.repository, pull.number, pull.head])
+            assert.deepEqual(pulls, [["alex/example", 3, "7-example"]])
+            // What a read returns is a copy.
             const returned = await resolveCachedResourceIds(directory, projectItem.scope)
             returned!.scope.entity = "changed"
-            assert.equal(readResourceIdsCache(directory)!.entity, entity)
+            assert.equal((await stored())[0].scope.entity, entity)
         } finally {
             cleanup()
         }
     })
 
-    it("queues full parallel updates and preserves other valid entries", async () => {
-        const { directory, cleanup } = fixture()
+    it("replaces the same kind and keeps the others", async () => {
+        const { directory, cleanup } = await fixture()
         try {
-            await Promise.all(
-                [projectItem, pullRequest, linearProject, linearIssue].map((ids) =>
-                    recordResourceIds(directory, [ids]),
-                ),
-            )
-            assert.equal(readResourceIdsCache(directory)!.resourceIds.length, 4)
+            await recordResourceIds(directory, [projectItem, linearProject])
             await recordResourceIds(directory, [{ ...projectItem, value: { itemId: 42 } }])
             assert.deepEqual(await resolveCachedResourceIds(directory, linearProject.scope), linearProject)
-            assert.deepEqual(await resolveCachedResourceIds(directory, pullRequest.scope), pullRequest)
             assert.deepEqual((await resolveCachedResourceIds(directory, projectItem.scope))!.value, { itemId: 42 })
         } finally {
             cleanup()
         }
     })
 
-    it("discards only the mismatched kind when configuration or semantic scope changes", async () => {
-        const { directory, cleanup } = fixture()
+    it("drops only the mismatched kind when configuration or semantic scope changes", async () => {
+        const { directory, stored, cleanup } = await fixture()
         try {
             for (const scope of [
                 { ...projectItem.scope, mcpServer: "other" },
@@ -131,9 +143,9 @@ describe("local resource IDs storage", () => {
                 { ...projectItem.scope, project: { ...projectItem.scope.project, number: 4 } },
                 { ...projectItem.scope, project: { ...projectItem.scope.project, ownerType: "org" } },
             ]) {
-                await recordResourceIds(directory, [pullRequest, projectItem])
+                await recordResourceIds(directory, [linearProject, projectItem])
                 assert.equal(await resolveCachedResourceIds(directory, scope), undefined)
-                assert.deepEqual(readResourceIdsCache(directory)!.resourceIds, [pullRequest])
+                assert.deepEqual(await stored(), [linearProject])
             }
             await recordResourceIds(directory, [linearIssue])
             assert.equal(
@@ -143,6 +155,7 @@ describe("local resource IDs storage", () => {
                 }),
                 undefined,
             )
+            // A PR on another target isn't the recorded one.
             await recordResourceIds(directory, [pullRequest])
             assert.equal(await resolveCachedResourceIds(directory, { ...pullRequest.scope, target: "epic" }), undefined)
         } finally {
@@ -150,79 +163,30 @@ describe("local resource IDs storage", () => {
         }
     })
 
-    it("does not use another entity's structurally valid cache", async () => {
-        const { directory, cleanup } = fixture()
+    it("refuses IDs for another entity", async () => {
+        const { directory, cleanup } = await fixture()
         try {
-            await recordResourceIds(directory, [projectItem])
-            const scope = { ...projectItem.scope, entity: "8-other" }
-            assert.equal(await resolveCachedResourceIds(directory, scope), undefined)
-            await recordResourceIds(directory, [{ ...projectItem, scope }])
-            assert.equal(readResourceIdsCache(directory)!.entity, "8-other")
-            assert.equal(await resolveCachedResourceIds(directory, projectItem.scope), undefined)
+            await assert.rejects(
+                recordResourceIds(directory, [{ ...projectItem, scope: { ...projectItem.scope, entity: "8-other" } }]),
+                /8-other/,
+            )
+            assert.equal(await readCachedResourceIds(directory, projectItem.scope), undefined)
         } finally {
             cleanup()
         }
     })
 
-    it("invalidates only the exact confirmed stale scope", async () => {
-        const { directory, cleanup } = fixture()
+    it("invalidates only the exact confirmed stale scope; a stale PR leaves the entity", async () => {
+        const { root, directory, stored, cleanup } = await fixture()
         try {
             await recordResourceIds(directory, [pullRequest, projectItem])
             await invalidateResourceIds(directory, { ...projectItem.scope, issueNumber: 24 })
-            assert.equal(readResourceIdsCache(directory)!.resourceIds.length, 2)
+            assert.equal((await stored()).length, 1)
             await invalidateResourceIds(directory, projectItem.scope)
-            assert.deepEqual(readResourceIdsCache(directory)!.resourceIds, [pullRequest])
-        } finally {
-            cleanup()
-        }
-    })
-
-    it("rejects malformed JSON, extra fields, duplicate kinds, and wrong entry ownership without rewriting", async () => {
-        const { directory, cleanup } = fixture()
-        try {
-            const file = path.join(directory, RESOURCE_IDS_CACHE_FILE)
-            for (const raw of [
-                { entity, resourceIds: [pullRequest], status: "Done" },
-                { entity, resourceIds: [{ ...pullRequest, value: { ...pullRequest.value, body: "snapshot" } }] },
-                { entity, resourceIds: [pullRequest, pullRequest] },
-                { entity: "wrong", resourceIds: [pullRequest] },
-                { entity, resourceIds: [{ ...pullRequest, scope: { ...pullRequest.scope, priority: "High" } }] },
-                // A cache written before the `github-issue` kind was removed: the message says to delete it.
-                { entity, resourceIds: [staleIssue, projectItem] },
-            ]) {
-                writeRaw(directory, raw)
-                const before = fs.readFileSync(file, "utf-8")
-                assert.throws(() => readResourceIdsCache(directory), /invalid resource IDs cache/)
-                await assert.rejects(recordResourceIds(directory, [projectItem]), /invalid resource IDs cache/)
-                assert.equal(fs.readFileSync(file, "utf-8"), before)
-            }
-            fs.writeFileSync(file, "{")
-            assert.throws(() => readResourceIdsCache(directory), /inspect or remove this disposable cache/)
-        } finally {
-            cleanup()
-        }
-    })
-
-    it("keeps immutable metadata and Git status unchanged", async () => {
-        const { directory: root, cleanup } = fixture()
-        try {
-            const git = (args: string[]) => cp.execFileSync("git", args, { cwd: root, encoding: "utf-8" }).trim()
-            git(["init", "-q"])
-            const directory = path.join(root, ".piton/.local/tasks/work")
-            fs.mkdirSync(directory, { recursive: true })
-            const metadata = path.join(directory, "metadata.json")
-            fs.writeFileSync(metadata, "immutable work identity\n")
-            fs.writeFileSync(path.join(root, ".gitignore"), "/.piton/.local\n")
-            git(["add", ".gitignore"])
-            const status = git(["status", "--short"])
-            const bytes = fs.readFileSync(metadata)
-            await recordResourceIds(directory, [projectItem, pullRequest])
-            assert.equal(git(["status", "--short"]), status)
-            assert.deepEqual(fs.readFileSync(metadata), bytes)
-            assert.equal(
-                git(["check-ignore", "--", path.relative(root, path.join(directory, RESOURCE_IDS_CACHE_FILE))]),
-                ".piton/.local/tasks/work/resource-ids.json",
-            )
+            assert.deepEqual(await stored(), [])
+            await invalidateResourceIds(directory, pullRequest.scope)
+            assert.deepEqual(fakeDaemon.source(root).pullRequests, [])
+            assert.equal(await resolveCachedResourceIds(directory, pullRequest.scope), undefined)
         } finally {
             cleanup()
         }
@@ -242,7 +206,6 @@ describe("local resource IDs storage", () => {
                 }),
             /exact GitHub resource/,
         )
-        // The removed `github-issue` kind is no longer a valid entry.
         assert.throws(() => parseResourceIds(staleIssue), /invalid resource IDs/)
         assert.throws(
             () => parseResourceIds({ ...linearIssue, value: { ...linearIssue.value, url: linearProject.value.url } }),

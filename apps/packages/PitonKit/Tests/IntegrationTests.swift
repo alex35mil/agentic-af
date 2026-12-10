@@ -434,7 +434,7 @@ struct IntegrationTests {
         // A draft, saved as it's typed and listed with its text; submitted, it goes live and its item names it.
         let target = NewSession(
             project: daemon.workspace.path, checkout: .source, mode: .host,
-            item: SessionItem(id: "test:hello", reference: nil, title: "Hello")
+            item: SessionItem(id: "linear:issue:test-hello", reference: nil, title: "Hello")
         ).target
         let box = PromptDraft(store: store, target: target)
         box.edit("hello store")
@@ -573,7 +573,7 @@ struct IntegrationTests {
             store: mac,
             target: NewSession(
                 project: daemon.workspace.path, checkout: .source, mode: .host,
-                item: SessionItem(id: "test:awake", reference: nil, title: "Awake")
+                item: SessionItem(id: "linear:issue:test-awake", reference: nil, title: "Awake")
             ).target)
         awake.edit("hi")
         await awake.commit()

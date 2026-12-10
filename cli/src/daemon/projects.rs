@@ -307,7 +307,10 @@ impl Daemon {
     }
 
     /// `project`'s workers.
-    pub async fn project_workers(&self, project: &Path) -> Result<Vec<ProjectWorker>, RouteError> {
+    pub async fn project_workers(
+        self: &std::sync::Arc<Self>,
+        project: &Path,
+    ) -> Result<Vec<ProjectWorker>, RouteError> {
         let roots = crate::apps::workspace_roots(&self.config().roots);
         let project = crate::apps::check_workspace(&roots, project)
             .map_err(|e| RouteError::Project { message: e.to_string() })?;
@@ -395,7 +398,7 @@ impl Daemon {
         let trusted = self.trust_state(&workspace).map(|t| t.pi_trusts()).unwrap_or(false);
         let env = self.base_env.clone();
         let home = self.config().paths.home.clone();
-        let checkouts = checkouts_of(&source);
+        let checkouts = self.checkouts_of(&source);
         let files = tokio::task::spawn_blocking(move || {
             let mut found = Vec::new();
             for (checkout, path) in checkouts {
@@ -443,24 +446,24 @@ impl Daemon {
         let sessions = entries.into_iter().take(limit).collect();
         Ok(ProjectHistory { sessions, has_more })
     }
-}
 
-/// The project's source checkout and every existing worker, each with how the list names it.
-pub(super) fn checkouts_of(source: &Path) -> Vec<(session::ListedCheckout, PathBuf)> {
-    let mut checkouts = vec![(session::ListedCheckout::Source, source.to_path_buf())];
-    if let Ok(workers) = crate::project::list_workers(source) {
-        for worker in workers {
-            if let Some(name) = worker.path.file_name() {
-                checkouts.push((
-                    session::ListedCheckout::Worker {
-                        name: name.to_string_lossy().into_owned(),
-                    },
-                    worker.path,
-                ));
+    /// The project's source checkout and every existing worker, each with how the list names it.
+    pub(super) fn checkouts_of(&self, source: &Path) -> Vec<(session::ListedCheckout, PathBuf)> {
+        let mut checkouts = vec![(session::ListedCheckout::Source, source.to_path_buf())];
+        if let Ok(workers) = self.source_workers(source) {
+            for worker in workers {
+                if let Some(name) = worker.path.file_name() {
+                    checkouts.push((
+                        session::ListedCheckout::Worker {
+                            name: name.to_string_lossy().into_owned(),
+                        },
+                        worker.path,
+                    ));
+                }
             }
         }
+        checkouts
     }
-    checkouts
 }
 
 /// `path` from the home folder (`~/…`) when it's under it, as a person writes it in the config; else as it is.

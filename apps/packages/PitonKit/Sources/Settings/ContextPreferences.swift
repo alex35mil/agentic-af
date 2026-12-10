@@ -27,22 +27,27 @@ public enum ContextBox: String, Sendable, CaseIterable, Identifiable {
 }
 
 extension SessionContext.Work {
-    /// The pull requests the default form lists. With several, the sublist keeps the open ones (open or draft, or not
-    /// read yet), since a parent's finished children's PRs can be many; one is always shown.
-    public var collapsedPullRequests: [SessionContext.PullRequest] {
-        guard pullRequests.count > 1 else { return pullRequests }
-        return pullRequests.filter { pull in
-            switch pull.state {
-            case .open?, .draft?, nil: true
-            case .merged?, .closed?: false
+    /// Extended adds the current item's plan row, its pull requests' checks, and the finished children the default
+    /// form leaves out, and lists every History item (History exists only with more than one, and its default form is
+    /// one row).
+    var extendedAddsDetail: Bool {
+        current?.extendedAddsDetail ?? false || history != nil
+    }
+}
+
+extension SessionContext.CurrentItem {
+    /// The children the default form lists: the open ones, since a parent's finished children can be many.
+    public var collapsedChildren: [SessionContext.WorkChild] {
+        children.filter { child in
+            switch child.progress {
+            case .open: true
+            case .done, .canceled: false
             }
         }
     }
 
-    /// Extended adds the plan row, each pull request's checks, and the finished pull requests the sublist leaves out.
     var extendedAddsDetail: Bool {
-        plan != nil || pullRequests.contains { $0.checks != nil }
-            || collapsedPullRequests.count < pullRequests.count
+        plan != nil || pullRequests.contains { $0.checks != nil } || collapsedChildren.count < children.count
     }
 }
 

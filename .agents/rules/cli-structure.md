@@ -9,7 +9,8 @@ paths:
 every new file.
 
 - **Domain modules** own a concept's model and rules: `session`, `project`, `config`, `launch`, `pi`, `tracker`,
-  `state`, `trust`, `logging`, `integrations`, `code` (highlighting and diffing code for the apps).
+  `state`, `trust`, `logging`, `integrations`, `relations` (work relations: tracker items, workflow entities, pull
+  requests, kept state), `code` (highlighting and diffing code for the apps).
 - **Entry points** expose those domains to one kind of caller and hold no model of their own: `daemon` (the running
   daemon, its registry, and its local socket), `apps` (the native apps' `view` protocol), `agent` (a sandboxed
   session's channel), `commands` (the CLI).

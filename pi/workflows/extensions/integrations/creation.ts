@@ -1,7 +1,5 @@
 import * as path from "node:path"
 
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent"
-
 import {
     getMcpToolName,
     mcpResponsePayload,
@@ -13,19 +11,25 @@ import {
     type Delivery,
     deliveryTitle,
     type EntityStatus,
-    ENTITY_METADATA_FILE,
+    readEntity,
     readEntityStatus,
     requireDelivery,
     resolveEntityDirectory,
+    saveEntity,
     withForgeIntent,
-    writeEntityStatus,
 } from "../__lib/entity.js"
 import { assertArtifactPersistencePrepared } from "../__lib/project-config.js"
 import { readReviewCycle, unfinishedCycleReason } from "../__lib/review-rounds.js"
 import { type IntegrationRoles, loadIntegrationRoles, requireForge } from "./config.js"
 import { trackerItemTitle } from "./issue-read.js"
 import { assertEntityTracker } from "./policy.js"
-import { gitHubResourceNumber, parseResourceIds, recordResourceIds } from "./resource-ids/resource-ids.js"
+import { reportPullState } from "./kept-state.js"
+import {
+    gitHubResourceNumber,
+    isResourceIdsKind,
+    parseResourceIds,
+    recordResourceIds,
+} from "./resource-ids/resource-ids.js"
 import { resolveResourceIdsContext, type ProviderEvidence } from "./resource-ids/operations.js"
 
 const CREATE_OPERATION = "create_pull_request"
@@ -138,8 +142,10 @@ export async function beginPullRequestCreation(
     const roles = loadIntegrationRoles(root)
     const forge = requireForge(roles, "PR creation")
     const directory = resolveEntityDirectory(root, cwd, entityDir)
-    return withFileMutationQueue(path.join(directory, ENTITY_METADATA_FILE), async () => {
-        const delivery = requireDelivery(readEntityStatus(directory), "PR creation")
+    {
+        // The intent is saved over the revision read, so two sessions can't both save one: the second is refused.
+        const entity = await readEntity(directory)
+        const delivery = requireDelivery(entity.status, "PR creation")
         if (delivery.forge) throw new Error("PR intent already exists; reconcile it instead of creating a replacement")
         const cycle = readReviewCycle(directory, "final")
         switch (cycle.state) {
@@ -156,7 +162,7 @@ export async function beginPullRequestCreation(
             { provider: "github", repository: { ...forge.repository }, head: delivery.branch, target: delivery.target },
             title,
         )
-        writeEntityStatus(directory, intent)
+        await saveEntity(entity, intent)
         return {
             entity: path.basename(directory),
             state: "intent" as const,
@@ -168,17 +174,20 @@ export async function beginPullRequestCreation(
             authorization:
                 "checkpoint only; add the rendered body as arguments.body and run mutation unchanged under the existing submission approval and permissions",
         }
-    })
+    }
 }
 
 /**
  * The saved PR intent's create call, for a create that complete reads show never landed: the same repository, head,
  * target, and saved title the first call returned. Changes nothing.
  */
-export function pendingPullRequestCreation(cwd: string, entityDir: string, tools: McpToolCatalog) {
+export async function pendingPullRequestCreation(cwd: string, entityDir: string, tools: McpToolCatalog) {
     const root = project.resolveRootDir(cwd)
     const forge = requireForge(loadIntegrationRoles(root), "PR creation")
-    const delivery = requireDelivery(readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)), "PR creation")
+    const delivery = requireDelivery(
+        await readEntityStatus(resolveEntityDirectory(root, cwd, entityDir)),
+        "PR creation",
+    )
     const intent = delivery.forge
     if (!intent) throw new Error("no PR intent is saved: there's no pending create")
     return {
@@ -193,7 +202,7 @@ export async function recordPullRequestCreation(
     evidence: ProviderEvidence,
     tools: McpToolCatalog,
 ) {
-    const { status, scope, directory } = resolveResourceIdsContext(cwd, entityDir, "github-pull-request")
+    const { status, scope, directory } = await resolveResourceIdsContext(cwd, entityDir, "github-pull-request")
     if (scope.kind !== "github-pull-request") throw new Error("PR recording requires prepared forge intent")
     const response = mcpResponsePayload(evidence.response)
     requireMcpTool(evidence.tool, scope.mcpServer, CREATE_OPERATION, tools, "PR creation evidence")
@@ -207,5 +216,8 @@ export async function recordPullRequestCreation(
     const url = response.url
     const ids = parseResourceIds({ scope, value: { number: gitHubResourceNumber(url, scope.repository, "pull"), url } })
     await recordResourceIds(directory, [ids])
-    return { entity: path.basename(directory), resourceIds: [ids] }
+    const reported = isResourceIdsKind(ids, "github-pull-request")
+        ? await reportPullState(directory, scope.repository, ids.value.number, "open")
+        : {}
+    return { entity: path.basename(directory), resourceIds: [ids], ...reported }
 }

@@ -4,31 +4,85 @@
     "session": 7,
     "context": {
       "work": {
-        "item": {
-          "reference": "#514",
-          "title": "Add a context panel",
-          "url": "https://github.com/me/app/issues/514",
-          "status": "In Progress",
-          "phase": "Execution"
-        },
-        "plan": "https://github.com/me/app/issues/514#issuecomment-1",
-        "pull_requests": [
-          {
-            "number": 560,
-            "url": "https://github.com/me/app/pull/560",
-            "state": "merged"
+        "current": {
+          "item": {
+            "reference": "#514",
+            "title": "Add a context panel",
+            "url": "https://github.com/me/app/issues/514",
+            "status": "In Progress",
+            "phase": "Execution"
           },
-          {
-            "number": 563,
-            "url": "https://github.com/me/app/pull/563",
-            "child": "#531",
-            "state": "open",
-            "checks": "passing"
-          }
-        ],
+          "plan": "https://github.com/me/app/issues/514#issuecomment-1",
+          "pull_requests": [
+            {
+              "number": 560,
+              "url": "https://github.com/me/app/pull/560",
+              "state": "merged"
+            },
+            {
+              "number": 563,
+              "url": "https://github.com/me/app/pull/563",
+              "state": "open",
+              "checks": "passing"
+            }
+          ],
+          "children": [
+            {
+              "reference": "#531",
+              "title": "Read the relations",
+              "url": "https://github.com/me/app/issues/531",
+              "status": "Done",
+              "progress": "done",
+              "pull_request": {
+                "number": 570,
+                "url": "https://github.com/me/app/pull/570",
+                "state": "merged"
+              }
+            },
+            {
+              "reference": "#532",
+              "title": "Draw the panel",
+              "progress": "open"
+            }
+          ]
+        },
         "branch": {
+          "kind": "working",
           "name": "514-context",
           "target": "main"
+        },
+        "history": {
+          "items": [
+            {
+              "reference": "#500",
+              "title": "First",
+              "url": "https://github.com/me/app/issues/500",
+              "pull_requests": [
+                {
+                  "number": 501,
+                  "url": "https://github.com/me/app/pull/501",
+                  "state": "merged"
+                }
+              ],
+              "state": "finished",
+              "status": "Done",
+              "changed_at": 1793000000000
+            },
+            {
+              "reference": "#510",
+              "title": "Second",
+              "state": "open",
+              "status": "In Review"
+            },
+            {
+              "reference": "#514",
+              "title": "Add a context panel",
+              "url": "https://github.com/me/app/issues/514",
+              "state": "current"
+            }
+          ],
+          "tasks": 3,
+          "pull_requests": 1
         }
       },
       "diff": {

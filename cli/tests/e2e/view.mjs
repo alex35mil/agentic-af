@@ -14,6 +14,8 @@ const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
 const queueExt = join(root, "../pi/extensions/queue/index.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The conversation's messages, without each run's closing line (`run`: "Cooked in 1m 3s").
+const messages = (items) => items.filter((i) => i.type !== "run");
 // The fonts: overrides of the font tokens for every theme, keyed as TOML dotted keys.
 const TEXT_FONT = 'appearance.tokens."font.body.family"';
 const CODE_FONT = 'appearance.tokens."font.mono.family"';
@@ -424,12 +426,13 @@ const tests = {
         const before = c.lines.length;
         await c.req("session.send", { session: key, message_id: "m1", text: "slow 30" });
         await c.waitNew((m) => m.type === "change" && m.change.op === "delta");
-        // Settled after this run's deltas: four items, the last one done streaming.
+        // Settled after this run's deltas: four messages, the last one done streaming.
         await c.wait(() => {
-            const { items } = c.model(key);
+            const items = messages(c.model(key).items);
             return items.length === 4 && items[3].streaming === false && c.lines.slice(before).some((l) => l.change?.op === "delta");
         }, 20000);
-        const { items, state } = c.model(key);
+        const { state } = c.model(key);
+        const items = messages(c.model(key).items);
         const kinds = items.map((i) => i.type);
         assert.deepEqual(kinds, ["user", "assistant", "user", "assistant"]);
         assert.equal(items[3].streaming, false);
@@ -690,12 +693,12 @@ const tests = {
         nvim.stdin.write(JSON.stringify({ id: "p", type: "prompt", message: "from nvim" }) + "\n");
         await waitN((r) => r.type === "agent_settled");
         await c.wait(() => c.model(key).items.filter((i) => i.type === "user").length === 2);
-        assert.equal(c.model(key).items[2].content[0].text, "from nvim");
+        assert.equal(messages(c.model(key).items)[2].content[0].text, "from nvim");
         await c.req("session.send", { session: s.key, message_id: "m1", text: "from phone" });
         await waitN((r) => r.type === "message_end" && r.message.role === "user" && JSON.stringify(r.message.content).includes("from phone"));
         await waitN((r) => r.type === "agent_settled" && nrecs.indexOf(r) > nrecs.findIndex((x) => JSON.stringify(x).includes("from phone")));
         await sleep(300);
-        const { items } = c.model(s.key);
+        const items = messages(c.model(s.key).items);
         assert.deepEqual(items.map((i) => i.type), ["user", "assistant", "user", "assistant", "user", "assistant"]);
         nvim.stdin.end();
         c.close();
@@ -828,7 +831,7 @@ const tests = {
         assert.deepEqual(late, await first);
         await sleep(500);
         // The first prompt's exchange, then one message and one reply.
-        assert.deepEqual(a.model(key).items.map((i) => i.type), ["user", "assistant", "user", "assistant"], "one message, one reply");
+        assert.deepEqual(messages(a.model(key).items).map((i) => i.type), ["user", "assistant", "user", "assistant"], "one message, one reply");
         // A new id is a new message.
         await b.req("session.send", { session: key, message_id: "walk-2", text: "again" });
         await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 6, 20000);
@@ -851,7 +854,7 @@ const tests = {
         const text = (i) => (typeof i.content === "string" ? i.content : i.content.find((b) => b.type === "text")?.text);
         await c.wait((m) => m.type === "change" && m.change.op === "replace" && m.change.item.type === "assistant" && text(m.change.item) === "echo: third", 30000);
         const users = c.model(key).items.filter((i) => i.type === "user").map(text);
-        assert.deepEqual(users, ["hi", "slow 20", "second", "third"], JSON.stringify(c.model(key).items.map((i) => [i.type, text(i)])));
+        assert.deepEqual(users, ["hi", "slow 20", "second", "third"], JSON.stringify(messages(c.model(key).items).map((i) => [i.type, text(i)])));
 
         // A stop that waits for pi to exit (a frozen pi: the grace periods, then SIGKILL) doesn't hold up requests
         // behind it.
@@ -878,8 +881,10 @@ const tests = {
         assert.equal(snap.items.length, 2);
         assert.equal(snap.has_more, true);
         const page = await c.req("conversation.history", { session: key, before: snap.items[0].id, limit: 10 });
-        assert.equal(page.items.length, 6);
+        // Everything before the snapshot's two: four prompts, their replies, and each run's line.
         assert.equal(page.has_more, false);
+        assert.equal(messages([...page.items, ...snap.items]).length, 8, "four prompts and their replies");
+        assert.equal(page.items.filter((i) => i.type === "run").length + snap.items.filter((i) => i.type === "run").length, 4, "one line per run");
         const bad = await c.reqRaw("session.watch", { session: 424242 });
         assert.equal(bad.ok, false);
         const junk = await c.reqRaw("no.such.thing");
@@ -1359,37 +1364,63 @@ const tests = {
         assert.deepEqual(itemSession.checkout, { kind: "worker", name: "12-fix-login-flow" });
         const itemWorker = (await c.req("project.workers", { project: repo })).workers.find((w) => w.name === "12-fix-login-flow");
         assert.equal(itemWorker.item_id, "github:me/repo#12");
-        // Watched, its panel follows the workflow's records: a PR recorded mid-session (as submission records it) shows
-        // in the Work box without a prompt or a settled run. A workflow project has its `.piton/` before it's watched.
-        mkdirSync(join(repo, ".piton"), { recursive: true });
+        // Watched, its panel follows the work relations: a Task and its PR recorded mid-session by a session's workflow
+        // tools (as start and submission record them) show in the Work box without a prompt or a settled run. The box
+        // comes from what's kept at once, before the live read's 2 s debounce.
+        const watchedAt = Date.now();
         await c.req("session.watch", { session: drafted.key });
         const contextsOf = () => c.lines.filter((m) => m.type === "context" && m.session === drafted.key).map((m) => m.context);
-        await c.wait((m) => m.type === "context" && m.session === drafted.key && m.context.work, 20000).catch((e) => {
+        const first = await c.wait((m) => m.type === "context" && m.session === drafted.key && m.context.work, 20000).catch((e) => {
             throw new Error(`no Work box: ${JSON.stringify(contextsOf()).slice(0, 800)} (${e.message.slice(0, 80)})`);
         });
+        assert.ok(Date.now() - watchedAt < 1900, `the Work box came after ${Date.now() - watchedAt} ms: not before the live read`);
+        assert.equal(first.context.work.current.item.reference, "#12");
+        assert.deepEqual(first.context.work.branch, { kind: "base", name: "main" }, "on its base: the base row");
+        const recorder = (await live(c, repo, { prompt: "env" })).key;
+        await c.req("session.watch", { session: recorder });
+        await c.wait(() => c.model(recorder).items.some((i) => i.type === "tool" && i.status === "done") && c.model(recorder).state?.status === "idle", 20000);
+        const envTool = c.model(recorder).items.find((i) => i.type === "tool");
+        const pi = JSON.parse((await c.req("session.tool_output", { session: recorder, call_id: envTool.call_id })).content[0].text);
         const taskDir = join(repo, ".piton/.local/tasks/12-fix-login-flow");
-        mkdirSync(taskDir, { recursive: true });
-        writeFileSync(
-            join(taskDir, "resource-ids.json"),
-            JSON.stringify({ entity: "12-fix-login-flow", resourceIds: [
-                { scope: { kind: "github-pull-request" }, value: { number: 77, url: "https://github.com/me/repo/pull/77" } },
-            ] }),
-        );
-        writeFileSync(
-            join(taskDir, "metadata.json"),
-            JSON.stringify({ tracker: { provider: "github", repository: { owner: "me", repo: "repo" }, external: { issueNumber: 12 } } }),
-        );
+        const started = await agentRequest(pi.relay, pi.token, {
+            type: "workflow_entity_started",
+            directory: taskDir,
+            owner: { kind: "tracked", item },
+            shape: { kind: "task", branch: { name: "12-fix-login-flow", start: "main", target: "main" } },
+            workflow: { kind: "bugfix" },
+        });
+        assert.equal(started.type, "relations", JSON.stringify(started));
+        const pullRequestRecorded = await agentRequest(pi.relay, pi.token, {
+            type: "pull_request_recorded",
+            directory: taskDir,
+            repository: "me/repo",
+            number: 77,
+            url: "https://github.com/me/repo/pull/77",
+            head: "12-fix-login-flow",
+            target: "main",
+        });
+        assert.equal(pullRequestRecorded.type, "relations", JSON.stringify(pullRequestRecorded));
         const recorded = await c
             .wait(
-                (m) => m.type === "context" && m.session === drafted.key && m.context.work?.pull_requests?.some((p) => p.number === 77),
+                (m) => m.type === "context" && m.session === drafted.key && m.context.work?.current?.pull_requests?.some((p) => p.number === 77),
                 10000,
             )
             .catch((e) => {
                 throw new Error(`no recorded PR: ${JSON.stringify(contextsOf().at(-1)?.work).slice(0, 600)} (${e.message.slice(0, 80)})`);
             });
-        assert.equal(recorded.context.work.pull_requests[0].url, "https://github.com/me/repo/pull/77");
+        assert.equal(recorded.context.work.current.pull_requests[0].url, "https://github.com/me/repo/pull/77");
+        // The recorder started no item; its tools starting #12 make it its current item: in its panel and in the list.
+        const taken = await c
+            .wait((m) => m.type === "context" && m.session === recorder && m.context.work?.current?.item?.reference === "#12", 10000)
+            .catch((e) => {
+                throw new Error(`the recorder's panel didn't follow its item (${e.message.slice(0, 80)})`);
+            });
+        assert.equal(taken.context.work.history, undefined, "one item: no History");
+        const recorderEntry = (await c.req("sessions.list")).sessions.find((s) => s.key === recorder);
+        assert.equal(recorderEntry.item?.id, "github:me/repo#12", "the list shows its current item");
         await c.req("session.unwatch", { session: drafted.key });
-        rmSync(join(repo, ".piton"), { recursive: true, force: true });
+        await c.req("session.unwatch", { session: recorder });
+        await c.req("session.stop", { session: recorder });
 
         // A failed first run in a new worker: discarding it removes the session; its worker stays. A trust question at
         // launch fails the launch step: the grant is committed right after the session is created, while its worker

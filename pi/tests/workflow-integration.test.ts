@@ -41,6 +41,9 @@ const renderEntityProviderBody = (ctx: { cwd: string }, input: Parameters<typeof
 
 import { verifyMarkdownProjection } from "../workflows/extensions/integrations/publication/projection.ts"
 import { initializeEntity, initializeLocalTask } from "../workflows/extensions/init/entity.ts"
+import { relations } from "../extensions/__lib/agent.ts"
+import { type EntityStatus, readEntityStatus, startEntity } from "../workflows/extensions/__lib/entity.ts"
+import { fakeDaemon, writeEntityStatus } from "./fake-daemon.ts"
 import { linearPriorityNumber } from "../workflows/extensions/integrations/records.ts"
 
 import { fixtureToolName, workflowMcpCatalog } from "./mcp-catalog-fixture.ts"
@@ -131,7 +134,13 @@ function prepareWorkflowProject(root: string, tracker: unknown = config()): void
     writeProjectConfig(root, { branchFormat: "identifier-title", tracker, forge: forgeConfig() })
 }
 
-function writeEntity(cwd: string, entity: "epic" | "task", name: string, tracker: unknown, slug: string): string {
+async function writeEntity(
+    cwd: string,
+    entity: "epic" | "task",
+    name: string,
+    tracker: unknown,
+    slug: string,
+): Promise<string> {
     const directory = path.join(".piton", ".local", entity === "epic" ? "epics" : "tasks", name)
     fs.mkdirSync(path.join(cwd, directory), { recursive: true })
     const metadata = {
@@ -153,11 +162,11 @@ function writeEntity(cwd: string, entity: "epic" | "task", name: string, tracker
               }),
         tracker,
     }
-    fs.writeFileSync(path.join(cwd, directory, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
+    await startEntity(path.join(cwd, directory), metadata as EntityStatus)
     return directory
 }
 
-function writeGitHubTaskEntity(cwd: string): string {
+function writeGitHubTaskEntity(cwd: string): Promise<string> {
     return writeEntity(
         cwd,
         "task",
@@ -172,7 +181,7 @@ function writeGitHubTaskEntity(cwd: string): string {
     )
 }
 
-function writeLinearTaskEntity(cwd: string): string {
+function writeLinearTaskEntity(cwd: string): Promise<string> {
     return writeEntity(
         cwd,
         "task",
@@ -268,7 +277,7 @@ describe("workflow-source queue context", () => {
 
     for (const provider of ["github", "linear"] as const) {
         for (const consumingSetup of ["missing", "different", "malformed"] as const) {
-            it(`uses ${provider} source configuration with ${consumingSetup} consuming setup`, (t) => {
+            it(`uses ${provider} source configuration with ${consumingSetup} consuming setup`, async (t) => {
                 const f = workflowFixture(t)
                 const tracker =
                     provider === "github"
@@ -290,8 +299,12 @@ describe("workflow-source queue context", () => {
                         fs.writeFileSync(path.join(f.consumer, ".piton/config.toml"), "[broken")
                 }
                 const before = fileSnapshot(f.root)
-                const inspected = buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools)
-                const intake = buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools)
+                const inspected = await buildIntegrationContext(
+                    f.ctx,
+                    { operation: "inspect", target: "workflow" },
+                    mcpTools,
+                )
+                const intake = await buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools)
                 for (const context of [inspected, intake]) {
                     assert.equal(context.target, "workflow")
                     assert.equal(context.projectRoot, f.source)
@@ -301,7 +314,11 @@ describe("workflow-source queue context", () => {
                 assert.deepEqual(fileSnapshot(f.root), before, "context must not modify either project or settings")
                 if (consumingSetup === "different") {
                     prepareArtifactPersistence(f.consumer)
-                    const current = buildIntegrationContext(f.ctx, { ...queueSelection, target: "current" }, mcpTools)
+                    const current = await buildIntegrationContext(
+                        f.ctx,
+                        { ...queueSelection, target: "current" },
+                        mcpTools,
+                    )
                     assert.deepEqual(current.tracker, trackerAddress(config() as TrackerConfig))
                 }
                 const updated =
@@ -312,27 +329,27 @@ describe("workflow-source queue context", () => {
                           }
                         : { ...tracker, team: "New Workflow Team" }
                 writeProjectConfig(f.source, { tracker: updated })
-                const reread = buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools)
+                const reread = await buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools)
                 assert.deepEqual(reread.tracker, trackerAddress(updated as TrackerConfig))
             })
         }
     }
 
-    it("refuses the workflow source in an app install without requiring it for current intake", (t) => {
+    it("refuses the workflow source in an app install without requiring it for current intake", async (t) => {
         const f = workflowFixture(t)
         prepareWorkflowProject(f.consumer)
         prepareArtifactPersistence(f.consumer)
         setInstallationForTests({ kind: "app" })
         const before = fileSnapshot(f.root)
-        assert.throws(
+        await assert.rejects(
             () => buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools),
             /development install[\s\S]*issues\/new/,
         )
-        assert.equal(buildIntegrationContext(f.ctx, queueSelection, mcpTools).state, "enabled")
+        assert.equal((await buildIntegrationContext(f.ctx, queueSelection, mcpTools)).state, "enabled")
         assert.deepEqual(fileSnapshot(f.root), before)
     })
 
-    it("inspects and queues from a worker without guarding artifact-free operations", (t) => {
+    it("inspects and queues from a worker without guarding artifact-free operations", async (t) => {
         const f = workflowFixture(t)
         // The consuming project's source checkout owns a real .piton/.local; its worker links to it.
         prepareWorkflowProject(f.source)
@@ -354,36 +371,45 @@ describe("workflow-source queue context", () => {
             { operation: "inspect" as const, target: "workflow" as const },
             { ...queueSelection, target: "workflow" as const },
         ]) {
-            const context = buildIntegrationContext(ctx, input, mcpTools)
+            const context = await buildIntegrationContext(ctx, input, mcpTools)
             assert.equal(context.projectRoot, f.source)
             assert.equal("roles" in context ? context.roles.tracker.provider : context.tracker.provider, "github")
         }
         assert.deepEqual(fileSnapshot(f.source), before)
-        assert.equal(buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools).state, "enabled")
+        assert.equal(
+            (await buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools)).state,
+            "enabled",
+        )
 
         // The source checkout keeps its real folder and addresses entities.
-        assert.equal(buildIntegrationContext(f.ctx, { operation: "adopt", entity: "task" }, mcpTools).state, "enabled")
+        assert.equal(
+            (await buildIntegrationContext(f.ctx, { operation: "adopt", entity: "task" }, mcpTools)).state,
+            "enabled",
+        )
 
         // An unlinked worker still inspects and queues, but can't address an entity.
         fs.rmSync(path.join(worker, ".piton/.local"))
         fs.mkdirSync(path.join(worker, ".piton/.local"))
         for (const input of [{ operation: "inspect" as const, target: "current" as const }, queueSelection])
-            assert.equal(buildIntegrationContext(ctx, input, mcpTools).state, "enabled")
+            assert.equal((await buildIntegrationContext(ctx, input, mcpTools)).state, "enabled")
         for (const input of [
             { operation: "adopt" as const, entity: "task" as const },
             { operation: "resume" as const, entityDir: ".piton/.local/tasks/1-work" },
         ])
-            assert.throws(() => buildIntegrationContext(ctx, input, mcpTools), /isn't linked to its source checkout/)
+            await assert.rejects(
+                () => buildIntegrationContext(ctx, input, mcpTools),
+                /isn't linked to its source checkout/,
+            )
     })
 
-    it("names source config errors without falling back or preparing artifacts", (t) => {
+    it("names source config errors without falling back or preparing artifacts", async (t) => {
         const f = workflowFixture(t)
         prepareWorkflowProject(f.source)
         const file = path.join(f.source, ".piton/config.toml")
         writeProjectConfig(f.source, { tracker: config(), forge: forgeConfig() })
         fs.appendFileSync(file, "[tracker\n")
         const broken = fileSnapshot(f.root)
-        assert.throws(
+        await assert.rejects(
             () => buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools),
             (error: Error) => error.message.includes(f.source) && error.message.includes("config.toml"),
         )
@@ -392,10 +418,10 @@ describe("workflow-source queue context", () => {
         fs.writeFileSync(file, "")
         writeProjectConfig(f.source, { branchFormat: "identifier-title", forge: forgeConfig() })
         prepareArtifactPersistence(f.source)
-        const inspected = buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools)
+        const inspected = await buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools)
         assert.equal(inspected.roles.tracker?.state, "disabled")
         assert.equal(inspected.roles.forge?.state, "enabled")
-        assert.throws(
+        await assert.rejects(
             () => buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools),
             (error: Error) => error.message.includes(f.source) && /needs the tracker/.test(error.message),
         )
@@ -407,7 +433,7 @@ describe("workflow-source queue context", () => {
             username: "alex",
         })
         const unprepared = fileSnapshot(f.root)
-        assert.throws(
+        await assert.rejects(
             () => buildIntegrationContext(f.ctx, { ...queueSelection, target: "workflow" }, mcpTools),
             /not prepared/,
         )
@@ -415,13 +441,13 @@ describe("workflow-source queue context", () => {
         prepareArtifactPersistence(f.source)
         fs.appendFileSync(file, "[branches.oops\n")
         clearSettingsCache()
-        assert.throws(
+        await assert.rejects(
             () => buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools),
             (error: Error) => error.message.includes(f.source) && error.message.includes("config.toml"),
         )
         fs.writeFileSync(file, "")
         writeProjectConfig(f.source, { tracker: config(), forge: forgeConfig() })
-        assert.throws(
+        await assert.rejects(
             () => buildIntegrationContext(f.ctx, { operation: "inspect", target: "workflow" }, mcpTools),
             /missing branches\.format/,
         )
@@ -597,8 +623,8 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeLinearTaskEntity(cwd)
-            assert.throws(
+            const entityDir = await writeLinearTaskEntity(cwd)
+            await assert.rejects(
                 () =>
                     buildIntegrationContext({ cwd } as ExtensionContext, { operation: "resume", entityDir }, mcpTools),
                 /bound to linear, not the configured tracker/,
@@ -635,9 +661,9 @@ describe("workflow integration configuration", () => {
                 { cwd, tools: mcpTools },
             )
             const ctx = { cwd } as ExtensionContext
-            const plan = (labels: unknown, names: string[]) =>
+            const plan = async (labels: unknown, names: string[]) =>
                 (
-                    buildIntegrationContext(
+                    (await buildIntegrationContext(
                         ctx,
                         {
                             operation: "labelMutation",
@@ -646,29 +672,29 @@ describe("workflow integration configuration", () => {
                             current: { provider: "github", names },
                         } as Parameters<typeof buildIntegrationContext>[1],
                         mcpTools,
-                    ) as { labelMutation?: unknown }
+                    )) as { labelMutation?: unknown }
                 ).labelMutation
             // A Kind change from feature to bugfix keeps Area: FE and Perf, and keeps an unrelated label.
-            assert.deepEqual(plan(undefined, ["Kind: Feature", "Area: FE", "Perf", "customer"]), {
+            assert.deepEqual(await plan(undefined, ["Kind: Feature", "Area: FE", "Perf", "customer"]), {
                 provider: "github",
                 labels: ["customer", "Area: FE", "Perf", "Kind: Bugfix"],
                 changed: true,
                 unknown: ["customer"],
             })
-            assert.deepEqual(plan({ area: [], perf: ["perf"] }, ["Kind: Bugfix", "Area: FE", "Perf"]), {
+            assert.deepEqual(await plan({ area: [], perf: ["perf"] }, ["Kind: Bugfix", "Area: FE", "Perf"]), {
                 provider: "github",
                 labels: ["Perf", "Kind: Bugfix"],
                 changed: true,
                 unknown: [],
             })
             // A correction that leaves out a group keeps that group's labels.
-            assert.deepEqual(plan({ area: [] }, ["Kind: Bugfix", "Area: FE", "Perf"]), {
+            assert.deepEqual(await plan({ area: [] }, ["Kind: Bugfix", "Area: FE", "Perf"]), {
                 provider: "github",
                 labels: ["Perf", "Kind: Bugfix"],
                 changed: true,
                 unknown: [],
             })
-            assert.match(JSON.stringify(plan({ nope: [] }, [])), /"state":"invalid"/)
+            assert.match(JSON.stringify(await plan({ nope: [] }, [])), /"state":"invalid"/)
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
@@ -680,11 +706,11 @@ describe("workflow integration configuration", () => {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
             const ctx = { cwd } as ExtensionContext
-            const labels = (input: Parameters<typeof buildIntegrationContext>[1]) =>
-                (buildIntegrationContext(ctx, input, mcpTools) as { labels?: unknown }).labels
-            assert.deepEqual(labels(queueSelection), ["Kind: Refactor"])
-            assert.deepEqual(labels({ ...queueSelection, entity: "epic", kind: "epic" }), ["Kind: Epic"])
-            assert.deepEqual(labels({ ...queueSelection, kind: "not set" }), [])
+            const labels = async (input: Parameters<typeof buildIntegrationContext>[1]) =>
+                ((await buildIntegrationContext(ctx, input, mcpTools)) as { labels?: unknown }).labels
+            assert.deepEqual(await labels(queueSelection), ["Kind: Refactor"])
+            assert.deepEqual(await labels({ ...queueSelection, entity: "epic", kind: "epic" }), ["Kind: Epic"])
+            assert.deepEqual(await labels({ ...queueSelection, kind: "not set" }), [])
             const write = (tracker: unknown) => writeProjectConfig(cwd, { tracker, forge: forgeConfig() })
             const area = {
                 appliesTo: ["deliverable"],
@@ -692,31 +718,34 @@ describe("workflow integration configuration", () => {
                 values: { fe: { name: "Area: FE", color: "#1D76DB", description: "" } },
             }
             write({ ...config("project"), labels: { groups: { ...kindLabels().groups, area } } })
-            assert.deepEqual(labels({ ...queueSelection, labels: { area: ["fe"] } }), ["Area: FE", "Kind: Refactor"])
+            assert.deepEqual(await labels({ ...queueSelection, labels: { area: ["fe"] } }), [
+                "Area: FE",
+                "Kind: Refactor",
+            ])
             assert.deepEqual(
-                (labels(queueSelection) as { error: unknown }).error,
+                ((await labels(queueSelection)) as { error: unknown }).error,
                 { kind: "cardinality", group: "area", cardinality: "oneOrMore", selected: [] },
                 "a required group without a value is reported, not dropped",
             )
             assert.match(
-                JSON.stringify(labels({ ...queueSelection, labels: { kind: ["bugfix"], area: ["fe"] } })),
+                JSON.stringify(await labels({ ...queueSelection, labels: { kind: ["bugfix"], area: ["fe"] } })),
                 /comes from the item's Kind/,
             )
             write(config("project", false))
-            assert.deepEqual(labels(queueSelection), [])
+            assert.deepEqual(await labels(queueSelection), [])
             write({
                 ...linearConfig(),
                 labels: { groups: { kind: linearKindGroup() } },
             })
-            assert.deepEqual(labels(queueSelection), ["Kind: Refactor"], "Linear queue intake applies labels too")
+            assert.deepEqual(await labels(queueSelection), ["Kind: Refactor"], "Linear queue intake applies labels too")
             assert.deepEqual(
-                labels({ ...queueSelection, entity: "epic", kind: "epic" }),
+                await labels({ ...queueSelection, entity: "epic", kind: "epic" }),
                 [],
                 "a Linear Epic is a Project and carries no Kind label",
             )
             write(linearConfig())
-            assert.deepEqual(labels(queueSelection), [])
-            assert.equal(labels({ operation: "inspect", target: "current" }), undefined)
+            assert.deepEqual(await labels(queueSelection), [])
+            assert.equal(await labels({ operation: "inspect", target: "current" }), undefined)
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
@@ -803,7 +832,7 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const result = buildIntegrationContext(
+            const result = await buildIntegrationContext(
                 { cwd } as ExtensionContext,
                 { operation: "inspect", target: "current" },
                 mcpTools,
@@ -846,7 +875,7 @@ describe("workflow integration configuration", () => {
             }
             prepareWorkflowProject(cwd, tracker)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeGitHubTaskEntity(cwd)
+            const entityDir = await writeGitHubTaskEntity(cwd)
             const ctx = { cwd } as ExtensionContext
             const inputs: Parameters<typeof buildIntegrationContext>[1][] = [
                 { operation: "inspect", target: "current" },
@@ -862,13 +891,15 @@ describe("workflow integration configuration", () => {
                 { operation: "labelMutation", entityDir, current: { provider: "github", names: [] } },
             ]
             const parts = Object.fromEntries(
-                inputs.map((input) => {
-                    const context = buildIntegrationContext(ctx, input, mcpTools) as Record<string, unknown>
-                    const rest = Object.keys(context).filter(
-                        (key) => !["state", "operation", "target", "projectRoot"].includes(key),
-                    )
-                    return [input.operation, rest.sort()]
-                }),
+                await Promise.all(
+                    inputs.map(async (input) => {
+                        const context = (await buildIntegrationContext(ctx, input, mcpTools)) as Record<string, unknown>
+                        const rest = Object.keys(context).filter(
+                            (key) => !["state", "operation", "target", "projectRoot"].includes(key),
+                        )
+                        return [input.operation, rest.sort()]
+                    }),
+                ),
             )
             assert.deepEqual(parts, {
                 // Only inspection carries the full configuration, label catalog included.
@@ -876,7 +907,7 @@ describe("workflow integration configuration", () => {
                 queueIntake: ["labels", "tracker"],
                 adopt: ["labelGroups", "tracker"],
                 initialize: ["blockers", "forge", "phase", "tracker"],
-                resume: ["blockers", "forge", "phase", "tracker"],
+                resume: ["blockers", "entity", "forge", "phase", "tracker"],
                 artifactProjection: ["publication"],
                 pullRequest: ["delivery", "forge"],
                 shippingRead: ["afterDone", "delivery", "forge"],
@@ -885,11 +916,11 @@ describe("workflow integration configuration", () => {
                 priorityMutation: ["mutation"],
                 labelMutation: ["labelMutation"],
             })
-            const inspected = buildIntegrationContext(ctx, { operation: "inspect", target: "current" }, mcpTools)
+            const inspected = await buildIntegrationContext(ctx, { operation: "inspect", target: "current" }, mcpTools)
             assert.ok(inspected.roles.tracker.state === "enabled" && "labels" in inspected.roles.tracker.config)
 
             // Compact replies keep where the agent's own provider calls go, never the value maps.
-            const resumed = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
+            const resumed = await buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
             assert.ok(resumed.tracker.state === "enabled" && resumed.tracker.provider === "github")
             assert.deepEqual(
                 [resumed.tracker.mcpServer, resumed.tracker.project, resumed.tracker.fields],
@@ -904,35 +935,38 @@ describe("workflow integration configuration", () => {
                 ],
             )
             assert.deepEqual(resumed.phase, { state: "configured", provider: "github", field: "Phase" })
-            const adopted = buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools)
+            const adopted = await buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools)
             assert.ok(adopted.tracker.provider === "github")
             assert.deepEqual(
                 [adopted.tracker.queue, adopted.tracker.priorities],
                 [{ backlog: "Backlog", todo: "Todo" }, tracker.fields.priority.values],
             )
-            const shipping = buildIntegrationContext(ctx, { operation: "shippingRead", entityDir }, mcpTools)
+            const shipping = await buildIntegrationContext(ctx, { operation: "shippingRead", entityDir }, mcpTools)
             assert.deepEqual(
                 [shipping.forge.state === "enabled" && shipping.forge.repository, shipping.delivery.kind],
                 [forgeConfig().repository, "task"],
             )
 
             // The tool the agent already calls at each point names the blocker step and the item.
-            const step = (input: Parameters<typeof buildIntegrationContext>[1], key: string) =>
-                (buildIntegrationContext(ctx, input, mcpTools) as Record<string, unknown>)[key] as {
+            const step = async (input: Parameters<typeof buildIntegrationContext>[1], key: string) =>
+                ((await buildIntegrationContext(ctx, input, mcpTools)) as Record<string, unknown>)[key] as {
                     tool: string
                     item: unknown
                 }
             assert.deepEqual(
-                [step({ operation: "resume", entityDir }, "blockers")].map(({ tool, item }) => [tool, item]),
+                [await step({ operation: "resume", entityDir }, "blockers")].map(({ tool, item }) => [tool, item]),
                 [["read_blockers", { issue: "#42" }]],
             )
             assert.deepEqual(
-                [step({ operation: "shippingRead", entityDir }, "afterDone")].map(({ tool, item }) => [tool, item]),
+                [await step({ operation: "shippingRead", entityDir }, "afterDone")].map(({ tool, item }) => [
+                    tool,
+                    item,
+                ]),
                 [["read_blocked_items", { issue: "#42" }]],
             )
             // An Epic's completion is a lifecycle change, so its report rides with Done; other targets and Priority
             // carry none.
-            const epicDir = writeEntity(
+            const epicDir = await writeEntity(
                 cwd,
                 "epic",
                 "41-rollout",
@@ -946,10 +980,10 @@ describe("workflow integration configuration", () => {
             )
             const lifecycle = { operation: "lifecycleMutation", entityDir: epicDir, lifecycle: "done" } as const
             assert.deepEqual(
-                [step(lifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
+                [await step(lifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
                 [["read_blocked_items", { issue: "#41" }]],
             )
-            assert.deepEqual(step(lifecycle, "mutation"), {
+            assert.deepEqual(await step(lifecycle, "mutation"), {
                 tool: fixtureToolName("github", "projects_write"),
                 arguments: {
                     method: "update_project_item",
@@ -962,53 +996,78 @@ describe("workflow integration configuration", () => {
                     updated_field: { name: "Status", value: statuses.done },
                 },
             })
-            assert.equal(step({ ...lifecycle, lifecycle: "inProgress" }, "afterDone"), undefined)
+            assert.equal(await step({ ...lifecycle, lifecycle: "inProgress" }, "afterDone"), undefined)
             assert.equal(
-                step({ operation: "priorityMutation", entityDir: epicDir, priority: "Low" }, "afterDone"),
+                await step({ operation: "priorityMutation", entityDir: epicDir, priority: "Low" }, "afterDone"),
                 undefined,
             )
 
             // A Task in parts: shipping a part leads to record_task_part, never Done; Done is a lifecycle change that
             // needs the Task between parts with a merged part, and closes the GitHub issue.
-            const metadataPath = path.join(cwd, entityDir, "metadata.json")
-            const whole = JSON.parse(fs.readFileSync(metadataPath, "utf8"))
-            const writeParts = (parts: unknown) => fs.writeFileSync(metadataPath, JSON.stringify({ ...whole, parts }))
+            const absolute = path.join(cwd, entityDir)
+            const whole = await readEntityStatus(absolute)
+            if (whole.entity !== "task") throw new Error("a Task")
+            const writeParts = (parts: NonNullable<typeof whole.parts>) =>
+                writeEntityStatus(absolute, { ...whole, parts })
             const merged = {
                 branch: whole.branch.name,
                 title: "Low-risk part",
                 pullRequest: { number: 5, url: "https://github.com/alex/example/pull/5" },
-                outcome: "merged",
+                outcome: "merged" as const,
             }
-            writeParts({ shipped: [], current: { state: "working", branch: whole.branch.name } })
-            const partShipping = buildIntegrationContext(
+            await writeParts({ shipped: [], current: { state: "working", branch: whole.branch.name } })
+            const partShipping = (await buildIntegrationContext(
                 ctx,
                 { operation: "shippingRead", entityDir },
                 mcpTools,
-            ) as Record<string, unknown>
+            )) as Record<string, unknown>
             assert.equal("afterDone" in partShipping, false)
             assert.equal((partShipping.afterMerge as { tool: string }).tool, "record_task_part")
             const taskLifecycle = { operation: "lifecycleMutation", entityDir, lifecycle: "done" } as const
-            const done = () => buildIntegrationContext(ctx, taskLifecycle, mcpTools) as Record<string, unknown>
-            const completion = () =>
-                done().partsCompletion as {
+            const done = async () =>
+                (await buildIntegrationContext(ctx, taskLifecycle, mcpTools)) as Record<string, unknown>
+            const completion = async () =>
+                (await done()).partsCompletion as {
                     state: string
                     reason?: string
                     closeIssue?: { tool: string; arguments: Record<string, unknown> }
                 }
             // A blocked completion has no Status write to run.
-            assert.match(completion().reason ?? "", /isn't finished/)
-            assert.equal("mutation" in done(), false)
+            assert.match((await completion()).reason ?? "", /isn't finished/)
+            assert.equal("mutation" in (await done()), false)
             // Another target is an ordinary write while a part is in progress.
-            const inReview = step({ ...taskLifecycle, lifecycle: "inReview" }, "mutation") as unknown as {
+            const inReview = (await step({ ...taskLifecycle, lifecycle: "inReview" }, "mutation")) as unknown as {
                 arguments: { updated_field: unknown }
             }
             assert.deepEqual(inReview.arguments.updated_field, { name: "Status", value: statuses.inReview })
-            writeParts({ shipped: [{ ...merged, outcome: "dropped" }], current: { state: "between" } })
-            assert.match(completion().reason ?? "", /no part has merged/)
-            writeParts({ shipped: [merged], current: { state: "between" } })
-            assert.equal(completion().state, "ready")
-            assert.equal("mutation" in done(), true)
-            assert.deepEqual(completion().closeIssue, {
+            // A part PR the daemon found on the forge (shipped from another checkout) is recorded first, as part 1: the
+            // finished part still pairs with the PR from its own branch.
+            await relations(cwd).pullRequestRecorded({
+                directory: absolute,
+                repository: "alex/example",
+                number: 4,
+                url: "https://github.com/alex/example/pull/4",
+                head: `${whole.branch.name}-elsewhere`,
+                target: whole.branch.target,
+                part: { title: "Shipped elsewhere" },
+            })
+            // The finished part's PR is the Task's part 2.
+            await relations(cwd).pullRequestRecorded({
+                directory: absolute,
+                repository: "alex/example",
+                ...merged.pullRequest,
+                head: merged.branch,
+                target: whole.branch.target,
+                part: { title: merged.title },
+            })
+            await writeParts({ shipped: [{ ...merged, outcome: "dropped" }], current: { state: "between" } })
+            assert.match((await completion()).reason ?? "", /no part has merged/)
+            await writeParts({ shipped: [merged], current: { state: "between" } })
+            const read = await readEntityStatus(absolute)
+            assert.deepEqual(read.entity === "task" ? read.parts?.shipped : undefined, [merged])
+            assert.equal((await completion()).state, "ready")
+            assert.equal("mutation" in (await done()), true)
+            assert.deepEqual((await completion()).closeIssue, {
                 tool: fixtureToolName("github", "issue_write"),
                 arguments: {
                     method: "update",
@@ -1020,15 +1079,14 @@ describe("workflow integration configuration", () => {
                 },
             })
             assert.deepEqual(
-                [step(taskLifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
+                [await step(taskLifecycle, "afterDone")].map(({ tool, item }) => [tool, item]),
                 [["read_blocked_items", { issue: "#42" }]],
             )
-            fs.writeFileSync(metadataPath, JSON.stringify(whole))
 
             // Adoption lists each group for the item type by label name, without setup-only fields.
             const { epic: _epic, ...deliverableKinds } = kindLabelNames
             assert.deepEqual(
-                buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools).labelGroups,
+                (await buildIntegrationContext(ctx, { operation: "adopt", entity: "task" }, mcpTools)).labelGroups,
                 {
                     kind: { cardinality: "exactlyOne", values: deliverableKinds },
                     area: { cardinality: "oneOrMore", values: { cli: "Area: CLI" } },
@@ -1036,7 +1094,7 @@ describe("workflow integration configuration", () => {
                 },
             )
             assert.deepEqual(
-                buildIntegrationContext(ctx, { operation: "adopt", entity: "epic" }, mcpTools).labelGroups,
+                (await buildIntegrationContext(ctx, { operation: "adopt", entity: "epic" }, mcpTools)).labelGroups,
                 {
                     kind: { cardinality: "exactlyOne", values: { epic: kindLabelNames.epic } },
                     area: { cardinality: "oneOrMore", values: { cli: "Area: CLI" } },
@@ -1052,7 +1110,7 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeGitHubTaskEntity(cwd)
+            const entityDir = await writeGitHubTaskEntity(cwd)
             const ctx = { cwd } as ExtensionContext
             const source = "# Result\n\n## Overview\n\nDelivered.\n\n## Verification\n\nTests passed.\n"
             const trackerBody =
@@ -1061,7 +1119,7 @@ describe("workflow integration configuration", () => {
                 "## Overview\n\nDelivered.\n\n<hr />\n\n<details>\n<summary>Verification</summary>\n\nTests passed.\n\n</details>"
 
             assert.equal(
-                renderEntityProviderBody(ctx, {
+                await renderEntityProviderBody(ctx, {
                     entityDir,
                     destination: "tracker",
                     source,
@@ -1069,7 +1127,7 @@ describe("workflow integration configuration", () => {
                 trackerBody,
             )
             assert.equal(
-                renderEntityProviderBody(ctx, {
+                await renderEntityProviderBody(ctx, {
                     entityDir,
                     destination: "pullRequest",
                     source,
@@ -1077,42 +1135,45 @@ describe("workflow integration configuration", () => {
                 `${prBody}\n\n---\n\nCloses #42`,
             )
             // A part of a Task that ships in parts refers to the issue without closing it, working or between parts.
-            const metadataPath = path.join(cwd, entityDir, "metadata.json")
-            const whole = fs.readFileSync(metadataPath, "utf8")
-            for (const current of [{ state: "working", branch: "42-github-provider" }, { state: "between" }]) {
-                fs.writeFileSync(
-                    metadataPath,
-                    JSON.stringify({
-                        ...JSON.parse(whole),
-                        parts: {
-                            shipped:
-                                current.state === "between"
-                                    ? [
-                                          {
-                                              branch: "42-github-provider",
-                                              title: "Low-risk part",
-                                              pullRequest: { number: 5, url: "https://github.com/alex/example/pull/5" },
-                                              outcome: "merged",
-                                          },
-                                      ]
-                                    : [],
-                            current,
-                        },
-                    }),
-                )
-                assert.equal(
-                    renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
-                    `${prBody}\n\n---\n\nPart of #42`,
-                )
-            }
-            fs.writeFileSync(metadataPath, whole)
+            const absolute = path.join(cwd, entityDir)
+            const whole = await readEntityStatus(absolute)
+            if (whole.entity !== "task") throw new Error("a Task")
+            await writeEntityStatus(absolute, {
+                ...whole,
+                parts: { shipped: [], current: { state: "working", branch: "42-github-provider" } },
+            })
+            assert.equal(
+                await renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                `${prBody}\n\n---\n\nPart of #42`,
+            )
+            const pullRequest = { number: 5, url: "https://github.com/alex/example/pull/5" }
+            await relations(cwd).pullRequestRecorded({
+                directory: absolute,
+                repository: "alex/example",
+                ...pullRequest,
+                head: "42-github-provider",
+                target: "main",
+                part: { title: "Low-risk part" },
+            })
+            await writeEntityStatus(absolute, {
+                ...whole,
+                parts: {
+                    shipped: [{ branch: "42-github-provider", title: "Low-risk part", pullRequest, outcome: "merged" }],
+                    current: { state: "between" },
+                },
+            })
+            assert.equal(
+                await renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                `${prBody}\n\n---\n\nPart of #42`,
+            )
+            await writeEntityStatus(absolute, whole)
 
             writeProjectConfig(cwd, {
                 tracker: config("project"),
                 forge: { ...forgeConfig(), repository: { owner: "alex", repo: "other" } },
             })
             assert.equal(
-                renderEntityProviderBody(ctx, {
+                await renderEntityProviderBody(ctx, {
                     entityDir,
                     destination: "pullRequest",
                     source,
@@ -1120,15 +1181,15 @@ describe("workflow integration configuration", () => {
                 prBody,
             )
             // From another repository, a part names the issue's repository: GitHub can't close it from there anyway.
-            fs.writeFileSync(
-                metadataPath,
-                JSON.stringify({
-                    ...JSON.parse(whole),
-                    parts: { shipped: [], current: { state: "working", branch: "42-github-provider" } },
-                }),
-            )
+            // The Task's own record keeps its finished part; reading it back with another forge repository is a write
+            // the record refuses (a Task's forge intent is its configured repository), so the part is the working one.
+            await relations(cwd).pullRequestForgotten(absolute, "alex/example", 5)
+            await writeEntityStatus(absolute, {
+                ...whole,
+                parts: { shipped: [], current: { state: "working", branch: "42-github-provider" } },
+            })
             assert.equal(
-                renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                await renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
                 `${prBody}\n\n---\n\nPart of alex/example#42`,
             )
         } finally {
@@ -1141,7 +1202,7 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeGitHubTaskEntity(cwd)
+            const entityDir = await writeGitHubTaskEntity(cwd)
             const ctx = { cwd } as ExtensionContext
             type Tool = Parameters<ExtensionAPI["registerTool"]>[0]
             const tools = new Map<string, Tool>()
@@ -1159,7 +1220,7 @@ describe("workflow integration configuration", () => {
             const result = await tools
                 .get("render_provider_body")!
                 .execute("render", input, undefined, undefined, withToolExecution(ctx))
-            const markdown = renderEntityProviderBody(ctx, input)
+            const markdown = await renderEntityProviderBody(ctx, input)
             assert.deepEqual(result.content, [{ type: "text", text: markdown }])
             assert.deepEqual(result.details, { markdown })
         } finally {
@@ -1178,7 +1239,8 @@ describe("workflow integration configuration", () => {
                         : { ...linearConfig(), labels: { groups: { kind: linearKindGroup() } } }
                 prepareWorkflowProject(cwd, tracker)
                 prepareArtifactPersistence(cwd)
-                const entityDir = provider === "github" ? writeGitHubTaskEntity(cwd) : writeLinearTaskEntity(cwd)
+                const entityDir =
+                    provider === "github" ? await writeGitHubTaskEntity(cwd) : await writeLinearTaskEntity(cwd)
                 const ctx = { cwd } as ExtensionContext
                 const inputs: Parameters<typeof buildIntegrationContext>[1][] = [
                     { operation: "adopt", entity: "task" },
@@ -1192,7 +1254,7 @@ describe("workflow integration configuration", () => {
                 ]
                 for (const input of inputs) {
                     // Tools send their replies as compact JSON.
-                    const bytes = Buffer.byteLength(JSON.stringify(buildIntegrationContext(ctx, input, mcpTools)))
+                    const bytes = Buffer.byteLength(JSON.stringify(await buildIntegrationContext(ctx, input, mcpTools)))
                     assert.ok(bytes <= LIMIT, `${provider} ${input.operation} replies ${bytes} bytes`)
                 }
             } finally {
@@ -1206,16 +1268,16 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd, linearConfig())
             prepareArtifactPersistence(cwd)
-            const entityDir = writeLinearTaskEntity(cwd)
+            const entityDir = await writeLinearTaskEntity(cwd)
             const ctx = { cwd } as ExtensionContext
 
-            const trackerSide = buildIntegrationContext(ctx, queueSelection, mcpTools)
+            const trackerSide = await buildIntegrationContext(ctx, queueSelection, mcpTools)
             assert.equal(trackerSide.tracker.provider, "linear")
             assert.ok(!("forge" in trackerSide))
-            const resumeSide = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
+            const resumeSide = await buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
             assert.equal(resumeSide.tracker.state, "enabled")
             assert.equal(resumeSide.forge.state, "enabled")
-            const forgeSide = buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)
+            const forgeSide = await buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)
             assert.ok(!("tracker" in forgeSide))
             assert.equal(forgeSide.forge.state, "enabled")
 
@@ -1227,13 +1289,13 @@ describe("workflow integration configuration", () => {
                     statuses: { ...linear.statuses, projects: { ...linear.statuses.projects, todo: "Planned" } },
                 },
             })
-            const queue = (entity: "epic" | "task") => {
-                const adopted = buildIntegrationContext(ctx, { operation: "adopt", entity }, mcpTools)
+            const queue = async (entity: "epic" | "task") => {
+                const adopted = await buildIntegrationContext(ctx, { operation: "adopt", entity }, mcpTools)
                 return "queue" in adopted.tracker ? adopted.tracker.queue.todo : undefined
             }
-            assert.deepEqual([queue("epic"), queue("task")], ["Planned", "Todo"])
+            assert.deepEqual([await queue("epic"), await queue("task")], ["Planned", "Todo"])
             assert.equal(
-                renderEntityProviderBody(ctx, {
+                await renderEntityProviderBody(ctx, {
                     entityDir,
                     destination: "pullRequest",
                     source: "# Result\n\n## Overview\n\nDelivered.\n\n## Verification\n\nTests passed.\n",
@@ -1250,42 +1312,42 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeGitHubTaskEntity(cwd)
+            const entityDir = await writeGitHubTaskEntity(cwd)
             const ctx = { cwd } as ExtensionContext
             const source = "# Result\n\n## Overview\n\nDelivered.\n\n## Verification\n\nTests passed.\n"
 
             writeProjectConfig(cwd, { tracker: { provider: "none" } })
-            const forgeSide = buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)
+            const forgeSide = await buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)
             assert.equal(forgeSide.forge.state, "enabled")
-            const resumed = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
+            const resumed = await buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
             assert.equal(resumed.tracker.state, "disabled")
             assert.match(resumed.tracker.state === "disabled" ? resumed.tracker.reason : "", /turned off/)
-            assert.throws(
+            await assert.rejects(
                 () => buildIntegrationContext(ctx, { operation: "artifactProjection", entityDir }, mcpTools),
                 /needs the tracker, which is turned off/,
             )
             // Without a tracker, the PR body has no closing reference.
             assert.doesNotMatch(
-                renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                await renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
                 /Closes/,
             )
-            assert.throws(
+            await assert.rejects(
                 () => renderEntityProviderBody(ctx, { entityDir, destination: "tracker", source }),
                 /needs the tracker/,
             )
             // A PR body needs no entity: an ad-hoc PR renders the same way, without a closing reference.
             assert.equal(
-                renderEntityProviderBody(ctx, { destination: "pullRequest", source }),
-                renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
+                await renderEntityProviderBody(ctx, { destination: "pullRequest", source }),
+                await renderEntityProviderBody(ctx, { entityDir, destination: "pullRequest", source }),
             )
-            assert.throws(() => renderEntityProviderBody(ctx, { destination: "tracker", source }), /entityDir/)
+            await assert.rejects(() => renderEntityProviderBody(ctx, { destination: "tracker", source }), /entityDir/)
 
             writeProjectConfig(cwd, { tracker: config(), forge: { provider: "none" } })
             assert.equal(
-                buildIntegrationContext(ctx, { operation: "artifactProjection", entityDir }, mcpTools).state,
+                (await buildIntegrationContext(ctx, { operation: "artifactProjection", entityDir }, mcpTools)).state,
                 "enabled",
             )
-            assert.throws(
+            await assert.rejects(
                 () => buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools),
                 /needs the forge, which is turned off/,
             )
@@ -1304,14 +1366,14 @@ describe("workflow integration configuration", () => {
                 { title: "Local", slug: "local", request: "Local work.", kind: "chore" },
                 { cwd, now: new Date("2026-03-04T00:00:00Z") },
             )
-            const resumed = buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
+            const resumed = await buildIntegrationContext(ctx, { operation: "resume", entityDir }, mcpTools)
             assert.deepEqual(resumed.tracker, {
                 state: "disabled",
                 reason: "This Task is local: it has no tracker item.",
             })
             assert.ok(!("phase" in resumed))
             assert.equal(
-                buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools).forge.state,
+                (await buildIntegrationContext(ctx, { operation: "pullRequest", entityDir }, mcpTools)).forge.state,
                 "enabled",
             )
             for (const input of [
@@ -1319,9 +1381,9 @@ describe("workflow integration configuration", () => {
                 { operation: "lifecycleMutation", entityDir, lifecycle: "done" },
                 { operation: "priorityMutation", entityDir, priority: "High" },
             ] as const)
-                assert.throws(() => buildIntegrationContext(ctx, input, mcpTools), /this Task is local/)
+                await assert.rejects(() => buildIntegrationContext(ctx, input, mcpTools), /this Task is local/)
             assert.doesNotMatch(
-                renderEntityProviderBody(ctx, {
+                await renderEntityProviderBody(ctx, {
                     entityDir,
                     destination: "pullRequest",
                     source: "# Result\n\n## Overview\n\nDone.\n\n## Verification\n\nRan.\n",
@@ -1358,11 +1420,11 @@ describe("workflow integration configuration", () => {
                     const entityDir =
                         entity === "task"
                             ? provider === "github"
-                                ? writeGitHubTaskEntity(cwd)
-                                : writeLinearTaskEntity(cwd)
+                                ? await writeGitHubTaskEntity(cwd)
+                                : await writeLinearTaskEntity(cwd)
                             : provider === "github"
-                              ? writeEntity(cwd, "epic", "7-rollout", githubEpic, "rollout")
-                              : writeEntity(cwd, "epic", "20261001-rollout", linearEpic, "rollout")
+                              ? await writeEntity(cwd, "epic", "7-rollout", githubEpic, "rollout")
+                              : await writeEntity(cwd, "epic", "20261001-rollout", linearEpic, "rollout")
                     const before = fileSnapshot(cwd)
                     const overview =
                         "## Overview\n\nExplain the work.\n\n### Plan highlights\n\n- Preserve the contract."
@@ -1372,7 +1434,7 @@ describe("workflow integration configuration", () => {
                             ? `<details>\n<summary>Full plan</summary>\n\n${details}\n\n</details>`
                             : `>>> Full plan\n\n${details}\n\n>>>`
                     assert.equal(
-                        renderEntityProviderBody({ cwd } as ExtensionContext, {
+                        await renderEntityProviderBody({ cwd } as ExtensionContext, {
                             entityDir,
                             destination: "tracker",
                             source: `# Work\n\n${overview}\n\n${details}\n`,
@@ -1392,8 +1454,8 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd, linearConfig())
             prepareArtifactPersistence(cwd)
-            const entityDir = writeLinearTaskEntity(cwd)
-            const projection = buildIntegrationContext(
+            const entityDir = await writeLinearTaskEntity(cwd)
+            const projection = await buildIntegrationContext(
                 { cwd } as ExtensionContext,
                 { operation: "artifactProjection", entityDir },
                 mcpTools,
@@ -1425,8 +1487,8 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeGitHubTaskEntity(cwd)
-            const context = buildIntegrationContext(
+            const entityDir = await writeGitHubTaskEntity(cwd)
+            const context = await buildIntegrationContext(
                 { cwd } as ExtensionContext,
                 {
                     operation: "phaseMutation",
@@ -1446,6 +1508,32 @@ describe("workflow integration configuration", () => {
                 nativeChanged: true,
                 mutation: { tool: "mcp__github__projects_write" },
             })
+            // The Phase and Status each prepared write sets are kept as intent at once; an unchanged Phase keeps nothing.
+            const kept = () => fakeDaemon.source(cwd).items.get("github:alex/example#42")
+            assert.equal(kept()?.phase?.value, "execution")
+            await buildIntegrationContext(
+                { cwd } as ExtensionContext,
+                { operation: "lifecycleMutation", entityDir, lifecycle: "inReview" },
+                mcpTools,
+            )
+            assert.deepEqual(kept()?.status?.value, { kind: "lifecycle", lifecycle: "in_review" })
+            const unchanged = await buildIntegrationContext(
+                { cwd } as ExtensionContext,
+                {
+                    operation: "phaseMutation",
+                    entityDir,
+                    phase: "selfReview",
+                    lifecycle: "inProgress",
+                    native: {
+                        provider: "github",
+                        current: "Self-Review",
+                        field: { name: "Phase", dataType: "SINGLE_SELECT" },
+                    },
+                },
+                mcpTools,
+            )
+            assert.partialDeepStrictEqual(unchanged, { nativeChanged: false })
+            assert.equal(kept()?.phase?.value, "execution")
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true })
         }
@@ -1456,7 +1544,7 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd)
             prepareArtifactPersistence(cwd)
-            const entityDir = writeGitHubTaskEntity(cwd)
+            const entityDir = await writeGitHubTaskEntity(cwd)
             type Tool = Parameters<ExtensionAPI["registerTool"]>[0]
             const tools = new Map<string, Tool>()
             let publish: ((data: unknown) => void) | undefined
@@ -1544,8 +1632,8 @@ describe("workflow integration configuration", () => {
                 labels: { groups: { ...tracker.labels!.groups, gate } },
             })
             prepareArtifactPersistence(cwd)
-            const work = writeGitHubTaskEntity(cwd)
-            const epic = writeEntity(
+            const work = await writeGitHubTaskEntity(cwd)
+            const epic = await writeEntity(
                 cwd,
                 "epic",
                 "7-epic",
@@ -1591,7 +1679,7 @@ describe("workflow integration configuration", () => {
         try {
             prepareWorkflowProject(cwd, linearConfig())
             prepareArtifactPersistence(cwd)
-            const entityDir = writeLinearTaskEntity(cwd)
+            const entityDir = await writeLinearTaskEntity(cwd)
             const base = {
                 team: null,
                 parentId: null,
@@ -1599,7 +1687,7 @@ describe("workflow integration configuration", () => {
                 groupType: null,
                 retiredAt: null,
             }
-            const context = buildIntegrationContext(
+            const context = await buildIntegrationContext(
                 { cwd } as ExtensionContext,
                 {
                     operation: "phaseMutation",

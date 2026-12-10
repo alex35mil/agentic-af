@@ -31,6 +31,34 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE drafts ADD COLUMN images TEXT NOT NULL DEFAULT '[]';",
     // 5: when a session's conversation last moved: its newest message's time (Unix milliseconds), as its pi reported it.
     "ALTER TABLE sessions ADD COLUMN message_at INTEGER;",
+    // 6: work relations (`state/relations.rs`, `crate::relations`): tracker items with their last-known Status and Phase
+    // (JSON `Kept` values); workflow entities, planned (no directory, no shape) or started, per source checkout, with
+    // their parent and branch contract (JSON `WorkflowEntityShape`); their pull requests with last-known state and
+    // checks; the log of kept state changes; the tracker items each session took up, in order; and the workers the
+    // daemon made.
+    "CREATE TABLE tracker_items (id TEXT PRIMARY KEY, reference TEXT, title TEXT NOT NULL, url TEXT, status TEXT, \
+     phase TEXT); \
+     CREATE TABLE workflow_entities (id INTEGER PRIMARY KEY, source TEXT NOT NULL, directory TEXT, tracker_item TEXT, \
+     title TEXT, parent INTEGER, position INTEGER, shape TEXT, plan TEXT, UNIQUE (source, directory), \
+     UNIQUE (source, tracker_item), CHECK ((directory IS NULL) = (shape IS NULL)), \
+     CHECK ((tracker_item IS NULL) = (title IS NOT NULL))); \
+     CREATE INDEX workflow_entities_parent ON workflow_entities (parent); \
+     CREATE TABLE pull_requests (repository TEXT NOT NULL, number INTEGER NOT NULL, workflow_entity INTEGER NOT NULL, \
+     url TEXT NOT NULL, head TEXT NOT NULL, target TEXT NOT NULL, part INTEGER, part_title TEXT, state TEXT, \
+     checks TEXT, recorded_at INTEGER NOT NULL, PRIMARY KEY (repository, number), \
+     CHECK ((part IS NULL) = (part_title IS NULL))); \
+     CREATE INDEX pull_requests_workflow_entity ON pull_requests (workflow_entity); \
+     CREATE TABLE state_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, change TEXT NOT NULL, \
+     source TEXT NOT NULL, at INTEGER NOT NULL); \
+     CREATE INDEX state_changes_subject ON state_changes (subject); \
+     CREATE TABLE session_tracker_items (session INTEGER NOT NULL, position INTEGER NOT NULL, \
+     tracker_item TEXT NOT NULL, taken_at INTEGER NOT NULL, PRIMARY KEY (session, position)); \
+     CREATE TABLE workers (path TEXT PRIMARY KEY, source TEXT NOT NULL, item TEXT, base TEXT NOT NULL, \
+     created_at INTEGER NOT NULL);",
+    // 7: a started workflow entity's workflow state (JSON the pi package's schema defines; the daemon doesn't interpret
+    // it), and its revision, which every write of the state compares and bumps.
+    "ALTER TABLE workflow_entities ADD COLUMN workflow TEXT; \
+     ALTER TABLE workflow_entities ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Tables whose rows are this host's identity rather than state an import would lose.
@@ -342,6 +370,86 @@ mod tests {
         assert_eq!(state.host_id().unwrap(), "h");
         assert_eq!(state.trust(Path::new("/r")).unwrap(), None);
         assert!(backup_path(&path, 1).exists());
+    }
+
+    /// A database at version 5, with sessions and drafts, gets the relations' tables, empty, and keeps its rows.
+    #[test]
+    fn migrates_version_5_to_the_relations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = db(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..5] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO host (id, host_id) VALUES (1, 'h'); \
+             INSERT INTO sessions (key, project, mode, title, item, placement, created_at, updated_at) VALUES \
+             (3, '/p/app', 'sandbox', 't', '{\"id\":\"github:o/r#1\",\"reference\":\"#1\",\"title\":\"Fix\"}', \
+             '{\"kind\":\"source\",\"lifecycle\":{\"state\":\"stopped\",\"file\":\"/s.jsonl\"}}', 1, 2); \
+             INSERT INTO drafts (key, text, target, session, updated_at) VALUES ('d1', 'hi', \
+             '{\"kind\":\"session\",\"session\":3}', 3, 4);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        drop(conn);
+
+        let state = State::open(&path).unwrap();
+        assert_eq!(state.version().unwrap(), MIGRATIONS.len() as i64);
+        assert!(backup_path(&path, 5).exists());
+        let sessions = state.sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions[0].item.as_ref().map(|i| i.id.to_string()),
+            Some("github:o/r#1".into())
+        );
+        assert_eq!(state.drafts().unwrap().len(), 1);
+        for table in [
+            "tracker_items",
+            "workflow_entities",
+            "pull_requests",
+            "state_changes",
+            "session_tracker_items",
+            "workers",
+        ] {
+            let rows: i64 = state
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        assert_eq!(state.tables_with_state().unwrap(), ["drafts", "sessions"]);
+    }
+
+    #[test]
+    fn migrates_version_6_to_workflow_entity_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = db(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..6] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO host (id, host_id) VALUES (1, 'h'); \
+             INSERT INTO tracker_items (id, title) VALUES ('github:o/r#1', 'Fix'); \
+             INSERT INTO workflow_entities (source, directory, tracker_item, shape) VALUES ('/p/app', 'tasks/1-fix', 'github:o/r#1', \
+             '{\"kind\":\"task\",\"branch\":{\"name\":\"1-fix\",\"start\":\"main\",\"target\":\"main\"}}');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        drop(conn);
+
+        let state = State::open(&path).unwrap();
+        assert_eq!(state.version().unwrap(), MIGRATIONS.len() as i64);
+        assert!(backup_path(&path, 6).exists());
+        let (directory, workflow, revision): (String, Option<String>, i64) = state
+            .conn
+            .query_row("SELECT directory, workflow, revision FROM workflow_entities", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((directory.as_str(), workflow, revision), ("tasks/1-fix", None, 0));
     }
 
     #[test]
