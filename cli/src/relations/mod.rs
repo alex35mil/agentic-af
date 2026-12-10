@@ -30,6 +30,9 @@ pub use self::{
     },
 };
 
+#[cfg(test)]
+pub use self::state::INTENT_HOLDS_MS;
+
 /// A worker as the relations keep it: its folder, its source, the item it's for, and its base branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerRow {

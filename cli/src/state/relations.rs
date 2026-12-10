@@ -248,7 +248,7 @@ impl Tx<'_> {
                 )
             }
             Keeping::Confirmed(new) => write(&new),
-            Keeping::Unchanged => Ok(()),
+            Keeping::Unchanged | Keeping::Held => Ok(()),
         }
     }
 
@@ -301,7 +301,7 @@ impl Tx<'_> {
                 self.log(&subject, &change(new.value), new.source, new.at)?;
             }
             Keeping::Confirmed(new) => write(&new)?,
-            Keeping::Unchanged => {}
+            Keeping::Unchanged | Keeping::Held => {}
         }
         Ok(entity)
     }
@@ -1398,7 +1398,7 @@ impl State {
 mod tests {
     use super::*;
     use crate::relations::{
-        Lifecycle, WorkflowEntityKind,
+        INTENT_HOLDS_MS, Lifecycle, WorkflowEntityKind,
         workflow_entity::{Branch, BranchRelation, ParentBranches},
     };
 
@@ -2098,6 +2098,8 @@ mod tests {
             .set_tracker_item_status(&id(30), status(Lifecycle::InReview, Source::Read, 12))
             .unwrap();
         assert_eq!(confirmed.status, Some(status(Lifecycle::InReview, Source::Read, 12)));
+        // A read that differs, before the hold has passed for the intent: but the read at 12 confirmed it, so what's kept
+        // is a read and a new one replaces it at once.
         let corrected = state
             .set_tracker_item_status(
                 &id(30),
@@ -2161,10 +2163,17 @@ mod tests {
         state
             .set_pull_request_state(&repository, 5, pull_state(PullState::Open, intent, 20))
             .unwrap();
-        let merged = state
+        // A read that differs right after the intent leaves it: the tool's write may not have landed yet.
+        let early = state
             .set_pull_request_state(&repository, 5, pull_state(PullState::Merged, Source::Read, 21))
             .unwrap();
-        assert_eq!(merged.state, Some(pull_state(PullState::Merged, Source::Read, 21)));
+        assert_eq!(early.state, Some(pull_state(PullState::Open, intent, 20)), "held");
+        // Once the hold has passed, a read that still differs wins.
+        let late = 20 + INTENT_HOLDS_MS;
+        let merged = state
+            .set_pull_request_state(&repository, 5, pull_state(PullState::Merged, Source::Read, late))
+            .unwrap();
+        assert_eq!(merged.state, Some(pull_state(PullState::Merged, Source::Read, late)));
         assert_eq!(
             state.changes(&Subject::PullRequest {
                 repository: repository.clone(),
@@ -2403,8 +2412,9 @@ mod tests {
                 5,
                 Kept {
                     value: PullState::Merged,
+                    // Past the intent's hold: the read wins.
                     source: Source::Read,
-                    at: 20,
+                    at: 12 + INTENT_HOLDS_MS,
                 },
             )
             .unwrap();
@@ -2442,7 +2452,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("github:o/r#1".to_string(), Some(5), Some(20)),
+                ("github:o/r#1".to_string(), Some(5), Some(12 + INTENT_HOLDS_MS)),
                 ("github:o/r#2".to_string(), Some(6), Some(31)),
                 ("github:o/r#3".to_string(), None, None),
             ]
@@ -2527,8 +2537,25 @@ mod tests {
         let in_review = TrackerItemStatus::Lifecycle {
             lifecycle: Lifecycle::InReview,
         };
+        // Right after the tool's Phase: the read's Status is kept, its Phase left to the intent (its write may not have
+        // landed).
         state
             .read_tracker_item(&read, Some(in_review.clone()), PhaseRead::Read(None), 10)
+            .unwrap();
+        let held = state.tracker_item(&id(12)).unwrap().unwrap();
+        assert_eq!(
+            held.phase.as_ref().map(|k| k.value),
+            Some(Some(Phase::Execution)),
+            "held"
+        );
+        // Past the hold, the board still has none.
+        state
+            .read_tracker_item(
+                &read,
+                Some(in_review.clone()),
+                PhaseRead::Read(None),
+                5 + INTENT_HOLDS_MS,
+            )
             .unwrap();
         let kept = state.tracker_item(&id(12)).unwrap().unwrap();
         assert_eq!(kept.item.url.as_deref(), Some("https://github.com/o/r/issues/12"));
@@ -2557,13 +2584,14 @@ mod tests {
             ]
         );
         // Phase not read (Linear): what's kept stays; the same Status confirms without logging.
+        let later = 6 + INTENT_HOLDS_MS;
         state
-            .read_tracker_item(&read, Some(in_review), PhaseRead::Unread, 20)
+            .read_tracker_item(&read, Some(in_review), PhaseRead::Unread, later)
             .unwrap();
         assert_eq!(state.changes(&subject).len(), 3);
         assert_eq!(
             state.tracker_item(&id(12)).unwrap().unwrap().status.map(|k| k.at),
-            Some(20)
+            Some(later)
         );
 
         state

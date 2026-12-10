@@ -2477,7 +2477,9 @@ outside a Piton session they refuse.
   repository, number, url, head, target, part?}` (a part's PR takes the next part order).
 - `tracker_item_status {item, status}`, `tracker_item_phase {item, phase}`, `pull_request_state {repository, number,
   state}`: the state a tool just set, kept at once as the tool's intent with the session and time; a live read later confirms or corrects
-  it, and every change is logged (`state_changes`). The tracker and forge stay the truth.
+  it, and every change is logged (`state_changes`). The tracker and forge stay the truth. A tool reports as it prepares
+  its write, so a read in the next minute that differs (one that ran before the write landed) leaves the intent; past
+  that minute a read that differs wins.
 - `relations {by: {kind: "directory", directory} | {kind: "tracker_item", item}}` reads a workflow entity with its
   tracker item's kept state, its parent, its children in plan order, its pull requests, and the sessions that took it up.
 
