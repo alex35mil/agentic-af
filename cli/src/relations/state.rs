@@ -81,8 +81,9 @@ pub enum Keeping<T> {
     Confirmed(Kept<T>),
     /// The same value from an intent: nothing changes.
     Unchanged,
-    /// A read that differs from an intent younger than [`INTENT_HOLDS_MS`]: the intent stays; nothing to log.
-    Held,
+    /// A read that differs from an intent younger than [`INTENT_HOLDS_MS`]: the intent stays, nothing to log, and a read
+    /// at `until` (Unix ms), when the hold ends, decides.
+    Held { until: u64 },
 }
 
 /// Whether `new` replaces what's kept. A value that differs replaces it and is a change, unless it's a read and what's
@@ -95,7 +96,11 @@ pub fn keep<T: PartialEq>(kept: Option<&Kept<T>>, new: Kept<T>) -> Keeping<T> {
             Source::Intent { .. } => Keeping::Unchanged,
         },
         Some(kept) => match (kept.source, new.source) {
-            (Source::Intent { .. }, Source::Read) if new.at < kept.at.saturating_add(INTENT_HOLDS_MS) => Keeping::Held,
+            (Source::Intent { .. }, Source::Read) if new.at < kept.at.saturating_add(INTENT_HOLDS_MS) => {
+                Keeping::Held {
+                    until: kept.at.saturating_add(INTENT_HOLDS_MS),
+                }
+            }
             (Source::Intent { .. } | Source::Read, Source::Read | Source::Intent { .. }) => Keeping::Changed(new),
         },
         None => Keeping::Changed(new),
@@ -159,7 +164,12 @@ mod tests {
     #[test]
     fn an_intent_holds_against_a_read_before_its_write_lands() {
         let intent = kept(1, Source::Intent { session: 3 }, 43_847);
-        assert_eq!(keep(Some(&intent), kept(0, Source::Read, 45_000)), Keeping::Held);
+        assert_eq!(
+            keep(Some(&intent), kept(0, Source::Read, 45_000)),
+            Keeping::Held {
+                until: 43_847 + INTENT_HOLDS_MS
+            }
+        );
         assert_eq!(
             keep(Some(&intent), kept(1, Source::Read, 58_000)),
             Keeping::Confirmed(kept(1, Source::Read, 58_000))

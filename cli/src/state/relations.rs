@@ -14,11 +14,11 @@ use super::{StateError, db::State, sqlite};
 use crate::{
     relations::{
         Change, ChildRecord, ChildView, FoundPart, Keeping, Kept, OwnerView, ParentKind, ParentRecord, ParentView,
-        Part, Phase, PhaseRead, PullRequestFacts, PullRequestView, RecordedPullRequest, RelationError, RelationRefusal,
-        Repository, SessionTrackerItem, Source, TrackerItem, TrackerItemId, TrackerItemStatus, TrackerItemView,
-        WorkBase, WorkRecord, WorkflowEntityFacts, WorkflowEntityKind, WorkflowEntityOwner, WorkflowEntityRef,
-        WorkflowEntityShape, WorkflowEntityState, WorkflowEntitySummary, WorkflowEntityView, WorkflowState, keep,
-        workflow_entity::BranchRelation,
+        Part, PartsRead, Phase, PhaseRead, PullRequestFacts, PullRequestView, RecordedPullRequest, RelationError,
+        RelationRefusal, Repository, SessionTrackerItem, Source, TrackerItem, TrackerItemId, TrackerItemStatus,
+        TrackerItemView, WorkBase, WorkRecord, WorkflowEntityFacts, WorkflowEntityKind, WorkflowEntityOwner,
+        WorkflowEntityRef, WorkflowEntityShape, WorkflowEntityState, WorkflowEntitySummary, WorkflowEntityView,
+        WorkflowState, keep, workflow_entity::BranchRelation,
     },
     session::{
         SessionKey,
@@ -203,14 +203,15 @@ impl Tx<'_> {
             .map_err(|e| self.sql(e))
     }
 
-    /// Keeps `new` in an item's `column` (`status`, `phase`) when [`keep`] says so, logging a change.
+    /// Keeps `new` in an item's `column` (`status`, `phase`) when [`keep`] says so, logging a change. Answers when a
+    /// held read's hold ends, for a read then to decide.
     fn keep_tracker_item<T>(
         &self,
         item: &TrackerItemId,
         column: &str,
         new: Kept<T>,
         change: impl FnOnce(T) -> Change,
-    ) -> Result<()>
+    ) -> Result<Option<u64>>
     where
         T: PartialEq + Clone + Serialize + for<'de> Deserialize<'de>,
     {
@@ -245,15 +246,17 @@ impl Tx<'_> {
                     &change(new.value),
                     new.source,
                     new.at,
-                )
+                )?;
+                Ok(None)
             }
-            Keeping::Confirmed(new) => write(&new),
-            Keeping::Unchanged | Keeping::Held => Ok(()),
+            Keeping::Confirmed(new) => write(&new).map(|()| None),
+            Keeping::Unchanged => Ok(None),
+            Keeping::Held { until } => Ok(Some(until)),
         }
     }
 
     /// Keeps `new` in a pull request's `column` (`state`, `checks`) when [`keep`] says so, logging a change. Answers
-    /// the entity whose PR it is.
+    /// the entity whose PR it is, and when a held read's hold ends.
     fn keep_pull_request<T>(
         &self,
         repository: &Repository,
@@ -261,7 +264,7 @@ impl Tx<'_> {
         column: &str,
         new: Kept<T>,
         change: impl FnOnce(T) -> Change,
-    ) -> Result<i64>
+    ) -> Result<(i64, Option<u64>)>
     where
         T: PartialEq + Clone + Serialize + for<'de> Deserialize<'de>,
     {
@@ -295,15 +298,20 @@ impl Tx<'_> {
             repository: repository.clone(),
             number,
         };
-        match keep(kept.as_ref(), new) {
+        let held = match keep(kept.as_ref(), new) {
             Keeping::Changed(new) => {
                 write(&new)?;
                 self.log(&subject, &change(new.value), new.source, new.at)?;
+                None
             }
-            Keeping::Confirmed(new) => write(&new)?,
-            Keeping::Unchanged | Keeping::Held => {}
-        }
-        Ok(entity)
+            Keeping::Confirmed(new) => {
+                write(&new)?;
+                None
+            }
+            Keeping::Unchanged => None,
+            Keeping::Held { until } => Some(until),
+        };
+        Ok((entity, held))
     }
 
     /// The entity `facts` names: the one at its directory or for its item. Refused when they're two.
@@ -1009,7 +1017,8 @@ impl State {
         state: Kept<PullState>,
     ) -> Result<PullRequestView> {
         let tx = self.transaction()?;
-        let entity = tx.keep_pull_request(repository, number, "state", state, |state| Change::PullState { state })?;
+        let (entity, _) =
+            tx.keep_pull_request(repository, number, "state", state, |state| Change::PullState { state })?;
         let view = tx
             .pull_request_views(entity)?
             .into_iter()
@@ -1020,14 +1029,15 @@ impl State {
     }
 
     /// What a live read of the tracker found about `item` at `at`: its facts as last seen (the read's URL), its Status
-    /// when the tracker has one, and its Phase when it was read. Kept as `Source::Read`, logged when it changed.
+    /// when the tracker has one, and its Phase when it was read. Kept as `Source::Read`, logged when it changed. Answers
+    /// when the latest hold it met ends (a tool's report it differed from, too young to correct), for a read then.
     pub fn read_tracker_item(
         &self,
         item: &TrackerItem,
         status: Option<TrackerItemStatus>,
         phase: PhaseRead,
         at: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
         let tx = self.transaction()?;
         tx.put_tracker_item(item)?;
         let kept = |value| Kept {
@@ -1035,8 +1045,10 @@ impl State {
             source: Source::Read,
             at,
         };
+        let mut held = None;
         if let Some(status) = status {
-            tx.keep_tracker_item(&item.id, "status", kept(status), |status| Change::Status { status })?;
+            held =
+                held.max(tx.keep_tracker_item(&item.id, "status", kept(status), |status| Change::Status { status })?);
         }
         match phase {
             PhaseRead::Read(phase) => {
@@ -1045,29 +1057,31 @@ impl State {
                     source: Source::Read,
                     at,
                 };
-                tx.keep_tracker_item(&item.id, "phase", new, |phase| Change::Phase { phase })?;
+                held = held.max(tx.keep_tracker_item(&item.id, "phase", new, |phase| Change::Phase { phase })?);
             }
             PhaseRead::Unread => {}
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(held)
     }
 
     /// The part PRs a live read found for `item` in `source` at `at`, in the order they shipped: each one the relations
     /// don't record becomes the next part of the item's Task (started or planned), and each one's state and checks are
     /// kept as `Source::Read`. An Epic's or a parent Task's item, or one no entity is, records nothing. Answers the PRs
-    /// recorded for another entity, which are left as they are.
-    pub fn read_parts(&self, source: &Path, item: &TrackerItemId, parts: &[FoundPart], at: u64) -> Result<Vec<u64>> {
+    /// recorded for another entity, which are left as they are, and when the latest hold it met ends.
+    pub fn read_parts(&self, source: &Path, item: &TrackerItemId, parts: &[FoundPart], at: u64) -> Result<PartsRead> {
         let tx = self.transaction()?;
         let Some(row) = tx.workflow_entity_by_tracker_item(source, item)? else {
-            return Ok(Vec::new());
+            return Ok(PartsRead::default());
         };
         match tx.kind(&row)? {
             Some(WorkflowEntityKind::Task) => {}
             // A planned child is a Task until it starts.
             None if row.parent.is_some() => {}
-            Some(WorkflowEntityKind::Epic | WorkflowEntityKind::ParentTask) | None => return Ok(Vec::new()),
+            Some(WorkflowEntityKind::Epic | WorkflowEntityKind::ParentTask) | None => return Ok(PartsRead::default()),
         }
         let mut elsewhere = Vec::new();
+        let mut held = None;
         for part in parts {
             let owner: Option<i64> = tx
                 .tx
@@ -1117,31 +1131,34 @@ impl State {
                 source: Source::Read,
                 at,
             };
-            tx.keep_pull_request(&part.repository, part.number, "state", kept(part.state), |state| {
-                Change::PullState { state }
-            })?;
+            let (_, state) =
+                tx.keep_pull_request(&part.repository, part.number, "state", kept(part.state), |state| {
+                    Change::PullState { state }
+                })?;
             let checks = Kept {
                 value: part.checks,
                 source: Source::Read,
                 at,
             };
-            tx.keep_pull_request(&part.repository, part.number, "checks", checks, |checks| {
+            let (_, checks) = tx.keep_pull_request(&part.repository, part.number, "checks", checks, |checks| {
                 Change::Checks { checks }
             })?;
+            held = held.max(state).max(checks);
         }
         tx.commit()?;
-        Ok(elsewhere)
+        Ok(PartsRead { elsewhere, held })
     }
 
     /// What a live read of the forge found about `repository`'s pull requests at `at`: each one's state and checks, kept
-    /// as `Source::Read` for the ones the relations record. Others are skipped.
+    /// as `Source::Read` for the ones the relations record. Others are skipped. Answers when the latest hold it met ends.
     pub fn read_pull_requests(
         &self,
         repository: &Repository,
         reads: impl IntoIterator<Item = (u64, PullState, Option<Checks>)>,
         at: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
         let tx = self.transaction()?;
+        let mut held = None;
         for (number, state, checks) in reads {
             let kept = |value| Kept {
                 value,
@@ -1151,7 +1168,7 @@ impl State {
             match tx.keep_pull_request(repository, number, "state", kept(state), |state| Change::PullState {
                 state,
             }) {
-                Ok(_) => {}
+                Ok((_, state)) => held = held.max(state),
                 Err(RelationError::Refused(RelationRefusal::UnknownPullRequest { .. })) => continue,
                 Err(e) => return Err(e),
             }
@@ -1160,9 +1177,12 @@ impl State {
                 source: Source::Read,
                 at,
             };
-            tx.keep_pull_request(repository, number, "checks", checks, |checks| Change::Checks { checks })?;
+            let (_, checks) =
+                tx.keep_pull_request(repository, number, "checks", checks, |checks| Change::Checks { checks })?;
+            held = held.max(checks);
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(held)
     }
 
     /// An item with its kept Status and Phase; none when the relations never saw it.
@@ -1708,7 +1728,8 @@ mod tests {
                 50,
             )
             .unwrap();
-        assert!(elsewhere.is_empty());
+        assert!(elsewhere.elsewhere.is_empty());
+        assert_eq!(elsewhere.held, None, "nothing reported: nothing held");
         let view = state
             .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(30) })
             .unwrap();
@@ -1776,7 +1797,7 @@ mod tests {
                 70,
             )
             .unwrap();
-        assert_eq!(elsewhere, [9]);
+        assert_eq!(elsewhere.elsewhere, [9]);
         let work = state.work(source, &id(10)).unwrap().unwrap();
         assert_eq!(work.children[0].pull_request.as_ref().map(|p| p.number), Some(12));
         let task = state
@@ -2534,10 +2555,11 @@ mod tests {
             lifecycle: Lifecycle::InReview,
         };
         // Right after the tool's Phase: the read's Status is kept, its Phase left to the intent (its write may not have
-        // landed).
-        state
+        // landed), and the read says when the hold ends, for the daemon to read again then.
+        let until = state
             .read_tracker_item(&read, Some(in_review.clone()), PhaseRead::Read(None), 10)
             .unwrap();
+        assert_eq!(until, Some(5 + INTENT_HOLDS_MS), "read again when the hold ends");
         let held = state.tracker_item(&id(12)).unwrap().unwrap();
         assert_eq!(
             held.phase.as_ref().map(|k| k.value),
@@ -2552,6 +2574,7 @@ mod tests {
                 PhaseRead::Read(None),
                 5 + INTENT_HOLDS_MS,
             )
+            .map(|held| assert_eq!(held, None, "past the hold: nothing held"))
             .unwrap();
         let kept = state.tracker_item(&id(12)).unwrap().unwrap();
         assert_eq!(kept.item.url.as_deref(), Some("https://github.com/o/r/issues/12"));

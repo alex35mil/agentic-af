@@ -191,6 +191,14 @@ pub struct FoundPart {
     pub checks: Option<Checks>,
 }
 
+/// What keeping a live read's part PRs did: the PRs another entity records (left as they are), and when the latest hold
+/// it met ends (a tool's report it differed from, too young to correct; Unix ms).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartsRead {
+    pub elsewhere: Vec<u64>,
+    pub held: Option<u64>,
+}
+
 /// A part of a Task in parts: its order, from 1, and its title.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Part {

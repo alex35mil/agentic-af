@@ -180,43 +180,58 @@ impl super::Daemon {
     }
 
     /// What a live read of the tracker found about `item`. A failed write is logged; the panel shows what's kept.
+    /// Answers when the latest hold the read met ends (a tool's report too young to correct), for a read then.
     pub(super) fn tracker_item_read(
         &self,
         item: &TrackerItem,
         status: Option<TrackerItemStatus>,
         phase: PhaseRead,
         at: u64,
-    ) {
-        if let Err(e) = lock(&self.state).read_tracker_item(item, status, phase, at) {
-            crate::log!("relations: can't keep the read of {}: {e}", item.id);
+    ) -> Option<u64> {
+        match lock(&self.state).read_tracker_item(item, status, phase, at) {
+            Ok(held) => held,
+            Err(e) => {
+                crate::log!("relations: can't keep the read of {}: {e}", item.id);
+                None
+            }
         }
     }
 
     /// The part PRs a live read of the forge found for `item` in `source`: the ones the relations don't have become its
-    /// Task's parts. A PR another entity records is left there and logged; a failed write is logged.
-    pub(super) fn parts_read(&self, source: &Path, item: &TrackerItemId, parts: &[FoundPart], at: u64) {
+    /// Task's parts. A PR another entity records is left there and logged; a failed write is logged. Answers when the
+    /// latest hold the read met ends.
+    pub(super) fn parts_read(&self, source: &Path, item: &TrackerItemId, parts: &[FoundPart], at: u64) -> Option<u64> {
         match lock(&self.state).read_parts(source, item, parts, at) {
-            Ok(elsewhere) => {
-                for number in elsewhere {
+            Ok(read) => {
+                for number in read.elsewhere {
                     crate::debug!("relations: {item}'s part PR #{number} is recorded for another entity");
                 }
+                read.held
             }
-            Err(e) => crate::log!("relations: can't keep the parts read of {item}: {e}"),
+            Err(e) => {
+                crate::log!("relations: can't keep the parts read of {item}: {e}");
+                None
+            }
         }
     }
 
-    /// What a live read of the forge found about `repository`'s pull requests.
+    /// What a live read of the forge found about `repository`'s pull requests. Answers when the latest hold the read
+    /// met ends.
     pub(super) fn pull_requests_read(
         &self,
         repository: &Repository,
         reads: impl IntoIterator<Item = (u64, PullState, Option<Checks>)>,
         at: u64,
-    ) {
-        if let Err(e) = lock(&self.state).read_pull_requests(repository, reads, at) {
-            crate::log!(
-                "relations: can't keep the read of {}'s pull requests: {e}",
-                repository.as_str()
-            );
+    ) -> Option<u64> {
+        match lock(&self.state).read_pull_requests(repository, reads, at) {
+            Ok(held) => held,
+            Err(e) => {
+                crate::log!(
+                    "relations: can't keep the read of {}'s pull requests: {e}",
+                    repository.as_str()
+                );
+                None
+            }
         }
     }
 

@@ -42,6 +42,8 @@ use crate::{
 const DEBOUNCE: Duration = Duration::from_secs(2);
 /// How long a session's last live read is reused.
 const LIVE_FOR: Duration = Duration::from_secs(60);
+/// How long after a hold ends its recheck reads (ms): past the hold, so the read can correct the report.
+const RECHECK_MARGIN_MS: u64 = 1000;
 
 /// Per session: whether a read is scheduled, the provider its limits follow, and its last live read.
 #[derive(Default)]
@@ -67,6 +69,9 @@ struct SessionReads {
     /// over a newer one.
     built: u64,
     sent: u64,
+    /// When a live read met a tool's report too young to correct (`Keeping::Held`), when the latest such hold ends (Unix
+    /// ms): a read then decides, so a report whose write never landed doesn't stay until the session's next event.
+    recheck_at: Option<u64>,
 }
 
 impl SessionReads {
@@ -123,6 +128,24 @@ impl SessionReads {
     /// Whether a reset timer of `generation` still applies when it fires.
     fn timer_current(&self, generation: u64) -> bool {
         self.watched && self.reset_timer == generation
+    }
+
+    /// A live read was held until `until`: whether to set a recheck for it (none is set for that time or later).
+    fn hold(&mut self, until: u64) -> bool {
+        if self.recheck_at.is_some_and(|set| set >= until) {
+            return false;
+        }
+        self.recheck_at = Some(until);
+        true
+    }
+
+    /// The recheck for `until` is due: whether to read now. A later hold took it over; nobody watching reads nothing.
+    fn recheck_due(&mut self, until: u64) -> bool {
+        if self.recheck_at != Some(until) {
+            return false;
+        }
+        self.recheck_at = None;
+        self.watched && self.schedule()
     }
 }
 
@@ -405,12 +428,22 @@ impl Daemon {
                     .get(&key)
                     .is_some_and(|e| e.writes == writes);
                 // A write through the tracker or forge landed while it ran: its answer may be older than the write.
-                if current {
-                    self.keep_read(&local, read.live, read.last.at);
+                let held = match current {
+                    true => self.keep_read(&local, read.live, read.last.at),
+                    false => None,
+                };
+                {
+                    let mut reads = lock(&self.context_reads);
+                    if let Some(entry) = reads.sessions.get_mut(&key).filter(|e| e.writes == writes) {
+                        // A held answer isn't reused: the read when the hold ends must ask again.
+                        entry.live = match held {
+                            Some(_) => None,
+                            None => Some((Instant::now(), read.last)),
+                        };
+                    }
                 }
-                let mut reads = lock(&self.context_reads);
-                if let Some(entry) = reads.sessions.get_mut(&key).filter(|e| e.writes == writes) {
-                    entry.live = Some((Instant::now(), read.last));
+                if let Some(until) = held {
+                    self.recheck_at(key, until);
                 }
                 true
             }
@@ -544,9 +577,10 @@ impl Daemon {
     /// Keeps what a live read found: each item's facts, Status, and Phase, its part PRs (the ones the relations don't
     /// have become its Task's parts), and each recorded pull request's state and checks. A role that failed found
     /// nothing, so what's kept stays.
-    fn keep_read(&self, local: &Local, live: crate::tracker::live::Live, at: u64) {
+    fn keep_read(&self, local: &Local, live: crate::tracker::live::Live, at: u64) -> Option<u64> {
+        let mut held = None;
         for (item, parts) in &live.parts {
-            self.parts_read(&local.source, item, parts, at);
+            held = held.max(self.parts_read(&local.source, item, parts, at));
         }
         for (id, state) in live.items {
             let Some(item) = local.known_item(&id) else { continue };
@@ -554,15 +588,40 @@ impl Daemon {
                 url: state.url.or(item.url),
                 ..item
             };
-            self.tracker_item_read(&facts, state.status, state.phase, at);
+            held = held.max(self.tracker_item_read(&facts, state.status, state.phase, at));
         }
         if let Some((repository, pulls)) = live.pulls {
-            self.pull_requests_read(
+            held = held.max(self.pull_requests_read(
                 &repository,
                 pulls.into_iter().map(|p| (p.number, p.state, p.checks)),
                 at,
-            );
+            ));
         }
+        held
+    }
+
+    /// A live read was held by a tool's report until `until` (Unix ms): reads again just after, while the session is
+    /// watched. One pending recheck per session, the latest hold's; a recheck already set for later covers this one.
+    fn recheck_at(self: &Arc<Self>, key: SessionKey, until: u64) {
+        let set = lock(&self.context_reads)
+            .sessions
+            .get_mut(&key)
+            .is_some_and(|entry| entry.hold(until));
+        if !set {
+            return;
+        }
+        let wait = Duration::from_millis(until.saturating_sub(crate::session::now_ms()) + RECHECK_MARGIN_MS);
+        let daemon = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let schedule = lock(&daemon.context_reads)
+                .sessions
+                .get_mut(&key)
+                .is_some_and(|entry| entry.recheck_due(until));
+            if schedule {
+                daemon.schedule_read(key);
+            }
+        });
     }
 
     /// A checkout's base: a worker's recorded base, else the source's default branch.
@@ -1277,6 +1336,27 @@ mod tests {
         assert!(!reads.timer_current(generation), "the pending timer is stale");
         assert_eq!(reads.live, None, "the next watcher gets fresh live facts");
         assert!(reads.wanted(watched(true)));
+    }
+
+    /// A held read sets one recheck, for its hold's end; a later hold takes it over, an earlier or equal one doesn't. When
+    /// it's due it reads once, and only while the session is watched and no read is already scheduled.
+    #[test]
+    fn a_held_read_reads_again_when_the_hold_ends() {
+        let mut reads = SessionReads {
+            watched: true,
+            ..SessionReads::default()
+        };
+        assert!(reads.hold(60_000), "the first hold sets a recheck");
+        assert!(!reads.hold(50_000), "an earlier one is covered");
+        assert!(!reads.hold(60_000), "the same one too");
+        assert!(reads.hold(70_000), "a later one takes over");
+        assert!(!reads.recheck_due(60_000), "the earlier timer finds it taken over");
+        assert!(reads.recheck_due(70_000), "the latest reads");
+        assert!(!reads.recheck_due(70_000), "once");
+        reads.scheduled = false;
+        assert!(reads.hold(80_000));
+        reads.watched = false;
+        assert!(!reads.recheck_due(80_000), "nobody watches: no read");
     }
 
     /// The cached answer is reused only for the items and PRs it read: a newly listed item or PR, and a write through

@@ -24,7 +24,7 @@ pub use self::{
     tracker_item::{TrackerItem, TrackerItemId, TrackerItemView},
     work::{ChildRecord, ParentKind, ParentRecord, RecordedPullRequest, SessionTrackerItem, WorkBase, WorkRecord},
     workflow_entity::{
-        ChildView, FoundPart, OwnerView, ParentView, Part, PullRequestFacts, PullRequestView, Repository,
+        ChildView, FoundPart, OwnerView, ParentView, Part, PartsRead, PullRequestFacts, PullRequestView, Repository,
         WorkflowEntityFacts, WorkflowEntityKind, WorkflowEntityOwner, WorkflowEntityRef, WorkflowEntityShape,
         WorkflowEntityState, WorkflowEntitySummary, WorkflowEntityView, WorkflowState,
     },
