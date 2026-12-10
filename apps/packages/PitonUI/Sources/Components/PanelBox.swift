@@ -174,7 +174,13 @@ struct PitonBoxRow<Trailing: View>: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .tooltipWhenCut(label.full, tap: link == nil ? .toggles : .containerTaps)
-            Spacer(minLength: theme.space.s)
+            switch label {
+            case .named:
+                // The label fills the row and ends with its name, at the trailing edge where a chip sits.
+                EmptyView()
+            case .text, .flow:
+                Spacer(minLength: theme.space.s)
+            }
             // The trailing value (a status chip, a count) keeps its whole width: the label is what gets cut.
             trailing()
                 .fixedSize()
@@ -214,6 +220,7 @@ struct PitonBoxRow<Trailing: View>: View {
                 Spacer(minLength: 0)
                 PitonBadge(name, lettering: .verbatim)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .flow(let from, let to):
             // Both names share the room (`SourceTargetLayout`): a long target (an Epic's umbrella branch) is cut too,
             // rather than squeezing the source to an empty badge.
