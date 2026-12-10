@@ -8,8 +8,9 @@ import SwiftUI
     import UIKit
 #endif
 
-/// A diagram in the Inspector: fitted to the space at first (never above its natural size), zoomed by a pinch
-/// (trackpad or touch) and panned by scrolling or dragging, or its Mermaid source as code. Its page is the Inspector's
+/// A diagram in the Inspector: at its natural size, the message's, centered while it fits and panned by dragging or
+/// scrolling when it doesn't; a pinch (trackpad or touch) zooms it out to the whole diagram or in to 4×. Or its Mermaid
+/// source as code. Its page is the Inspector's
 /// (a `MarkdownDiagram.Page` in its subject), so the switch in the bar's middle and the Toggle Inspector View key (⇥) change the
 /// same thing; the copy at the bar's end is Copy Inspected's (⌘C).
 struct DiagramInspector: View {
@@ -50,7 +51,7 @@ struct DiagramInspector: View {
     @ViewBuilder private var drawing: some View {
         switch DiagramLook.cached(theme: theme, typography: typography).diagram(diagram.source) {
         case .drawn(let drawn):
-            ZoomingDiagram(diagram: drawn, inset: theme.space.l)
+            ZoomingDiagram(shown: ShownDiagram(source: diagram.source, drawn: drawn, inset: theme.space.l))
         case .failed(let failure):
             PitonEmptyState(failure.note.capitalizedFirst, systemImage: "exclamationmark.triangle")
         }
@@ -70,58 +71,118 @@ extension String {
     fileprivate var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
-/// A diagram in a scroll view that zooms: it opens fitted to the view (never above 1:1), pinches between that and 4×,
-/// and pans while larger than the view.
+/// A diagram in a scroll view: it opens at 1:1 (the message's size), centered while smaller than the view, and pans
+/// while larger. A pinch zooms between the whole diagram in view (never above 1:1) and 4×. It's set up when the diagram
+/// changes, never on a redraw, so a pinch or a pan stays.
 private struct ZoomingDiagram: View {
-    let diagram: MermaidDiagram
-    let inset: CGFloat
+    let shown: ShownDiagram
 
     var body: some View {
         #if os(macOS)
-            ZoomingDiagramMac(diagram: diagram, inset: inset)
+            ZoomingDiagramMac(shown: shown)
         #else
-            ZoomingDiagramTouch(diagram: diagram, inset: inset)
+            ZoomingDiagramTouch(shown: shown)
         #endif
+    }
+}
+
+/// What the Inspector's scroll view shows: a drawn diagram, `inset` from its edges. Two have the same layout when their
+/// source and their size as drawn are (the size follows the theme's fonts): a redraw, or a new look of the same size
+/// (a color change), is drawn again but keeps the zoom and the pan.
+struct ShownDiagram {
+    let source: String
+    let drawn: MermaidDiagram
+    let inset: CGFloat
+
+    /// Its canvas's size: the drawing and its inset on every side.
+    var size: CGSize {
+        CGSize(width: drawn.size.width + inset * 2, height: drawn.size.height + inset * 2)
+    }
+
+    func hasSameLayout(as other: ShownDiagram?) -> Bool {
+        guard let other else { return false }
+        return source == other.source && size == other.size
     }
 }
 
 #if os(macOS)
     private struct ZoomingDiagramMac: NSViewRepresentable {
-        let diagram: MermaidDiagram
-        let inset: CGFloat
+        let shown: ShownDiagram
 
-        func makeNSView(context: Context) -> NSScrollView {
-            let scroll = NSScrollView()
-            scroll.drawsBackground = false
-            scroll.hasHorizontalScroller = true
-            scroll.hasVerticalScroller = true
-            scroll.autohidesScrollers = true
-            scroll.allowsMagnification = true
-            scroll.maxMagnification = 4
-            let canvas = PanningCanvas()
-            scroll.documentView = canvas
-            show(in: scroll)
-            return scroll
+        func makeNSView(context: Context) -> DiagramScroll {
+            DiagramScroll()
         }
 
-        func updateNSView(_ scroll: NSScrollView, context: Context) {
-            show(in: scroll)
+        func updateNSView(_ scroll: DiagramScroll, context: Context) {
+            scroll.show(shown)
+        }
+    }
+
+    /// The Inspector's scroll view on the Mac: the diagram at 1:1, centered while it fits (`CenteringClip`), zoomed by a
+    /// pinch from the whole diagram in view up to 4×.
+    final class DiagramScroll: NSScrollView {
+        private let canvas = PanningCanvas()
+        private(set) var shown: ShownDiagram?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            drawsBackground = false
+            hasHorizontalScroller = true
+            hasVerticalScroller = true
+            autohidesScrollers = true
+            allowsMagnification = true
+            maxMagnification = 4
+            contentView = CenteringClip()
+            documentView = canvas
         }
 
-        private func show(in scroll: NSScrollView) {
-            guard let canvas = scroll.documentView as? PanningCanvas else { return }
-            let size = CGSize(width: diagram.size.width + inset * 2, height: diagram.size.height + inset * 2)
-            canvas.inset = inset
-            canvas.show(diagram)
-            canvas.frame = CGRect(origin: .zero, size: size)
-            // Fitted once laid out: the scroll view has its size only after the first layout.
-            DispatchQueue.main.async {
-                let available = scroll.contentSize
-                guard available.width > 0, available.height > 0 else { return }
-                let fit = min(1, available.width / size.width, available.height / size.height)
-                scroll.minMagnification = min(fit, 1)
-                scroll.magnification = fit
-            }
+        required init?(coder: NSCoder) { fatalError("not from a coder") }
+
+        /// Draws `next`; a new layout opens at 1:1 from its top-left corner, the same one keeps the zoom and the pan.
+        func show(_ next: ShownDiagram) {
+            let laidOut = next.hasSameLayout(as: shown)
+            shown = next
+            canvas.inset = next.inset
+            canvas.show(next.drawn)
+            guard !laidOut else { return }
+            magnification = 1
+            canvas.frame = CGRect(origin: .zero, size: next.size)
+            scroll(to: .zero)
+            setMinMagnification()
+        }
+
+        /// After a resize too: the visible area kept within the diagram, or centered on it while it fits.
+        override func tile() {
+            super.tile()
+            setMinMagnification()
+            scroll(to: contentView.bounds.origin)
+        }
+
+        /// Scrolls to `origin`, as the clip allows it (`CenteringClip`).
+        private func scroll(to origin: NSPoint) {
+            let clip = contentView
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+            reflectScrolledClipView(clip)
+        }
+
+        /// The smallest zoom: the whole diagram in view, never above 1:1.
+        private func setMinMagnification() {
+            let size = canvas.frame.size
+            let available = contentSize
+            guard size.width > 0, size.height > 0, available.width > 0, available.height > 0 else { return }
+            minMagnification = min(1, available.width / size.width, available.height / size.height)
+        }
+    }
+
+    /// A clip view that centers its document while the document is smaller than it, on each axis.
+    final class CenteringClip: NSClipView {
+        override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+            var rect = super.constrainBoundsRect(proposed)
+            guard let document = documentView else { return rect }
+            let frame = document.frame
+            if rect.width > frame.width { rect.origin.x = (frame.width - rect.width) / 2 }
+            if rect.height > frame.height { rect.origin.y = (frame.height - rect.height) / 2 }
+            return rect
         }
     }
 
@@ -161,21 +222,21 @@ private struct ZoomingDiagram: View {
     }
 #else
     private struct ZoomingDiagramTouch: UIViewRepresentable {
-        let diagram: MermaidDiagram
-        let inset: CGFloat
+        let shown: ShownDiagram
 
-        func makeUIView(context: Context) -> FittingScroll {
-            FittingScroll()
+        func makeUIView(context: Context) -> DiagramScroll {
+            DiagramScroll()
         }
 
-        func updateUIView(_ scroll: FittingScroll, context: Context) {
-            scroll.show(diagram, inset: inset)
+        func updateUIView(_ scroll: DiagramScroll, context: Context) {
+            scroll.show(shown)
         }
 
-        /// Zooms its canvas between fitted (at most 1:1) and 4×, centered while smaller than the view.
-        final class FittingScroll: UIScrollView, UIScrollViewDelegate {
+        /// Opens its canvas at 1:1 and zooms it between the whole diagram in view (at most 1:1) and 4×, centered while
+        /// smaller than the view.
+        final class DiagramScroll: UIScrollView, UIScrollViewDelegate {
             private let canvas = DiagramCanvas()
-            private var fitted = false
+            private var shown: ShownDiagram?
 
             override init(frame: CGRect) {
                 super.init(frame: frame)
@@ -189,26 +250,25 @@ private struct ZoomingDiagram: View {
 
             required init?(coder: NSCoder) { fatalError("not from a coder") }
 
-            func show(_ diagram: MermaidDiagram, inset: CGFloat) {
-                canvas.inset = inset
-                canvas.show(diagram)
-                let size = CGSize(width: diagram.size.width + inset * 2, height: diagram.size.height + inset * 2)
-                if canvas.bounds.size != size {
-                    zoomScale = 1
-                    canvas.frame = CGRect(origin: .zero, size: size)
-                    contentSize = size
-                    fitted = false
-                }
+            /// Draws `next`; a new layout opens at 1:1 from its top-left corner, the same one keeps the zoom and the pan.
+            func show(_ next: ShownDiagram) {
+                let laidOut = next.hasSameLayout(as: shown)
+                shown = next
+                canvas.inset = next.inset
+                canvas.show(next.drawn)
+                guard !laidOut else { return }
+                zoomScale = 1
+                canvas.frame = CGRect(origin: .zero, size: next.size)
+                contentSize = next.size
+                contentOffset = .zero
                 setNeedsLayout()
             }
 
             override func layoutSubviews() {
                 super.layoutSubviews()
-                if !fitted, bounds.width > 0, bounds.height > 0, canvas.bounds.width > 0 {
-                    let fit = min(1, bounds.width / canvas.bounds.width, bounds.height / canvas.bounds.height)
-                    minimumZoomScale = fit
-                    zoomScale = fit
-                    fitted = true
+                // The smallest zoom: the whole diagram in view, never above 1:1.
+                if let size = shown?.size, bounds.width > 0, bounds.height > 0 {
+                    minimumZoomScale = min(1, bounds.width / size.width, bounds.height / size.height)
                 }
                 center()
             }
