@@ -1378,9 +1378,12 @@ An app opens the sessions it creates from its own reply; asking the apps to open
 
 The daemon highlights code for the apps (`cli/src/code/`), so every client shows the same thing and the apps carry no
 grammars. Tree-sitter's grammars parse it; each grammar's highlight captures map onto one fixed set of meanings:
-`keyword`, `type`, `function`, `property`, `constant`, `number`, `string`, `escape`, `comment`, `operator`,
-`punctuation`, `tag`, `attribute`, `label`, `heading`, `link`. A run without a meaning is plain. The wire carries
-meanings, never colors: themes color them (`color.syntax.<meaning>`), and PitonUI's code view draws them.
+`keyword`, `type`, `module`, `function`, `variable`, `property`, `constant`, `number`, `string`, `escape`, `comment`,
+`operator`, `punctuation`, `tag`, `attribute`, `label`, `heading`, `link`. A run without a meaning is plain: prose
+(Markdown paragraphs, HTML text) and Bash command arguments. Where a bundled query leaves identifiers, module paths,
+operators, or punctuation uncaptured, or captures them too broadly, Piton adds its own patterns around it
+(`code/highlight.rs`'s additions). The wire carries meanings, never colors: themes color them
+(`color.syntax.<meaning>`), and PitonUI's code view draws them.
 
 - **Languages:** Rust, Swift, TypeScript, TSX, JavaScript (with JSX), Lua, Python, Bash, JSON, TOML, YAML, Markdown,
   HTML, CSS, Go, C. A name resolves case-insensitively with common aliases (`rs`, `ts`, `js`, `py`, `sh`, `zsh`,
@@ -1661,7 +1664,7 @@ and controls `control.<part or state>.<property>`
   and overlay surfaces). A user's theme that falls short is used, with a warning in Settings > Appearance.
 - **Code colors:** one `color.syntax.<meaning>` token per meaning code is tagged with (see "Code highlighting"), in
   every palette. The colors are Draftist's code theme: the dark palettes share its dark set, Light uses its light
-  set. Plain code is the primary text color.
+  set; variables are a warm beige and modules a teal, deepened in Light. Plain code is the primary text color.
 - **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
   list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`). Only the
   keys select; a click or tap runs the row. The pointer shows a fainter wash (`row.hover.*`), and only once it moves

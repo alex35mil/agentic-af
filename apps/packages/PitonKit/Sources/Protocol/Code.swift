@@ -5,8 +5,8 @@ import Foundation
 
 /// What a run of code is: one fixed set across every language. Themes color each (`color.syntax.<meaning>`).
 public enum CodeMeaning: String, Codable, Sendable, Hashable, CaseIterable {
-    case keyword, type, function, property, constant, number, string, escape, comment, `operator`, punctuation, tag,
-        attribute, label, heading, link
+    case keyword, type, module, function, variable, property, constant, number, string, escape, comment, `operator`,
+        punctuation, tag, attribute, label, heading, link
 }
 
 /// A run of one line's text with one meaning; nil is plain text.
