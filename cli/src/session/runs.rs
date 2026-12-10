@@ -201,13 +201,23 @@ pub struct Settled {
 }
 
 impl Settled {
-    /// The history's line for it, or none for a run that finished in under a second.
-    pub fn line(&self) -> Option<String> {
+    /// The history's line for it: every run has one, so every turn has its footer. A run under a second reads in
+    /// milliseconds ("Cooked in 450ms"), and one with no time to measure (a rebuilt turn whose messages share a
+    /// timestamp) "in no time".
+    pub fn line(&self) -> String {
         match self.outcome {
-            Outcome::Done if self.duration < Duration::from_secs(1) => None,
-            Outcome::Done => Some(format!("{} in {}", self.done, human(self.duration))),
-            Outcome::Aborted => Some("Aborted".into()),
-            Outcome::Failed => Some("Failed".into()),
+            Outcome::Done => format!("{} in {}", self.done, Self::took(self.duration)),
+            Outcome::Aborted => "Aborted".into(),
+            Outcome::Failed => "Failed".into(),
+        }
+    }
+
+    /// How long it took, for its line: milliseconds under a second, else as people say it (`human`).
+    fn took(duration: Duration) -> String {
+        match duration.as_millis() {
+            0 => "no time".into(),
+            millis @ 1..1_000 => format!("{millis}ms"),
+            _ => human(duration),
         }
     }
 }
@@ -357,31 +367,31 @@ mod tests {
         run.start(&verbs, t0 + Duration::from_secs(30));
         run.message_stopped(Stop::Other);
         let settled = run.settle(false, t0 + Duration::from_secs(63)).unwrap();
-        assert_eq!(settled.line().as_deref(), Some("Cooked in 1m 3s"));
+        assert_eq!(settled.line(), "Cooked in 1m 3s");
         assert_eq!(run.active_verb(), None);
         assert_eq!(run.settle(false, t0), None);
     }
 
     #[test]
-    fn outcomes_and_the_one_second_rule() {
+    fn outcomes_and_short_runs() {
         let verbs = Verbs::new(false, &[pair("Cooking", "Cooked")]);
         let t0 = Instant::now();
-        let settle = |stop: Option<Stop>, aborted: bool, secs: u64| {
+        let settle = |stop: Option<Stop>, aborted: bool, millis: u64| {
             let mut run = Run::default();
             run.start(&verbs, t0);
             if let Some(stop) = stop {
                 run.message_stopped(stop);
             }
-            run.settle(aborted, t0 + Duration::from_millis(secs)).unwrap()
+            run.settle(aborted, t0 + Duration::from_millis(millis)).unwrap()
         };
-        assert_eq!(settle(Some(Stop::Other), false, 500).line(), None);
-        assert_eq!(
-            settle(Some(Stop::Other), false, 4_000).line().as_deref(),
-            Some("Cooked in 4s")
-        );
-        assert_eq!(settle(None, true, 200).line().as_deref(), Some("Aborted"));
+        assert_eq!(settle(Some(Stop::Other), false, 500).line(), "Cooked in 500ms");
+        assert_eq!(settle(Some(Stop::Other), false, 0).line(), "Cooked in no time");
+        assert_eq!(settle(Some(Stop::Other), false, 999).line(), "Cooked in 999ms");
+        assert_eq!(settle(Some(Stop::Other), false, 1_000).line(), "Cooked in 1s");
+        assert_eq!(settle(Some(Stop::Other), false, 4_000).line(), "Cooked in 4s");
+        assert_eq!(settle(None, true, 200).line(), "Aborted");
         assert_eq!(settle(Some(Stop::Aborted), false, 200).outcome, Outcome::Aborted);
-        assert_eq!(settle(Some(Stop::Error), false, 200).line().as_deref(), Some("Failed"));
+        assert_eq!(settle(Some(Stop::Error), false, 200).line(), "Failed");
     }
 
     #[test]

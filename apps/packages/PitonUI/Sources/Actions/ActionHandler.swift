@@ -10,9 +10,18 @@ import SwiftUI
 public final class ActionHandler {
     let store: Store
     /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt. Changing it closes the
-    /// touch context panel: it was the old session's.
+    /// touch context panel and the Inspector: they were the old session's.
     var selected: Selected? {
-        didSet { if selected != oldValue { contextShown = false } }
+        didSet {
+            guard selected != oldValue else { return }
+            contextShown = false
+            if let inspector, !inspector.belongs(to: selection) { self.inspector = nil }
+        }
+    }
+    /// The Inspector over the whole window, while one is open: one part of the selected session, looked into on its own
+    /// (`RootView` shows it and hides the sidebar).
+    var inspector: SessionInspector? {
+        didSet { if inspector != oldValue { matcher.cancel() } }
     }
     /// On touch, the context panel is slid in over the conversation (`SessionLayout`). The Mac's is always shown.
     var contextShown = false
@@ -62,8 +71,13 @@ public final class ActionHandler {
 
     var keymap: Keymap { store.keymap }
 
-    /// From `app` to the focused context.
-    var path: [KeymapContext] { focused.path }
+    /// From `app` to the focused context. While the Inspector shows, its context is the path's whatever keyboard focus
+    /// says (a diagram has nothing to focus, and the hidden session's views mustn't take its keys); a later context
+    /// inside it (a code browser's) is kept when focus is there.
+    var path: [KeymapContext] {
+        guard inspector != nil else { return focused.path }
+        return focused.isWithin(.inspector) ? focused.path : KeymapContext.inspector.path
+    }
 
     /// The chords of a sequence waiting for its next key.
     var pending: [KeyChord]? {
@@ -134,6 +148,8 @@ public final class ActionHandler {
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom,
             .scrollToFirstResponse, .scrollToLastResponse:
             return modals.isEmpty && activeSession != nil
+        // An Inspector is open, with no modal over it.
+        case .closeInspector, .toggleInspectorView, .copyInspected: return modals.isEmpty && inspector != nil
         }
     }
 
@@ -172,8 +188,37 @@ public final class ActionHandler {
         case .scrollToBottom: scroll(.bottom)
         case .scrollToFirstResponse: scroll(.firstResponse)
         case .scrollToLastResponse: scroll(.lastResponse)
+        case .closeInspector: inspector = nil
+        case .toggleInspectorView: inspector = inspector?.toggled()
+        case .copyInspected:
+            guard let inspector else { return }
+            Pasteboard.copy(inspector.copyText)
+            copiedInspected += 1
         }
     }
+
+    /// Opens `subject` of the selected session in the Inspector.
+    func inspect(_ subject: SessionInspector.Subject) {
+        guard let selection else { return }
+        inspector = SessionInspector(session: selection, subject: subject)
+    }
+
+    /// The keys the window and Edit menus own (reserved: no binding may take them) that the Inspector answers while it's
+    /// open and no modal is over it: ⌘W closes it, ⌘C copies what it shows unless text is selected (part of a
+    /// diagram's source), which the Edit menu's Copy copies. The window's key handling asks here before the menus, as it
+    /// asks the modals; false lets the key go on.
+    func pressInInspector(_ chord: KeyChord, textSelected: Bool) -> Bool {
+        guard modals.isEmpty, inspector != nil else { return false }
+        switch chord {
+        case KeyChord(.w, [.command]): perform(.closeInspector, on: path)
+        case KeyChord(.c, [.command]) where !textSelected: perform(.copyInspected, on: path)
+        default: return false
+        }
+        return true
+    }
+
+    /// Bumped by each Copy Inspected (⌘C): the Inspector's copy button shows its check.
+    private(set) var copiedInspected = 0
 
     private func scroll(_ move: ScrollRequest.Move) {
         scrollRequest = ScrollRequest(move: move, count: (scrollRequest?.count ?? 0) + 1)

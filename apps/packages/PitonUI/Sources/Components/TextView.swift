@@ -306,8 +306,9 @@ final class TextState<Source: TextSource> {
         override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
 
         /// The pointer over a link is a hand. A TextKit 2 text view in SwiftUI's hosting doesn't apply its link
-        /// attributes' cursor (seen in the app), so the view tracks the pointer and sets it: a hand over a link, the
-        /// text's I-beam elsewhere.
+        /// attributes' cursor (seen in the app), so the view tracks the pointer and sets it: a hand over a link, an
+        /// embedded block's own cursor over a part of it that has one (`PointerCursor`: a diagram's drawing), the text's
+        /// I-beam elsewhere.
         private lazy var pointer = NSTrackingArea(
             rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self)
 
@@ -326,7 +327,18 @@ final class TextState<Source: TextSource> {
         }
 
         private func setCursor(at event: NSEvent) {
-            (link(at: convert(event.locationInWindow, from: nil)) ? NSCursor.pointingHand : NSCursor.iBeam).set()
+            cursor(at: convert(event.locationInWindow, from: nil)).set()
+        }
+
+        /// The pointer at `point` (in this view): the deepest view under it, inside an embedded block, that names its
+        /// cursor; else a hand over a link, the I-beam elsewhere.
+        func cursor(at point: NSPoint) -> NSCursor {
+            var view = hitTest(convert(point, to: superview))
+            while let current = view, current !== self {
+                if let own = current as? PointerCursor { return own.pointerCursor }
+                view = current.superview
+            }
+            return link(at: point) ? .pointingHand : .iBeam
         }
 
         /// Whether `point` is on a link's text: inside the glyphs of the character there, not just nearest to it.
@@ -473,11 +485,12 @@ final class EmbeddedBlock: NSObject, @unchecked Sendable {
     let content: Content
     let size: CGSize
 
-    /// What draws the block: a SwiftUI view, hosted (a wide table), or a native one (a code block), made by `make` and
-    /// given each new block by `update`.
+    /// What draws the block: a SwiftUI view, hosted (a wide table), or a native one (a code block, a diagram), made by
+    /// `make` and given each new block by `update`, which says whether the view could take it: a slot whose block
+    /// changes kind (a `mermaid` fence that closes into a diagram) gets a new view.
     enum Content {
         case swiftUI(AnyView)
-        case native(make: @MainActor () -> PlatformView, update: @MainActor (PlatformView) -> Void)
+        case native(make: @MainActor () -> PlatformView, update: @MainActor (PlatformView) -> Bool)
     }
 
     init(slot: AnyHashable, content: Content, size: CGSize) {
@@ -577,10 +590,13 @@ private final class EmbeddedViews {
                 y: fragment.layoutFragmentFrame.minY + line.maxY - block.size.height + origin.y,
                 width: block.size.width, height: block.size.height)
             let host: Host
-            if let kept = hosts[block.slot] {
+            if let kept = hosts[block.slot],
+                kept.block == ObjectIdentifier(block) || update(kept.host, to: block)
+            {
                 host = kept.host
-                if kept.block != ObjectIdentifier(block) { update(host, to: block) }
             } else {
+                // A new slot, or one whose view can't show its new block (a fence that became a diagram).
+                if let kept = hosts[block.slot] { remove(kept.host, slot: block.slot) }
                 guard near(frame, in: parent) else {
                     pending = true
                     return
@@ -590,13 +606,15 @@ private final class EmbeddedViews {
             hosts[block.slot] = (host, ObjectIdentifier(block))
             if host.frame != frame { host.frame = frame }
         }
-        for (slot, kept) in hosts where !seen.contains(slot) {
-            kept.host.removeFromSuperview()
-            hosts[slot] = nil
-            #if os(iOS)
-                controllers[ObjectIdentifier(kept.host)] = nil
-            #endif
-        }
+        for (slot, kept) in hosts where !seen.contains(slot) { remove(kept.host, slot: slot) }
+    }
+
+    private func remove(_ host: Host, slot: AnyHashable) {
+        host.removeFromSuperview()
+        hosts[slot] = nil
+        #if os(iOS)
+            controllers[ObjectIdentifier(host)] = nil
+        #endif
     }
 
     /// Whether `frame` (in `parent`) is within a screen of the window's visible area; a parent not in a window yet
@@ -615,16 +633,20 @@ private final class EmbeddedViews {
     /// Whether a block has no view yet: the text view then places its blocks again as the conversation scrolls.
     private(set) var pending = false
 
-    private func update(_ host: Host, to block: EmbeddedBlock) {
+    /// Gives `host` its slot's new block; false when it can't show it (another kind of view).
+    private func update(_ host: Host, to block: EmbeddedBlock) -> Bool {
         switch block.content {
         case .swiftUI(let view):
             #if os(macOS)
-                (host as? NSHostingView<AnyView>)?.rootView = view
+                guard let hosting = host as? NSHostingView<AnyView> else { return false }
+                hosting.rootView = view
             #else
-                controllers[ObjectIdentifier(host)]?.rootView = view
+                guard let controller = controllers[ObjectIdentifier(host)] else { return false }
+                controller.rootView = view
             #endif
+            return true
         case .native(_, let update):
-            update(host)
+            return update(host)
         }
     }
 

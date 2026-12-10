@@ -1,3 +1,4 @@
+import Mermaid
 import PitonKit
 import SwiftUI
 
@@ -404,6 +405,19 @@ struct Typography: Equatable {
     /// `content` and `data` do.
     func platformContent(_ size: TextSize = .body) -> PlatformFont { platformFont(text, size, monospaced: false) }
     func platformData(_ size: TextSize = .footnote) -> PlatformFont { platformFont(code, size, monospaced: true) }
+
+    /// The code voice's face, as a drawing in the theme's type (a Mermaid diagram) takes it at its own sizes: the first
+    /// of its families this device has, as `platformData` resolves them.
+    var codeFace: DiagramFonts.Face {
+        for family in code {
+            switch family {
+            case "system": return .system
+            case "system-mono": return .systemMono
+            default: if FontLibrary.has(family) { return .family(family) }
+            }
+        }
+        return .systemMono
+    }
 
     private func platformFont(_ families: [String], _ size: TextSize, monospaced: Bool) -> PlatformFont {
         let points = sizes[size] ?? 0

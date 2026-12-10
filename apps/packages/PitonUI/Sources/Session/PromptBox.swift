@@ -199,6 +199,9 @@ struct PromptBox<Leading: View>: View {
             .onAppear { takeFocus() }
             .onChange(of: state) { takeFocus() }
             .onChange(of: actions.modals.isEmpty) { takeFocus() }
+            // The Inspector takes the window: the box gives up focus, so typing never reaches it hidden, and takes it
+            // back when the Inspector closes.
+            .onChange(of: actions.inspector == nil) { takeFocus() }
             // Back in the window (from another app or window): whatever took the first responder while it was away (the
             // window itself, the hosting view), the box takes focus again. Not over an open menu, and not from another
             // field being edited (a question's pattern), which keeps its focus.
@@ -221,7 +224,7 @@ struct PromptBox<Leading: View>: View {
             .onChange(of: actions.focused) { _, context in
                 switch context {
                 case .sessionList: takeFocus()
-                case .app, .conversation, .prompt, .selector: break
+                case .app, .conversation, .prompt, .selector, .inspector: break
                 }
             }
         #endif
@@ -391,10 +394,11 @@ struct PromptBox<Leading: View>: View {
             return editor.isEditable
         }
 
-        /// An enabled box takes focus while no modal is open; a disabled one gives it up.
+        /// An enabled box takes focus while no modal or Inspector is open; a disabled one, or one under the Inspector,
+        /// gives it up.
         private func takeFocus() {
             switch state {
-            case .enabled where actions.modals.isEmpty:
+            case .enabled where actions.modals.isEmpty && actions.inspector == nil:
                 // After the modal's own focus has gone: a field that's joining the window can't take it yet.
                 let caret = kept
                 Task {

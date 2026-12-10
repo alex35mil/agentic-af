@@ -213,4 +213,70 @@ private func document(_ text: String, streaming: Bool = false) -> MarkdownDocume
     #expect(code.code == "a\nb")
 }
 
+/// A closed `mermaid` fence is a diagram, at the top level, in a list, and in a quote, in any case; other languages and
+/// indented code stay code.
+@Test func markdownMermaidFencesAreDiagrams() throws {
+    let text = """
+        ```mermaid
+        graph TD
+         A --> B
+        ```
+
+        - item
+          ```Mermaid
+          sequenceDiagram
+          ```
+
+        > ```mermaid
+        > erDiagram
+        > ```
+
+        ```swift
+        let a = 1
+        ```
+
+            mermaid
+        """
+    let blocks = document(text).blocks
+    guard case .diagram(let top) = blocks[0], case .list(let list) = blocks[1],
+        case .diagram(let listed)? = list.items.first?.blocks.last, case .quote(let quoted) = blocks[2],
+        case .diagram(let inQuote)? = quoted.first, case .code(let swift) = blocks[3],
+        case .code(let indented) = blocks[4]
+    else { throw Unexpected() }
+    #expect(top.source == "graph TD\n A --> B")
+    #expect(listed.source == "sequenceDiagram")
+    #expect(inQuote.source == "erDiagram")
+    #expect(swift.language == "swift")
+    #expect(indented.language == nil)
+}
+
+/// A `mermaid` fence is code while it streams, a diagram once its closing fence arrives or the message ends, and the
+/// reused segment follows.
+@Test func markdownMermaidStreamsAsCode() throws {
+    let open = MarkdownDocument("Look:\n\n```mermaid\ngraph TD\n A --> B", streaming: true)
+    guard case .code(let code)? = open.blocks.last else { throw Unexpected() }
+    #expect(code == MarkdownCode(language: "mermaid", code: "graph TD\n A --> B", closed: false))
+    let closed = MarkdownDocument("Look:\n\n```mermaid\ngraph TD\n A --> B\n```", streaming: true, reusing: open)
+    guard case .diagram(let diagram)? = closed.blocks.last else { throw Unexpected() }
+    #expect(diagram.source == "graph TD\n A --> B")
+    let ended = MarkdownDocument("Look:\n\n```mermaid\ngraph TD\n A --> B", streaming: false, reusing: open)
+    #expect(ended.parsedCount == 0, "the segment is reused")
+    guard case .diagram = ended.blocks.last else { throw Unexpected() }
+}
+
+/// A `mermaid` fence in a list stays code while its segment is the last of a streaming message, and becomes a diagram
+/// when the next top-level block starts.
+@Test func markdownNestedMermaidClosesWithItsSegment() throws {
+    let text = "- Flow:\n  ```mermaid\n  graph TD\n   A --> B\n  ```"
+    func nested(_ document: MarkdownDocument) -> MarkdownBlock? {
+        guard case .list(let list)? = document.blocks.first else { return nil }
+        return list.items.first?.blocks.last
+    }
+    let streaming = MarkdownDocument(text, streaming: true)
+    guard case .code(let code)? = nested(streaming) else { throw Unexpected() }
+    #expect(!code.closed)
+    let followed = MarkdownDocument(text + "\n\nAfter.", streaming: true, reusing: streaming)
+    guard case .diagram? = nested(followed) else { throw Unexpected() }
+}
+
 private struct Unexpected: Error {}

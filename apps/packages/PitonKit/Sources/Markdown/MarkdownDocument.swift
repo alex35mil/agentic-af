@@ -73,7 +73,7 @@ public struct MarkdownDocument: Sendable, Hashable {
     private static func parse(_ segment: MarkdownSegment, open: Bool, breaks: Breaks) -> [MarkdownBlock] {
         switch segment {
         case .fence(let language, let code, let closed):
-            return [.code(MarkdownCode(language: language, code: code, closed: closed || !open))]
+            return [.fenced(language: language, code: code, closed: closed || !open)]
         case .markdown(let text):
             let source =
                 switch breaks {
@@ -124,12 +124,22 @@ public enum MarkdownBlock: Sendable, Hashable {
     case table(MarkdownTable)
     case rule
     case code(MarkdownCode)
+    /// A closed `mermaid` fence: drawn as a diagram. While it may still grow it's `.code`.
+    case diagram(MarkdownDiagram)
 
-    /// The block with its code (its own or nested) closed or open.
+    /// A fenced or indented code block: a diagram once a `mermaid` fence is closed, else code.
+    static func fenced(language: String?, code: String, closed: Bool) -> MarkdownBlock {
+        if closed, language?.lowercased() == MarkdownDiagram.language { return .diagram(MarkdownDiagram(source: code)) }
+        return .code(MarkdownCode(language: language, code: code, closed: closed))
+    }
+
+    /// The block with its code (its own or nested) closed or open: a `mermaid` fence turns into a diagram as it closes,
+    /// and back into code if it opens again.
     func closingCode(_ closed: Bool) -> MarkdownBlock {
         switch self {
         case .heading, .paragraph, .table, .rule: self
-        case .code(let code): .code(MarkdownCode(language: code.language, code: code.code, closed: closed))
+        case .code(let code): .fenced(language: code.language, code: code.code, closed: closed)
+        case .diagram(let diagram): .fenced(language: MarkdownDiagram.language, code: diagram.source, closed: closed)
         case .quote(let blocks): .quote(blocks.map { $0.closingCode(closed) })
         case .list(let list):
             .list(
@@ -154,6 +164,35 @@ public struct MarkdownCode: Sendable, Hashable {
         self.language = language
         self.code = code
         self.closed = closed
+    }
+}
+
+/// A Mermaid diagram's source: a closed fence whose language is `mermaid` (any case). Identified by its source (the
+/// viewer presents one).
+public struct MarkdownDiagram: Sendable, Hashable, Identifiable {
+    public var id: String { source }
+
+    /// How a diagram shows: its drawing, or its Mermaid source as code. A message's block and the Inspector each show
+    /// one, and toggle between them.
+    public enum Page: Sendable, Hashable {
+        case drawing, source
+
+        /// The other page: what a toggle shows next.
+        public var toggled: Page {
+            switch self {
+            case .drawing: .source
+            case .source: .drawing
+            }
+        }
+    }
+
+    /// The fence language that marks a diagram, lowercased.
+    static let language = "mermaid"
+
+    public let source: String
+
+    public init(source: String) {
+        self.source = source
     }
 }
 
@@ -256,7 +295,7 @@ private struct MarkdownTree {
         case .codeBlock(let language):
             var code = String(node.text.characters)
             if code.hasSuffix("\n") { code.removeLast() }
-            return .code(MarkdownCode(language: language, code: code, closed: closed))
+            return .fenced(language: language, code: code, closed: closed)
         case .blockQuote:
             return .quote(node.children.compactMap { block($0, closed: closed) })
         case .thematicBreak:

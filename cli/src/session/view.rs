@@ -179,7 +179,7 @@ pub enum Item {
         level: NoticeLevel,
         text: String,
     },
-    /// A run settled: "Cooked in 1m 3s", "Aborted", "Failed". A run that finished in under a second has none.
+    /// A run settled: "Cooked in 1m 3s", "Cooked in 450ms", "Aborted", "Failed". Every run has one.
     Run { id: ItemId, outcome: Outcome, text: String },
     /// A message role the view doesn't model (bash executions, custom messages, future roles), passed through.
     Other {
@@ -1111,7 +1111,7 @@ impl View {
                 return Some(RunLine {
                     ended_at: i64::try_from(super::now_ms()).unwrap_or(i64::MAX),
                     outcome: settled.outcome,
-                    text: settled.line()?,
+                    text: settled.line(),
                 });
             }
             _ => {}
@@ -1123,14 +1123,12 @@ impl View {
     /// rebuild works it out again, the same.
     fn push_past_line(&mut self, turn: PastTurn) {
         let settled = turn.settled(self.verbs.pick_past(turn.started).done);
-        if let Some(text) = settled.line() {
-            let id = self.next();
-            self.push(Item::Run {
-                id,
-                outcome: settled.outcome,
-                text,
-            });
-        }
+        let id = self.next();
+        self.push(Item::Run {
+            id,
+            outcome: settled.outcome,
+            text: settled.line(),
+        });
     }
 
     /// Adds a run line's item, keeping the line for rebuilds.
@@ -2088,7 +2086,7 @@ mod tests {
             [Change::Append { item: Item::Run { outcome: Outcome::Aborted, text, .. } }] if text == "Aborted"
         ));
         assert_eq!(state_now(&mut view).unwrap().run, None);
-        // A run done in under a second leaves no line; a failed one does.
+        // A run done in under a second has its line too, in milliseconds; a failed one has its own.
         let quick = apply_all(
             &mut view,
             vec![
@@ -2097,11 +2095,11 @@ mod tests {
                 json!({"type":"agent_settled","aborted":false}),
             ],
         );
-        assert!(
-            !quick
-                .iter()
-                .any(|c| matches!(c, Change::Append { item: Item::Run { .. } }))
-        );
+        assert!(quick.iter().any(|c| matches!(
+            c,
+            Change::Append { item: Item::Run { outcome: Outcome::Done, text, .. } }
+                if text.ends_with("ms") || text.ends_with("no time")
+        )));
         let failed = apply_all(
             &mut view,
             vec![
@@ -2140,11 +2138,16 @@ mod tests {
                 json!({"type":"agent_settled","aborted":false}),
             ],
         );
-        assert!(
-            !changes
+        let line = |outcome: Outcome| {
+            changes
                 .iter()
-                .any(|c| matches!(c, Change::Append { item: Item::Run { .. } })),
-            "no Failed line"
+                .filter(|c| matches!(c, Change::Append { item: Item::Run { outcome: o, .. } } if *o == outcome))
+                .count()
+        };
+        // Done, Failed, Aborted: one line, as the retry ended, and no Failed line.
+        assert_eq!(
+            [line(Outcome::Done), line(Outcome::Failed), line(Outcome::Aborted)],
+            [1, 0, 0]
         );
     }
 
@@ -2270,7 +2273,8 @@ mod tests {
 
     /// A conversation loaded from pi's entries has no tags (pi persists none), and its runs' lines are rebuilt from the
     /// turns: from a user message to its turn's last message, a verb pair picked by the turn's start (the same on every
-    /// rebuild). A steer mid-run stays in its run; a turn under a second, or one still running, gets none.
+    /// rebuild). A steer mid-run stays in its run; a turn under a second reads in milliseconds; one still running gets
+    /// none.
     #[test]
     fn loaded_history_rebuilds_its_run_lines() {
         let msg =
@@ -2333,6 +2337,7 @@ mod tests {
                 "run",
                 "user",
                 "assistant",
+                "run",
                 "user",
                 "assistant",
                 "run"
@@ -2347,8 +2352,9 @@ mod tests {
             .collect();
         assert!(runs[0]["text"].as_str().unwrap().ends_with(" in 1m 3s"), "{}", runs[0]);
         assert_eq!(runs[0]["outcome"], "done");
+        assert!(runs[1]["text"].as_str().unwrap().ends_with(" in 500ms"), "{}", runs[1]);
         assert_eq!(
-            (&runs[1]["text"], &runs[1]["outcome"]),
+            (&runs[2]["text"], &runs[2]["outcome"]),
             (&json!("Aborted"), &json!("aborted"))
         );
         // The same pair again on a rebuild.

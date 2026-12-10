@@ -11,11 +11,14 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     /// A prompt box with keyboard focus: a new session's, a failed first run's, a live session's (inside its
     /// conversation).
     case prompt
+    /// The Inspector: the full-window view of one part of a session (a diagram). Active while it shows, wherever
+    /// keyboard focus is; a later kind (code, a diff) is a context inside it that binds its keys its own way.
+    case inspector
 
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
-        case .sessionList, .conversation, .selector: .app
+        case .sessionList, .conversation, .selector, .inspector: .app
         // A live session's box is in its conversation; a new session's box has no conversation around it, and the
         // conversation's bindings apply to any box all the same.
         case .prompt: .conversation
@@ -41,6 +44,8 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .selector: true
         // The box's text.
         case .prompt: true
+        // A diagram: nothing to type in.
+        case .inspector: false
         }
     }
 
@@ -55,7 +60,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         guard !chord.hasCommandModifier, !chord.key.isFunctionKey, acceptsText else { return false }
         switch self {
         case .prompt: return chord != KeyChord(.return) && !action.passesThroughWhenUnavailable
-        case .app, .sessionList, .conversation, .selector: return true
+        case .app, .sessionList, .conversation, .selector, .inspector: return true
         }
     }
 
@@ -66,6 +71,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .conversation: "Conversation"
         case .selector: "Selectors"
         case .prompt: "Prompt box"
+        case .inspector: "Inspector"
         }
     }
 }
@@ -132,6 +138,12 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     /// The first or last agent response of the latest turn to the top of the conversation on screen.
     case scrollToFirstResponse = "scroll_to_first_response"
     case scrollToLastResponse = "scroll_to_last_response"
+    /// Back to the session from the Inspector.
+    case closeInspector = "close_inspector"
+    /// The Inspector's other view of what it shows (a diagram's drawing or source).
+    case toggleInspectorView = "toggle_inspector_view"
+    /// Copies what the Inspector shows (a diagram's source).
+    case copyInspected = "copy_inspected"
 
     /// The lines `scrollLinesUp` and `scrollLinesDown` move, as pi.nvim's history scroll.
     public static let scrollStep = 15
@@ -172,6 +184,9 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .scrollToBottom: "Scroll to Bottom"
         case .scrollToFirstResponse: "Scroll to First Response"
         case .scrollToLastResponse: "Scroll to Last Response"
+        case .closeInspector: "Close Inspector"
+        case .toggleInspectorView: "Toggle Inspector View"
+        case .copyInspected: "Copy Inspected"
         }
     }
 
@@ -189,6 +204,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
             .scrollToLastResponse:
             .conversation
+        case .closeInspector, .toggleInspectorView, .copyInspected: .inspector
         }
     }
 
@@ -201,7 +217,8 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
             .changeThinking,
             .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit, .scrollLineUp, .scrollLineDown,
-            .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse:
+            .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse,
+            .closeInspector, .toggleInspectorView, .copyInspected:
             Set(ClientDevice.allCases)
         }
     }
@@ -217,7 +234,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
             .nextSession, .previousSession, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu,
             .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .scrollLineUp,
             .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
-            .scrollToLastResponse:
+            .scrollToLastResponse, .closeInspector, .toggleInspectorView, .copyInspected:
             false
         }
     }

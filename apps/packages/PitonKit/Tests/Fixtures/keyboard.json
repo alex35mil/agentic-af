@@ -3,7 +3,8 @@
     "session_list",
     "conversation",
     "selector",
-    "prompt"
+    "prompt",
+    "inspector"
   ],
   "actions": [
     "new_session",
@@ -37,7 +38,10 @@
     "scroll_lines_down",
     "scroll_to_bottom",
     "scroll_to_first_response",
-    "scroll_to_last_response"
+    "scroll_to_last_response",
+    "close_inspector",
+    "toggle_inspector_view",
+    "copy_inspected"
   ],
   "modifiers": [
     "control",
