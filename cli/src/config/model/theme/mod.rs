@@ -112,7 +112,8 @@ appearance = "dark"
 tokens = { "color.surface.base" = "#0B0C0E", "color.surface.raised" = "#111316", "color.surface.overlay" = "#171A1D" }
 
 # Near-black ink on a cool light gray; surfaces step lighter, as in the dark palettes. The accent and status colors are
-# deepened to read on light (about 5:1 against the base), and text on their fills is white.
+# deepened to read on light (about 5:1 against the base), and text on their fills is white. The warning fill stays a
+# bright amber (a filled shape needs no text contrast against the base), with ink on it.
 [palettes.light]
 name = "Light"
 appearance = "light"
@@ -127,7 +128,7 @@ appearance = "light"
 "color.accent.on-fill" = "#FFFFFF"
 "color.success.on-fill" = "#FFFFFF"
 "color.info.on-fill" = "#FFFFFF"
-"color.warning.on-fill" = "#FFFFFF"
+"color.warning.on-fill" = "{color.ink}"
 "color.danger.on-fill" = "#FFFFFF"
 "color.grid" = "{color.ink} @ 0.035"
 "color.scrim" = "#0000002E"
@@ -136,6 +137,7 @@ appearance = "light"
 "color.success.fg" = "#0E7543"
 "color.danger.fg" = "#C01D3B"
 "color.warning.fg" = "#8A5A00"
+"color.warning.fill" = "#FAB316"
 # Code: Draftist's light code theme, at least 4.5:1 against the base and higher on the lighter surfaces.
 "color.syntax.keyword" = "#006A7C"
 "color.syntax.type" = "#9C2F6F"
