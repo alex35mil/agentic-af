@@ -25,6 +25,7 @@ You're likely scattering a concept when:
 - an optional argument's default picks a variant (`load(kind = "invoice")`);
 - text or code aliases one name to mean another ("`Invoice` here also covers credit notes");
 - near-identical functions or types exist per variant (`parseInvoice` and `parseCreditNote`);
-- shared code is still named after the variant that came first.
+- shared code is still named after the variant that came first;
+- a domain concept has a generic name (`items`, `entities`, `data`, `records`) that doesn't say what it is: qualify it by its domain (`tracker_items`, `workflow_entities`), in every layer that names it.
 
 Fix these where the concept lives: reshape the shared model and update its callers, instead of adding another alias, parameter, or copy.
