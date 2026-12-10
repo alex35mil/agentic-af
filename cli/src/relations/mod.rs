@@ -18,6 +18,8 @@ mod tracker_item;
 mod work;
 pub mod workflow_entity;
 
+#[cfg(test)]
+pub use self::state::INTENT_HOLDS_MS;
 pub use self::{
     refusal::{RelationError, RelationRefusal},
     state::{Change, Keeping, Kept, Lifecycle, Phase, PhaseRead, Source, TrackerItemStatus, keep},
@@ -29,9 +31,6 @@ pub use self::{
         WorkflowEntityState, WorkflowEntitySummary, WorkflowEntityView, WorkflowState,
     },
 };
-
-#[cfg(test)]
-pub use self::state::INTENT_HOLDS_MS;
 
 /// A worker as the relations keep it: its folder, its source, the item it's for, and its base branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
