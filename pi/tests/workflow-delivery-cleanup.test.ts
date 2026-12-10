@@ -298,7 +298,7 @@ describe("Deliverable branch cleanup", () => {
             assert.equal(git(root, ["ls-remote", "--heads", "origin", work.branch]).includes(work.branch), true)
             // The PR stays the Task's.
             assert.deepEqual(
-                (await readEntity(path.join(root, work.directory))).pulls.map((pull) => pull.number),
+                (await readEntity(path.join(root, work.directory))).pullRequests.map((pull) => pull.number),
                 [7],
             )
             assert.equal(fs.readFileSync(path.join(root, "outside-git-notes.txt"), "utf-8"), "keep me\n")
@@ -510,7 +510,11 @@ describe("Deliverable branch cleanup", () => {
             })
             // The part's PR stays the Task's as part 1, kept merged.
             assert.deepEqual(
-                (await readEntity(directory)).pulls.map((pull) => [pull.number, pull.part?.order, pull.state?.value]),
+                (await readEntity(directory)).pullRequests.map((pull) => [
+                    pull.number,
+                    pull.part?.order,
+                    pull.state?.value,
+                ]),
                 [[7, 1, "merged"]],
             )
 
@@ -585,7 +589,7 @@ describe("Deliverable branch cleanup", () => {
             )
             // A dropped part's PR is kept closed.
             assert.deepEqual(
-                (await readEntity(directory)).pulls.map((pull) => [pull.number, pull.state?.value]),
+                (await readEntity(directory)).pullRequests.map((pull) => [pull.number, pull.state?.value]),
                 [
                     [7, "merged"],
                     [8, "closed"],

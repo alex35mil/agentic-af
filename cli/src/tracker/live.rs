@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     config::tables::tracker::{PhaseValues, StatusValues, TrackerProvider},
-    relations::{FoundPart, ItemId, ItemStatus, Lifecycle, Phase, PhaseRead, Repository},
+    relations::{FoundPart, Lifecycle, Phase, PhaseRead, Repository, TrackerItemId, TrackerItemStatus},
     session::context::{Checks, PullState},
 };
 
@@ -23,7 +23,7 @@ use crate::{
 pub struct ItemState {
     pub url: Option<String>,
     /// None when the item has no Status there (not on the board).
-    pub status: Option<ItemStatus>,
+    pub status: Option<TrackerItemStatus>,
     pub phase: PhaseRead,
 }
 
@@ -40,9 +40,9 @@ pub struct PullStateNow {
 /// answered for, finished ones first in the order they closed, then open ones.
 #[derive(Debug, Default)]
 pub struct Live {
-    pub items: Vec<(ItemId, ItemState)>,
+    pub items: Vec<(TrackerItemId, ItemState)>,
     pub pulls: Option<(Repository, Vec<PullStateNow>)>,
-    pub parts: Vec<(ItemId, Vec<FoundPart>)>,
+    pub parts: Vec<(TrackerItemId, Vec<FoundPart>)>,
     pub problems: Vec<(ListedRole, String)>,
 }
 
@@ -66,14 +66,14 @@ pub struct Names {
 
 impl Names {
     /// A kept Status as the tracker names it, for `item`'s kind.
-    pub fn status(&self, item: &ItemId, status: &ItemStatus) -> String {
+    pub fn status(&self, item: &TrackerItemId, status: &TrackerItemStatus) -> String {
         let values = match item {
-            ItemId::GitHub { .. } | ItemId::LinearIssue { .. } => &self.issues,
-            ItemId::LinearProject { .. } => &self.projects,
+            TrackerItemId::GitHub { .. } | TrackerItemId::LinearIssue { .. } => &self.issues,
+            TrackerItemId::LinearProject { .. } => &self.projects,
         };
         match status {
-            ItemStatus::Lifecycle { lifecycle } => lifecycle_name(values, *lifecycle).to_string(),
-            ItemStatus::Unmapped { name } => name.clone(),
+            TrackerItemStatus::Lifecycle { lifecycle } => lifecycle_name(values, *lifecycle).to_string(),
+            TrackerItemStatus::Unmapped { name } => name.clone(),
         }
     }
 
@@ -132,7 +132,7 @@ fn phase_name(values: &PhaseValues, phase: Phase) -> &str {
 
 /// A Status name as the workflow's lifecycle, by the configured names; a name the configuration doesn't list is kept
 /// as it is.
-fn status_of(values: &StatusValues, name: String) -> ItemStatus {
+fn status_of(values: &StatusValues, name: String) -> TrackerItemStatus {
     let lifecycle = [
         Lifecycle::Backlog,
         Lifecycle::Todo,
@@ -144,8 +144,8 @@ fn status_of(values: &StatusValues, name: String) -> ItemStatus {
     .into_iter()
     .find(|lifecycle| lifecycle_name(values, *lifecycle) == name);
     match lifecycle {
-        Some(lifecycle) => ItemStatus::Lifecycle { lifecycle },
-        None => ItemStatus::Unmapped { name },
+        Some(lifecycle) => TrackerItemStatus::Lifecycle { lifecycle },
+        None => TrackerItemStatus::Unmapped { name },
     }
 }
 
@@ -159,7 +159,7 @@ fn phase_of(values: &PhaseValues, name: Option<&str>) -> Option<Phase> {
 
 /// The items `items` names (the session's current item first, then its children) and the pull requests `pulls` (numbers
 /// in the forge's repository), as `workspace`'s tracker and forge say now.
-pub async fn read(context: &Context<'_>, workspace: &std::path::Path, items: &[ItemId], pulls: &[u64]) -> Live {
+pub async fn read(context: &Context<'_>, workspace: &std::path::Path, items: &[TrackerItemId], pulls: &[u64]) -> Live {
     let mut timings = super::Timings::default();
     let mut live = Live::default();
     let roles = match super::target(context, workspace, &mut timings).await {
@@ -247,7 +247,7 @@ pub async fn read(context: &Context<'_>, workspace: &std::path::Path, items: &[I
 pub(super) struct Issues {
     /// `(owner, repo)`.
     pub repository: (String, String),
-    pub items: Vec<ItemId>,
+    pub items: Vec<TrackerItemId>,
 }
 
 /// How many of an issue's cross-references a read takes: one page.
@@ -260,20 +260,20 @@ pub(super) async fn issue_parts(
     client: &Client,
     forge: &Repository,
     issues: &Issues,
-) -> Result<Vec<(ItemId, Vec<FoundPart>)>, TrackerError> {
+) -> Result<Vec<(TrackerItemId, Vec<FoundPart>)>, TrackerError> {
     let fields: String = issues
         .items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| match item {
-            ItemId::GitHub { number, .. } => Some(format!(
+            TrackerItemId::GitHub { number, .. } => Some(format!(
                 "i{index}: issue(number: {number}) {{ timelineItems(first: {TIMELINE_PAGE}, \
                  itemTypes: [CROSS_REFERENCED_EVENT]) {{ nodes {{ ... on CrossReferencedEvent {{ source {{ \
                  __typename ... on PullRequest {{ number url title body state isDraft headRefName baseRefName \
                  mergedAt closedAt repository {{ nameWithOwner }} \
                  commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }} }} }} }} }} }} }} "
             )),
-            ItemId::LinearIssue { .. } | ItemId::LinearProject { .. } => None,
+            TrackerItemId::LinearIssue { .. } | TrackerItemId::LinearProject { .. } => None,
         })
         .collect();
     let query =
@@ -296,7 +296,7 @@ pub(super) async fn issue_parts(
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            let ItemId::GitHub { number, .. } = item else {
+            let TrackerItemId::GitHub { number, .. } = item else {
                 return None;
             };
             let issue = read
@@ -390,9 +390,9 @@ fn parts_of(issue: &Value, forge: &Repository, reference: &str) -> Vec<FoundPart
 pub(super) async fn item_states(
     client: &Client,
     tracker: &TrackerProvider,
-    items: &[ItemId],
-) -> Result<Vec<(ItemId, ItemState)>, TrackerError> {
-    let mut asked: Vec<(usize, &ItemId)> = items
+    items: &[TrackerItemId],
+) -> Result<Vec<(TrackerItemId, ItemState)>, TrackerError> {
+    let mut asked: Vec<(usize, &TrackerItemId)> = items
         .iter()
         .enumerate()
         .filter(|(_, item)| holds(tracker, item))
@@ -430,14 +430,14 @@ pub(super) async fn item_states(
 }
 
 /// Whether `item` is one `tracker` can read: an issue in its repository, or a Linear issue or Project.
-fn holds(tracker: &TrackerProvider, item: &ItemId) -> bool {
+fn holds(tracker: &TrackerProvider, item: &TrackerItemId) -> bool {
     match (tracker, item) {
-        (TrackerProvider::GitHub(config), ItemId::GitHub { owner, repo, .. }) => {
+        (TrackerProvider::GitHub(config), TrackerItemId::GitHub { owner, repo, .. }) => {
             format!("{owner}/{repo}").eq_ignore_ascii_case(&super::github::repository(config))
         }
-        (TrackerProvider::Linear(_), ItemId::LinearIssue { .. } | ItemId::LinearProject { .. }) => true,
-        (TrackerProvider::GitHub(_), ItemId::LinearIssue { .. } | ItemId::LinearProject { .. })
-        | (TrackerProvider::Linear(_), ItemId::GitHub { .. }) => false,
+        (TrackerProvider::Linear(_), TrackerItemId::LinearIssue { .. } | TrackerItemId::LinearProject { .. }) => true,
+        (TrackerProvider::GitHub(_), TrackerItemId::LinearIssue { .. } | TrackerItemId::LinearProject { .. })
+        | (TrackerProvider::Linear(_), TrackerItemId::GitHub { .. }) => false,
     }
 }
 
@@ -454,7 +454,7 @@ fn aliased<'a>(tracker: &TrackerProvider, data: &'a Value, index: usize) -> Opti
 async fn aliased_read(
     client: &Client,
     tracker: &TrackerProvider,
-    asked: &[(usize, &ItemId)],
+    asked: &[(usize, &TrackerItemId)],
 ) -> Result<super::http::AliasedData, TrackerError> {
     match tracker {
         TrackerProvider::GitHub(config) => {
@@ -467,14 +467,14 @@ async fn aliased_read(
             let fields: String = asked
                 .iter()
                 .filter_map(|(index, item)| match item {
-                    ItemId::GitHub { number, .. } => Some(format!(
+                    TrackerItemId::GitHub { number, .. } => Some(format!(
                         "i{index}: issue(number: {number}) {{ url projectItems(first: 20) {{ nodes {{ \
                          project {{ number owner {{ ... on User {{ login }} ... on Organization {{ login }} }} }} \
                          status: fieldValueByName(name: $status) {{ ... on ProjectV2ItemFieldSingleSelectValue {{ name }} }} \
                          phase: fieldValueByName(name: $phase) {{ ... on ProjectV2ItemFieldSingleSelectValue {{ name }} }} \
                          }} }} }} "
                     )),
-                    ItemId::LinearIssue { .. } | ItemId::LinearProject { .. } => None,
+                    TrackerItemId::LinearIssue { .. } | TrackerItemId::LinearProject { .. } => None,
                 })
                 .collect();
             let query = format!(
@@ -502,9 +502,9 @@ async fn aliased_read(
             let mut fields = String::new();
             for (index, item) in asked {
                 let (id, field) = match item {
-                    ItemId::LinearIssue { id } => (id, "issue(id: $v) { url state { name } }"),
-                    ItemId::LinearProject { id } => (id, "project(id: $v) { url status { name } }"),
-                    ItemId::GitHub { .. } => continue,
+                    TrackerItemId::LinearIssue { id } => (id, "issue(id: $v) { url state { name } }"),
+                    TrackerItemId::LinearProject { id } => (id, "project(id: $v) { url status { name } }"),
+                    TrackerItemId::GitHub { .. } => continue,
                 };
                 params.push(format!("$v{index}: String!"));
                 variables.insert(format!("v{index}"), Value::String(id.clone()));
@@ -525,13 +525,13 @@ async fn aliased_read(
 }
 
 /// An item's state from its node in the answer.
-fn item_state(tracker: &TrackerProvider, item: &ItemId, node: &Value) -> ItemState {
+fn item_state(tracker: &TrackerProvider, item: &TrackerItemId, node: &Value) -> ItemState {
     match tracker {
         TrackerProvider::GitHub(config) => github_item(node, config),
         TrackerProvider::Linear(linear) => {
             let values = match item {
-                ItemId::LinearProject { .. } => &linear.statuses.projects,
-                ItemId::LinearIssue { .. } | ItemId::GitHub { .. } => &linear.statuses.issues,
+                TrackerItemId::LinearProject { .. } => &linear.statuses.projects,
+                TrackerItemId::LinearIssue { .. } | TrackerItemId::GitHub { .. } => &linear.statuses.issues,
             };
             ItemState {
                 url: node.get("url").and_then(Value::as_str).map(str::to_string),
@@ -673,13 +673,13 @@ pub(crate) mod tests {
         let progress = status_of(&values, "In Progress".into());
         assert_eq!(
             progress,
-            ItemStatus::Lifecycle {
+            TrackerItemStatus::Lifecycle {
                 lifecycle: Lifecycle::InProgress
             }
         );
         let blocked = status_of(&values, "Blocked".into());
-        assert_eq!(blocked, ItemStatus::Unmapped { name: "Blocked".into() });
-        let item: ItemId = "github:o/r#1".parse().unwrap();
+        assert_eq!(blocked, TrackerItemStatus::Unmapped { name: "Blocked".into() });
+        let item: TrackerItemId = "github:o/r#1".parse().unwrap();
         assert_eq!(names().status(&item, &progress), "In Progress");
         assert_eq!(names().status(&item, &blocked), "Blocked");
 
@@ -717,7 +717,7 @@ pub(crate) mod tests {
             github_item(&on_board, &config),
             ItemState {
                 url: Some("https://u".into()),
-                status: Some(ItemStatus::Lifecycle {
+                status: Some(TrackerItemStatus::Lifecycle {
                     lifecycle: Lifecycle::InReview
                 }),
                 phase: PhaseRead::Read(Some(Phase::Execution)),

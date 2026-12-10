@@ -9,7 +9,7 @@ import { describe, it } from "node:test"
 
 import {
     channelRelationTransport,
-    type EntityView,
+    type WorkflowEntityView,
     RelationRefused,
     Relations,
     relationTransport,
@@ -44,7 +44,7 @@ async function daemon(answers: unknown[]) {
 }
 
 const shape = { kind: "task", branch: { name: "9-example", start: "main", target: "main" } }
-const view: EntityView = {
+const view: WorkflowEntityView = {
     state: "started",
     directory: "tasks/9-example",
     shape,
@@ -52,37 +52,37 @@ const view: EntityView = {
     workflow: { slug: "example" },
     revision: 2,
     children: [],
-    pulls: [],
+    pull_requests: [],
     sessions: [1],
-} as unknown as EntityView
+} as unknown as WorkflowEntityView
 
 describe("work relations on the daemon's channel", () => {
     it("sends each relation request on the session's channel and reads its answer or refusal", async () => {
         const d = await daemon([
-            { type: "relations", entity: view },
+            { type: "relations", workflow_entity: view },
             { type: "refused_relation", refusal: { why: "stale_state", revision: 3 }, message: "stale" },
-            { type: "entities", entities: [{ directory: "tasks/9-example", shape }] },
+            { type: "workflow_entities", workflow_entities: [{ directory: "tasks/9-example", shape }] },
         ])
         try {
             const client = new Relations(channelRelationTransport({ kind: "session", socket: d.socket, token: "t" }))
             const directory = path.join(os.tmpdir(), "src/.piton/.local/tasks/9-example")
-            assert.deepEqual(await client.entityWorkflow(directory, 1, { slug: "example" }), view)
+            assert.deepEqual(await client.workflowEntityWorkflow(directory, 1, { slug: "example" }), view)
             await assert.rejects(
-                () => client.entityWorkflow(directory, 1, { slug: "changed" }),
+                () => client.workflowEntityWorkflow(directory, 1, { slug: "changed" }),
                 (error: unknown) =>
                     error instanceof RelationRefused &&
                     error.refusal.why === "stale_state" &&
                     error.refusal.revision === 3,
             )
-            assert.deepEqual(await client.entities(), [{ directory: "tasks/9-example", shape }])
+            assert.deepEqual(await client.workflowEntities(), [{ directory: "tasks/9-example", shape }])
             // Each line carries the token and the request; directories go out absolute.
             const sent = d.requests.map((line) => line.request as Record<string, unknown>)
             assert.deepEqual(
                 d.requests.map((line, index) => [line.token, sent[index].type]),
                 [
-                    ["t", "entity_workflow"],
-                    ["t", "entity_workflow"],
-                    ["t", "entities"],
+                    ["t", "workflow_entity_workflow"],
+                    ["t", "workflow_entity_workflow"],
+                    ["t", "workflow_entities"],
                 ],
             )
             assert.equal(sent[0].directory, directory)

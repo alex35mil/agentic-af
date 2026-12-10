@@ -499,7 +499,7 @@ describe("resource ID operations", () => {
                 ["github-project-item"],
             )
             // The stale PR left the Task; nothing lands in its folder.
-            assert.deepEqual((await readEntity(f.directory)).pulls, [])
+            assert.deepEqual((await readEntity(f.directory)).pullRequests, [])
             assert.deepEqual(fs.readdirSync(f.directory).sort(), [])
         } finally {
             f.cleanup()
@@ -784,7 +784,7 @@ describe("resource ID operations", () => {
 
             // The part's PR is the Task's part 1, with its title.
             assert.deepEqual(
-                (await readEntity(f.directory)).pulls.map((pull) => [pull.number, pull.part]),
+                (await readEntity(f.directory)).pullRequests.map((pull) => [pull.number, pull.part]),
                 [[7, { order: 1, title: "Split the start tool" }]],
             )
 
@@ -1041,7 +1041,7 @@ describe("resource ID operations", () => {
                 assert.deepEqual(Object.keys(result).sort(), ["entity", "resourceIds"])
                 // Opened: the daemon keeps the PR open, as the tool set it.
                 assert.deepEqual(
-                    (await readEntity(f.directory)).pulls.map((pull) => [pull.number, pull.state?.value]),
+                    (await readEntity(f.directory)).pullRequests.map((pull) => [pull.number, pull.state?.value]),
                     [[7, "open"]],
                 )
                 assert.deepEqual(result.resourceIds[0].value, { number: 7, url: pr.html_url })

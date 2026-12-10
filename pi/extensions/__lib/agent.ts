@@ -557,11 +557,11 @@ export function deleteWorker(
 // `.piton/.local/`.
 
 /** A tracker item's stable ID: `github:<owner>/<repo>#<n>` (lowercased names), `linear:issue:<uuid>`, `linear:project:<uuid>`. */
-export type ItemId = string
+export type TrackerItemId = string
 
 /** A tracker item's facts as last seen. */
 export interface TrackerItem {
-    id: ItemId
+    id: TrackerItemId
     reference?: string
     title: string
     url?: string
@@ -575,13 +575,13 @@ export interface ParentBranches {
 }
 
 /** A started entity's kind with its branch contract. */
-export type EntityShape =
+export type WorkflowEntityShape =
     | { kind: "epic"; branches: ParentBranches }
     | { kind: "task"; branch: { name: string; start: string; target: string } }
     | { kind: "parent_task"; branches: ParentBranches }
 
 /** What an entity is for: a tracker item, or nothing (a local Task, with its own title). */
-export type EntityOwner = { kind: "tracked"; item: TrackerItem } | { kind: "local"; title: string }
+export type WorkflowEntityOwner = { kind: "tracked"; item: TrackerItem } | { kind: "local"; title: string }
 
 /** A started entity's workflow state: the workflows' own, which the daemon stores whole and never reads inside. */
 export type WorkflowState = Record<string, unknown>
@@ -597,12 +597,12 @@ export type Lifecycle = "backlog" | "todo" | "in_progress" | "in_review" | "done
 export type RelationPhase = "planning" | "execution" | "self_review"
 export type PullState = "open" | "draft" | "merged" | "closed"
 
-export interface ItemView extends TrackerItem {
+export interface TrackerItemView extends TrackerItem {
     status?: Kept<{ kind: "lifecycle"; lifecycle: Lifecycle } | { kind: "unmapped"; name: string }>
     phase?: Kept<RelationPhase | null>
 }
 
-export interface PullView {
+export interface PullRequestView {
     repository: string
     number: number
     url: string
@@ -613,24 +613,24 @@ export interface PullView {
     checks?: Kept<unknown>
 }
 
-/** An entity and its relations, as stored. */
-export type EntityView = (
+/** A workflow entity and its relations, as stored. */
+export type WorkflowEntityView = (
     | { state: "planned" }
-    | { state: "started"; directory: string; shape: EntityShape; workflow: WorkflowState; revision: number }
+    | { state: "started"; directory: string; shape: WorkflowEntityShape; workflow: WorkflowState; revision: number }
 ) & {
-    owner: { kind: "tracked"; item: ItemView } | { kind: "local"; title: string }
+    owner: { kind: "tracked"; item: TrackerItemView } | { kind: "local"; title: string }
     plan?: string
-    parent?: { item: ItemId; kind: "epic" | "parent_task"; reference?: string; directory?: string }
-    children: Array<ItemView & { directory?: string }>
-    pulls: PullView[]
+    parent?: { item: TrackerItemId; kind: "epic" | "parent_task"; reference?: string; directory?: string }
+    children: Array<TrackerItemView & { directory?: string }>
+    pull_requests: PullRequestView[]
     sessions: number[]
 }
 
-/** A started entity, as the source's list shows it. */
-export interface EntitySummary {
+/** A started workflow entity, as the source's list shows it. */
+export interface WorkflowEntitySummary {
     directory: string
-    shape: EntityShape
-    item?: ItemId
+    shape: WorkflowEntityShape
+    item?: TrackerItemId
     /** Its item's reference (`#12`, `ENG-12`), as last seen. */
     reference?: string
 }
@@ -638,17 +638,17 @@ export interface EntitySummary {
 /** Why the daemon refused a relation request (`RelationRefusal`); nothing changed. */
 export type RelationRefusal =
     | { why: "outside_shared"; directory: string }
-    | { why: "entity_conflict"; directory: string; item: ItemId }
-    | { why: "unknown_entity" }
-    | { why: "unknown_item"; item: ItemId }
-    | { why: "unknown_pull"; repository: string; number: number }
-    | { why: "unknown_parent"; item: ItemId }
-    | { why: "parent_is_not_a_parent"; item: ItemId }
+    | { why: "workflow_entity_conflict"; directory: string; item: TrackerItemId }
+    | { why: "unknown_workflow_entity" }
+    | { why: "unknown_tracker_item"; item: TrackerItemId }
+    | { why: "unknown_pull_request"; repository: string; number: number }
+    | { why: "unknown_parent"; item: TrackerItemId }
+    | { why: "parent_is_not_a_parent"; item: TrackerItemId }
     | { why: "local_not_task" }
-    | { why: "item_elsewhere"; item: ItemId }
-    | { why: "child_missing"; item: ItemId }
+    | { why: "tracker_item_elsewhere"; item: TrackerItemId }
+    | { why: "child_missing"; item: TrackerItemId }
     | { why: "not_a_part_task" }
-    | { why: "pull_elsewhere"; repository: string; number: number }
+    | { why: "pull_request_elsewhere"; repository: string; number: number }
     | { why: "stale_state"; revision: number | null }
 
 /** The daemon refused a relation request. */
@@ -662,27 +662,27 @@ export class RelationRefused extends Error {
     }
 }
 
-/** A started entity's facts and workflow state, as `entity_started` and `entity_changed` carry them. */
-export interface EntityFacts {
+/** A started workflow entity's facts and workflow state, as `workflow_entity_started` and `workflow_entity_changed` carry them. */
+export interface WorkflowEntityFacts {
     directory: string
-    owner: EntityOwner
-    shape: EntityShape
-    parent?: ItemId
+    owner: WorkflowEntityOwner
+    shape: WorkflowEntityShape
+    parent?: TrackerItemId
     workflow: WorkflowState
     /** The revision read: none only for an entity not started yet. */
     revision?: number
-    /** `entity_changed` only: the entity's current directory, for a change that moves it and replaces its item. */
+    /** `workflow_entity_changed` only: the entity's current directory, for a change that moves it and replaces its item. */
     from?: string
 }
 
 /** A relation request as it goes on the wire. */
 export type RelationRequest =
-    | ({ type: "entity_started" | "entity_changed" } & EntityFacts)
-    | { type: "entity_workflow"; directory: string; revision: number; workflow: WorkflowState }
+    | ({ type: "workflow_entity_started" | "workflow_entity_changed" } & WorkflowEntityFacts)
+    | { type: "workflow_entity_workflow"; directory: string; revision: number; workflow: WorkflowState }
     | { type: "plan_published"; directory: string; url: string }
-    | { type: "children_planned"; parent: ItemId; children: TrackerItem[] }
+    | { type: "children_planned"; parent: TrackerItemId; children: TrackerItem[] }
     | {
-          type: "pull_recorded"
+          type: "pull_request_recorded"
           directory: string
           repository: string
           number: number
@@ -691,19 +691,22 @@ export type RelationRequest =
           target: string
           part?: { title: string }
       }
-    | { type: "pull_forgotten"; directory: string; repository: string; number: number }
-    | { type: "item_status"; item: ItemId; status: Lifecycle }
-    | { type: "item_phase"; item: ItemId; phase: RelationPhase | null }
-    | { type: "pull_state"; repository: string; number: number; state: PullState }
-    | { type: "relations"; by: { kind: "directory"; directory: string } | { kind: "item"; item: ItemId } }
-    | { type: "entities" }
+    | { type: "pull_request_forgotten"; directory: string; repository: string; number: number }
+    | { type: "tracker_item_status"; item: TrackerItemId; status: Lifecycle }
+    | { type: "tracker_item_phase"; item: TrackerItemId; phase: RelationPhase | null }
+    | { type: "pull_request_state"; repository: string; number: number; state: PullState }
+    | {
+          type: "relations"
+          by: { kind: "directory"; directory: string } | { kind: "tracker_item"; item: TrackerItemId }
+      }
+    | { type: "workflow_entities" }
 
 /** What the daemon answers a relation request with. */
 export type RelationLine =
-    | { type: "relations"; entity: EntityView }
-    | { type: "entities"; entities: EntitySummary[] }
-    | { type: "item"; item: ItemView }
-    | { type: "pull"; pull: PullView }
+    | { type: "relations"; workflow_entity: WorkflowEntityView }
+    | { type: "workflow_entities"; workflow_entities: WorkflowEntitySummary[] }
+    | { type: "tracker_item"; tracker_item: TrackerItemView }
+    | { type: "pull_request"; pull_request: PullRequestView }
     | { type: "refused_relation"; refusal: RelationRefusal; message: string }
     | { type: "failed"; message: string }
     | { type: "ended" }
@@ -745,7 +748,9 @@ export function relationTransport(who: string, source: string): RelationTranspor
 function relationAnswer<T>(
     line: RelationLine,
     request: RelationRequest,
-    pick: (line: Extract<RelationLine, { type: "relations" | "entities" | "item" | "pull" }>) => T | undefined,
+    pick: (
+        line: Extract<RelationLine, { type: "relations" | "workflow_entities" | "tracker_item" | "pull_request" }>,
+    ) => T | undefined,
 ): T {
     switch (line.type) {
         case "refused_relation":
@@ -755,9 +760,9 @@ function relationAnswer<T>(
         case "ended":
             throw new Error("the session ended")
         case "relations":
-        case "entities":
-        case "item":
-        case "pull": {
+        case "workflow_entities":
+        case "tracker_item":
+        case "pull_request": {
             const value = pick(line)
             if (value === undefined) throw new Error(`piton's daemon answered ${request.type} with ${line.type}`)
             return value
@@ -769,89 +774,109 @@ function relationAnswer<T>(
 export class Relations {
     constructor(private readonly transport: RelationTransport) {}
 
-    private async entity(request: RelationRequest): Promise<EntityView> {
+    private async workflowEntity(request: RelationRequest): Promise<WorkflowEntityView> {
         return relationAnswer(await this.transport(request), request, (line) =>
-            line.type === "relations" ? line.entity : undefined,
+            line.type === "relations" ? line.workflow_entity : undefined,
         )
     }
 
-    private async item(request: RelationRequest): Promise<ItemView> {
+    private async trackerItem(request: RelationRequest): Promise<TrackerItemView> {
         return relationAnswer(await this.transport(request), request, (line) =>
-            line.type === "item" ? line.item : undefined,
+            line.type === "tracker_item" ? line.tracker_item : undefined,
         )
     }
 
-    /** An entity started, or started again, in this session, which takes its item up. */
-    entityStarted(facts: Omit<EntityFacts, "from">): Promise<EntityView> {
-        return this.entity({ ...facts, type: "entity_started", directory: path.resolve(facts.directory) })
+    /** A workflow entity started, or started again, in this session, which takes its item up. */
+    workflowEntityStarted(facts: Omit<WorkflowEntityFacts, "from">): Promise<WorkflowEntityView> {
+        return this.workflowEntity({
+            ...facts,
+            type: "workflow_entity_started",
+            directory: path.resolve(facts.directory),
+        })
     }
 
     /** A started entity's branch, kind, parent, directory, or title changed, over the revision read. */
-    entityChanged(facts: EntityFacts & { revision: number }): Promise<EntityView> {
-        return this.entity({
+    workflowEntityChanged(facts: WorkflowEntityFacts & { revision: number }): Promise<WorkflowEntityView> {
+        return this.workflowEntity({
             ...facts,
-            type: "entity_changed",
+            type: "workflow_entity_changed",
             directory: path.resolve(facts.directory),
             ...(facts.from ? { from: path.resolve(facts.from) } : {}),
         })
     }
 
     /** A started entity's workflow state, over the revision read. */
-    entityWorkflow(directory: string, revision: number, workflow: WorkflowState): Promise<EntityView> {
-        return this.entity({ type: "entity_workflow", directory: path.resolve(directory), revision, workflow })
+    workflowEntityWorkflow(directory: string, revision: number, workflow: WorkflowState): Promise<WorkflowEntityView> {
+        return this.workflowEntity({
+            type: "workflow_entity_workflow",
+            directory: path.resolve(directory),
+            revision,
+            workflow,
+        })
     }
 
-    planPublished(directory: string, url: string): Promise<EntityView> {
-        return this.entity({ type: "plan_published", directory: path.resolve(directory), url })
+    planPublished(directory: string, url: string): Promise<WorkflowEntityView> {
+        return this.workflowEntity({ type: "plan_published", directory: path.resolve(directory), url })
     }
 
-    childrenPlanned(parent: ItemId, children: TrackerItem[]): Promise<EntityView> {
-        return this.entity({ type: "children_planned", parent, children })
+    childrenPlanned(parent: TrackerItemId, children: TrackerItem[]): Promise<WorkflowEntityView> {
+        return this.workflowEntity({ type: "children_planned", parent, children })
     }
 
-    pullRecorded(pull: Omit<Extract<RelationRequest, { type: "pull_recorded" }>, "type">): Promise<EntityView> {
-        return this.entity({ ...pull, type: "pull_recorded", directory: path.resolve(pull.directory) })
+    pullRequestRecorded(
+        pullRequest: Omit<Extract<RelationRequest, { type: "pull_request_recorded" }>, "type">,
+    ): Promise<WorkflowEntityView> {
+        return this.workflowEntity({
+            ...pullRequest,
+            type: "pull_request_recorded",
+            directory: path.resolve(pullRequest.directory),
+        })
     }
 
-    pullForgotten(directory: string, repository: string, number: number): Promise<EntityView> {
-        return this.entity({ type: "pull_forgotten", directory: path.resolve(directory), repository, number })
+    pullRequestForgotten(directory: string, repository: string, number: number): Promise<WorkflowEntityView> {
+        return this.workflowEntity({
+            type: "pull_request_forgotten",
+            directory: path.resolve(directory),
+            repository,
+            number,
+        })
     }
 
-    itemStatus(item: ItemId, status: Lifecycle): Promise<ItemView> {
-        return this.item({ type: "item_status", item, status })
+    trackerItemStatus(item: TrackerItemId, status: Lifecycle): Promise<TrackerItemView> {
+        return this.trackerItem({ type: "tracker_item_status", item, status })
     }
 
-    itemPhase(item: ItemId, phase: RelationPhase | null): Promise<ItemView> {
-        return this.item({ type: "item_phase", item, phase })
+    trackerItemPhase(item: TrackerItemId, phase: RelationPhase | null): Promise<TrackerItemView> {
+        return this.trackerItem({ type: "tracker_item_phase", item, phase })
     }
 
-    async pullState(repository: string, number: number, state: PullState): Promise<PullView> {
-        const request: RelationRequest = { type: "pull_state", repository, number, state }
+    async pullRequestState(repository: string, number: number, state: PullState): Promise<PullRequestView> {
+        const request: RelationRequest = { type: "pull_request_state", repository, number, state }
         return relationAnswer(await this.transport(request), request, (line) =>
-            line.type === "pull" ? line.pull : undefined,
+            line.type === "pull_request" ? line.pull_request : undefined,
         )
     }
 
-    /** The entity at `directory`. */
-    byDirectory(directory: string): Promise<EntityView> {
-        return this.entity({ type: "relations", by: { kind: "directory", directory: path.resolve(directory) } })
+    /** The workflow entity at `directory`. */
+    byDirectory(directory: string): Promise<WorkflowEntityView> {
+        return this.workflowEntity({ type: "relations", by: { kind: "directory", directory: path.resolve(directory) } })
     }
 
-    /** The entity for `item` in this source, or undefined when none is recorded. */
-    async byItem(item: ItemId): Promise<EntityView | undefined> {
+    /** The workflow entity for tracker item `item` in this source, or undefined when none is recorded. */
+    async byTrackerItem(item: TrackerItemId): Promise<WorkflowEntityView | undefined> {
         try {
-            return await this.entity({ type: "relations", by: { kind: "item", item } })
+            return await this.workflowEntity({ type: "relations", by: { kind: "tracker_item", item } })
         } catch (error) {
-            if (error instanceof RelationRefused && error.refusal.why === "unknown_entity") return undefined
+            if (error instanceof RelationRefused && error.refusal.why === "unknown_workflow_entity") return undefined
             throw error
         }
     }
 
-    /** The source's started entities. */
-    async entities(): Promise<EntitySummary[]> {
-        const request: RelationRequest = { type: "entities" }
+    /** The source's started workflow entities. */
+    async workflowEntities(): Promise<WorkflowEntitySummary[]> {
+        const request: RelationRequest = { type: "workflow_entities" }
         return relationAnswer(await this.transport(request), request, (line) =>
-            line.type === "entities" ? line.entities : undefined,
+            line.type === "workflow_entities" ? line.workflow_entities : undefined,
         )
     }
 }

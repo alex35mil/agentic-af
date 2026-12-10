@@ -89,7 +89,12 @@ impl State {
     pub fn delete_session(&self, key: SessionKey) -> Result<(), StateError> {
         let conn = self.conn();
         conn.execute("DELETE FROM drafts WHERE session = ?1", params![key as i64])
-            .and_then(|_| conn.execute("DELETE FROM session_items WHERE session = ?1", params![key as i64]))
+            .and_then(|_| {
+                conn.execute(
+                    "DELETE FROM session_tracker_items WHERE session = ?1",
+                    params![key as i64],
+                )
+            })
             .and_then(|_| conn.execute("DELETE FROM sessions WHERE key = ?1", params![key as i64]))
             .map_err(|source| sqlite(self.path(), source))?;
         Ok(())

@@ -465,7 +465,7 @@ describe("workflow reviewer isolation", () => {
             const orphan = path.join(repository, ".piton/.local/tasks/orphan/work/7-example")
             fs.mkdirSync(orphan, { recursive: true })
             fs.writeFileSync(path.join(orphan, "plan.md"), "# Plan\n")
-            assert.deepEqual(await run("review_task", orphan, "plan", /unknown_entity/), [])
+            assert.deepEqual(await run("review_task", orphan, "plan", /unknown_workflow_entity/), [])
 
             // Once fixed, the first real review takes round 001.
             const fixed = await standalone("feature", {}, "fixed")

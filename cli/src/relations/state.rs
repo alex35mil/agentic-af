@@ -25,7 +25,7 @@ pub enum Lifecycle {
 /// An item's Status: a lifecycle, or a Status name a live read found that the configuration doesn't map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ItemStatus {
+pub enum TrackerItemStatus {
     Lifecycle { lifecycle: Lifecycle },
     Unmapped { name: String },
 }
@@ -93,7 +93,7 @@ pub fn keep<T: PartialEq>(kept: Option<&Kept<T>>, new: Kept<T>) -> Keeping<T> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
-    Status { status: ItemStatus },
+    Status { status: TrackerItemStatus },
     Phase { phase: Option<Phase> },
     PullState { state: PullState },
     Checks { checks: Option<Checks> },

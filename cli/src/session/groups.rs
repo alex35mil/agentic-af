@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{SessionEntry, SessionKey};
-use crate::relations::{ItemId, ParentKind, ParentRecord};
+use crate::relations::{ParentKind, ParentRecord, TrackerItemId};
 
 /// One group of the session list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -78,7 +78,7 @@ struct Tree<'a> {
 
 impl Tree<'_> {
     /// The nearest parent listing `item` as a child: a parent Task over its Epic.
-    fn parent_of(&self, item: &ItemId) -> Option<&ParentRecord> {
+    fn parent_of(&self, item: &TrackerItemId) -> Option<&ParentRecord> {
         self.records
             .iter()
             .filter(|p| &p.item != item)
@@ -90,7 +90,7 @@ impl Tree<'_> {
     }
 
     /// The record of the parent that is `item`, when it's one.
-    fn record_of(&self, item: &ItemId) -> Option<&ParentRecord> {
+    fn record_of(&self, item: &TrackerItemId) -> Option<&ParentRecord> {
         self.records.iter().find(|p| &p.item == item)
     }
 

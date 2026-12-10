@@ -657,7 +657,7 @@ describe("managed GitHub plan comments", () => {
                 parts: { shipped: [], current: { state: "working", branch: metadata.branch.name } },
             })
             const pull = { number: 7, url: "https://github.com/example/project/pull/7" }
-            await relations(f.root).pullRecorded({
+            await relations(f.root).pullRequestRecorded({
                 directory: f.absolute,
                 repository: "example/project",
                 ...pull,

@@ -63,8 +63,8 @@ export async function reportItemState(
     if (!item) return {}
     const client = entityRelations(directory)
     return report(async () => {
-        if (state.lifecycle !== undefined) await client.itemStatus(item.id, lifecycle(state.lifecycle))
-        if (state.phase !== undefined) await client.itemPhase(item.id, phase(state.phase))
+        if (state.lifecycle !== undefined) await client.trackerItemStatus(item.id, lifecycle(state.lifecycle))
+        if (state.phase !== undefined) await client.trackerItemPhase(item.id, phase(state.phase))
     })
 }
 
@@ -75,5 +75,7 @@ export async function reportPullState(
     number: number,
     state: PullState,
 ): Promise<KeptStateReport> {
-    return report(() => entityRelations(directory).pullState(`${repository.owner}/${repository.repo}`, number, state))
+    return report(() =>
+        entityRelations(directory).pullRequestState(`${repository.owner}/${repository.repo}`, number, state),
+    )
 }

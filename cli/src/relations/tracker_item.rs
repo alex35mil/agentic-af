@@ -1,4 +1,4 @@
-//! A tracker item's identity ([`ItemId`]) and its facts as last seen ([`TrackerItem`]): what sessions, drafts, workers,
+//! A tracker item's identity ([`TrackerItemId`]) and its facts as last seen ([`TrackerItem`]): what sessions, drafts, workers,
 //! and the relations name an item by.
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// case-insensitive, so they're kept lowercased: two IDs for one item are equal. Serialized as its stable form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub enum ItemId {
+pub enum TrackerItemId {
     GitHub { owner: String, repo: String, number: u64 },
     LinearIssue { id: String },
     LinearProject { id: String },
@@ -17,9 +17,9 @@ pub enum ItemId {
 /// A string that isn't an item's stable ID.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0:?} isn't a tracker item ID (github:<owner>/<repo>#<n>, linear:issue:<id>, linear:project:<id>)")]
-pub struct InvalidItemId(pub String);
+pub struct InvalidTrackerItemId(pub String);
 
-impl ItemId {
+impl TrackerItemId {
     /// The item `id` names, in its canonical form; `None` for anything else.
     pub fn parse(id: &str) -> Option<Self> {
         let name = |part: &str| {
@@ -30,7 +30,7 @@ impl ItemId {
             let (repository, number) = rest.rsplit_once('#')?;
             let (owner, repo) = repository.split_once('/')?;
             let number: u64 = number.parse().ok().filter(|n| *n > 0)?;
-            return Some(ItemId::GitHub {
+            return Some(TrackerItemId::GitHub {
                 owner: name(owner)?,
                 repo: name(repo)?,
                 number,
@@ -38,41 +38,41 @@ impl ItemId {
         }
         let linear = |id: &str| (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_string());
         if let Some(id) = id.strip_prefix("linear:issue:") {
-            return Some(ItemId::LinearIssue { id: linear(id)? });
+            return Some(TrackerItemId::LinearIssue { id: linear(id)? });
         }
         let id = id.strip_prefix("linear:project:")?;
-        Some(ItemId::LinearProject { id: linear(id)? })
+        Some(TrackerItemId::LinearProject { id: linear(id)? })
     }
 }
 
-impl std::fmt::Display for ItemId {
+impl std::fmt::Display for TrackerItemId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ItemId::GitHub { owner, repo, number } => write!(f, "github:{owner}/{repo}#{number}"),
-            ItemId::LinearIssue { id } => write!(f, "linear:issue:{id}"),
-            ItemId::LinearProject { id } => write!(f, "linear:project:{id}"),
+            TrackerItemId::GitHub { owner, repo, number } => write!(f, "github:{owner}/{repo}#{number}"),
+            TrackerItemId::LinearIssue { id } => write!(f, "linear:issue:{id}"),
+            TrackerItemId::LinearProject { id } => write!(f, "linear:project:{id}"),
         }
     }
 }
 
-impl std::str::FromStr for ItemId {
-    type Err = InvalidItemId;
+impl std::str::FromStr for TrackerItemId {
+    type Err = InvalidTrackerItemId;
 
     fn from_str(id: &str) -> Result<Self, Self::Err> {
-        ItemId::parse(id).ok_or_else(|| InvalidItemId(id.to_string()))
+        TrackerItemId::parse(id).ok_or_else(|| InvalidTrackerItemId(id.to_string()))
     }
 }
 
-impl TryFrom<String> for ItemId {
-    type Error = InvalidItemId;
+impl TryFrom<String> for TrackerItemId {
+    type Error = InvalidTrackerItemId;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
         id.parse()
     }
 }
 
-impl From<ItemId> for String {
-    fn from(id: ItemId) -> Self {
+impl From<TrackerItemId> for String {
+    fn from(id: TrackerItemId) -> Self {
         id.to_string()
     }
 }
@@ -81,7 +81,7 @@ impl From<ItemId> for String {
 /// relations show. Reference, title, and URL are whatever its last mention carried.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackerItem {
-    pub id: ItemId,
+    pub id: TrackerItemId,
     /// `#12` or `ENG-12`; none for a Linear Project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
@@ -93,11 +93,11 @@ pub struct TrackerItem {
 
 /// An item with its last-known Status and Phase.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ItemView {
+pub struct TrackerItemView {
     #[serde(flatten)]
     pub item: TrackerItem,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<super::Kept<super::ItemStatus>>,
+    pub status: Option<super::Kept<super::TrackerItemStatus>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<super::Kept<Option<super::Phase>>>,
 }
@@ -108,24 +108,24 @@ mod tests {
 
     #[test]
     fn ids_parse_to_one_canonical_form() {
-        let id = ItemId::parse("github:ACME/App#12").unwrap();
+        let id = TrackerItemId::parse("github:ACME/App#12").unwrap();
         assert_eq!(
             id,
-            ItemId::GitHub {
+            TrackerItemId::GitHub {
                 owner: "acme".into(),
                 repo: "app".into(),
                 number: 12
             }
         );
         assert_eq!(id.to_string(), "github:acme/app#12");
-        assert_eq!(ItemId::parse("github:acme/app#12"), Some(id));
+        assert_eq!(TrackerItemId::parse("github:acme/app#12"), Some(id));
         assert_eq!(
-            ItemId::parse("linear:issue:9f1c-uuid").unwrap().to_string(),
+            TrackerItemId::parse("linear:issue:9f1c-uuid").unwrap().to_string(),
             "linear:issue:9f1c-uuid"
         );
         assert_eq!(
-            ItemId::parse("linear:project:Ab-1"),
-            Some(ItemId::LinearProject { id: "Ab-1".into() }),
+            TrackerItemId::parse("linear:project:Ab-1"),
+            Some(TrackerItemId::LinearProject { id: "Ab-1".into() }),
             "Linear IDs keep their case"
         );
         for bad in [
@@ -140,7 +140,7 @@ mod tests {
             "linear:project:a b",
             "linear:team:x",
         ] {
-            assert_eq!(ItemId::parse(bad), None, "{bad}");
+            assert_eq!(TrackerItemId::parse(bad), None, "{bad}");
         }
     }
 

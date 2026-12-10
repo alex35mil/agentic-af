@@ -1,31 +1,33 @@
 //! Work relations: how sessions, tracker items, workflow entities, branches, pull requests, and workers link, and
-//! the last-known state of items and pull requests. The model lives here; `state/relations.rs` keeps it in the state
+//! the last-known state of tracker items and pull requests. The model lives here; `state/relations.rs` keeps it in the state
 //! database, `daemon/relations.rs` runs the operations every caller shares, and `agent/relations.rs` answers a
 //! session's workflow tools over `agent.sock`. Each link is a named, typed relation, never a generic graph.
 //!
-//! - [`item`]: an item's stable ID and its facts as last seen.
-//! - [`entity`]: Epics, Tasks, and parent Tasks: planned or started, their branch contracts, their pull requests.
+//! - [`tracker_item`]: a tracker item's stable ID and its facts as last seen.
+//! - [`workflow_entity`]: Epics, Tasks, and parent Tasks: planned or started, their branch contracts, their pull
+//!   requests.
 //! - [`state`]: last-known Status, Phase, PR state, and checks, with their source and time, and when a new value
 //!   replaces what's kept.
 //! - [`refusal`]: why a request was refused.
 //! - [`work`]: what the daemon's readers take from them: a work item's base, its plan, pull requests, and children,
 //!   the items a session took up, the parents.
 
-pub mod entity;
-mod item;
 mod refusal;
 mod state;
+mod tracker_item;
 mod work;
+pub mod workflow_entity;
 
 pub use self::{
-    entity::{
-        ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState, EntitySummary,
-        EntityView, FoundPart, OwnerView, ParentView, Part, PullFacts, PullView, Repository, WorkflowState,
-    },
-    item::{ItemId, ItemView, TrackerItem},
     refusal::{RelationError, RelationRefusal},
-    state::{Change, ItemStatus, Keeping, Kept, Lifecycle, Phase, PhaseRead, Source, keep},
-    work::{ChildRecord, ParentKind, ParentRecord, RecordedPull, TakenItem, WorkBase, WorkRecord},
+    state::{Change, Keeping, Kept, Lifecycle, Phase, PhaseRead, Source, TrackerItemStatus, keep},
+    tracker_item::{TrackerItem, TrackerItemId, TrackerItemView},
+    work::{ChildRecord, ParentKind, ParentRecord, RecordedPullRequest, SessionTrackerItem, WorkBase, WorkRecord},
+    workflow_entity::{
+        ChildView, FoundPart, OwnerView, ParentView, Part, PullRequestFacts, PullRequestView, Repository,
+        WorkflowEntityFacts, WorkflowEntityKind, WorkflowEntityOwner, WorkflowEntityRef, WorkflowEntityShape,
+        WorkflowEntityState, WorkflowEntitySummary, WorkflowEntityView, WorkflowState,
+    },
 };
 
 /// A worker as the relations keep it: its folder, its source, the item it's for, and its base branch.

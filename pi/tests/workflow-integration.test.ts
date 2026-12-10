@@ -1042,7 +1042,7 @@ describe("workflow integration configuration", () => {
             assert.deepEqual(inReview.arguments.updated_field, { name: "Status", value: statuses.inReview })
             // A part PR the daemon found on the forge (shipped from another checkout) is recorded first, as part 1: the
             // finished part still pairs with the PR from its own branch.
-            await relations(cwd).pullRecorded({
+            await relations(cwd).pullRequestRecorded({
                 directory: absolute,
                 repository: "alex/example",
                 number: 4,
@@ -1052,7 +1052,7 @@ describe("workflow integration configuration", () => {
                 part: { title: "Shipped elsewhere" },
             })
             // The finished part's PR is the Task's part 2.
-            await relations(cwd).pullRecorded({
+            await relations(cwd).pullRequestRecorded({
                 directory: absolute,
                 repository: "alex/example",
                 ...merged.pullRequest,
@@ -1147,7 +1147,7 @@ describe("workflow integration configuration", () => {
                 `${prBody}\n\n---\n\nPart of #42`,
             )
             const pullRequest = { number: 5, url: "https://github.com/alex/example/pull/5" }
-            await relations(cwd).pullRecorded({
+            await relations(cwd).pullRequestRecorded({
                 directory: absolute,
                 repository: "alex/example",
                 ...pullRequest,
@@ -1183,7 +1183,7 @@ describe("workflow integration configuration", () => {
             // From another repository, a part names the issue's repository: GitHub can't close it from there anyway.
             // The Task's own record keeps its finished part; reading it back with another forge repository is a write
             // the record refuses (a Task's forge intent is its configured repository), so the part is the working one.
-            await relations(cwd).pullForgotten(absolute, "alex/example", 5)
+            await relations(cwd).pullRequestForgotten(absolute, "alex/example", 5)
             await writeEntityStatus(absolute, {
                 ...whole,
                 parts: { shipped: [], current: { state: "working", branch: "42-github-provider" } },

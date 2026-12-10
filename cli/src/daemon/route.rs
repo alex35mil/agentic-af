@@ -438,7 +438,7 @@ impl Daemon {
             .iter()
             .map(|(key, handle)| (*key, handle.snapshot().info()))
             .collect();
-        let current = self.current_items();
+        let current = self.current_tracker_items();
         let records = lock(&self.records.records);
         let drafts = self.drafts.all();
         let draft_of = |key: SessionKey| {

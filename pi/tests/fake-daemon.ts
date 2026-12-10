@@ -11,13 +11,13 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import {
-    type EntityOwner,
-    type EntityShape,
-    type EntityView,
-    type ItemView,
+    type WorkflowEntityOwner,
+    type WorkflowEntityShape,
+    type WorkflowEntityView,
+    type TrackerItemView,
     type Kept,
     type PullState,
-    type PullView,
+    type PullRequestView,
     type RelationLine,
     type RelationRefusal,
     type RelationRequest,
@@ -44,7 +44,7 @@ interface EntityRow {
     title?: string
     parent?: number
     position?: number
-    shape?: EntityShape
+    shape?: WorkflowEntityShape
     workflow?: WorkflowState
     revision: number
     plan?: string
@@ -93,9 +93,9 @@ function realAncestor(directory: string): string {
 
 /** One source checkout's relations, and the session that sends requests. */
 export class FakeSource {
-    readonly items = new Map<string, ItemView>()
+    readonly items = new Map<string, TrackerItemView>()
     readonly entities: EntityRow[] = []
-    readonly pulls: PullRow[] = []
+    readonly pullRequests: PullRow[] = []
     /** The items this session took up, in order. */
     readonly sessionItems: string[] = []
     /** Every request, in order, for tests that check what a tool reported. */
@@ -145,32 +145,34 @@ export class FakeSource {
 
     private answer(request: RelationRequest): RelationLine {
         switch (request.type) {
-            case "entity_started":
-            case "entity_changed": {
+            case "workflow_entity_started":
+            case "workflow_entity_changed": {
                 const directory = this.local(request.directory)
                 const byDirectory = this.entities.find((e) => e.directory === directory)
                 const item = request.owner.kind === "tracked" ? request.owner.item : undefined
                 const byItem = item ? this.entities.find((e) => e.item === item.id) : undefined
                 if (byDirectory && byItem && byDirectory !== byItem)
-                    throw refuse({ why: "entity_conflict", directory, item: item!.id })
+                    throw refuse({ why: "workflow_entity_conflict", directory, item: item!.id })
                 // A change that moves the entity and replaces its item names where it is now.
                 const moved =
-                    request.type === "entity_changed" && request.from
+                    request.type === "workflow_entity_changed" && request.from
                         ? this.entities.find((e) => e.directory === this.local(request.from!))
                         : undefined
-                if (request.type === "entity_changed" && request.from && !moved) throw refuse({ why: "unknown_entity" })
+                if (request.type === "workflow_entity_changed" && request.from && !moved)
+                    throw refuse({ why: "unknown_workflow_entity" })
                 if (moved && (byItem ?? byDirectory) && (byItem ?? byDirectory) !== moved)
-                    throw refuse({ why: "entity_conflict", directory, item: item!.id })
+                    throw refuse({ why: "workflow_entity_conflict", directory, item: item!.id })
                 const existing = moved ?? byItem ?? byDirectory
                 // Sessions that took the old item up worked on this entity: they follow it to the new one.
                 if (existing?.item && item && existing.item !== item.id)
                     for (const [index, taken] of this.sessionItems.entries())
                         if (taken === existing.item) this.sessionItems[index] = item.id
-                if (request.type === "entity_changed" && !existing?.shape) throw refuse({ why: "unknown_entity" })
+                if (request.type === "workflow_entity_changed" && !existing?.shape)
+                    throw refuse({ why: "unknown_workflow_entity" })
                 this.checkRevision(existing, request.revision)
                 const parent = request.parent === undefined ? undefined : this.parentRow(request.parent)
-                if (request.type === "entity_started" && existing && item && existing.parent !== parent?.id)
-                    throw refuse({ why: "item_elsewhere", item: item.id })
+                if (request.type === "workflow_entity_started" && existing && item && existing.parent !== parent?.id)
+                    throw refuse({ why: "tracker_item_elsewhere", item: item.id })
                 if (request.owner.kind === "local" && request.shape.kind !== "task")
                     throw refuse({ why: "local_not_task" })
                 if (item) this.putItem(item)
@@ -184,12 +186,12 @@ export class FakeSource {
                     workflow: structuredClone(request.workflow),
                     revision: row.revision + 1,
                 })
-                if (request.type === "entity_started" && item) this.takeUp(item.id)
+                if (request.type === "workflow_entity_started" && item) this.takeUp(item.id)
                 return this.relations(row)
             }
-            case "entity_workflow": {
+            case "workflow_entity_workflow": {
                 const row = this.byDirectory(request.directory)
-                if (!row.shape) throw refuse({ why: "unknown_entity" })
+                if (!row.shape) throw refuse({ why: "unknown_workflow_entity" })
                 this.checkRevision(row, request.revision)
                 row.workflow = structuredClone(request.workflow)
                 row.revision += 1
@@ -208,21 +210,23 @@ export class FakeSource {
                 request.children.forEach((child, position) => {
                     this.putItem(child)
                     const row = this.entities.find((e) => e.item === child.id)
-                    if (row && row.parent !== parent.id) throw refuse({ why: "item_elsewhere", item: child.id })
+                    if (row && row.parent !== parent.id) throw refuse({ why: "tracker_item_elsewhere", item: child.id })
                     Object.assign(row ?? this.newRow(), { item: child.id, parent: parent.id, position })
                 })
                 return this.relations(parent)
             }
-            case "pull_recorded": {
+            case "pull_request_recorded": {
                 const row = this.byDirectory(request.directory)
                 const repository = request.repository.toLowerCase()
-                const existing = this.pulls.find((p) => p.repository === repository && p.number === request.number)
+                const existing = this.pullRequests.find(
+                    (p) => p.repository === repository && p.number === request.number,
+                )
                 if (existing && existing.entity !== row.id)
-                    throw refuse({ why: "pull_elsewhere", repository, number: request.number })
+                    throw refuse({ why: "pull_request_elsewhere", repository, number: request.number })
                 if (!existing) {
                     if (request.part && row.shape?.kind !== "task") throw refuse({ why: "not_a_part_task" })
-                    const orders = this.pulls.filter((p) => p.entity === row.id).map((p) => p.part?.order ?? 0)
-                    this.pulls.push({
+                    const orders = this.pullRequests.filter((p) => p.entity === row.id).map((p) => p.part?.order ?? 0)
+                    this.pullRequests.push({
                         repository,
                         number: request.number,
                         entity: row.id,
@@ -237,32 +241,32 @@ export class FakeSource {
                 }
                 return this.relations(row)
             }
-            case "pull_forgotten": {
+            case "pull_request_forgotten": {
                 const row = this.byDirectory(request.directory)
                 const repository = request.repository.toLowerCase()
-                const at = this.pulls.findIndex(
+                const at = this.pullRequests.findIndex(
                     (p) => p.repository === repository && p.number === request.number && p.entity === row.id,
                 )
-                if (at < 0) throw refuse({ why: "unknown_pull", repository, number: request.number })
-                this.pulls.splice(at, 1)
+                if (at < 0) throw refuse({ why: "unknown_pull_request", repository, number: request.number })
+                this.pullRequests.splice(at, 1)
                 return this.relations(row)
             }
-            case "item_status": {
+            case "tracker_item_status": {
                 const item = this.knownItem(request.item)
                 item.status = this.kept({ kind: "lifecycle" as const, lifecycle: request.status })
-                return { type: "item", item: structuredClone(item) }
+                return { type: "tracker_item", tracker_item: structuredClone(item) }
             }
-            case "item_phase": {
+            case "tracker_item_phase": {
                 const item = this.knownItem(request.item)
                 item.phase = this.kept(request.phase)
-                return { type: "item", item: structuredClone(item) }
+                return { type: "tracker_item", tracker_item: structuredClone(item) }
             }
-            case "pull_state": {
+            case "pull_request_state": {
                 const repository = request.repository.toLowerCase()
-                const pull = this.pulls.find((p) => p.repository === repository && p.number === request.number)
-                if (!pull) throw refuse({ why: "unknown_pull", repository, number: request.number })
+                const pull = this.pullRequests.find((p) => p.repository === repository && p.number === request.number)
+                if (!pull) throw refuse({ why: "unknown_pull_request", repository, number: request.number })
                 pull.state = this.kept(request.state)
-                return { type: "pull", pull: this.pullView(pull) }
+                return { type: "pull_request", pull_request: this.pullView(pull) }
             }
             case "relations": {
                 const by = request.by
@@ -270,13 +274,13 @@ export class FakeSource {
                     by.kind === "directory"
                         ? this.byDirectory(by.directory)
                         : this.entities.find((e) => e.item === by.item)
-                if (!row) throw refuse({ why: "unknown_entity" })
+                if (!row) throw refuse({ why: "unknown_workflow_entity" })
                 return this.relations(row)
             }
-            case "entities":
+            case "workflow_entities":
                 return {
-                    type: "entities",
-                    entities: this.entities
+                    type: "workflow_entities",
+                    workflow_entities: this.entities
                         .filter((e) => e.shape && e.directory)
                         .sort((a, b) => a.directory!.localeCompare(b.directory!))
                         .map((e) => {
@@ -313,7 +317,7 @@ export class FakeSource {
 
     private byDirectory(directory: string): EntityRow {
         const row = this.entity(directory)
-        if (!row) throw refuse({ why: "unknown_entity" })
+        if (!row) throw refuse({ why: "unknown_workflow_entity" })
         return row
     }
 
@@ -329,9 +333,9 @@ export class FakeSource {
         })
     }
 
-    private knownItem(id: string): ItemView {
+    private knownItem(id: string): TrackerItemView {
         const item = this.items.get(id)
-        if (!item) throw refuse({ why: "unknown_item", item: id })
+        if (!item) throw refuse({ why: "unknown_tracker_item", item: id })
         return item
     }
 
@@ -343,7 +347,7 @@ export class FakeSource {
         return { value, source: { kind: "intent", session: this.session }, at: this.clock++ }
     }
 
-    private pullView(pull: PullRow): PullView {
+    private pullView(pull: PullRow): PullRequestView {
         const { entity: _entity, recorded: _recorded, ...view } = pull
         return structuredClone(view)
     }
@@ -379,19 +383,19 @@ export class FakeSource {
                 ...structuredClone(this.knownItem(e.item!)),
                 ...(e.directory ? { directory: e.directory } : {}),
             }))
-        const view: EntityView = {
+        const view: WorkflowEntityView = {
             ...started,
             owner,
             ...(row.plan ? { plan: row.plan } : {}),
             ...(parent ? { parent } : {}),
             children,
-            pulls: this.pulls
+            pull_requests: this.pullRequests
                 .filter((p) => p.entity === row.id)
                 .sort((a, b) => a.recorded - b.recorded)
                 .map((p) => this.pullView(p)),
             sessions: row.item && this.sessionItems.includes(row.item) ? [this.session] : [],
         }
-        return { type: "relations", entity: view }
+        return { type: "relations", workflow_entity: view }
     }
 }
 
@@ -406,10 +410,10 @@ export async function writeEntityStatus(directory: string, status: EntityStatus)
     const shipped = status.entity === "task" ? (status.parts?.shipped ?? []) : []
     const client = entityRelations(directory)
     for (const part of shipped) {
-        if (current.pulls.some((pull) => pull.url === part.pullRequest.url)) continue
+        if (current.pullRequests.some((pull) => pull.url === part.pullRequest.url)) continue
         const repository = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(part.pullRequest.url)?.[1]
         if (!repository || status.entity !== "task") throw new Error(`not a GitHub part PR: ${part.pullRequest.url}`)
-        await client.pullRecorded({
+        await client.pullRequestRecorded({
             directory,
             repository,
             number: part.pullRequest.number,
@@ -418,7 +422,11 @@ export async function writeEntityStatus(directory: string, status: EntityStatus)
             target: status.branch.target,
             part: { title: part.title },
         })
-        await client.pullState(repository, part.pullRequest.number, part.outcome === "merged" ? "merged" : "closed")
+        await client.pullRequestState(
+            repository,
+            part.pullRequest.number,
+            part.outcome === "merged" ? "merged" : "closed",
+        )
     }
     const read = shipped.length ? await readEntityLenient(directory, current) : current
     await saveEntity(read, status)
@@ -428,7 +436,7 @@ export async function writeEntityStatus(directory: string, status: EntityStatus)
 async function readEntityLenient(directory: string, before: Entity): Promise<Entity> {
     const view = await entityRelations(directory).byDirectory(directory)
     if (view.state !== "started") throw new Error(`no started entity at ${directory}`)
-    return { ...before, revision: view.revision, pulls: view.pulls }
+    return { ...before, revision: view.revision, pullRequests: view.pull_requests }
 }
 
 /**
@@ -441,7 +449,7 @@ export async function writeRawStatus(directory: string, status: unknown): Promis
     const current = source.entity(path.resolve(directory))
     if (!current?.shape) throw new Error(`no started entity at ${directory}`)
     const answer = source.handle({
-        type: "entity_changed",
+        type: "workflow_entity_changed",
         directory: path.resolve(directory),
         ...decomposeStatus(status as EntityStatus, (current.workflow?.resourceIds ?? []) as never),
         revision: current.revision,
@@ -474,12 +482,12 @@ export async function refusedStatus(directory: string, status: unknown): Promise
  */
 export function writeRawEntity(
     directory: string,
-    record: { owner: EntityOwner; shape: EntityShape; parent?: string; workflow: WorkflowState },
+    record: { owner: WorkflowEntityOwner; shape: WorkflowEntityShape; parent?: string; workflow: WorkflowState },
 ): void {
     const source = fakeDaemon.source(sourceOf(directory))
     const existing = source.entity(path.resolve(directory))
     const answer = source.handle({
-        type: "entity_started",
+        type: "workflow_entity_started",
         directory: path.resolve(directory),
         ...record,
         ...(existing?.shape ? { revision: existing.revision } : {}),
@@ -497,7 +505,7 @@ export async function cachedIds(
     pullScope: { mcpServer: string } = { mcpServer: "github" },
 ): Promise<{ resourceIds: Array<{ scope: { kind: string }; value: unknown }> } | undefined> {
     const entity = await readEntity(directory)
-    const pulls = entity.pulls.map((pull) => {
+    const pulls = entity.pullRequests.map((pull) => {
         const [owner, repo] = pull.repository.split("/")
         return {
             scope: {

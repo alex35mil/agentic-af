@@ -3,11 +3,11 @@ import * as path from "node:path"
 import { type Static, Type } from "typebox"
 
 import {
-    type EntityFacts,
-    type EntityShape,
-    type EntityView,
-    type ItemId,
-    type PullView,
+    type WorkflowEntityFacts,
+    type WorkflowEntityShape,
+    type WorkflowEntityView,
+    type TrackerItemId,
+    type PullRequestView,
     type Relations,
     relations,
     type TrackerItem,
@@ -144,18 +144,18 @@ export function localDirectory(directory: string): string {
 }
 
 /** A tracker item's stable ID, as the daemon keys items. */
-export function githubItemId(repository: { owner: string; repo: string }, number: number): ItemId {
+export function githubItemId(repository: { owner: string; repo: string }, number: number): TrackerItemId {
     return `github:${repository.owner.toLowerCase()}/${repository.repo.toLowerCase()}#${number}`
 }
-export const linearIssueId = (uuid: string): ItemId => `linear:issue:${uuid}`
-export const linearProjectId = (uuid: string): ItemId => `linear:project:${uuid}`
+export const linearIssueId = (uuid: string): TrackerItemId => `linear:issue:${uuid}`
+export const linearProjectId = (uuid: string): TrackerItemId => `linear:project:${uuid}`
 
 /** The parts of a stable ID: a GitHub issue, a Linear issue, or a Linear Project. */
 export type ParsedItemId =
     | { provider: "github"; owner: string; repo: string; number: number }
     | { provider: "linear"; resource: "issue" | "project"; id: string }
 
-export function parseItemId(id: ItemId): ParsedItemId {
+export function parseItemId(id: TrackerItemId): ParsedItemId {
     const github = /^github:([^/#\s]+)\/([^/#\s]+)#([1-9][0-9]*)$/.exec(id)
     if (github) return { provider: "github", owner: github[1], repo: github[2], number: Number(github[3]) }
     const linear = /^linear:(issue|project):(\S+)$/.exec(id)
@@ -165,13 +165,13 @@ export function parseItemId(id: ItemId): ParsedItemId {
 
 /** The daemon's view of a started entity, with its workflow state checked against the schema. */
 export interface StartedView {
-    view: Extract<EntityView, { state: "started" }>
+    view: Extract<WorkflowEntityView, { state: "started" }>
     workflow: WorkflowRecord
     revision: number
 }
 
 /** Checks a view is a started entity's and its workflow state is this package's. */
-export function startedView(view: EntityView, directory: string): StartedView {
+export function startedView(view: WorkflowEntityView, directory: string): StartedView {
     switch (view.state) {
         case "planned":
             throw new Error(`${directory} is planned by its parent but not started`)
@@ -186,9 +186,9 @@ export function startedView(view: EntityView, directory: string): StartedView {
 
 /** What a write to the daemon sends: the entity's relations and its workflow state. */
 export interface EntityWrite {
-    owner: EntityFacts["owner"]
-    shape: EntityShape
-    parent?: ItemId
+    owner: WorkflowEntityFacts["owner"]
+    shape: WorkflowEntityShape
+    parent?: TrackerItemId
     workflow: WorkflowRecord
 }
 
@@ -209,7 +209,7 @@ export function sourceOf(directory: string): string {
 
 /** A finished part, from its PR and what the parts record keeps for it. */
 export function shippedPart(
-    pull: PullView,
+    pull: PullRequestView,
     finished: { branch: string; outcome: ShippedPart["outcome"] },
 ): ShippedPart {
     if (!pull.part) throw new Error(`pull request #${pull.number} isn't a part`)
@@ -222,7 +222,12 @@ export function shippedPart(
 }
 
 /** A tracker item's facts, for the daemon. */
-export function trackerItemFacts(id: ItemId, title: string, reference: string | undefined, url?: string): TrackerItem {
+export function trackerItemFacts(
+    id: TrackerItemId,
+    title: string,
+    reference: string | undefined,
+    url?: string,
+): TrackerItem {
     return { id, title, ...(reference ? { reference } : {}), ...(url ? { url } : {}) }
 }
 

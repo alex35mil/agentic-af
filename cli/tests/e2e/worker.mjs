@@ -272,39 +272,39 @@ await runTests({
         const item = (n) => ({ id: `github:o/r#${n}`, reference: `#${n}`, title: `Item ${n}` });
 
         const epic = await ask({
-            type: "entity_started",
+            type: "workflow_entity_started",
             directory: join(local, "epics/10-e"),
             owner: { kind: "tracked", item: item(10) },
             shape: { kind: "epic", branches: { base: "main", umbrella: "10-e", relation: "umbrella" } },
             workflow: { kind: "epic" },
         });
         assert.equal(epic.type, "relations", JSON.stringify(epic));
-        assert.equal(epic.entity.directory, "epics/10-e");
-        assert.deepEqual(epic.entity.sessions, [key]);
-        assert.deepEqual([epic.entity.workflow, epic.entity.revision], [{ kind: "epic" }, 1]);
+        assert.equal(epic.workflow_entity.directory, "epics/10-e");
+        assert.deepEqual(epic.workflow_entity.sessions, [key]);
+        assert.deepEqual([epic.workflow_entity.workflow, epic.workflow_entity.revision], [{ kind: "epic" }, 1]);
         // A write over a revision the tool didn't read changes nothing.
-        const stale = await ask({ type: "entity_workflow", directory: join(local, "epics/10-e"), revision: 0, workflow: {} });
+        const stale = await ask({ type: "workflow_entity_workflow", directory: join(local, "epics/10-e"), revision: 0, workflow: {} });
         assert.deepEqual(stale.refusal, { why: "stale_state", revision: 1 });
         const written = await ask({
-            type: "entity_workflow",
+            type: "workflow_entity_workflow",
             directory: join(local, "epics/10-e"),
             revision: 1,
             workflow: { kind: "epic", accepted: true },
         });
-        assert.deepEqual([written.entity.workflow, written.entity.revision], [{ kind: "epic", accepted: true }, 2]);
+        assert.deepEqual([written.workflow_entity.workflow, written.workflow_entity.revision], [{ kind: "epic", accepted: true }, 2]);
         const planned = await ask({ type: "children_planned", parent: "github:o/r#10", children: [item(11)] });
-        assert.deepEqual(planned.entity.children.map((child) => child.id), ["github:o/r#11"]);
+        assert.deepEqual(planned.workflow_entity.children.map((child) => child.id), ["github:o/r#11"]);
         const task = await ask({
-            type: "entity_started",
+            type: "workflow_entity_started",
             directory: join(local, "epics/10-e/tasks/11-t"),
             owner: { kind: "tracked", item: item(11) },
             shape: { kind: "task", branch: { name: "11-t", start: "10-e", target: "10-e" } },
             parent: "github:o/r#10",
             workflow: { kind: "feature" },
         });
-        assert.equal(task.entity.parent.directory, "epics/10-e");
+        assert.equal(task.workflow_entity.parent.directory, "epics/10-e");
         const pull = await ask({
-            type: "pull_recorded",
+            type: "pull_request_recorded",
             directory: join(local, "epics/10-e/tasks/11-t"),
             repository: "o/r",
             number: 3,
@@ -312,37 +312,37 @@ await runTests({
             head: "11-t",
             target: "10-e",
         });
-        assert.deepEqual(pull.entity.pulls.map((p) => p.number), [3]);
-        const status = await ask({ type: "item_status", item: "github:o/r#11", status: "in_review" });
-        assert.equal(status.type, "item");
-        assert.deepEqual(status.item.status.value, { kind: "lifecycle", lifecycle: "in_review" });
-        assert.deepEqual(status.item.status.source, { kind: "intent", session: key });
-        const merged = await ask({ type: "pull_state", repository: "O/R", number: 3, state: "merged" });
-        assert.equal(merged.pull.state.value, "merged");
+        assert.deepEqual(pull.workflow_entity.pull_requests.map((p) => p.number), [3]);
+        const status = await ask({ type: "tracker_item_status", item: "github:o/r#11", status: "in_review" });
+        assert.equal(status.type, "tracker_item");
+        assert.deepEqual(status.tracker_item.status.value, { kind: "lifecycle", lifecycle: "in_review" });
+        assert.deepEqual(status.tracker_item.status.source, { kind: "intent", session: key });
+        const merged = await ask({ type: "pull_request_state", repository: "O/R", number: 3, state: "merged" });
+        assert.equal(merged.pull_request.state.value, "merged");
         const read = await ask({ type: "relations", by: { kind: "directory", directory: join(local, "epics/10-e") } });
-        assert.deepEqual(read.entity.children.map((child) => [child.id, child.status.value.lifecycle, child.directory]), [
+        assert.deepEqual(read.workflow_entity.children.map((child) => [child.id, child.status.value.lifecycle, child.directory]), [
             ["github:o/r#11", "in_review", "epics/10-e/tasks/11-t"],
         ]);
-        const listed = await ask({ type: "entities" });
-        assert.deepEqual(listed.entities.map((e) => [e.directory, e.shape.kind, e.item]), [
+        const listed = await ask({ type: "workflow_entities" });
+        assert.deepEqual(listed.workflow_entities.map((e) => [e.directory, e.shape.kind, e.item]), [
             ["epics/10-e", "epic", "github:o/r#10"],
             ["epics/10-e/tasks/11-t", "task", "github:o/r#11"],
         ]);
         const forgotten = await ask({
-            type: "pull_forgotten",
+            type: "pull_request_forgotten",
             directory: join(local, "epics/10-e/tasks/11-t"),
             repository: "o/r",
             number: 3,
         });
-        assert.deepEqual(forgotten.entity.pulls, []);
+        assert.deepEqual(forgotten.workflow_entity.pull_requests, []);
 
         // Refusals name why; nothing changes.
         const outside = await ask({ type: "plan_published", directory: join(ctx.source, "src"), url: "https://p" });
         assert.equal(outside.type, "refused_relation");
         assert.equal(outside.refusal.why, "outside_shared");
-        const unknown = await ask({ type: "item_phase", item: "github:o/r#99", phase: "planning" });
-        assert.equal(unknown.refusal.why, "unknown_item");
-        const invalid = await ask({ type: "item_phase", item: "KID-5", phase: "planning" });
+        const unknown = await ask({ type: "tracker_item_phase", item: "github:o/r#99", phase: "planning" });
+        assert.equal(unknown.refusal.why, "unknown_tracker_item");
+        const invalid = await ask({ type: "tracker_item_phase", item: "KID-5", phase: "planning" });
         assert.equal(invalid.type, "refused");
         assert.equal(invalid.why, "invalid");
 

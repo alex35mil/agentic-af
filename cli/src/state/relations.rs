@@ -1,8 +1,8 @@
-//! Work relations in the state database (`crate::relations`): `items`, `entities`, `pulls`, `state_changes`, and
-//! `session_items`. Each operation runs in one transaction and answers with what's stored; rows decode into the
+//! Work relations in the state database (`crate::relations`): `tracker_items`, `workflow_entities`, `pull_requests`,
+//! `state_changes`, and `session_tracker_items`. Each operation runs in one transaction and answers with what's stored; rows decode into the
 //! relations' types here, and a value this binary doesn't know is a typed encoding error.
 //!
-//! An entity is one row for its whole life, from planned to started, through kind, branch, parent, and directory
+//! A workflow entity is one row for its whole life, from planned to started, through kind, branch, parent, and directory
 //! changes: updates keep its `id`, which its pull requests and children link to.
 
 use std::path::{Path, PathBuf};
@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use super::{StateError, db::State, sqlite};
 use crate::{
     relations::{
-        Change, ChildRecord, ChildView, EntityFacts, EntityKind, EntityOwner, EntityRef, EntityShape, EntityState,
-        EntitySummary, EntityView, FoundPart, ItemId, ItemStatus, ItemView, Keeping, Kept, OwnerView, ParentKind,
-        ParentRecord, ParentView, Part, Phase, PhaseRead, PullFacts, PullView, RecordedPull, RelationError,
-        RelationRefusal, Repository, Source, TakenItem, TrackerItem, WorkBase, WorkRecord, WorkflowState,
-        entity::BranchRelation, keep,
+        Change, ChildRecord, ChildView, FoundPart, Keeping, Kept, OwnerView, ParentKind, ParentRecord, ParentView,
+        Part, Phase, PhaseRead, PullRequestFacts, PullRequestView, RecordedPullRequest, RelationError, RelationRefusal,
+        Repository, SessionTrackerItem, Source, TrackerItem, TrackerItemId, TrackerItemStatus, TrackerItemView,
+        WorkBase, WorkRecord, WorkflowEntityFacts, WorkflowEntityKind, WorkflowEntityOwner, WorkflowEntityRef,
+        WorkflowEntityShape, WorkflowEntityState, WorkflowEntitySummary, WorkflowEntityView, WorkflowState, keep,
+        workflow_entity::BranchRelation,
     },
     session::{
         SessionKey,
@@ -31,8 +32,8 @@ type Result<T> = std::result::Result<T, RelationError>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Subject {
-    Item { id: ItemId },
-    Pull { repository: Repository, number: u64 },
+    TrackerItem { id: TrackerItemId },
+    PullRequest { repository: Repository, number: u64 },
 }
 
 /// Which kind of change [`Tx::last_change_at`] looks for.
@@ -43,8 +44,8 @@ enum ChangeKind {
 }
 
 /// A pull request as the panel's readers take it.
-fn recorded(pull: PullView) -> RecordedPull {
-    RecordedPull {
+fn recorded(pull: PullRequestView) -> RecordedPullRequest {
+    RecordedPullRequest {
         repository: pull.repository,
         number: pull.number,
         url: pull.url,
@@ -53,12 +54,12 @@ fn recorded(pull: PullView) -> RecordedPull {
     }
 }
 
-/// An `entities` row as stored.
+/// A `workflow_entities` row as stored.
 #[derive(Debug, Clone)]
-struct EntityRow {
+struct WorkflowEntityRow {
     id: i64,
     directory: Option<String>,
-    item: Option<String>,
+    tracker_item: Option<String>,
     title: Option<String>,
     parent: Option<i64>,
     shape: Option<String>,
@@ -67,14 +68,14 @@ struct EntityRow {
     revision: i64,
 }
 
-const ENTITY_COLUMNS: &str = "id, directory, item, title, parent, shape, plan, workflow, revision";
+const WORKFLOW_ENTITY_COLUMNS: &str = "id, directory, tracker_item, title, parent, shape, plan, workflow, revision";
 
-impl EntityRow {
+impl WorkflowEntityRow {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(EntityRow {
+        Ok(WorkflowEntityRow {
             id: row.get(0)?,
             directory: row.get(1)?,
-            item: row.get(2)?,
+            tracker_item: row.get(2)?,
             title: row.get(3)?,
             parent: row.get(4)?,
             shape: row.get(5)?,
@@ -111,8 +112,8 @@ impl Tx<'_> {
         serde_json::from_str(text).map_err(|e| encoding(self.path, format!("{what}: {e}")).into())
     }
 
-    fn item_id(&self, id: &str) -> Result<ItemId> {
-        ItemId::parse(id).ok_or_else(|| encoding(self.path, format!("item ID {id:?}")).into())
+    fn tracker_item_id(&self, id: &str) -> Result<TrackerItemId> {
+        TrackerItemId::parse(id).ok_or_else(|| encoding(self.path, format!("item ID {id:?}")).into())
     }
 
     fn repository(&self, name: String) -> Result<Repository> {
@@ -124,10 +125,10 @@ impl Tx<'_> {
     }
 
     /// Saves an item's facts as last seen; a mention without a URL keeps the one known.
-    fn put_item(&self, item: &TrackerItem) -> Result<()> {
+    fn put_tracker_item(&self, item: &TrackerItem) -> Result<()> {
         self.tx
             .execute(
-                "INSERT INTO items (id, reference, title, url) VALUES (?1, ?2, ?3, ?4) \
+                "INSERT INTO tracker_items (id, reference, title, url) VALUES (?1, ?2, ?3, ?4) \
                  ON CONFLICT (id) DO UPDATE SET reference = ?2, title = ?3, url = COALESCE(?4, url)",
                 params![item.id.to_string(), item.reference, item.title, item.url],
             )
@@ -135,90 +136,102 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn entity_where(&self, filter: &str, values: impl rusqlite::Params) -> Result<Option<EntityRow>> {
+    fn workflow_entity_where(&self, filter: &str, values: impl rusqlite::Params) -> Result<Option<WorkflowEntityRow>> {
         self.tx
             .query_row(
-                &format!("SELECT {ENTITY_COLUMNS} FROM entities WHERE {filter}"),
+                &format!("SELECT {WORKFLOW_ENTITY_COLUMNS} FROM workflow_entities WHERE {filter}"),
                 values,
-                EntityRow::read,
+                WorkflowEntityRow::read,
             )
             .optional()
             .map_err(|e| self.sql(e))
     }
 
-    fn entity_by_id(&self, id: i64) -> Result<EntityRow> {
-        self.entity_where("id = ?1", params![id])?
+    fn workflow_entity_by_id(&self, id: i64) -> Result<WorkflowEntityRow> {
+        self.workflow_entity_where("id = ?1", params![id])?
             .ok_or_else(|| encoding(self.path, format!("entity {id} is missing")).into())
     }
 
-    fn entity_by_directory(&self, source: &Path, directory: &Path) -> Result<Option<EntityRow>> {
-        self.entity_where(
+    fn workflow_entity_by_directory(&self, source: &Path, directory: &Path) -> Result<Option<WorkflowEntityRow>> {
+        self.workflow_entity_where(
             "source = ?1 AND directory = ?2",
             params![source.to_string_lossy(), directory.to_string_lossy()],
         )
     }
 
-    fn entity_by_item(&self, source: &Path, item: &ItemId) -> Result<Option<EntityRow>> {
-        self.entity_where(
-            "source = ?1 AND item = ?2",
+    fn workflow_entity_by_tracker_item(
+        &self,
+        source: &Path,
+        item: &TrackerItemId,
+    ) -> Result<Option<WorkflowEntityRow>> {
+        self.workflow_entity_where(
+            "source = ?1 AND tracker_item = ?2",
             params![source.to_string_lossy(), item.to_string()],
         )
     }
 
-    fn entity(&self, source: &Path, by: &EntityRef) -> Result<EntityRow> {
+    fn workflow_entity(&self, source: &Path, by: &WorkflowEntityRef) -> Result<WorkflowEntityRow> {
         match by {
-            EntityRef::Directory { directory } => self.entity_by_directory(source, directory),
-            EntityRef::Item { item } => self.entity_by_item(source, item),
+            WorkflowEntityRef::Directory { directory } => self.workflow_entity_by_directory(source, directory),
+            WorkflowEntityRef::TrackerItem { item } => self.workflow_entity_by_tracker_item(source, item),
         }?
-        .ok_or_else(|| RelationRefusal::UnknownEntity.into())
+        .ok_or_else(|| RelationRefusal::UnknownWorkflowEntity.into())
     }
 
-    fn shape(&self, row: &EntityRow) -> Result<Option<EntityShape>> {
+    fn shape(&self, row: &WorkflowEntityRow) -> Result<Option<WorkflowEntityShape>> {
         row.shape
             .as_deref()
-            .map(|shape| self.decode::<EntityShape>("entity shape", shape))
+            .map(|shape| self.decode::<WorkflowEntityShape>("entity shape", shape))
             .transpose()
     }
 
-    fn kind(&self, row: &EntityRow) -> Result<Option<EntityKind>> {
+    fn kind(&self, row: &WorkflowEntityRow) -> Result<Option<WorkflowEntityKind>> {
         Ok(self.shape(row)?.map(|shape| shape.kind()))
     }
 
     /// An entity's children, planned and started, in plan order (unplanned ones last, by when they were recorded).
-    fn children(&self, parent: i64) -> Result<Vec<EntityRow>> {
+    fn children(&self, parent: i64) -> Result<Vec<WorkflowEntityRow>> {
         let mut statement = self
             .tx
             .prepare(&format!(
-                "SELECT {ENTITY_COLUMNS} FROM entities WHERE parent = ?1 ORDER BY position IS NULL, position, id"
+                "SELECT {WORKFLOW_ENTITY_COLUMNS} FROM workflow_entities WHERE parent = ?1 ORDER BY position IS NULL, position, id"
             ))
             .map_err(|e| self.sql(e))?;
         statement
-            .query_map(params![parent], EntityRow::read)
+            .query_map(params![parent], WorkflowEntityRow::read)
             .and_then(Iterator::collect)
             .map_err(|e| self.sql(e))
     }
 
     /// Keeps `new` in an item's `column` (`status`, `phase`) when [`keep`] says so, logging a change.
-    fn keep_item<T>(&self, item: &ItemId, column: &str, new: Kept<T>, change: impl FnOnce(T) -> Change) -> Result<()>
+    fn keep_tracker_item<T>(
+        &self,
+        item: &TrackerItemId,
+        column: &str,
+        new: Kept<T>,
+        change: impl FnOnce(T) -> Change,
+    ) -> Result<()>
     where
         T: PartialEq + Clone + Serialize + for<'de> Deserialize<'de>,
     {
         let id = item.to_string();
         let kept: Option<Option<String>> = self
             .tx
-            .query_row(&format!("SELECT {column} FROM items WHERE id = ?1"), params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                &format!("SELECT {column} FROM tracker_items WHERE id = ?1"),
+                params![id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(|e| self.sql(e))?;
         let Some(kept) = kept else {
-            return Err(RelationRefusal::UnknownItem { item: item.clone() }.into());
+            return Err(RelationRefusal::UnknownTrackerItem { item: item.clone() }.into());
         };
         let kept: Option<Kept<T>> = kept.map(|k| self.decode(column, &k)).transpose()?;
         let write = |value: &Kept<T>| -> Result<()> {
             self.tx
                 .execute(
-                    &format!("UPDATE items SET {column} = ?2 WHERE id = ?1"),
+                    &format!("UPDATE tracker_items SET {column} = ?2 WHERE id = ?1"),
                     params![id, self.json(value)?],
                 )
                 .map_err(|e| self.sql(e))?;
@@ -228,7 +241,7 @@ impl Tx<'_> {
             Keeping::Changed(new) => {
                 write(&new)?;
                 self.log(
-                    &Subject::Item { id: item.clone() },
+                    &Subject::TrackerItem { id: item.clone() },
                     &change(new.value),
                     new.source,
                     new.at,
@@ -241,7 +254,7 @@ impl Tx<'_> {
 
     /// Keeps `new` in a pull request's `column` (`state`, `checks`) when [`keep`] says so, logging a change. Answers
     /// the entity whose PR it is.
-    fn keep_pull<T>(
+    fn keep_pull_request<T>(
         &self,
         repository: &Repository,
         number: u64,
@@ -255,14 +268,14 @@ impl Tx<'_> {
         let row: Option<(i64, Option<String>)> = self
             .tx
             .query_row(
-                &format!("SELECT entity, {column} FROM pulls WHERE repository = ?1 AND number = ?2"),
+                &format!("SELECT workflow_entity, {column} FROM pull_requests WHERE repository = ?1 AND number = ?2"),
                 params![repository.as_str(), number as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| self.sql(e))?;
         let Some((entity, kept)) = row else {
-            return Err(RelationRefusal::UnknownPull {
+            return Err(RelationRefusal::UnknownPullRequest {
                 repository: repository.clone(),
                 number,
             }
@@ -272,13 +285,13 @@ impl Tx<'_> {
         let write = |value: &Kept<T>| -> Result<()> {
             self.tx
                 .execute(
-                    &format!("UPDATE pulls SET {column} = ?3 WHERE repository = ?1 AND number = ?2"),
+                    &format!("UPDATE pull_requests SET {column} = ?3 WHERE repository = ?1 AND number = ?2"),
                     params![repository.as_str(), number as i64, self.json(value)?],
                 )
                 .map_err(|e| self.sql(e))?;
             Ok(())
         };
-        let subject = Subject::Pull {
+        let subject = Subject::PullRequest {
             repository: repository.clone(),
             number,
         };
@@ -294,20 +307,20 @@ impl Tx<'_> {
     }
 
     /// The entity `facts` names: the one at its directory or for its item. Refused when they're two.
-    fn matching(&self, source: &Path, facts: &EntityFacts) -> Result<Option<EntityRow>> {
-        let by_directory = self.entity_by_directory(source, &facts.directory)?;
+    fn matching(&self, source: &Path, facts: &WorkflowEntityFacts) -> Result<Option<WorkflowEntityRow>> {
+        let by_directory = self.workflow_entity_by_directory(source, &facts.directory)?;
         let by_item = match &facts.owner {
-            EntityOwner::Tracked { item } => self.entity_by_item(source, &item.id)?,
-            EntityOwner::Local { .. } => None,
+            WorkflowEntityOwner::Tracked { item } => self.workflow_entity_by_tracker_item(source, &item.id)?,
+            WorkflowEntityOwner::Local { .. } => None,
         };
         match (by_directory, by_item) {
             (Some(a), Some(b)) if a.id != b.id => match &facts.owner {
-                EntityOwner::Tracked { item } => Err(RelationRefusal::EntityConflict {
+                WorkflowEntityOwner::Tracked { item } => Err(RelationRefusal::WorkflowEntityConflict {
                     directory: facts.directory.clone(),
                     item: item.id.clone(),
                 }
                 .into()),
-                EntityOwner::Local { .. } => Err(RelationRefusal::UnknownEntity.into()),
+                WorkflowEntityOwner::Local { .. } => Err(RelationRefusal::UnknownWorkflowEntity.into()),
             },
             (_, Some(row)) | (Some(row), None) => Ok(Some(row)),
             (None, None) => Ok(None),
@@ -315,19 +328,21 @@ impl Tx<'_> {
     }
 
     /// The started Epic or parent Task for `item` in `source`.
-    fn parent(&self, source: &Path, item: &ItemId) -> Result<EntityRow> {
+    fn parent(&self, source: &Path, item: &TrackerItemId) -> Result<WorkflowEntityRow> {
         let row = self
-            .entity_by_item(source, item)?
+            .workflow_entity_by_tracker_item(source, item)?
             .ok_or_else(|| RelationRefusal::UnknownParent { item: item.clone() })?;
         match self.kind(&row)? {
-            Some(EntityKind::Epic | EntityKind::ParentTask) => Ok(row),
-            Some(EntityKind::Task) | None => Err(RelationRefusal::ParentIsNotAParent { item: item.clone() }.into()),
+            Some(WorkflowEntityKind::Epic | WorkflowEntityKind::ParentTask) => Ok(row),
+            Some(WorkflowEntityKind::Task) | None => {
+                Err(RelationRefusal::ParentIsNotAParent { item: item.clone() }.into())
+            }
         }
     }
 
     /// Refuses a write whose revision isn't the one stored: a started entity's writes name the revision they read, and
     /// a new or planned one's name none.
-    fn check_revision(existing: Option<&EntityRow>, revision: Option<u64>) -> Result<()> {
+    fn check_revision(existing: Option<&WorkflowEntityRow>, revision: Option<u64>) -> Result<()> {
         let stored = existing
             .filter(|row| row.shape.is_some())
             .map(|row| row.revision as u64);
@@ -345,18 +360,18 @@ impl Tx<'_> {
     fn write_started(
         &self,
         source: &Path,
-        existing: Option<&EntityRow>,
-        facts: &EntityFacts,
+        existing: Option<&WorkflowEntityRow>,
+        facts: &WorkflowEntityFacts,
         parent: Option<i64>,
     ) -> Result<i64> {
         let (item, title) = match &facts.owner {
-            EntityOwner::Tracked { item } => {
-                self.put_item(item)?;
+            WorkflowEntityOwner::Tracked { item } => {
+                self.put_tracker_item(item)?;
                 (Some(item.id.to_string()), None)
             }
-            EntityOwner::Local { title } => match facts.shape {
-                EntityShape::Task { .. } => (None, Some(title.clone())),
-                EntityShape::Epic { .. } | EntityShape::ParentTask { .. } => {
+            WorkflowEntityOwner::Local { title } => match facts.shape {
+                WorkflowEntityShape::Task { .. } => (None, Some(title.clone())),
+                WorkflowEntityShape::Epic { .. } | WorkflowEntityShape::ParentTask { .. } => {
                     return Err(RelationRefusal::LocalNotTask.into());
                 }
             },
@@ -368,7 +383,7 @@ impl Tx<'_> {
             Some(row) => {
                 self.tx
                     .execute(
-                        "UPDATE entities SET directory = ?2, item = ?3, title = ?4, parent = ?5, shape = ?6, \
+                        "UPDATE workflow_entities SET directory = ?2, tracker_item = ?3, title = ?4, parent = ?5, shape = ?6, \
                          workflow = ?7, revision = revision + 1 WHERE id = ?1",
                         params![row.id, directory, item, title, parent, shape, workflow],
                     )
@@ -378,7 +393,7 @@ impl Tx<'_> {
             None => {
                 self.tx
                     .execute(
-                        "INSERT INTO entities (source, directory, item, title, parent, shape, workflow, revision) \
+                        "INSERT INTO workflow_entities (source, directory, tracker_item, title, parent, shape, workflow, revision) \
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
                         params![
                             source.to_string_lossy(),
@@ -397,11 +412,11 @@ impl Tx<'_> {
     }
 
     /// `session` takes `item` up: appended to its items unless it's already the latest.
-    fn take_up(&self, session: SessionKey, item: &ItemId, at: u64) -> Result<()> {
+    fn take_up(&self, session: SessionKey, item: &TrackerItemId, at: u64) -> Result<()> {
         let latest: Option<(i64, String)> = self
             .tx
             .query_row(
-                "SELECT position, item FROM session_items WHERE session = ?1 ORDER BY position DESC LIMIT 1",
+                "SELECT position, tracker_item FROM session_tracker_items WHERE session = ?1 ORDER BY position DESC LIMIT 1",
                 params![session as i64],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -414,7 +429,7 @@ impl Tx<'_> {
         };
         self.tx
             .execute(
-                "INSERT INTO session_items (session, position, item, taken_at) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO session_tracker_items (session, position, tracker_item, taken_at) VALUES (?1, ?2, ?3, ?4)",
                 params![session as i64, position, item.to_string(), at as i64],
             )
             .map_err(|e| self.sql(e))?;
@@ -422,8 +437,8 @@ impl Tx<'_> {
     }
 
     /// An entity's latest recorded pull request.
-    fn latest_pull(&self, entity: i64) -> Result<Option<RecordedPull>> {
-        Ok(self.pull_views(entity)?.pop().map(recorded))
+    fn latest_pull_request(&self, entity: i64) -> Result<Option<RecordedPullRequest>> {
+        Ok(self.pull_request_views(entity)?.pop().map(recorded))
     }
 
     /// When `subject`'s `kind` of value last changed (Unix ms), from the change log.
@@ -455,22 +470,22 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn item_view(&self, id: &str) -> Result<ItemView> {
+    fn tracker_item_view(&self, id: &str) -> Result<TrackerItemView> {
         type ItemRow = (Option<String>, String, Option<String>, Option<String>, Option<String>);
         let row: Option<ItemRow> = self
             .tx
             .query_row(
-                "SELECT reference, title, url, status, phase FROM items WHERE id = ?1",
+                "SELECT reference, title, url, status, phase FROM tracker_items WHERE id = ?1",
                 params![id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
             .map_err(|e| self.sql(e))?;
-        let item_id = self.item_id(id)?;
+        let item_id = self.tracker_item_id(id)?;
         let Some((reference, title, url, status, phase)) = row else {
-            return Err(RelationRefusal::UnknownItem { item: item_id }.into());
+            return Err(RelationRefusal::UnknownTrackerItem { item: item_id }.into());
         };
-        Ok(ItemView {
+        Ok(TrackerItemView {
             item: TrackerItem {
                 id: item_id,
                 reference,
@@ -482,12 +497,12 @@ impl Tx<'_> {
         })
     }
 
-    fn pull_views(&self, entity: i64) -> Result<Vec<PullView>> {
+    fn pull_request_views(&self, entity: i64) -> Result<Vec<PullRequestView>> {
         let mut statement = self
             .tx
             .prepare(
-                "SELECT repository, number, url, head, target, part, part_title, state, checks FROM pulls \
-                 WHERE entity = ?1 ORDER BY recorded_at, rowid",
+                "SELECT repository, number, url, head, target, part, part_title, state, checks FROM pull_requests \
+                 WHERE workflow_entity = ?1 ORDER BY recorded_at, rowid",
             )
             .map_err(|e| self.sql(e))?;
         type PullRow = (
@@ -520,7 +535,7 @@ impl Tx<'_> {
         rows.into_iter()
             .map(
                 |(repository, number, url, head, target, part, part_title, state, checks)| {
-                    Ok(PullView {
+                    Ok(PullRequestView {
                         repository: self.repository(repository)?,
                         number: number as u64,
                         url,
@@ -546,22 +561,22 @@ impl Tx<'_> {
             .collect()
     }
 
-    fn view(&self, row: &EntityRow) -> Result<EntityView> {
+    fn view(&self, row: &WorkflowEntityRow) -> Result<WorkflowEntityView> {
         let state = match (&row.directory, &row.shape, &row.workflow) {
-            (Some(directory), Some(shape), Some(workflow)) => EntityState::Started {
+            (Some(directory), Some(shape), Some(workflow)) => WorkflowEntityState::Started {
                 directory: PathBuf::from(directory),
                 shape: self.decode("entity shape", shape)?,
                 workflow: self.decode("entity workflow state", workflow)?,
                 revision: row.revision as u64,
             },
-            (None, None, None) => EntityState::Planned,
+            (None, None, None) => WorkflowEntityState::Planned,
             (Some(_), _, _) | (None, Some(_), _) | (None, None, Some(_)) => {
                 return Err(encoding(self.path, format!("entity {} is half started", row.id)).into());
             }
         };
-        let owner = match (&row.item, &row.title) {
+        let owner = match (&row.tracker_item, &row.title) {
             (Some(item), None) => OwnerView::Tracked {
-                item: self.item_view(item)?,
+                item: self.tracker_item_view(item)?,
             },
             (None, Some(title)) => OwnerView::Local { title: title.clone() },
             (Some(_), Some(_)) | (None, None) => {
@@ -570,17 +585,17 @@ impl Tx<'_> {
         };
         let parent = match row.parent {
             Some(parent) => {
-                let parent = self.entity_by_id(parent)?;
+                let parent = self.workflow_entity_by_id(parent)?;
                 let item = parent
-                    .item
+                    .tracker_item
                     .as_deref()
                     .ok_or_else(|| encoding(self.path, format!("parent entity {} has no item", parent.id)))?;
                 Some(ParentView {
                     kind: self
                         .kind(&parent)?
                         .ok_or_else(|| encoding(self.path, format!("parent entity {} isn't started", parent.id)))?,
-                    reference: self.item_view(item)?.item.reference,
-                    item: self.item_id(item)?,
+                    reference: self.tracker_item_view(item)?.item.reference,
+                    item: self.tracker_item_id(item)?,
                     directory: parent.directory.map(PathBuf::from),
                 })
             }
@@ -589,20 +604,20 @@ impl Tx<'_> {
         let children = self
             .children(row.id)?
             .into_iter()
-            .filter_map(|child| child.item.clone().map(|item| (item, child.directory)))
+            .filter_map(|child| child.tracker_item.clone().map(|item| (item, child.directory)))
             .map(|(item, directory)| {
                 Ok(ChildView {
-                    item: self.item_view(&item)?,
+                    item: self.tracker_item_view(&item)?,
                     directory: directory.map(PathBuf::from),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let sessions = match &row.item {
+        let sessions = match &row.tracker_item {
             Some(item) => {
                 let mut statement = self
                     .tx
                     .prepare(
-                        "SELECT session FROM session_items WHERE item = ?1 GROUP BY session \
+                        "SELECT session FROM session_tracker_items WHERE tracker_item = ?1 GROUP BY session \
                          ORDER BY MIN(taken_at), session",
                     )
                     .map_err(|e| self.sql(e))?;
@@ -616,13 +631,13 @@ impl Tx<'_> {
             }
             None => Vec::new(),
         };
-        Ok(EntityView {
+        Ok(WorkflowEntityView {
             state,
             owner,
             plan: row.plan.clone(),
             parent,
             children,
-            pulls: self.pull_views(row.id)?,
+            pull_requests: self.pull_request_views(row.id)?,
             sessions,
         })
     }
@@ -639,43 +654,51 @@ impl State {
 
     /// Records a started entity in `source` and has `session` take its item up. A planned child of its parent becomes
     /// started; an entity already at its directory or for its item is updated in place, under the same parent.
-    pub fn start_entity(&self, source: &Path, facts: &EntityFacts, session: SessionKey, at: u64) -> Result<EntityView> {
+    pub fn start_workflow_entity(
+        &self,
+        source: &Path,
+        facts: &WorkflowEntityFacts,
+        session: SessionKey,
+        at: u64,
+    ) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let existing = tx.matching(source, facts)?;
         Tx::check_revision(existing.as_ref(), facts.revision)?;
         let parent = facts.parent.as_ref().map(|item| tx.parent(source, item)).transpose()?;
-        if let (Some(row), EntityOwner::Tracked { item }) = (&existing, &facts.owner)
+        if let (Some(row), WorkflowEntityOwner::Tracked { item }) = (&existing, &facts.owner)
             && row.parent != parent.as_ref().map(|p| p.id)
         {
-            return Err(RelationRefusal::ItemElsewhere { item: item.id.clone() }.into());
+            return Err(RelationRefusal::TrackerItemElsewhere { item: item.id.clone() }.into());
         }
         let id = tx.write_started(source, existing.as_ref(), facts, parent.as_ref().map(|p| p.id))?;
-        if let EntityOwner::Tracked { item } = &facts.owner {
+        if let WorkflowEntityOwner::Tracked { item } = &facts.owner {
             tx.take_up(session, &item.id, at)?;
         }
-        let view = tx.view(&tx.entity_by_id(id)?)?;
+        let view = tx.view(&tx.workflow_entity_by_id(id)?)?;
         tx.commit()?;
         Ok(view)
     }
 
     /// Updates a recorded entity's facts in place (found by item, else by directory): its branch, its kind, its parent,
     /// its directory.
-    pub fn change_entity(&self, source: &Path, facts: &EntityFacts) -> Result<EntityView> {
+    pub fn change_workflow_entity(&self, source: &Path, facts: &WorkflowEntityFacts) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let existing = match &facts.from {
             // A move that replaces its item too: the entity is the one at its current directory, and its new
             // directory and item must be no other entity's.
             Some(from) => {
                 let row = tx
-                    .entity_by_directory(source, from)?
-                    .ok_or(RelationRefusal::UnknownEntity)?;
+                    .workflow_entity_by_directory(source, from)?
+                    .ok_or(RelationRefusal::UnknownWorkflowEntity)?;
                 match tx.matching(source, facts)? {
                     Some(other) if other.id != row.id => {
-                        return Err(RelationRefusal::EntityConflict {
+                        return Err(RelationRefusal::WorkflowEntityConflict {
                             directory: facts.directory.clone(),
                             item: match &facts.owner {
-                                EntityOwner::Tracked { item } => item.id.clone(),
-                                EntityOwner::Local { .. } => return Err(RelationRefusal::UnknownEntity.into()),
+                                WorkflowEntityOwner::Tracked { item } => item.id.clone(),
+                                WorkflowEntityOwner::Local { .. } => {
+                                    return Err(RelationRefusal::UnknownWorkflowEntity.into());
+                                }
                             },
                         }
                         .into());
@@ -683,10 +706,12 @@ impl State {
                     Some(_) | None => row,
                 }
             }
-            None => tx.matching(source, facts)?.ok_or(RelationRefusal::UnknownEntity)?,
+            None => tx
+                .matching(source, facts)?
+                .ok_or(RelationRefusal::UnknownWorkflowEntity)?,
         };
         if existing.shape.is_none() {
-            return Err(RelationRefusal::UnknownEntity.into());
+            return Err(RelationRefusal::UnknownWorkflowEntity.into());
         }
         Tx::check_revision(Some(&existing), facts.revision)?;
         let parent = facts.parent.as_ref().map(|item| tx.parent(source, item)).transpose()?;
@@ -698,17 +723,17 @@ impl State {
         let id = tx.write_started(source, Some(&existing), facts, parent.as_ref().map(|p| p.id))?;
         // A new item for the same work (a Linear Task's issue replaced by its Epic's Project): the sessions that took
         // the old one up worked on this entity, so they follow it.
-        if let (Some(old), EntityOwner::Tracked { item }) = (&existing.item, &facts.owner)
+        if let (Some(old), WorkflowEntityOwner::Tracked { item }) = (&existing.tracker_item, &facts.owner)
             && *old != item.id.to_string()
         {
             tx.tx
                 .execute(
-                    "UPDATE session_items SET item = ?2 WHERE item = ?1",
+                    "UPDATE session_tracker_items SET tracker_item = ?2 WHERE tracker_item = ?1",
                     params![old, item.id.to_string()],
                 )
                 .map_err(|e| tx.sql(e))?;
         }
-        let view = tx.view(&tx.entity_by_id(id)?)?;
+        let view = tx.view(&tx.workflow_entity_by_id(id)?)?;
         tx.commit()?;
         Ok(view)
     }
@@ -720,45 +745,45 @@ impl State {
         directory: &Path,
         revision: u64,
         workflow: &WorkflowState,
-    ) -> Result<EntityView> {
+    ) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let row = tx
-            .entity_by_directory(source, directory)?
-            .ok_or(RelationRefusal::UnknownEntity)?;
+            .workflow_entity_by_directory(source, directory)?
+            .ok_or(RelationRefusal::UnknownWorkflowEntity)?;
         Tx::check_revision(Some(&row), Some(revision))?;
         tx.tx
             .execute(
-                "UPDATE entities SET workflow = ?2, revision = revision + 1 WHERE id = ?1",
+                "UPDATE workflow_entities SET workflow = ?2, revision = revision + 1 WHERE id = ?1",
                 params![row.id, tx.json(workflow)?],
             )
             .map_err(|e| tx.sql(e))?;
-        let view = tx.view(&tx.entity_by_id(row.id)?)?;
+        let view = tx.view(&tx.workflow_entity_by_id(row.id)?)?;
         tx.commit()?;
         Ok(view)
     }
 
     /// Forgets one of the entity's pull requests (the forge proved it isn't the entity's): its row and kept state go;
     /// the change log stays.
-    pub fn forget_pull(
+    pub fn forget_pull_request(
         &self,
         source: &Path,
         directory: &Path,
         repository: &Repository,
         number: u64,
-    ) -> Result<EntityView> {
+    ) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let row = tx
-            .entity_by_directory(source, directory)?
-            .ok_or(RelationRefusal::UnknownEntity)?;
+            .workflow_entity_by_directory(source, directory)?
+            .ok_or(RelationRefusal::UnknownWorkflowEntity)?;
         let removed = tx
             .tx
             .execute(
-                "DELETE FROM pulls WHERE repository = ?1 AND number = ?2 AND entity = ?3",
+                "DELETE FROM pull_requests WHERE repository = ?1 AND number = ?2 AND workflow_entity = ?3",
                 params![repository.as_str(), number as i64, row.id],
             )
             .map_err(|e| tx.sql(e))?;
         if removed == 0 {
-            return Err(RelationRefusal::UnknownPull {
+            return Err(RelationRefusal::UnknownPullRequest {
                 repository: repository.clone(),
                 number,
             }
@@ -769,30 +794,34 @@ impl State {
         Ok(view)
     }
 
-    /// The source's started entities, by directory.
-    pub fn started_entities(&self, source: &Path) -> Result<Vec<EntitySummary>> {
+    /// The source's started workflow entities, by directory.
+    pub fn started_workflow_entities(&self, source: &Path) -> Result<Vec<WorkflowEntitySummary>> {
         let tx = self.transaction()?;
-        let rows: Vec<EntityRow> = {
+        let rows: Vec<WorkflowEntityRow> = {
             let mut statement = tx
                 .tx
                 .prepare(&format!(
-                    "SELECT {ENTITY_COLUMNS} FROM entities WHERE source = ?1 AND shape IS NOT NULL ORDER BY directory"
+                    "SELECT {WORKFLOW_ENTITY_COLUMNS} FROM workflow_entities WHERE source = ?1 AND shape IS NOT NULL ORDER BY directory"
                 ))
                 .map_err(|e| tx.sql(e))?;
             statement
-                .query_map(params![source.to_string_lossy()], EntityRow::read)
+                .query_map(params![source.to_string_lossy()], WorkflowEntityRow::read)
                 .and_then(Iterator::collect)
                 .map_err(|e| tx.sql(e))?
         };
         rows.iter()
             .map(|row| {
                 let half = || encoding(self.path(), format!("entity {} is half started", row.id));
-                Ok(EntitySummary {
+                Ok(WorkflowEntitySummary {
                     directory: row.directory.clone().map(PathBuf::from).ok_or_else(half)?,
                     shape: tx.decode("entity shape", row.shape.as_deref().ok_or_else(half)?)?,
-                    item: row.item.as_deref().map(|item| tx.item_id(item)).transpose()?,
-                    reference: match row.item.as_deref() {
-                        Some(item) => tx.item_view(item)?.item.reference,
+                    item: row
+                        .tracker_item
+                        .as_deref()
+                        .map(|item| tx.tracker_item_id(item))
+                        .transpose()?,
+                    reference: match row.tracker_item.as_deref() {
+                        Some(item) => tx.tracker_item_view(item)?.item.reference,
                         None => None,
                     },
                 })
@@ -801,28 +830,36 @@ impl State {
     }
 
     /// Sets the entity's published plan page.
-    pub fn publish_plan(&self, source: &Path, directory: &Path, url: &str) -> Result<EntityView> {
+    pub fn publish_plan(&self, source: &Path, directory: &Path, url: &str) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let row = tx
-            .entity_by_directory(source, directory)?
-            .ok_or(RelationRefusal::UnknownEntity)?;
+            .workflow_entity_by_directory(source, directory)?
+            .ok_or(RelationRefusal::UnknownWorkflowEntity)?;
         tx.tx
-            .execute("UPDATE entities SET plan = ?2 WHERE id = ?1", params![row.id, url])
+            .execute(
+                "UPDATE workflow_entities SET plan = ?2 WHERE id = ?1",
+                params![row.id, url],
+            )
             .map_err(|e| tx.sql(e))?;
-        let view = tx.view(&tx.entity_by_id(row.id)?)?;
+        let view = tx.view(&tx.workflow_entity_by_id(row.id)?)?;
         tx.commit()?;
         Ok(view)
     }
 
     /// The parent's planned children, in plan order: new ones are recorded as planned, every one gets its position, and
     /// a started child keeps its state. Every child planned before must still be listed.
-    pub fn plan_children(&self, source: &Path, parent: &ItemId, children: &[TrackerItem]) -> Result<EntityView> {
+    pub fn plan_children(
+        &self,
+        source: &Path,
+        parent: &TrackerItemId,
+        children: &[TrackerItem],
+    ) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let parent_row = tx.parent(source, parent)?;
         let planned: Vec<String> = {
             let mut statement = tx
                 .tx
-                .prepare("SELECT item FROM entities WHERE parent = ?1 AND position IS NOT NULL AND item IS NOT NULL")
+                .prepare("SELECT tracker_item FROM workflow_entities WHERE parent = ?1 AND position IS NOT NULL AND tracker_item IS NOT NULL")
                 .map_err(|e| tx.sql(e))?;
             statement
                 .query_map(params![parent_row.id], |r| r.get(0))
@@ -832,27 +869,27 @@ impl State {
         for item in planned {
             if !children.iter().any(|child| child.id.to_string() == item) {
                 return Err(RelationRefusal::ChildMissing {
-                    item: tx.item_id(&item)?,
+                    item: tx.tracker_item_id(&item)?,
                 }
                 .into());
             }
         }
         for (position, child) in children.iter().enumerate() {
-            tx.put_item(child)?;
-            match tx.entity_by_item(source, &child.id)? {
+            tx.put_tracker_item(child)?;
+            match tx.workflow_entity_by_tracker_item(source, &child.id)? {
                 Some(row) if row.parent == Some(parent_row.id) => {
                     tx.tx
                         .execute(
-                            "UPDATE entities SET position = ?2 WHERE id = ?1",
+                            "UPDATE workflow_entities SET position = ?2 WHERE id = ?1",
                             params![row.id, position as i64],
                         )
                         .map_err(|e| tx.sql(e))?;
                 }
-                Some(_) => return Err(RelationRefusal::ItemElsewhere { item: child.id.clone() }.into()),
+                Some(_) => return Err(RelationRefusal::TrackerItemElsewhere { item: child.id.clone() }.into()),
                 None => {
                     tx.tx
                         .execute(
-                            "INSERT INTO entities (source, item, parent, position) VALUES (?1, ?2, ?3, ?4)",
+                            "INSERT INTO workflow_entities (source, tracker_item, parent, position) VALUES (?1, ?2, ?3, ?4)",
                             params![
                                 source.to_string_lossy(),
                                 child.id.to_string(),
@@ -871,15 +908,21 @@ impl State {
 
     /// Records a pull request the entity at `directory` opened: a part's gets the next part order. The same pull request
     /// again changes nothing.
-    pub fn record_pull(&self, source: &Path, directory: &Path, pull: &PullFacts, at: u64) -> Result<EntityView> {
+    pub fn record_pull_request(
+        &self,
+        source: &Path,
+        directory: &Path,
+        pull: &PullRequestFacts,
+        at: u64,
+    ) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
         let row = tx
-            .entity_by_directory(source, directory)?
-            .ok_or(RelationRefusal::UnknownEntity)?;
+            .workflow_entity_by_directory(source, directory)?
+            .ok_or(RelationRefusal::UnknownWorkflowEntity)?;
         let owner: Option<i64> = tx
             .tx
             .query_row(
-                "SELECT entity FROM pulls WHERE repository = ?1 AND number = ?2",
+                "SELECT workflow_entity FROM pull_requests WHERE repository = ?1 AND number = ?2",
                 params![pull.repository.as_str(), pull.number as i64],
                 |r| r.get(0),
             )
@@ -888,7 +931,7 @@ impl State {
         match owner {
             Some(owner) if owner == row.id => {}
             Some(_) => {
-                return Err(RelationRefusal::PullElsewhere {
+                return Err(RelationRefusal::PullRequestElsewhere {
                     repository: pull.repository.clone(),
                     number: pull.number,
                 }
@@ -897,22 +940,24 @@ impl State {
             None => {
                 let part = match (&pull.part, tx.kind(&row)?) {
                     (None, _) => None,
-                    (Some(title), Some(EntityKind::Task)) => {
+                    (Some(title), Some(WorkflowEntityKind::Task)) => {
                         let last: Option<i64> = tx
                             .tx
-                            .query_row("SELECT MAX(part) FROM pulls WHERE entity = ?1", params![row.id], |r| {
-                                r.get(0)
-                            })
+                            .query_row(
+                                "SELECT MAX(part) FROM pull_requests WHERE workflow_entity = ?1",
+                                params![row.id],
+                                |r| r.get(0),
+                            )
                             .map_err(|e| tx.sql(e))?;
                         Some((last.unwrap_or(0) + 1, title.clone()))
                     }
-                    (Some(_), Some(EntityKind::Epic | EntityKind::ParentTask) | None) => {
+                    (Some(_), Some(WorkflowEntityKind::Epic | WorkflowEntityKind::ParentTask) | None) => {
                         return Err(RelationRefusal::NotAPartTask.into());
                     }
                 };
                 tx.tx
                     .execute(
-                        "INSERT INTO pulls (repository, number, entity, url, head, target, part, part_title, recorded_at) \
+                        "INSERT INTO pull_requests (repository, number, workflow_entity, url, head, target, part, part_title, recorded_at) \
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                         params![
                             pull.repository.as_str(),
@@ -935,29 +980,38 @@ impl State {
     }
 
     /// Keeps an item's Status, logged when it changed.
-    pub fn set_item_status(&self, item: &ItemId, status: Kept<ItemStatus>) -> Result<ItemView> {
+    pub fn set_tracker_item_status(
+        &self,
+        item: &TrackerItemId,
+        status: Kept<TrackerItemStatus>,
+    ) -> Result<TrackerItemView> {
         let tx = self.transaction()?;
-        tx.keep_item(item, "status", status, |status| Change::Status { status })?;
-        let view = tx.item_view(&item.to_string())?;
+        tx.keep_tracker_item(item, "status", status, |status| Change::Status { status })?;
+        let view = tx.tracker_item_view(&item.to_string())?;
         tx.commit()?;
         Ok(view)
     }
 
     /// Keeps an item's Phase (none: it shows none), logged when it changed.
-    pub fn set_item_phase(&self, item: &ItemId, phase: Kept<Option<Phase>>) -> Result<ItemView> {
+    pub fn set_tracker_item_phase(&self, item: &TrackerItemId, phase: Kept<Option<Phase>>) -> Result<TrackerItemView> {
         let tx = self.transaction()?;
-        tx.keep_item(item, "phase", phase, |phase| Change::Phase { phase })?;
-        let view = tx.item_view(&item.to_string())?;
+        tx.keep_tracker_item(item, "phase", phase, |phase| Change::Phase { phase })?;
+        let view = tx.tracker_item_view(&item.to_string())?;
         tx.commit()?;
         Ok(view)
     }
 
     /// Keeps a pull request's state, logged when it changed.
-    pub fn set_pull_state(&self, repository: &Repository, number: u64, state: Kept<PullState>) -> Result<PullView> {
+    pub fn set_pull_request_state(
+        &self,
+        repository: &Repository,
+        number: u64,
+        state: Kept<PullState>,
+    ) -> Result<PullRequestView> {
         let tx = self.transaction()?;
-        let entity = tx.keep_pull(repository, number, "state", state, |state| Change::PullState { state })?;
+        let entity = tx.keep_pull_request(repository, number, "state", state, |state| Change::PullState { state })?;
         let view = tx
-            .pull_views(entity)?
+            .pull_request_views(entity)?
             .into_iter()
             .find(|p| &p.repository == repository && p.number == number)
             .ok_or_else(|| encoding(self.path(), "a kept pull request is missing".into()))?;
@@ -967,16 +1021,22 @@ impl State {
 
     /// What a live read of the tracker found about `item` at `at`: its facts as last seen (the read's URL), its Status
     /// when the tracker has one, and its Phase when it was read. Kept as `Source::Read`, logged when it changed.
-    pub fn read_item(&self, item: &TrackerItem, status: Option<ItemStatus>, phase: PhaseRead, at: u64) -> Result<()> {
+    pub fn read_tracker_item(
+        &self,
+        item: &TrackerItem,
+        status: Option<TrackerItemStatus>,
+        phase: PhaseRead,
+        at: u64,
+    ) -> Result<()> {
         let tx = self.transaction()?;
-        tx.put_item(item)?;
+        tx.put_tracker_item(item)?;
         let kept = |value| Kept {
             value,
             source: Source::Read,
             at,
         };
         if let Some(status) = status {
-            tx.keep_item(&item.id, "status", kept(status), |status| Change::Status { status })?;
+            tx.keep_tracker_item(&item.id, "status", kept(status), |status| Change::Status { status })?;
         }
         match phase {
             PhaseRead::Read(phase) => {
@@ -985,7 +1045,7 @@ impl State {
                     source: Source::Read,
                     at,
                 };
-                tx.keep_item(&item.id, "phase", new, |phase| Change::Phase { phase })?;
+                tx.keep_tracker_item(&item.id, "phase", new, |phase| Change::Phase { phase })?;
             }
             PhaseRead::Unread => {}
         }
@@ -996,23 +1056,23 @@ impl State {
     /// don't record becomes the next part of the item's Task (started or planned), and each one's state and checks are
     /// kept as `Source::Read`. An Epic's or a parent Task's item, or one no entity is, records nothing. Answers the PRs
     /// recorded for another entity, which are left as they are.
-    pub fn read_parts(&self, source: &Path, item: &ItemId, parts: &[FoundPart], at: u64) -> Result<Vec<u64>> {
+    pub fn read_parts(&self, source: &Path, item: &TrackerItemId, parts: &[FoundPart], at: u64) -> Result<Vec<u64>> {
         let tx = self.transaction()?;
-        let Some(row) = tx.entity_by_item(source, item)? else {
+        let Some(row) = tx.workflow_entity_by_tracker_item(source, item)? else {
             return Ok(Vec::new());
         };
         match tx.kind(&row)? {
-            Some(EntityKind::Task) => {}
+            Some(WorkflowEntityKind::Task) => {}
             // A planned child is a Task until it starts.
             None if row.parent.is_some() => {}
-            Some(EntityKind::Epic | EntityKind::ParentTask) | None => return Ok(Vec::new()),
+            Some(WorkflowEntityKind::Epic | WorkflowEntityKind::ParentTask) | None => return Ok(Vec::new()),
         }
         let mut elsewhere = Vec::new();
         for part in parts {
             let owner: Option<i64> = tx
                 .tx
                 .query_row(
-                    "SELECT entity FROM pulls WHERE repository = ?1 AND number = ?2",
+                    "SELECT workflow_entity FROM pull_requests WHERE repository = ?1 AND number = ?2",
                     params![part.repository.as_str(), part.number as i64],
                     |r| r.get(0),
                 )
@@ -1027,13 +1087,15 @@ impl State {
                 None => {
                     let last: Option<i64> = tx
                         .tx
-                        .query_row("SELECT MAX(part) FROM pulls WHERE entity = ?1", params![row.id], |r| {
-                            r.get(0)
-                        })
+                        .query_row(
+                            "SELECT MAX(part) FROM pull_requests WHERE workflow_entity = ?1",
+                            params![row.id],
+                            |r| r.get(0),
+                        )
                         .map_err(|e| tx.sql(e))?;
                     tx.tx
                         .execute(
-                            "INSERT INTO pulls (repository, number, entity, url, head, target, part, part_title, \
+                            "INSERT INTO pull_requests (repository, number, workflow_entity, url, head, target, part, part_title, \
                              recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                             params![
                                 part.repository.as_str(),
@@ -1055,7 +1117,7 @@ impl State {
                 source: Source::Read,
                 at,
             };
-            tx.keep_pull(&part.repository, part.number, "state", kept(part.state), |state| {
+            tx.keep_pull_request(&part.repository, part.number, "state", kept(part.state), |state| {
                 Change::PullState { state }
             })?;
             let checks = Kept {
@@ -1063,7 +1125,7 @@ impl State {
                 source: Source::Read,
                 at,
             };
-            tx.keep_pull(&part.repository, part.number, "checks", checks, |checks| {
+            tx.keep_pull_request(&part.repository, part.number, "checks", checks, |checks| {
                 Change::Checks { checks }
             })?;
         }
@@ -1073,7 +1135,7 @@ impl State {
 
     /// What a live read of the forge found about `repository`'s pull requests at `at`: each one's state and checks, kept
     /// as `Source::Read` for the ones the relations record. Others are skipped.
-    pub fn read_pulls(
+    pub fn read_pull_requests(
         &self,
         repository: &Repository,
         reads: impl IntoIterator<Item = (u64, PullState, Option<Checks>)>,
@@ -1086,11 +1148,11 @@ impl State {
                 source: Source::Read,
                 at,
             };
-            match tx.keep_pull(repository, number, "state", kept(state), |state| Change::PullState {
+            match tx.keep_pull_request(repository, number, "state", kept(state), |state| Change::PullState {
                 state,
             }) {
                 Ok(_) => {}
-                Err(RelationError::Refused(RelationRefusal::UnknownPull { .. })) => continue,
+                Err(RelationError::Refused(RelationRefusal::UnknownPullRequest { .. })) => continue,
                 Err(e) => return Err(e),
             }
             let checks = Kept {
@@ -1098,17 +1160,17 @@ impl State {
                 source: Source::Read,
                 at,
             };
-            tx.keep_pull(repository, number, "checks", checks, |checks| Change::Checks { checks })?;
+            tx.keep_pull_request(repository, number, "checks", checks, |checks| Change::Checks { checks })?;
         }
         tx.commit()
     }
 
     /// An item with its kept Status and Phase; none when the relations never saw it.
-    pub fn item(&self, item: &ItemId) -> Result<Option<ItemView>> {
+    pub fn tracker_item(&self, item: &TrackerItemId) -> Result<Option<TrackerItemView>> {
         let tx = self.transaction()?;
-        match tx.item_view(&item.to_string()) {
+        match tx.tracker_item_view(&item.to_string()) {
             Ok(view) => Ok(Some(view)),
-            Err(RelationError::Refused(RelationRefusal::UnknownItem { .. })) => Ok(None),
+            Err(RelationError::Refused(RelationRefusal::UnknownTrackerItem { .. })) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -1116,27 +1178,29 @@ impl State {
     /// The base branch of the work `item` names in `source`: a started Task's start, an Epic's or a parent Task's own
     /// branch (its umbrella branch, else its base), or a planned Task's parent's child base. None when no entity is that
     /// item, or a planned Task's parent has no usable base yet (an umbrella not made).
-    pub fn work_base(&self, source: &Path, item: &ItemId) -> Result<Option<WorkBase>> {
+    pub fn work_base(&self, source: &Path, item: &TrackerItemId) -> Result<Option<WorkBase>> {
         let tx = self.transaction()?;
-        let Some(row) = tx.entity_by_item(source, item)? else {
+        let Some(row) = tx.workflow_entity_by_tracker_item(source, item)? else {
             return Ok(None);
         };
         match tx.shape(&row)? {
-            Some(EntityShape::Task { branch }) => Ok(Some(WorkBase::Task { branch: branch.start })),
-            Some(EntityShape::Epic { branches } | EntityShape::ParentTask { branches }) => Ok(Some(WorkBase::Parent {
-                branch: branches.umbrella.unwrap_or(branches.base),
-            })),
+            Some(WorkflowEntityShape::Task { branch }) => Ok(Some(WorkBase::Task { branch: branch.start })),
+            Some(WorkflowEntityShape::Epic { branches } | WorkflowEntityShape::ParentTask { branches }) => {
+                Ok(Some(WorkBase::Parent {
+                    branch: branches.umbrella.unwrap_or(branches.base),
+                }))
+            }
             None => {
                 let Some(parent) = row.parent else { return Ok(None) };
-                match tx.shape(&tx.entity_by_id(parent)?)? {
-                    Some(EntityShape::Epic { branches } | EntityShape::ParentTask { branches }) => {
+                match tx.shape(&tx.workflow_entity_by_id(parent)?)? {
+                    Some(WorkflowEntityShape::Epic { branches } | WorkflowEntityShape::ParentTask { branches }) => {
                         let base = match branches.relation {
                             BranchRelation::Umbrella => branches.umbrella,
                             BranchRelation::None => Some(branches.base),
                         };
                         Ok(base.map(|branch| WorkBase::PlannedTask { branch }))
                     }
-                    Some(EntityShape::Task { .. }) | None => Ok(None),
+                    Some(WorkflowEntityShape::Task { .. }) | None => Ok(None),
                 }
             }
         }
@@ -1145,18 +1209,20 @@ impl State {
     /// What the relations say about the entity `item` names in `source`, for its session's context panel: its plan's
     /// page, its pull requests, and, for a parent, its children's (and their children's) in plan order, each naming its
     /// child, each once. None when no entity is that item.
-    pub fn work(&self, source: &Path, item: &ItemId) -> Result<Option<WorkRecord>> {
+    pub fn work(&self, source: &Path, item: &TrackerItemId) -> Result<Option<WorkRecord>> {
         let tx = self.transaction()?;
-        let Some(row) = tx.entity_by_item(source, item)? else {
+        let Some(row) = tx.workflow_entity_by_tracker_item(source, item)? else {
             return Ok(None);
         };
-        let pull_requests = tx.pull_views(row.id)?.into_iter().map(recorded).collect();
+        let pull_requests = tx.pull_request_views(row.id)?.into_iter().map(recorded).collect();
         let mut children = Vec::new();
         for child in tx.children(row.id)? {
-            let Some(item) = child.item.as_deref() else { continue };
+            let Some(item) = child.tracker_item.as_deref() else {
+                continue;
+            };
             children.push(ChildRecord {
-                item: tx.item_view(item)?,
-                pull: tx.latest_pull(child.id)?,
+                item: tx.tracker_item_view(item)?,
+                pull_request: tx.latest_pull_request(child.id)?,
             });
         }
         Ok(Some(WorkRecord {
@@ -1168,12 +1234,12 @@ impl State {
 
     /// The items `session` took up, in order (the last is its current one), each with its kept state, its entity's
     /// latest pull request in `source`, and when what it shows last changed.
-    pub fn session_items(&self, source: &Path, session: SessionKey) -> Result<Vec<TakenItem>> {
+    pub fn session_tracker_items(&self, source: &Path, session: SessionKey) -> Result<Vec<SessionTrackerItem>> {
         let tx = self.transaction()?;
         let ids: Vec<String> = {
             let mut statement = tx
                 .tx
-                .prepare("SELECT item FROM session_items WHERE session = ?1 ORDER BY position")
+                .prepare("SELECT tracker_item FROM session_tracker_items WHERE session = ?1 ORDER BY position")
                 .map_err(|e| tx.sql(e))?;
             statement
                 .query_map(params![session as i64], |r| r.get(0))
@@ -1182,15 +1248,15 @@ impl State {
         };
         ids.iter()
             .map(|id| {
-                let item = tx.item_view(id)?;
-                let pull = match tx.entity_by_item(source, &item.item.id)? {
-                    Some(row) => tx.latest_pull(row.id)?,
+                let item = tx.tracker_item_view(id)?;
+                let pull_request = match tx.workflow_entity_by_tracker_item(source, &item.item.id)? {
+                    Some(row) => tx.latest_pull_request(row.id)?,
                     None => None,
                 };
                 // The PR's state change, else the item's Status change (a PR with no state logged too).
-                let pull_changed = match &pull {
+                let pull_changed = match &pull_request {
                     Some(pull) => tx.last_change_at(
-                        &Subject::Pull {
+                        &Subject::PullRequest {
                             repository: pull.repository.clone(),
                             number: pull.number,
                         },
@@ -1201,28 +1267,32 @@ impl State {
                 let changed_at = match pull_changed {
                     Some(at) => Some(at),
                     None => tx.last_change_at(
-                        &Subject::Item {
+                        &Subject::TrackerItem {
                             id: item.item.id.clone(),
                         },
                         ChangeKind::Status,
                     )?,
                 };
-                Ok(TakenItem { item, pull, changed_at })
+                Ok(SessionTrackerItem {
+                    item,
+                    pull_request,
+                    changed_at,
+                })
             })
             .collect()
     }
 
     /// Every session's current item: the last one it took up, with its facts as last seen.
-    pub fn current_items(&self) -> Result<std::collections::BTreeMap<SessionKey, TrackerItem>> {
+    pub fn current_tracker_items(&self) -> Result<std::collections::BTreeMap<SessionKey, TrackerItem>> {
         let tx = self.transaction()?;
         type Row = (i64, String, Option<String>, String, Option<String>);
         let rows: Vec<Row> = {
             let mut statement = tx
                 .tx
                 .prepare(
-                    "SELECT s.session, i.id, i.reference, i.title, i.url FROM session_items s \
-                     JOIN items i ON i.id = s.item \
-                     WHERE s.position = (SELECT MAX(position) FROM session_items WHERE session = s.session)",
+                    "SELECT s.session, i.id, i.reference, i.title, i.url FROM session_tracker_items s \
+                     JOIN tracker_items i ON i.id = s.tracker_item \
+                     WHERE s.position = (SELECT MAX(position) FROM session_tracker_items WHERE session = s.session)",
                 )
                 .map_err(|e| tx.sql(e))?;
             statement
@@ -1235,7 +1305,7 @@ impl State {
                 Ok((
                     session as SessionKey,
                     TrackerItem {
-                        id: tx.item_id(&id)?,
+                        id: tx.tracker_item_id(&id)?,
                         reference,
                         title,
                         url,
@@ -1249,33 +1319,35 @@ impl State {
     /// (planned and started) in plan order.
     pub fn parents(&self, source: &Path) -> Result<Vec<ParentRecord>> {
         let tx = self.transaction()?;
-        let rows: Vec<EntityRow> = {
+        let rows: Vec<WorkflowEntityRow> = {
             let mut statement = tx
                 .tx
                 .prepare(&format!(
-                    "SELECT {ENTITY_COLUMNS} FROM entities WHERE source = ?1 AND shape IS NOT NULL AND item IS NOT NULL \
+                    "SELECT {WORKFLOW_ENTITY_COLUMNS} FROM workflow_entities WHERE source = ?1 AND shape IS NOT NULL AND tracker_item IS NOT NULL \
                      ORDER BY directory"
                 ))
                 .map_err(|e| tx.sql(e))?;
             statement
-                .query_map(params![source.to_string_lossy()], EntityRow::read)
+                .query_map(params![source.to_string_lossy()], WorkflowEntityRow::read)
                 .and_then(Iterator::collect)
                 .map_err(|e| tx.sql(e))?
         };
         let mut parents = Vec::new();
         for row in rows {
             let kind = match tx.kind(&row)? {
-                Some(EntityKind::Epic) => ParentKind::Epic,
-                Some(EntityKind::ParentTask) => ParentKind::Task,
-                Some(EntityKind::Task) | None => continue,
+                Some(WorkflowEntityKind::Epic) => ParentKind::Epic,
+                Some(WorkflowEntityKind::ParentTask) => ParentKind::Task,
+                Some(WorkflowEntityKind::Task) | None => continue,
             };
-            let Some(id) = row.item.as_deref() else { continue };
-            let view = tx.item_view(id)?;
+            let Some(id) = row.tracker_item.as_deref() else {
+                continue;
+            };
+            let view = tx.tracker_item_view(id)?;
             let children = tx
                 .children(row.id)?
                 .iter()
-                .filter_map(|child| child.item.as_deref())
-                .map(|child| tx.item_id(child))
+                .filter_map(|child| child.tracker_item.as_deref())
+                .map(|child| tx.tracker_item_id(child))
                 .collect::<Result<Vec<_>>>()?;
             parents.push(ParentRecord {
                 item: view.item.id,
@@ -1289,16 +1361,16 @@ impl State {
     }
 
     /// The entity `by` names in `source`, with its relations.
-    pub fn entity_relations(&self, source: &Path, by: &EntityRef) -> Result<EntityView> {
+    pub fn workflow_entity_relations(&self, source: &Path, by: &WorkflowEntityRef) -> Result<WorkflowEntityView> {
         let tx = self.transaction()?;
-        let row = tx.entity(source, by)?;
+        let row = tx.workflow_entity(source, by)?;
         tx.view(&row)
     }
 
     /// `session` takes `item` up (a session created for it), with the item's facts as last seen.
-    pub fn take_up_item(&self, session: SessionKey, item: &TrackerItem, at: u64) -> Result<()> {
+    pub fn take_up_tracker_item(&self, session: SessionKey, item: &TrackerItem, at: u64) -> Result<()> {
         let tx = self.transaction()?;
-        tx.put_item(item)?;
+        tx.put_tracker_item(item)?;
         tx.take_up(session, &item.id, at)?;
         tx.commit()
     }
@@ -1326,8 +1398,8 @@ impl State {
 mod tests {
     use super::*;
     use crate::relations::{
-        EntityKind, Lifecycle,
-        entity::{Branch, BranchRelation, ParentBranches},
+        Lifecycle, WorkflowEntityKind,
+        workflow_entity::{Branch, BranchRelation, ParentBranches},
     };
 
     const SOURCE: &str = "/p/app";
@@ -1336,8 +1408,8 @@ mod tests {
         State::open(&dir.path().join("piton.db")).unwrap()
     }
 
-    fn id(n: u64) -> ItemId {
-        ItemId::GitHub {
+    fn id(n: u64) -> TrackerItemId {
+        TrackerItemId::GitHub {
             owner: "o".into(),
             repo: "r".into(),
             number: n,
@@ -1353,11 +1425,11 @@ mod tests {
         }
     }
 
-    fn epic(n: u64) -> EntityFacts {
-        EntityFacts {
+    fn epic(n: u64) -> WorkflowEntityFacts {
+        WorkflowEntityFacts {
             directory: format!("epics/{n}-e").into(),
-            owner: EntityOwner::Tracked { item: item(n) },
-            shape: EntityShape::Epic {
+            owner: WorkflowEntityOwner::Tracked { item: item(n) },
+            shape: WorkflowEntityShape::Epic {
                 branches: ParentBranches {
                     base: "main".into(),
                     umbrella: Some(format!("{n}-e")),
@@ -1378,26 +1450,26 @@ mod tests {
     }
 
     /// `facts` over the revision stored for its directory, as a tool that just read the entity sends them.
-    fn current(state: &State, facts: EntityFacts) -> EntityFacts {
-        let by = EntityRef::Directory {
+    fn current(state: &State, facts: WorkflowEntityFacts) -> WorkflowEntityFacts {
+        let by = WorkflowEntityRef::Directory {
             directory: facts.directory.clone(),
         };
-        let revision = match state.entity_relations(Path::new(SOURCE), &by).map(|v| v.state) {
-            Ok(EntityState::Started { revision, .. }) => Some(revision),
-            Ok(EntityState::Planned) | Err(_) => None,
+        let revision = match state.workflow_entity_relations(Path::new(SOURCE), &by).map(|v| v.state) {
+            Ok(WorkflowEntityState::Started { revision, .. }) => Some(revision),
+            Ok(WorkflowEntityState::Planned) | Err(_) => None,
         };
-        EntityFacts { revision, ..facts }
+        WorkflowEntityFacts { revision, ..facts }
     }
 
-    fn task(n: u64, parent: Option<u64>) -> EntityFacts {
+    fn task(n: u64, parent: Option<u64>) -> WorkflowEntityFacts {
         let start = parent.map_or("main".to_string(), |p| format!("{p}-e"));
-        EntityFacts {
+        WorkflowEntityFacts {
             directory: match parent {
                 Some(p) => format!("epics/{p}-e/tasks/{n}-t").into(),
                 None => format!("tasks/{n}-t").into(),
             },
-            owner: EntityOwner::Tracked { item: item(n) },
-            shape: EntityShape::Task {
+            owner: WorkflowEntityOwner::Tracked { item: item(n) },
+            shape: WorkflowEntityShape::Task {
                 branch: Branch {
                     name: format!("{n}-t"),
                     start: start.clone(),
@@ -1411,8 +1483,8 @@ mod tests {
         }
     }
 
-    fn pull(n: u64, part: Option<&str>) -> PullFacts {
-        PullFacts {
+    fn pull(n: u64, part: Option<&str>) -> PullRequestFacts {
+        PullRequestFacts {
             repository: Repository::try_from("O/R".to_string()).unwrap(),
             number: n,
             url: format!("https://github.com/o/r/pull/{n}"),
@@ -1425,7 +1497,7 @@ mod tests {
     /// The item IDs `session` took up, in order.
     fn taken(state: &State, session: SessionKey) -> Vec<String> {
         state
-            .session_items(Path::new(SOURCE), session)
+            .session_tracker_items(Path::new(SOURCE), session)
             .unwrap()
             .into_iter()
             .map(|t| t.item.item.id.to_string())
@@ -1439,7 +1511,7 @@ mod tests {
         }
     }
 
-    fn child_items(view: &EntityView) -> Vec<(String, Option<PathBuf>)> {
+    fn child_items(view: &WorkflowEntityView) -> Vec<(String, Option<PathBuf>)> {
         view.children
             .iter()
             .map(|c| (c.item.item.id.to_string(), c.directory.clone()))
@@ -1452,8 +1524,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        let view = state.start_entity(source, &epic(10), 1, 100).unwrap();
-        assert!(matches!(view.state, EntityState::Started { ref shape, .. } if shape.kind() == EntityKind::Epic));
+        let view = state.start_workflow_entity(source, &epic(10), 1, 100).unwrap();
+        assert!(
+            matches!(view.state, WorkflowEntityState::Started { ref shape, .. } if shape.kind() == WorkflowEntityKind::Epic)
+        );
         assert_eq!(taken(&state, 1), ["github:o/r#10"]);
 
         let planned = state.plan_children(source, &id(10), &[item(12), item(11)]).unwrap();
@@ -1463,13 +1537,15 @@ mod tests {
         );
 
         // #11 starts in another session: the planned row becomes started, under the same parent.
-        let started = state.start_entity(source, &task(11, Some(10)), 2, 200).unwrap();
+        let started = state
+            .start_workflow_entity(source, &task(11, Some(10)), 2, 200)
+            .unwrap();
         assert_eq!(
             started.parent.as_ref().map(|p| p.item.to_string()),
             Some("github:o/r#10".into())
         );
         let epic_view = state
-            .entity_relations(source, &EntityRef::Item { item: id(10) })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(10) })
             .unwrap();
         assert_eq!(
             child_items(&epic_view),
@@ -1494,15 +1570,17 @@ mod tests {
 
         // #11 opens a PR; starting it again (a restore) keeps the row, its PR, and the parent's list.
         state
-            .record_pull(source, Path::new("epics/10-e/tasks/11-t"), &pull(5, None), 300)
+            .record_pull_request(source, Path::new("epics/10-e/tasks/11-t"), &pull(5, None), 300)
             .unwrap();
         let again = state
-            .start_entity(source, &current(&state, task(11, Some(10))), 3, 400)
+            .start_workflow_entity(source, &current(&state, task(11, Some(10))), 3, 400)
             .unwrap();
-        assert_eq!(again.pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [5]);
+        assert_eq!(again.pull_requests.iter().map(|p| p.number).collect::<Vec<_>>(), [5]);
         assert_eq!(again.sessions, [2, 3]);
         // The Epic started again keeps its children.
-        let epic_again = state.start_entity(source, &current(&state, epic(10)), 1, 500).unwrap();
+        let epic_again = state
+            .start_workflow_entity(source, &current(&state, epic(10)), 1, 500)
+            .unwrap();
         assert_eq!(epic_again.children.len(), 3);
         assert_eq!(taken(&state, 1), ["github:o/r#10"], "already its current item");
     }
@@ -1512,81 +1590,84 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        state.start_entity(source, &epic(10), 1, 1).unwrap();
-        state.start_entity(source, &epic(20), 1, 1).unwrap();
-        state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        state.start_workflow_entity(source, &epic(10), 1, 1).unwrap();
+        state.start_workflow_entity(source, &epic(20), 1, 1).unwrap();
+        state.start_workflow_entity(source, &task(30, None), 1, 1).unwrap();
         // No such parent; a parent that's a Task.
         assert_eq!(
-            refusal(state.start_entity(source, &task(31, Some(99)), 1, 1)),
+            refusal(state.start_workflow_entity(source, &task(31, Some(99)), 1, 1)),
             RelationRefusal::UnknownParent { item: id(99) }
         );
         assert_eq!(
-            refusal(state.start_entity(source, &task(31, Some(30)), 1, 1)),
+            refusal(state.start_workflow_entity(source, &task(31, Some(30)), 1, 1)),
             RelationRefusal::ParentIsNotAParent { item: id(30) }
         );
         // A local Epic.
-        let local = EntityFacts {
-            owner: EntityOwner::Local { title: "x".into() },
+        let local = WorkflowEntityFacts {
+            owner: WorkflowEntityOwner::Local { title: "x".into() },
             directory: "epics/x".into(),
             ..epic(40)
         };
         assert_eq!(
-            refusal(state.start_entity(source, &local, 1, 1)),
+            refusal(state.start_workflow_entity(source, &local, 1, 1)),
             RelationRefusal::LocalNotTask
         );
         // A child planned under #10 started under #20.
         state.plan_children(source, &id(10), &[item(11)]).unwrap();
         assert_eq!(
-            refusal(state.start_entity(source, &task(11, Some(20)), 1, 1)),
-            RelationRefusal::ItemElsewhere { item: id(11) }
+            refusal(state.start_workflow_entity(source, &task(11, Some(20)), 1, 1)),
+            RelationRefusal::TrackerItemElsewhere { item: id(11) }
         );
         assert_eq!(
             refusal(state.plan_children(source, &id(20), &[item(11)])),
-            RelationRefusal::ItemElsewhere { item: id(11) }
+            RelationRefusal::TrackerItemElsewhere { item: id(11) }
         );
         // A directory that's one entity's and an item that's another's.
-        let crossed = EntityFacts {
+        let crossed = WorkflowEntityFacts {
             directory: "tasks/30-t".into(),
             ..epic(10)
         };
         assert_eq!(
-            refusal(state.change_entity(source, &crossed)),
-            RelationRefusal::EntityConflict {
+            refusal(state.change_workflow_entity(source, &crossed)),
+            RelationRefusal::WorkflowEntityConflict {
                 directory: "tasks/30-t".into(),
                 item: id(10)
             }
         );
         // Parts on an Epic; a PR another entity has; unknown things.
         assert_eq!(
-            refusal(state.record_pull(source, Path::new("epics/10-e"), &pull(1, Some("p")), 1)),
+            refusal(state.record_pull_request(source, Path::new("epics/10-e"), &pull(1, Some("p")), 1)),
             RelationRefusal::NotAPartTask
         );
         state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(2, None), 1)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(2, None), 1)
             .unwrap();
         assert!(matches!(
-            refusal(state.record_pull(source, Path::new("epics/10-e"), &pull(2, None), 1)),
-            RelationRefusal::PullElsewhere { number: 2, .. }
+            refusal(state.record_pull_request(source, Path::new("epics/10-e"), &pull(2, None), 1)),
+            RelationRefusal::PullRequestElsewhere { number: 2, .. }
         ));
         assert_eq!(
-            refusal(state.record_pull(source, Path::new("tasks/nope"), &pull(3, None), 1)),
-            RelationRefusal::UnknownEntity
+            refusal(state.record_pull_request(source, Path::new("tasks/nope"), &pull(3, None), 1)),
+            RelationRefusal::UnknownWorkflowEntity
         );
         let status = Kept {
-            value: ItemStatus::Lifecycle {
+            value: TrackerItemStatus::Lifecycle {
                 lifecycle: Lifecycle::Done,
             },
             source: Source::Read,
             at: 1,
         };
         assert_eq!(
-            refusal(state.set_item_status(&id(99), status)),
-            RelationRefusal::UnknownItem { item: id(99) }
+            refusal(state.set_tracker_item_status(&id(99), status)),
+            RelationRefusal::UnknownTrackerItem { item: id(99) }
         );
         // Another source sees none of it.
         assert_eq!(
-            refusal(state.entity_relations(Path::new("/p/other"), &EntityRef::Item { item: id(10) })),
-            RelationRefusal::UnknownEntity
+            refusal(
+                state
+                    .workflow_entity_relations(Path::new("/p/other"), &WorkflowEntityRef::TrackerItem { item: id(10) })
+            ),
+            RelationRefusal::UnknownWorkflowEntity
         );
     }
 
@@ -1611,9 +1692,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        state.start_workflow_entity(source, &task(30, None), 1, 1).unwrap();
         state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(7, Some("First")), 1)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(7, Some("First")), 1)
             .unwrap();
         let elsewhere = state
             .read_parts(
@@ -1629,10 +1710,10 @@ mod tests {
             .unwrap();
         assert!(elsewhere.is_empty());
         let view = state
-            .entity_relations(source, &EntityRef::Item { item: id(30) })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(30) })
             .unwrap();
         let parts: Vec<_> = view
-            .pulls
+            .pull_requests
             .iter()
             .map(|p| {
                 (
@@ -1667,7 +1748,7 @@ mod tests {
             ]
         );
         assert!(
-            view.pulls
+            view.pull_requests
                 .iter()
                 .all(|p| p.checks.as_ref().map(|k| k.value) == Some(Some(Checks::Passing)))
         );
@@ -1676,13 +1757,16 @@ mod tests {
             .read_parts(source, &id(30), &[found(9, PullState::Merged)], 60)
             .unwrap();
         let view = state
-            .entity_relations(source, &EntityRef::Item { item: id(30) })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(30) })
             .unwrap();
-        assert_eq!(view.pulls.len(), 3);
-        assert_eq!(view.pulls[2].state.as_ref().map(|k| k.value), Some(PullState::Merged));
+        assert_eq!(view.pull_requests.len(), 3);
+        assert_eq!(
+            view.pull_requests[2].state.as_ref().map(|k| k.value),
+            Some(PullState::Merged)
+        );
 
         // A planned Task records its parts too; another entity's PR stays where it is.
-        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.start_workflow_entity(source, &epic(10), 1, 1).unwrap();
         state.plan_children(source, &id(10), &[item(11)]).unwrap();
         let elsewhere = state
             .read_parts(
@@ -1694,11 +1778,11 @@ mod tests {
             .unwrap();
         assert_eq!(elsewhere, [9]);
         let work = state.work(source, &id(10)).unwrap().unwrap();
-        assert_eq!(work.children[0].pull.as_ref().map(|p| p.number), Some(12));
+        assert_eq!(work.children[0].pull_request.as_ref().map(|p| p.number), Some(12));
         let task = state
-            .entity_relations(source, &EntityRef::Item { item: id(30) })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(30) })
             .unwrap();
-        assert_eq!(task.pulls.len(), 3, "#9 stays the started Task's");
+        assert_eq!(task.pull_requests.len(), 3, "#9 stays the started Task's");
 
         // An Epic's item, and one no entity is, record nothing.
         state
@@ -1708,9 +1792,9 @@ mod tests {
             .read_parts(source, &id(99), &[found(21, PullState::Open)], 80)
             .unwrap();
         let epic = state
-            .entity_relations(source, &EntityRef::Item { item: id(10) })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(10) })
             .unwrap();
-        assert!(epic.pulls.is_empty());
+        assert!(epic.pull_requests.is_empty());
     }
 
     /// A Task changes shape, parent, and directory in place: its PRs follow it.
@@ -1719,18 +1803,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        state.start_workflow_entity(source, &task(30, None), 1, 1).unwrap();
         state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(7, Some("First")), 1)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(7, Some("First")), 1)
             .unwrap();
         state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(8, Some("Second")), 2)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(8, Some("Second")), 2)
             .unwrap();
         let view = state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(8, Some("Second")), 3)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(8, Some("Second")), 3)
             .unwrap();
         assert_eq!(
-            view.pulls
+            view.pull_requests
                 .iter()
                 .map(|p| (p.number, p.part.clone().map(|p| (p.order, p.title))))
                 .collect::<Vec<_>>(),
@@ -1738,8 +1822,8 @@ mod tests {
             "the same PR again is a no-op"
         );
         // It becomes a parent Task, then joins an Epic under a moved directory.
-        let parent_task = EntityFacts {
-            shape: EntityShape::ParentTask {
+        let parent_task = WorkflowEntityFacts {
+            shape: WorkflowEntityShape::ParentTask {
                 branches: ParentBranches {
                     base: "main".into(),
                     umbrella: None,
@@ -1749,34 +1833,34 @@ mod tests {
             ..task(30, None)
         };
         state
-            .change_entity(source, &current(&state, parent_task.clone()))
+            .change_workflow_entity(source, &current(&state, parent_task.clone()))
             .unwrap();
-        state.start_entity(source, &epic(10), 1, 1).unwrap();
-        let moved = EntityFacts {
+        state.start_workflow_entity(source, &epic(10), 1, 1).unwrap();
+        let moved = WorkflowEntityFacts {
             directory: "epics/10-e/tasks/30-t".into(),
             parent: Some(id(10)),
             ..current(&state, parent_task)
         };
-        let view = state.change_entity(source, &moved).unwrap();
-        assert_eq!(view.pulls.len(), 2);
+        let view = state.change_workflow_entity(source, &moved).unwrap();
+        assert_eq!(view.pull_requests.len(), 2);
         assert!(
-            matches!(&view.state, EntityState::Started { directory, .. } if directory == Path::new("epics/10-e/tasks/30-t"))
+            matches!(&view.state, WorkflowEntityState::Started { directory, .. } if directory == Path::new("epics/10-e/tasks/30-t"))
         );
         assert_eq!(view.parent.map(|p| p.item), Some(id(10)));
         let epic = state
-            .entity_relations(source, &EntityRef::Item { item: id(10) })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: id(10) })
             .unwrap();
         assert_eq!(
             child_items(&epic),
             [("github:o/r#30".into(), Some("epics/10-e/tasks/30-t".into()))]
         );
         // Its own item can't be its parent.
-        let own = EntityFacts {
+        let own = WorkflowEntityFacts {
             parent: Some(id(30)),
             ..current(&state, moved)
         };
         assert_eq!(
-            refusal(state.change_entity(source, &own)),
+            refusal(state.change_workflow_entity(source, &own)),
             RelationRefusal::ParentIsNotAParent { item: id(30) }
         );
         let view = state
@@ -1784,12 +1868,12 @@ mod tests {
             .unwrap();
         assert_eq!(view.plan.as_deref(), Some("https://p"));
         // A local Task.
-        let local = EntityFacts {
-            owner: EntityOwner::Local { title: "Mine".into() },
+        let local = WorkflowEntityFacts {
+            owner: WorkflowEntityOwner::Local { title: "Mine".into() },
             directory: "tasks/20261208-mine".into(),
             ..task(40, None)
         };
-        let view = state.start_entity(source, &local, 1, 1).unwrap();
+        let view = state.start_workflow_entity(source, &local, 1, 1).unwrap();
         assert_eq!(view.owner, OwnerView::Local { title: "Mine".into() });
         assert!(view.sessions.is_empty());
     }
@@ -1801,11 +1885,11 @@ mod tests {
         let state = open(&dir);
         let source = Path::new(SOURCE);
         let directory = Path::new("tasks/30-t");
-        let revision = |view: &EntityView| match &view.state {
-            EntityState::Started { revision, workflow, .. } => (*revision, workflow.clone()),
-            EntityState::Planned => panic!("not started"),
+        let revision = |view: &WorkflowEntityView| match &view.state {
+            WorkflowEntityState::Started { revision, workflow, .. } => (*revision, workflow.clone()),
+            WorkflowEntityState::Planned => panic!("not started"),
         };
-        let started = state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        let started = state.start_workflow_entity(source, &task(30, None), 1, 1).unwrap();
         assert_eq!(revision(&started), (1, workflow("task")));
 
         let updated = state.set_workflow(source, directory, 1, &workflow("bugfix")).unwrap();
@@ -1814,27 +1898,27 @@ mod tests {
             refusal(state.set_workflow(source, directory, 1, &workflow("chore"))),
             RelationRefusal::StaleState { revision: Some(2) }
         );
-        // entity_changed and entity_started again: a stale or missing revision is refused, nothing changes.
-        let stale = EntityFacts {
+        // workflow_entity_changed and workflow_entity_started again: a stale or missing revision is refused, nothing changes.
+        let stale = WorkflowEntityFacts {
             revision: Some(1),
             ..task(30, None)
         };
         assert_eq!(
-            refusal(state.change_entity(source, &stale)),
+            refusal(state.change_workflow_entity(source, &stale)),
             RelationRefusal::StaleState { revision: Some(2) }
         );
         assert_eq!(
-            refusal(state.start_entity(source, &stale, 1, 1)),
+            refusal(state.start_workflow_entity(source, &stale, 1, 1)),
             RelationRefusal::StaleState { revision: Some(2) }
         );
         assert_eq!(
-            refusal(state.start_entity(source, &task(30, None), 1, 1)),
+            refusal(state.start_workflow_entity(source, &task(30, None), 1, 1)),
             RelationRefusal::StaleState { revision: Some(2) }
         );
         let view = state
-            .entity_relations(
+            .workflow_entity_relations(
                 source,
-                &EntityRef::Directory {
+                &WorkflowEntityRef::Directory {
                     directory: directory.into(),
                 },
             )
@@ -1842,9 +1926,9 @@ mod tests {
         assert_eq!(revision(&view), (2, workflow("bugfix")));
         // A new entity names no revision.
         assert_eq!(
-            refusal(state.start_entity(
+            refusal(state.start_workflow_entity(
                 source,
-                &EntityFacts {
+                &WorkflowEntityFacts {
                     revision: Some(1),
                     ..task(31, None)
                 },
@@ -1854,14 +1938,14 @@ mod tests {
             RelationRefusal::StaleState { revision: None }
         );
         // A planned child starts with none, and a write of a planned one is unknown.
-        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.start_workflow_entity(source, &epic(10), 1, 1).unwrap();
         state.plan_children(source, &id(10), &[item(11)]).unwrap();
-        let started = state.start_entity(source, &task(11, Some(10)), 1, 1).unwrap();
+        let started = state.start_workflow_entity(source, &task(11, Some(10)), 1, 1).unwrap();
         assert_eq!(revision(&started).0, 1);
         state.plan_children(source, &id(10), &[item(11), item(12)]).unwrap();
         assert_eq!(
-            refusal(state.change_entity(source, &task(12, Some(10)))),
-            RelationRefusal::UnknownEntity
+            refusal(state.change_workflow_entity(source, &task(12, Some(10)))),
+            RelationRefusal::UnknownWorkflowEntity
         );
     }
 
@@ -1871,15 +1955,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        let started = state.start_entity(source, &task(30, None), 4, 1).unwrap();
+        let started = state.start_workflow_entity(source, &task(30, None), 4, 1).unwrap();
         let revision = match started.state {
-            EntityState::Started { revision, .. } => revision,
-            EntityState::Planned => panic!("not started"),
+            WorkflowEntityState::Started { revision, .. } => revision,
+            WorkflowEntityState::Planned => panic!("not started"),
         };
-        let project = ItemId::LinearProject { id: "p".into() };
-        let converted = EntityFacts {
+        let project = TrackerItemId::LinearProject { id: "p".into() };
+        let converted = WorkflowEntityFacts {
             directory: "epics/20261002-t".into(),
-            owner: EntityOwner::Tracked {
+            owner: WorkflowEntityOwner::Tracked {
                 item: TrackerItem {
                     id: project.clone(),
                     reference: None,
@@ -1893,35 +1977,35 @@ mod tests {
         };
         // Without where it is now, the change finds no entity: neither its new directory nor its new item names one.
         assert_eq!(
-            refusal(state.change_entity(
+            refusal(state.change_workflow_entity(
                 source,
-                &EntityFacts {
+                &WorkflowEntityFacts {
                     from: None,
                     ..converted.clone()
                 }
             )),
-            RelationRefusal::UnknownEntity
+            RelationRefusal::UnknownWorkflowEntity
         );
-        let view = state.change_entity(source, &converted).unwrap();
+        let view = state.change_workflow_entity(source, &converted).unwrap();
         assert!(
-            matches!(&view.state, EntityState::Started { directory, .. } if directory == Path::new("epics/20261002-t"))
+            matches!(&view.state, WorkflowEntityState::Started { directory, .. } if directory == Path::new("epics/20261002-t"))
         );
         assert_eq!(view.sessions, [4], "the record kept the session that took the Task up");
         let by_item = state
-            .entity_relations(source, &EntityRef::Item { item: project })
+            .workflow_entity_relations(source, &WorkflowEntityRef::TrackerItem { item: project })
             .unwrap();
         assert_eq!(by_item.sessions, view.sessions);
         // A target another entity has is refused.
-        state.start_entity(source, &task(31, None), 4, 1).unwrap();
-        let onto = EntityFacts {
+        state.start_workflow_entity(source, &task(31, None), 4, 1).unwrap();
+        let onto = WorkflowEntityFacts {
             directory: "tasks/31-t".into(),
             from: Some("epics/20261002-t".into()),
             revision: Some(revision + 1),
             ..converted
         };
         assert!(matches!(
-            refusal(state.change_entity(source, &onto)),
-            RelationRefusal::EntityConflict { .. }
+            refusal(state.change_workflow_entity(source, &onto)),
+            RelationRefusal::WorkflowEntityConflict { .. }
         ));
     }
 
@@ -1930,15 +2014,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.start_workflow_entity(source, &epic(10), 1, 1).unwrap();
         state.plan_children(source, &id(10), &[item(11)]).unwrap();
-        state.start_entity(source, &task(30, None), 1, 1).unwrap();
+        state.start_workflow_entity(source, &task(30, None), 1, 1).unwrap();
         let repository = Repository::try_from("o/r".to_string()).unwrap();
         state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(7, None), 1)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(7, None), 1)
             .unwrap();
         state
-            .set_pull_state(
+            .set_pull_request_state(
                 &repository,
                 7,
                 Kept {
@@ -1949,16 +2033,16 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            refusal(state.forget_pull(source, Path::new("epics/10-e"), &repository, 7)),
-            RelationRefusal::UnknownPull { number: 7, .. }
+            refusal(state.forget_pull_request(source, Path::new("epics/10-e"), &repository, 7)),
+            RelationRefusal::UnknownPullRequest { number: 7, .. }
         ));
         let view = state
-            .forget_pull(source, Path::new("tasks/30-t"), &repository, 7)
+            .forget_pull_request(source, Path::new("tasks/30-t"), &repository, 7)
             .unwrap();
-        assert!(view.pulls.is_empty());
+        assert!(view.pull_requests.is_empty());
         assert_eq!(
             state
-                .changes(&Subject::Pull {
+                .changes(&Subject::PullRequest {
                     repository: repository.clone(),
                     number: 7
                 })
@@ -1967,23 +2051,28 @@ mod tests {
             "the log stays"
         );
         assert!(matches!(
-            refusal(state.forget_pull(source, Path::new("tasks/30-t"), &repository, 7)),
-            RelationRefusal::UnknownPull { number: 7, .. }
+            refusal(state.forget_pull_request(source, Path::new("tasks/30-t"), &repository, 7)),
+            RelationRefusal::UnknownPullRequest { number: 7, .. }
         ));
 
-        let listed = state.started_entities(source).unwrap();
+        let listed = state.started_workflow_entities(source).unwrap();
         assert_eq!(
             listed
                 .iter()
                 .map(|e| (e.directory.clone(), e.shape.kind(), e.item.clone()))
                 .collect::<Vec<_>>(),
             [
-                (PathBuf::from("epics/10-e"), EntityKind::Epic, Some(id(10))),
-                (PathBuf::from("tasks/30-t"), EntityKind::Task, Some(id(30)))
+                (PathBuf::from("epics/10-e"), WorkflowEntityKind::Epic, Some(id(10))),
+                (PathBuf::from("tasks/30-t"), WorkflowEntityKind::Task, Some(id(30)))
             ],
             "the planned child isn't listed"
         );
-        assert!(state.started_entities(Path::new("/elsewhere")).unwrap().is_empty());
+        assert!(
+            state
+                .started_workflow_entities(Path::new("/elsewhere"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// State: a tool's intent at once, a read that confirms it, a read that corrects it, each logged once.
@@ -1992,28 +2081,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        state.start_entity(source, &task(30, None), 4, 1).unwrap();
+        state.start_workflow_entity(source, &task(30, None), 4, 1).unwrap();
         let status = |lifecycle, source, at| Kept {
-            value: ItemStatus::Lifecycle { lifecycle },
+            value: TrackerItemStatus::Lifecycle { lifecycle },
             source,
             at,
         };
         let intent = Source::Intent { session: 4 };
         state
-            .set_item_status(&id(30), status(Lifecycle::InReview, intent, 10))
+            .set_tracker_item_status(&id(30), status(Lifecycle::InReview, intent, 10))
             .unwrap();
         state
-            .set_item_status(&id(30), status(Lifecycle::InReview, intent, 11))
+            .set_tracker_item_status(&id(30), status(Lifecycle::InReview, intent, 11))
             .unwrap();
         let confirmed = state
-            .set_item_status(&id(30), status(Lifecycle::InReview, Source::Read, 12))
+            .set_tracker_item_status(&id(30), status(Lifecycle::InReview, Source::Read, 12))
             .unwrap();
         assert_eq!(confirmed.status, Some(status(Lifecycle::InReview, Source::Read, 12)));
         let corrected = state
-            .set_item_status(
+            .set_tracker_item_status(
                 &id(30),
                 Kept {
-                    value: ItemStatus::Unmapped { name: "QA".into() },
+                    value: TrackerItemStatus::Unmapped { name: "QA".into() },
                     source: Source::Read,
                     at: 13,
                 },
@@ -2021,7 +2110,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             corrected.status.map(|k| k.value),
-            Some(ItemStatus::Unmapped { name: "QA".into() })
+            Some(TrackerItemStatus::Unmapped { name: "QA".into() })
         );
         let phase = |phase, at| Kept {
             value: phase,
@@ -2029,16 +2118,16 @@ mod tests {
             at,
         };
         state
-            .set_item_phase(&id(30), phase(Some(Phase::SelfReview), 14))
+            .set_tracker_item_phase(&id(30), phase(Some(Phase::SelfReview), 14))
             .unwrap();
-        let view = state.set_item_phase(&id(30), phase(None, 15)).unwrap();
+        let view = state.set_tracker_item_phase(&id(30), phase(None, 15)).unwrap();
         assert_eq!(view.phase, Some(phase(None, 15)));
         assert_eq!(
-            state.changes(&Subject::Item { id: id(30) }),
+            state.changes(&Subject::TrackerItem { id: id(30) }),
             [
                 (
                     Change::Status {
-                        status: ItemStatus::Lifecycle {
+                        status: TrackerItemStatus::Lifecycle {
                             lifecycle: Lifecycle::InReview
                         }
                     },
@@ -2046,7 +2135,7 @@ mod tests {
                 ),
                 (
                     Change::Status {
-                        status: ItemStatus::Unmapped { name: "QA".into() }
+                        status: TrackerItemStatus::Unmapped { name: "QA".into() }
                     },
                     Source::Read
                 ),
@@ -2061,7 +2150,7 @@ mod tests {
         );
 
         state
-            .record_pull(source, Path::new("tasks/30-t"), &pull(5, None), 1)
+            .record_pull_request(source, Path::new("tasks/30-t"), &pull(5, None), 1)
             .unwrap();
         let repository = Repository::try_from("o/r".to_string()).unwrap();
         let pull_state = |state, source, at| Kept {
@@ -2070,14 +2159,14 @@ mod tests {
             at,
         };
         state
-            .set_pull_state(&repository, 5, pull_state(PullState::Open, intent, 20))
+            .set_pull_request_state(&repository, 5, pull_state(PullState::Open, intent, 20))
             .unwrap();
         let merged = state
-            .set_pull_state(&repository, 5, pull_state(PullState::Merged, Source::Read, 21))
+            .set_pull_request_state(&repository, 5, pull_state(PullState::Merged, Source::Read, 21))
             .unwrap();
         assert_eq!(merged.state, Some(pull_state(PullState::Merged, Source::Read, 21)));
         assert_eq!(
-            state.changes(&Subject::Pull {
+            state.changes(&Subject::PullRequest {
                 repository: repository.clone(),
                 number: 5
             }),
@@ -2092,8 +2181,8 @@ mod tests {
             ]
         );
         assert!(matches!(
-            refusal(state.set_pull_state(&repository, 6, pull_state(PullState::Open, intent, 1))),
-            RelationRefusal::UnknownPull { number: 6, .. }
+            refusal(state.set_pull_request_state(&repository, 6, pull_state(PullState::Open, intent, 1))),
+            RelationRefusal::UnknownPullRequest { number: 6, .. }
         ));
     }
 
@@ -2102,15 +2191,15 @@ mod tests {
     fn sessions_take_items_up_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
-        state.take_up_item(9, &item(1), 1).unwrap();
-        state.take_up_item(9, &item(1), 2).unwrap();
-        state.take_up_item(9, &item(2), 3).unwrap();
-        state.take_up_item(9, &item(1), 4).unwrap();
-        state.take_up_item(8, &item(2), 5).unwrap();
+        state.take_up_tracker_item(9, &item(1), 1).unwrap();
+        state.take_up_tracker_item(9, &item(1), 2).unwrap();
+        state.take_up_tracker_item(9, &item(2), 3).unwrap();
+        state.take_up_tracker_item(9, &item(1), 4).unwrap();
+        state.take_up_tracker_item(8, &item(2), 5).unwrap();
         assert_eq!(taken(&state, 9), ["github:o/r#1", "github:o/r#2", "github:o/r#1"]);
         // The item's facts as last seen: a mention with a URL keeps it, a later one without it keeps it too.
         state
-            .take_up_item(
+            .take_up_tracker_item(
                 8,
                 &TrackerItem {
                     url: Some("https://u".into()),
@@ -2120,10 +2209,10 @@ mod tests {
                 6,
             )
             .unwrap();
-        state.take_up_item(8, &item(3), 7).unwrap();
-        state.take_up_item(8, &item(2), 8).unwrap();
+        state.take_up_tracker_item(8, &item(3), 7).unwrap();
+        state.take_up_tracker_item(8, &item(2), 8).unwrap();
         let tx = state.transaction().unwrap();
-        let seen = tx.item_view("github:o/r#2").unwrap();
+        let seen = tx.tracker_item_view("github:o/r#2").unwrap();
         assert_eq!(
             (seen.item.title.as_str(), seen.item.url.as_deref()),
             ("Item 2", Some("https://u"))
@@ -2138,15 +2227,15 @@ mod tests {
     /// follows the workflow's rules (`childBase`).
     fn rollout(state: &State) {
         let source = Path::new(SOURCE);
-        state.start_entity(source, &epic(10), 1, 1).unwrap();
+        state.start_workflow_entity(source, &epic(10), 1, 1).unwrap();
         state
             .plan_children(source, &id(10), &[item(11), item(12), item(13)])
             .unwrap();
-        state.start_entity(source, &task(12, Some(10)), 1, 2).unwrap();
-        let parent_task = EntityFacts {
+        state.start_workflow_entity(source, &task(12, Some(10)), 1, 2).unwrap();
+        let parent_task = WorkflowEntityFacts {
             directory: "epics/10-e/tasks/13-p".into(),
-            owner: EntityOwner::Tracked { item: item(13) },
-            shape: EntityShape::ParentTask {
+            owner: WorkflowEntityOwner::Tracked { item: item(13) },
+            shape: WorkflowEntityShape::ParentTask {
                 branches: ParentBranches {
                     base: "10-e".into(),
                     umbrella: None,
@@ -2158,9 +2247,9 @@ mod tests {
             revision: None,
             from: None,
         };
-        state.start_entity(source, &parent_task, 1, 3).unwrap();
+        state.start_workflow_entity(source, &parent_task, 1, 3).unwrap();
         state.plan_children(source, &id(13), &[item(14)]).unwrap();
-        state.start_entity(source, &task(30, None), 1, 4).unwrap();
+        state.start_workflow_entity(source, &task(30, None), 1, 4).unwrap();
     }
 
     #[test]
@@ -2205,14 +2294,14 @@ mod tests {
 
         // An umbrella relation before its branch is recorded: a planned Task has no base yet.
         let mut no_umbrella = current(&state, epic(10));
-        no_umbrella.shape = EntityShape::Epic {
+        no_umbrella.shape = WorkflowEntityShape::Epic {
             branches: ParentBranches {
                 base: "main".into(),
                 umbrella: None,
                 relation: BranchRelation::Umbrella,
             },
         };
-        state.change_entity(source, &no_umbrella).unwrap();
+        state.change_workflow_entity(source, &no_umbrella).unwrap();
         assert_eq!(base(11), None);
         assert_eq!(base(10), Some(WorkBase::Parent { branch: "main".into() }));
     }
@@ -2225,18 +2314,20 @@ mod tests {
         let state = open(&dir);
         rollout(&state);
         let source = Path::new(SOURCE);
-        let subtask = EntityFacts {
+        let subtask = WorkflowEntityFacts {
             directory: "epics/10-e/tasks/13-p/tasks/14-t".into(),
             ..task(14, Some(13))
         };
-        state.start_entity(source, &subtask, 1, 5).unwrap();
+        state.start_workflow_entity(source, &subtask, 1, 5).unwrap();
         let task_dir = Path::new("epics/10-e/tasks/12-t");
         state
-            .record_pull(source, task_dir, &pull(40, Some("First")), 10)
+            .record_pull_request(source, task_dir, &pull(40, Some("First")), 10)
             .unwrap();
-        state.record_pull(source, task_dir, &pull(45, None), 11).unwrap();
         state
-            .record_pull(
+            .record_pull_request(source, task_dir, &pull(45, None), 11)
+            .unwrap();
+        state
+            .record_pull_request(
                 source,
                 Path::new("epics/10-e/tasks/13-p/tasks/14-t"),
                 &pull(50, None),
@@ -2265,7 +2356,7 @@ mod tests {
                 .iter()
                 .map(|c| (
                     c.item.item.reference.clone().unwrap(),
-                    c.pull.as_ref().map(|p| p.number)
+                    c.pull_request.as_ref().map(|p| p.number)
                 ))
                 .collect::<Vec<_>>(),
             [("#11".into(), None), ("#12".into(), Some(45)), ("#13".into(), None)]
@@ -2275,7 +2366,7 @@ mod tests {
             parent_task
                 .children
                 .iter()
-                .map(|c| c.pull.as_ref().map(|p| p.number))
+                .map(|c| c.pull_request.as_ref().map(|p| p.number))
                 .collect::<Vec<_>>(),
             [Some(50)]
         );
@@ -2289,14 +2380,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir);
         let source = Path::new(SOURCE);
-        state.start_entity(source, &task(1, None), 7, 10).unwrap();
+        state.start_workflow_entity(source, &task(1, None), 7, 10).unwrap();
         state
-            .record_pull(source, Path::new("tasks/1-t"), &pull(5, None), 11)
+            .record_pull_request(source, Path::new("tasks/1-t"), &pull(5, None), 11)
             .unwrap();
         let repository = Repository::try_from("o/r".to_string()).unwrap();
         let intent = Source::Intent { session: 7 };
         state
-            .set_pull_state(
+            .set_pull_request_state(
                 &repository,
                 5,
                 Kept {
@@ -2307,7 +2398,7 @@ mod tests {
             )
             .unwrap();
         state
-            .set_pull_state(
+            .set_pull_request_state(
                 &repository,
                 5,
                 Kept {
@@ -2317,12 +2408,12 @@ mod tests {
                 },
             )
             .unwrap();
-        state.start_entity(source, &task(2, None), 7, 30).unwrap();
+        state.start_workflow_entity(source, &task(2, None), 7, 30).unwrap();
         state
-            .set_item_status(
+            .set_tracker_item_status(
                 &id(2),
                 Kept {
-                    value: ItemStatus::Lifecycle {
+                    value: TrackerItemStatus::Lifecycle {
                         lifecycle: Lifecycle::InProgress,
                     },
                     source: intent,
@@ -2332,18 +2423,18 @@ mod tests {
             .unwrap();
         // #2's PR was recorded with no state ever logged: its Status change is the time.
         state
-            .record_pull(source, Path::new("tasks/2-t"), &pull(6, None), 32)
+            .record_pull_request(source, Path::new("tasks/2-t"), &pull(6, None), 32)
             .unwrap();
-        state.take_up_item(7, &item(3), 40).unwrap();
-        state.take_up_item(8, &item(2), 50).unwrap();
+        state.take_up_tracker_item(7, &item(3), 40).unwrap();
+        state.take_up_tracker_item(8, &item(2), 50).unwrap();
 
-        let items = state.session_items(source, 7).unwrap();
+        let items = state.session_tracker_items(source, 7).unwrap();
         let shown: Vec<_> = items
             .iter()
             .map(|t| {
                 (
                     t.item.item.id.to_string(),
-                    t.pull.as_ref().map(|p| p.number),
+                    t.pull_request.as_ref().map(|p| p.number),
                     t.changed_at,
                 )
             })
@@ -2357,15 +2448,21 @@ mod tests {
             ]
         );
         assert_eq!(
-            items[0].pull.as_ref().and_then(|p| p.state.as_ref()).map(|k| k.value),
+            items[0]
+                .pull_request
+                .as_ref()
+                .and_then(|p| p.state.as_ref())
+                .map(|k| k.value),
             Some(PullState::Merged)
         );
         assert!(
-            state.session_items(Path::new("/p/other"), 7).unwrap()[0].pull.is_none(),
+            state.session_tracker_items(Path::new("/p/other"), 7).unwrap()[0]
+                .pull_request
+                .is_none(),
             "another source"
         );
 
-        let current = state.current_items().unwrap();
+        let current = state.current_tracker_items().unwrap();
         assert_eq!(
             current.iter().map(|(k, i)| (*k, i.id.to_string())).collect::<Vec<_>>(),
             [(7, "github:o/r#3".to_string()), (8, "github:o/r#2".to_string())]
@@ -2414,7 +2511,7 @@ mod tests {
         rollout(&state);
         let source = Path::new(SOURCE);
         state
-            .set_item_phase(
+            .set_tracker_item_phase(
                 &id(12),
                 Kept {
                     value: Some(Phase::Execution),
@@ -2427,20 +2524,20 @@ mod tests {
             url: Some("https://github.com/o/r/issues/12".into()),
             ..item(12)
         };
-        let in_review = ItemStatus::Lifecycle {
+        let in_review = TrackerItemStatus::Lifecycle {
             lifecycle: Lifecycle::InReview,
         };
         state
-            .read_item(&read, Some(in_review.clone()), PhaseRead::Read(None), 10)
+            .read_tracker_item(&read, Some(in_review.clone()), PhaseRead::Read(None), 10)
             .unwrap();
-        let kept = state.item(&id(12)).unwrap().unwrap();
+        let kept = state.tracker_item(&id(12)).unwrap().unwrap();
         assert_eq!(kept.item.url.as_deref(), Some("https://github.com/o/r/issues/12"));
         assert_eq!(
             kept.status.as_ref().map(|k| (&k.value, k.source)),
             Some((&in_review, Source::Read))
         );
         assert_eq!(kept.phase.as_ref().map(|k| k.value), Some(None), "the board cleared it");
-        let subject = Subject::Item { id: id(12) };
+        let subject = Subject::TrackerItem { id: id(12) };
         assert_eq!(
             state.changes(&subject),
             [
@@ -2460,16 +2557,21 @@ mod tests {
             ]
         );
         // Phase not read (Linear): what's kept stays; the same Status confirms without logging.
-        state.read_item(&read, Some(in_review), PhaseRead::Unread, 20).unwrap();
+        state
+            .read_tracker_item(&read, Some(in_review), PhaseRead::Unread, 20)
+            .unwrap();
         assert_eq!(state.changes(&subject).len(), 3);
-        assert_eq!(state.item(&id(12)).unwrap().unwrap().status.map(|k| k.at), Some(20));
+        assert_eq!(
+            state.tracker_item(&id(12)).unwrap().unwrap().status.map(|k| k.at),
+            Some(20)
+        );
 
         state
-            .record_pull(source, Path::new("epics/10-e/tasks/12-t"), &pull(40, None), 1)
+            .record_pull_request(source, Path::new("epics/10-e/tasks/12-t"), &pull(40, None), 1)
             .unwrap();
         let repository = Repository::try_from("o/r".to_string()).unwrap();
         state
-            .read_pulls(
+            .read_pull_requests(
                 &repository,
                 [
                     (40, PullState::Merged, Some(Checks::Passing)),
@@ -2487,7 +2589,7 @@ mod tests {
             (Some(PullState::Merged), Some(Some(Checks::Passing)))
         );
         assert_eq!(
-            state.changes(&Subject::Pull { repository, number: 40 }),
+            state.changes(&Subject::PullRequest { repository, number: 40 }),
             [
                 (
                     Change::PullState {
