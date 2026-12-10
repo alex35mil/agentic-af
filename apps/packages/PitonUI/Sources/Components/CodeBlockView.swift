@@ -13,7 +13,7 @@ import SwiftUI
 /// (`CodeBlockLook.height`), so the message lays it out before it's made.
 @MainActor
 final class CodeBlockView: PlatformView, EmbeddedBlockView {
-    private let look: CodeBlockLook
+    private var look: CodeBlockLook
     private let header: BlockHeader
     private let body: CodeBody
     private var code: MarkdownCode
@@ -33,19 +33,25 @@ final class CodeBlockView: PlatformView, EmbeddedBlockView {
         #endif
         addSubview(header)
         addSubview(body)
-        show(code, note: note)
+        show(code, note: note, look: look)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a coder") }
 
     /// Shows `code`, kept in this view as a streaming block grows; `note` follows its language (why a diagram shows as
-    /// code).
-    func show(_ code: MarkdownCode, note: String? = nil) {
+    /// code). `look` is the theme's now: a new one (the theme changed) redraws the panel, the header, and the code.
+    func show(_ code: MarkdownCode, note: String? = nil, look: CodeBlockLook) {
         self.code = code
+        if look != self.look {
+            self.look = look
+            setNeedsDisplayCompat()
+            setNeedsLayoutCompat()
+        }
         header.show(
             title: code.language ?? "", note: note,
-            actions: [.init(kind: .copy(label: "Copy code", text: { [weak self] in self?.code.code ?? "" }))])
-        body.show(code)
+            actions: [.init(kind: .copy(label: "Copy code", text: { [weak self] in self?.code.code ?? "" }))],
+            look: look)
+        body.show(code, look: look)
     }
 
     #if os(macOS)
@@ -89,7 +95,7 @@ final class CodeBlockView: PlatformView, EmbeddedBlockView {
 /// stays plain.
 @MainActor
 final class CodeBody: PlatformView {
-    private let look: CodeBlockLook
+    private var look: CodeBlockLook
     private let scroll = SidewaysScroll.make()
     private let text = TextKitView.make()
     private let state = TextState<CodeText>()
@@ -115,10 +121,12 @@ final class CodeBody: PlatformView {
 
     required init?(coder: NSCoder) { fatalError("not from a coder") }
 
-    /// Shows `code`, highlighting it once it's closed.
-    func show(_ code: MarkdownCode) {
+    /// Shows `code` in `look`, highlighting it once it's closed. A new look (the theme changed) sets the code again in
+    /// its fonts and colors.
+    func show(_ code: MarkdownCode, look: CodeBlockLook) {
         let changed = code != self.code
         self.code = code
+        self.look = look
         if changed { highlighted = nil }
         apply()
         if changed || highlighting == nil { highlight() }
@@ -160,14 +168,6 @@ final class CodeBody: PlatformView {
             self.highlighted = result
             self.apply()
         }
-    }
-
-    private func setNeedsLayoutCompat() {
-        #if os(macOS)
-            needsLayout = true
-        #else
-            setNeedsLayout()
-        #endif
     }
 
     #if os(macOS)

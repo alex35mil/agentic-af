@@ -61,7 +61,7 @@ struct PitonMarkdown: View {
                         },
                         update: { view in
                             guard let view = view as? DiagramBlockView else { return false }
-                            view.show(diagram, drawn: drawn, page: page)
+                            view.show(diagram, drawn: drawn, page: page, look: look)
                             return true
                         })
                     return (content, DiagramBlockView.height(diagram, drawn: drawn, page: page, look: look))
@@ -83,7 +83,7 @@ struct PitonMarkdown: View {
             make: { CodeBlockView(code: code, note: note, look: look, highlighter: highlighter) },
             update: { view in
                 guard let view = view as? CodeBlockView else { return false }
-                view.show(code, note: note)
+                view.show(code, note: note, look: look)
                 return true
             })
         return (content, look.height(code))
