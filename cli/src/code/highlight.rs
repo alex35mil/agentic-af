@@ -65,12 +65,13 @@ const CAPTURES: &[(&str, Option<Meaning>)] = &[
     ("media", Some(Meaning::Keyword)),
     ("method", Some(Meaning::Function)),
     ("method.call", Some(Meaning::Function)),
-    ("namespace", Some(Meaning::Type)),
+    ("module", Some(Meaning::Module)),
+    ("namespace", Some(Meaning::Module)),
     ("none", None),
     ("number", Some(Meaning::Number)),
     ("number.float", Some(Meaning::Number)),
     ("operator", Some(Meaning::Operator)),
-    ("parameter", None),
+    ("parameter", Some(Meaning::Variable)),
     ("preproc", Some(Meaning::Keyword)),
     ("property", Some(Meaning::Property)),
     ("punctuation.bracket", Some(Meaning::Punctuation)),
@@ -94,10 +95,10 @@ const CAPTURES: &[(&str, Option<Meaning>)] = &[
     ("text.uri", Some(Meaning::Link)),
     ("type", Some(Meaning::Type)),
     ("type.builtin", Some(Meaning::Type)),
-    ("variable", None),
+    ("variable", Some(Meaning::Variable)),
     ("variable.builtin", Some(Meaning::Keyword)),
     ("variable.member", Some(Meaning::Property)),
-    ("variable.parameter", None),
+    ("variable.parameter", Some(Meaning::Variable)),
 ];
 
 /// What a configuration is built from: a [`Language`], or Markdown's inline grammar, which only its block grammar
@@ -132,8 +133,71 @@ impl Grammar {
 
     /// The grammar, and its highlights, injections, and locals queries. When patterns match the same node, the last
     /// one wins, so a query that refines another follows it: TypeScript's (which holds only what it adds) and JSX's
-    /// follow JavaScript's, whose `(identifier) @variable` they refine.
+    /// follow JavaScript's, whose `(identifier) @variable` they refine. Piton's [`Additions`] go around the result.
     fn source(self) -> (tree_sitter::Language, String, String, String) {
+        let (language, highlights, injections, locals) = self.bundled();
+        let additions = self.additions();
+        let highlights = [additions.fallbacks, &highlights, additions.refinements].join("\n");
+        (language, highlights, injections, locals)
+    }
+
+    /// Piton's additions to the grammar's highlights.
+    fn additions(self) -> Additions {
+        let none = Additions {
+            fallbacks: "",
+            refinements: "",
+        };
+        match self {
+            Grammar::Language(Language::Rust) => Additions {
+                fallbacks: RUST_FALLBACKS,
+                refinements: RUST_REFINEMENTS,
+            },
+            Grammar::Language(Language::Swift) => Additions {
+                fallbacks: "",
+                refinements: SWIFT_REFINEMENTS,
+            },
+            Grammar::Language(Language::Typescript | Language::Tsx) => Additions {
+                fallbacks: TYPESCRIPT_FALLBACKS,
+                refinements: "",
+            },
+            Grammar::Language(Language::Javascript) => Additions {
+                fallbacks: JAVASCRIPT_FALLBACKS,
+                refinements: "",
+            },
+            Grammar::Language(Language::Python) => Additions {
+                fallbacks: BRACKETS_AND_DELIMITERS,
+                refinements: PYTHON_REFINEMENTS,
+            },
+            Grammar::Language(Language::Bash) => Additions {
+                fallbacks: BASH_FALLBACKS,
+                refinements: "",
+            },
+            Grammar::Language(Language::Html) => Additions {
+                fallbacks: HTML_FALLBACKS,
+                refinements: "",
+            },
+            Grammar::Language(Language::Css) => Additions {
+                fallbacks: CSS_FALLBACKS,
+                refinements: "",
+            },
+            Grammar::Language(Language::Go) => Additions {
+                fallbacks: GO_FALLBACKS,
+                refinements: GO_REFINEMENTS,
+            },
+            Grammar::Language(Language::C) => Additions {
+                fallbacks: C_FALLBACKS,
+                refinements: "",
+            },
+            // JSON's query is Piton's own; the rest capture what they parse.
+            Grammar::Language(
+                Language::Json | Language::Lua | Language::Toml | Language::Yaml | Language::Markdown,
+            )
+            | Grammar::MarkdownInline => none,
+        }
+    }
+
+    /// The grammar and its queries as bundled, or Piton's own where it keeps one.
+    fn bundled(self) -> (tree_sitter::Language, String, String, String) {
         let javascript = || {
             [
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
@@ -266,8 +330,145 @@ impl Grammar {
 // one node, the highlighter keeps the last; and an injection covers only the node's own text unless it includes its
 // children.
 
-/// JSON's highlights: tree-sitter-json's, with the key pattern after `(string) @string`, so keys are keys.
+/// What Piton adds around a grammar's bundled highlights, where they leave code plain or color it too broadly.
+/// `fallbacks` go before the bundled query, so any bundled capture of the same node still wins; `refinements` go after
+/// it, so they win. A fallback on a child of a node the bundled query captures whole takes over that child's text (the
+/// innermost capture colors it): a refinement restores those children, as Rust's attributes need.
+struct Additions {
+    fallbacks: &'static str,
+    refinements: &'static str,
+}
+
+/// Brackets and delimiters, for grammars whose bundled query leaves them out.
+const BRACKETS_AND_DELIMITERS: &str = r#"
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," "." ":" ";"] @punctuation.delimiter
+"#;
+
+/// Rust: identifiers, module paths, labels, and the operators tree-sitter-rust's query leaves out. Its own
+/// uppercase-to-type and call patterns still win over these.
+const RUST_FALLBACKS: &str = r#"
+(identifier) @variable
+(mod_item name: (identifier) @module)
+(scoped_identifier path: (identifier) @module)
+(scoped_identifier path: (scoped_identifier name: (identifier) @module))
+(scoped_type_identifier path: (identifier) @module)
+(scoped_type_identifier path: (scoped_identifier name: (identifier) @module))
+(scoped_use_list path: (identifier) @module)
+(scoped_use_list path: (scoped_identifier name: (identifier) @module))
+(label (identifier) @label)
+[
+  "=" "==" "!=" "<" "<=" ">" ">=" "+" "-" "/" "%" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
+  "&&" "||" "!" "|" "^" "<<" ">>" ".." "..=" "..." "=>" "->" "?"
+] @operator
+"#;
+
+/// Rust: constants, which tree-sitter-rust's pattern misses (its regex ends in a stray `'`); and an attribute's names
+/// and the lowercase names and `=` in its arguments keep the attribute color, which the fallbacks would otherwise take
+/// over (tree-sitter-rust's query captures only the whole attribute).
+const RUST_REFINEMENTS: &str = r#"
+((identifier) @constant (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+(attribute_item (attribute (identifier) @attribute))
+(inner_attribute_item (attribute (identifier) @attribute))
+(attribute_item (attribute (scoped_identifier (identifier) @attribute)))
+(inner_attribute_item (attribute (scoped_identifier (identifier) @attribute)))
+(attribute_item (attribute "=" @attribute))
+(inner_attribute_item (attribute "=" @attribute))
+(inner_attribute_item "!" @attribute)
+((attribute_item (attribute arguments: (token_tree (identifier) @attribute))) (#match? @attribute "^[a-z_]"))
+((inner_attribute_item (attribute arguments: (token_tree (identifier) @attribute))) (#match? @attribute "^[a-z_]"))
+((attribute_item (attribute arguments: (token_tree (token_tree (identifier) @attribute)))) (#match? @attribute "^[a-z_]"))
+((inner_attribute_item (attribute arguments: (token_tree (token_tree (identifier) @attribute)))) (#match? @attribute "^[a-z_]"))
+(attribute_item (attribute arguments: (token_tree "=" @attribute)))
+(inner_attribute_item (attribute arguments: (token_tree "=" @attribute)))
+(attribute_item (attribute arguments: (token_tree (token_tree "=" @attribute))))
+(inner_attribute_item (attribute arguments: (token_tree (token_tree "=" @attribute))))
+"#;
+
+/// Swift: an import's path is a module, not the variable tree-sitter-swift's query makes every identifier.
+const SWIFT_REFINEMENTS: &str = r#"
+(import_declaration (identifier (simple_identifier) @module))
+"#;
+
+/// JavaScript: shorthand properties (`{ a, b }`), and the `:` and `?` tree-sitter-javascript's query leaves out.
+const JAVASCRIPT_FALLBACKS: &str = r#"
+[(shorthand_property_identifier) (shorthand_property_identifier_pattern)] @variable
+":" @punctuation.delimiter
+"?" @operator
+"#;
+
+/// TypeScript and TSX: JavaScript's, and a mapped type's `?:` (`[K in T]?: V`).
+const TYPESCRIPT_FALLBACKS: &str = r#"
+[(shorthand_property_identifier) (shorthand_property_identifier_pattern)] @variable
+[":" "?:"] @punctuation.delimiter
+"?" @operator
+"#;
+
+/// Python: an import's module path.
+const PYTHON_REFINEMENTS: &str = r#"
+(import_statement name: (dotted_name (identifier) @module))
+(import_statement name: (aliased_import name: (dotted_name (identifier) @module) alias: (identifier) @module))
+(import_from_statement module_name: (dotted_name (identifier) @module))
+"#;
+
+/// Bash: the punctuation, operators, declaration keywords, and test operators tree-sitter-bash's query leaves out.
+/// Command arguments stay plain: they're literal words.
+const BASH_FALLBACKS: &str = r#"
+["(" ")" "{" "}" "[" "]" "[[" "]]" "((" "))"] @punctuation.bracket
+[";" ";;" ";&" ";;&"] @punctuation.delimiter
+["$(" "${" "$((" "`"] @punctuation.special
+["=" "+=" "==" "!=" "=~" "!" "||" "&" "&>" "&>>" ">&" "<&" ">|" "<<" "<<-" "<<<" "<&-" ">&-" "|&"] @operator
+(test_operator) @operator
+["local" "declare" "readonly" "typeset" "unsetenv"] @keyword
+(special_variable_name) @property
+(number) @number
+"#;
+
+/// HTML: a doctype's `<!`, an attribute's `=`, its value's quotes, and character references.
+const HTML_FALLBACKS: &str = r#"
+"<!" @punctuation.bracket
+"=" @operator
+(quoted_attribute_value) @string
+(entity) @escape
+"#;
+
+/// CSS: keyword values (`red`, `auto`) and attribute selectors' brackets.
+const CSS_FALLBACKS: &str = r#"
+(plain_value) @constant
+["[" "]"] @punctuation.bracket
+"#;
+
+/// Go: package names, brackets, and delimiters.
+const GO_FALLBACKS: &str = r#"
+(package_identifier) @module
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," "." ":" ";"] @punctuation.delimiter
+"#;
+
+/// Go: functions and methods, which tree-sitter-go's query captures before its generic identifier patterns, so those
+/// would win.
+const GO_REFINEMENTS: &str = r#"
+(call_expression function: (identifier) @function)
+(call_expression function: (selector_expression field: (field_identifier) @function.method))
+(function_declaration name: (identifier) @function)
+(method_declaration name: (field_identifier) @function.method)
+(qualified_type package: (package_identifier) @module)
+"#;
+
+/// C: brackets, delimiters, and the operators tree-sitter-c's query leaves out.
+const C_FALLBACKS: &str = r#"
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["," ":"] @punctuation.delimiter
+[
+  "/" "%" "<=" ">=" "!" "~" "^" "|" "<<" ">>" "?" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
+] @operator
+"#;
+
+/// JSON's highlights: tree-sitter-json's, with the key pattern after `(string) @string`, so keys are keys, and its
+/// brackets and delimiters.
 const JSON_HIGHLIGHTS: &str = r#"
+["{" "}" "[" "]"] @punctuation.bracket
+["," ":"] @punctuation.delimiter
 (string) @string
 (pair key: (_) @string.special.key)
 (number) @number
@@ -593,6 +794,149 @@ mod tests {
                 meanings(*language, code)
             );
         }
+    }
+
+    /// What the bundled queries leave plain, Piton's additions color: identifiers, module paths, operators, and
+    /// punctuation; and what they capture whole keeps its meaning inside.
+    #[test]
+    fn additions_color_what_the_bundled_queries_leave_plain() {
+        let rust = "use std::fmt;\nmod util;\nconst MAX_SIZE: u8 = 1;\nfn f(a: u8) -> u8 { let b = a + 1; match b { _ => b } }\n";
+        let attributes = "#[derive(Debug)]\n#[cfg(feature = \"x\")]\n#![allow(dead_code)]\nstruct S;\n";
+        let cases: &[(Language, &str, &str, Meaning)] = &[
+            (Language::Rust, rust, "std", Meaning::Module),
+            (Language::Rust, rust, "util", Meaning::Module),
+            (Language::Rust, rust, "MAX_SIZE", Meaning::Constant),
+            (Language::Rust, rust, "a", Meaning::Variable),
+            (Language::Rust, rust, "b", Meaning::Variable),
+            (Language::Rust, rust, "=", Meaning::Operator),
+            (Language::Rust, rust, "+", Meaning::Operator),
+            (Language::Rust, rust, "->", Meaning::Operator),
+            (Language::Rust, rust, "=>", Meaning::Operator),
+            (Language::Rust, attributes, "derive", Meaning::Attribute),
+            (Language::Rust, attributes, "Debug", Meaning::Type),
+            (Language::Rust, attributes, "cfg", Meaning::Attribute),
+            (Language::Rust, attributes, "feature = ", Meaning::Attribute),
+            (Language::Rust, attributes, "\"x\"", Meaning::String),
+            (Language::Rust, attributes, "dead_code", Meaning::Attribute),
+            (
+                Language::Swift,
+                "import Foundation\nlet x = y",
+                "Foundation",
+                Meaning::Module,
+            ),
+            (Language::Swift, "import Foundation\nlet x = y", "y", Meaning::Variable),
+            (
+                Language::Typescript,
+                "const { a } = b; let c?: number",
+                "a",
+                Meaning::Variable,
+            ),
+            (
+                Language::Typescript,
+                "const { a } = b; let c?: number",
+                "b",
+                Meaning::Variable,
+            ),
+            (Language::Typescript, "function f(p: string) {}", "p", Meaning::Variable),
+            (
+                Language::Typescript,
+                "function f(p: string) {}",
+                ":",
+                Meaning::Punctuation,
+            ),
+            (Language::Javascript, "x ? y : z", "?", Meaning::Operator),
+            (
+                Language::Python,
+                "import os.path\nfrom a import b\nf(x)",
+                "os",
+                Meaning::Module,
+            ),
+            (
+                Language::Python,
+                "import os.path\nfrom a import b\nf(x)",
+                "a",
+                Meaning::Module,
+            ),
+            (
+                Language::Python,
+                "import os.path\nfrom a import b\nf(x)",
+                "(",
+                Meaning::Punctuation,
+            ),
+            (
+                Language::Python,
+                "import os.path\nfrom a import b\nf(x)",
+                "x",
+                Meaning::Variable,
+            ),
+            (
+                Language::Go,
+                "package main\nfunc f() { fmt.Println(x) }",
+                "main",
+                Meaning::Module,
+            ),
+            (
+                Language::Go,
+                "package main\nfunc f() { fmt.Println(x) }",
+                "Println",
+                Meaning::Function,
+            ),
+            (
+                Language::Go,
+                "package main\nfunc f() { fmt.Println(x) }",
+                "{",
+                Meaning::Punctuation,
+            ),
+            (Language::C, "int f(int a) { return a / 2; }", "a", Meaning::Variable),
+            (Language::C, "int f(int a) { return a / 2; }", "/", Meaning::Operator),
+            (Language::C, "int f(int a) { return a / 2; }", "(", Meaning::Punctuation),
+            (
+                Language::Bash,
+                "f() { local x=1; [ \"$x\" ]; }",
+                "local",
+                Meaning::Keyword,
+            ),
+            (Language::Bash, "f() { local x=1; [ \"$x\" ]; }", "=", Meaning::Operator),
+            (
+                Language::Bash,
+                "f() { local x=1; [ \"$x\" ]; }",
+                "[",
+                Meaning::Punctuation,
+            ),
+            (Language::Json, "{\"a\": [1]}", "{", Meaning::Punctuation),
+            (Language::Json, "{\"a\": [1]}", ":", Meaning::Punctuation),
+            (Language::Html, "<p id=\"x\">a &amp; b</p>", "=", Meaning::Operator),
+            (Language::Html, "<p id=\"x\">a &amp; b</p>", "&amp;", Meaning::Escape),
+            (Language::Html, "<!DOCTYPE html>", "<!", Meaning::Punctuation),
+            (Language::Bash, "cat <<EOF\nhi\nEOF\n", "<<", Meaning::Operator),
+            (Language::Bash, "cat <<-EOF\n\thi\nEOF\n", "<<-", Meaning::Operator),
+            (
+                Language::Typescript,
+                "type P = { [K in T]?: V }",
+                "]?:",
+                Meaning::Punctuation,
+            ),
+            (Language::Css, "a { margin: 0 auto; }", "auto", Meaning::Constant),
+            (
+                Language::Lua,
+                "local function f(a) return a end",
+                "a",
+                Meaning::Variable,
+            ),
+        ];
+        for (language, code, text, meaning) in cases {
+            assert!(
+                has(*language, code, text, *meaning),
+                "{language:?}: {text:?} as {meaning:?} in {:?}",
+                meanings(*language, code)
+            );
+        }
+        // Prose stays plain.
+        let html = meanings(Language::Html, "<p>Hello world</p>");
+        assert!(
+            html.iter().flatten().any(|(t, m)| t == "Hello world" && m.is_none()),
+            "{html:?}"
+        );
     }
 
     /// A comment spanning lines is a comment run on each of its lines.

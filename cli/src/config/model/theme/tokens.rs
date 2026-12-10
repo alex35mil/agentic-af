@@ -355,7 +355,8 @@ pub static TOKENS: &[Token] = &[
         "Behind an overlay over the window: the command palette.",
     ),
     // Code: one color per meaning the core tags code with (`code::Meaning`). Plain code is `color.text.primary`. The
-    // colors are Draftist's code theme (keywords cyan, functions soft yellow, strings olive, near-text punctuation).
+    // colors are Draftist's code theme (keywords cyan, functions soft yellow, strings olive, near-text punctuation),
+    // with warm beige variables and teal modules.
     token("color.syntax.keyword", Color, "\"#66D9EF\"", "Code: keywords."),
     token(
         "color.syntax.type",
@@ -364,10 +365,22 @@ pub static TOKENS: &[Token] = &[
         "Code: types and constructors.",
     ),
     token(
+        "color.syntax.module",
+        Color,
+        "\"#4EC9B0\"",
+        "Code: module and namespace paths.",
+    ),
+    token(
         "color.syntax.function",
         Color,
         "\"#DCDCAA\"",
         "Code: functions and methods.",
+    ),
+    token(
+        "color.syntax.variable",
+        Color,
+        "\"#E6D2B5\"",
+        "Code: variables and parameters.",
     ),
     token(
         "color.syntax.property",
