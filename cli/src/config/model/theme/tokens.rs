@@ -758,9 +758,9 @@ pub static TOKENS: &[Token] = &[
     token(
         "meter.normal.color",
         Color,
-        "\"{color.text.secondary}\"",
-        "A context panel meter's bar while its value is in no warning or danger zone: neutral, so a colored bar means \
-         look here.",
+        "\"{color.ink} @ 0.3\"",
+        "A context panel meter's bar while its value is in no warning or danger zone: neutral and quieter than its \
+         label, so a colored bar means look here.",
     ),
     token(
         "tile.nested.background",

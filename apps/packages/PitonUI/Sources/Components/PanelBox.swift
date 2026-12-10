@@ -363,12 +363,12 @@ struct PitonMeter: View {
     }
 
     /// The host's zone for the value (`[zones]`): normal draws the bar neutral (`meter.normal.color`), so only a
-    /// warning or danger zone gets a color.
+    /// warning or danger zone gets a color, its role's fill (a bar is a filled shape, not text).
     private var color: Color {
         switch zone {
         case .normal: theme.color("meter.normal.color")
-        case .warning: theme.warning.fg
-        case .danger: theme.danger.fg
+        case .warning: theme.warning.fill
+        case .danger: theme.danger.fill
         }
     }
 }
