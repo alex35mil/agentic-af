@@ -14,6 +14,8 @@ const piton = join(root, "target/debug/piton");
 const ext = join(root, "tests/fixtures/faux-extension.ts");
 const queueExt = join(root, "../pi/extensions/queue/index.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The conversation's messages, without each run's closing line (`run`: "Cooked in 1m 3s").
+const messages = (items) => items.filter((i) => i.type !== "run");
 // The fonts: overrides of the font tokens for every theme, keyed as TOML dotted keys.
 const TEXT_FONT = 'appearance.tokens."font.body.family"';
 const CODE_FONT = 'appearance.tokens."font.mono.family"';
@@ -424,12 +426,13 @@ const tests = {
         const before = c.lines.length;
         await c.req("session.send", { session: key, message_id: "m1", text: "slow 30" });
         await c.waitNew((m) => m.type === "change" && m.change.op === "delta");
-        // Settled after this run's deltas: four items, the last one done streaming.
+        // Settled after this run's deltas: four messages, the last one done streaming.
         await c.wait(() => {
-            const { items } = c.model(key);
+            const items = messages(c.model(key).items);
             return items.length === 4 && items[3].streaming === false && c.lines.slice(before).some((l) => l.change?.op === "delta");
         }, 20000);
-        const { items, state } = c.model(key);
+        const { state } = c.model(key);
+        const items = messages(c.model(key).items);
         const kinds = items.map((i) => i.type);
         assert.deepEqual(kinds, ["user", "assistant", "user", "assistant"]);
         assert.equal(items[3].streaming, false);
@@ -690,12 +693,12 @@ const tests = {
         nvim.stdin.write(JSON.stringify({ id: "p", type: "prompt", message: "from nvim" }) + "\n");
         await waitN((r) => r.type === "agent_settled");
         await c.wait(() => c.model(key).items.filter((i) => i.type === "user").length === 2);
-        assert.equal(c.model(key).items[2].content[0].text, "from nvim");
+        assert.equal(messages(c.model(key).items)[2].content[0].text, "from nvim");
         await c.req("session.send", { session: s.key, message_id: "m1", text: "from phone" });
         await waitN((r) => r.type === "message_end" && r.message.role === "user" && JSON.stringify(r.message.content).includes("from phone"));
         await waitN((r) => r.type === "agent_settled" && nrecs.indexOf(r) > nrecs.findIndex((x) => JSON.stringify(x).includes("from phone")));
         await sleep(300);
-        const { items } = c.model(s.key);
+        const items = messages(c.model(s.key).items);
         assert.deepEqual(items.map((i) => i.type), ["user", "assistant", "user", "assistant", "user", "assistant"]);
         nvim.stdin.end();
         c.close();
@@ -828,7 +831,7 @@ const tests = {
         assert.deepEqual(late, await first);
         await sleep(500);
         // The first prompt's exchange, then one message and one reply.
-        assert.deepEqual(a.model(key).items.map((i) => i.type), ["user", "assistant", "user", "assistant"], "one message, one reply");
+        assert.deepEqual(messages(a.model(key).items).map((i) => i.type), ["user", "assistant", "user", "assistant"], "one message, one reply");
         // A new id is a new message.
         await b.req("session.send", { session: key, message_id: "walk-2", text: "again" });
         await a.wait((m) => m.type === "change" && m.change.op === "state" && m.change.state.status === "idle" && a.model(key).items.length >= 6, 20000);
@@ -851,7 +854,7 @@ const tests = {
         const text = (i) => (typeof i.content === "string" ? i.content : i.content.find((b) => b.type === "text")?.text);
         await c.wait((m) => m.type === "change" && m.change.op === "replace" && m.change.item.type === "assistant" && text(m.change.item) === "echo: third", 30000);
         const users = c.model(key).items.filter((i) => i.type === "user").map(text);
-        assert.deepEqual(users, ["hi", "slow 20", "second", "third"], JSON.stringify(c.model(key).items.map((i) => [i.type, text(i)])));
+        assert.deepEqual(users, ["hi", "slow 20", "second", "third"], JSON.stringify(messages(c.model(key).items).map((i) => [i.type, text(i)])));
 
         // A stop that waits for pi to exit (a frozen pi: the grace periods, then SIGKILL) doesn't hold up requests
         // behind it.
@@ -878,8 +881,10 @@ const tests = {
         assert.equal(snap.items.length, 2);
         assert.equal(snap.has_more, true);
         const page = await c.req("conversation.history", { session: key, before: snap.items[0].id, limit: 10 });
-        assert.equal(page.items.length, 6);
+        // Everything before the snapshot's two: four prompts, their replies, and each run's line.
         assert.equal(page.has_more, false);
+        assert.equal(messages([...page.items, ...snap.items]).length, 8, "four prompts and their replies");
+        assert.equal(page.items.filter((i) => i.type === "run").length + snap.items.filter((i) => i.type === "run").length, 4, "one line per run");
         const bad = await c.reqRaw("session.watch", { session: 424242 });
         assert.equal(bad.ok, false);
         const junk = await c.reqRaw("no.such.thing");
