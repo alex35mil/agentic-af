@@ -274,6 +274,12 @@ private func runLine(_ id: ItemID) throws -> Item {
                     "name": .string("edit"), "args": .string("{}"), "status": .string("rejected"),
                     "error": .string("No."),
                 ]),
+                .object([
+                    "name": .string("review_task"), "args": .string("{}"), "status": .string("done"),
+                    "view": .object([
+                        "type": .string("review"), "findings": .array([]), "signoff": .string("approved"),
+                    ]),
+                ]),
             ]),
         ]))
     guard case .tool(let item) = codemode else { throw Unexpected() }
@@ -283,8 +289,11 @@ private func runLine(_ id: ItemID) throws -> Item {
             == .codemode(
                 code: "return 1",
                 calls: [
-                    NestedCall(name: "bash", args: "{}", status: .done, durationMS: 12, error: nil),
-                    NestedCall(name: "edit", args: "{}", status: .rejected, durationMS: nil, error: "No."),
+                    NestedCall(name: "bash", args: "{}", status: .done, durationMS: 12, error: nil, view: nil),
+                    NestedCall(name: "edit", args: "{}", status: .rejected, durationMS: nil, error: "No.", view: nil),
+                    NestedCall(
+                        name: "review_task", args: "{}", status: .done, durationMS: nil, error: nil,
+                        view: .review(findings: [], signoff: .approved)),
                 ]))
     let kinds: [(JSON, ToolKind)] = [
         (.object(["type": .string("read"), "path": .string("a")]), .read(path: "a", lines: nil)),

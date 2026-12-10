@@ -16,9 +16,7 @@ import {
     renderReviewDocument,
     renderReviewFindings,
     type ReviewReport,
-    reviewView,
 } from "../extensions/review/engine/findings.ts"
-import { withView } from "../extensions/__lib/tool-view.ts"
 import registerReviewTools, {
     assertReviewPreconditions,
     buildDeliverableReviewPrompt,
@@ -41,7 +39,12 @@ import {
 } from "../extensions/review/standalone.ts"
 import { chooseReviewPass, reviewPassNotice, reviewPassPrompt } from "../workflows/extensions/review/pass.ts"
 import type { ReviewAgentRunOptions, ReviewAgentRunResult } from "../extensions/review/engine/agent.ts"
-import { executeReviewRound, recordRoundResponse, renderReviewRoundResult } from "../extensions/review/engine/round.ts"
+import {
+    executeReviewRound,
+    recordRoundResponse,
+    renderReviewRoundResult,
+    reviewRoundDetails,
+} from "../extensions/review/engine/round.ts"
 import { REVIEW_CREDIBLE_CASE_INSTRUCTIONS } from "../extensions/review/engine/prompt.ts"
 import {
     FINAL_CODE_LAYOUT_CHECKS,
@@ -1530,10 +1533,13 @@ describe("standalone review", () => {
             assert.match(text, /F1/)
             assert.match(text, /blocked/)
             assert.deepEqual(report, reviewReport("blocked"))
-            // The view the tool declares (`__lib/tool-view.ts`): the report, tagged `review`.
-            assert.deepEqual(withView(reviewView(report)), {
+            // The view every review tool declares (`__lib/tool-view.ts`): the report, tagged `review`, next to the
+            // tool's own fields.
+            assert.deepEqual(reviewRoundDetails(report, {}), {
                 view: { type: "review", ...reviewReport("blocked") },
+                signoff: "blocked",
             })
+            assert.deepEqual(reviewRoundDetails(report, { round: 2 }).round, 2)
             assert.equal(fs.existsSync(directory), false)
             assert.equal(fs.existsSync(path.join(root, ".piton")), false)
 

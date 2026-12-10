@@ -54,6 +54,7 @@ import {
     recordEntityResponses,
     renderReviewRoundResult,
     REVIEW_REPORT_FILE,
+    reviewRoundDetails,
 } from "../../../extensions/review/engine/round.js"
 import { registerPullRequestReview } from "./pull-request.js"
 import { buildEpicReviewPrompt } from "./epic.js"
@@ -401,10 +402,11 @@ export default function (pi: ExtensionAPI) {
                     const notice = [passLine(pass), reviewPassNotice(pass, report.signoff, report.findings.length)]
                         .filter((part) => part !== undefined)
                         .join("\n\n")
-                    return textResult(renderReviewRoundResult(report, round, notice), false, {
-                        signoff: report.signoff,
-                        pass: reviewPassRecord(pass),
-                    })
+                    return textResult(
+                        renderReviewRoundResult(report, round, notice),
+                        false,
+                        reviewRoundDetails(report, { pass: reviewPassRecord(pass) }),
+                    )
                 },
             },
             // Every Task runs two to four rounds, so review_task is listed: no schema lookup per Task.

@@ -211,6 +211,8 @@ Review notes from nested calls stop only the codemode script, preserve the child
 
 Codemode results also list the nested calls that failed, below the script's output, so a failure the script caught and dropped still reaches the model. A call is listed when it rejected in the script: validation failures, permission denials, and errors a tool reports. Each entry gives the tool name and the first 500 characters of its error; after 10 entries, the rest are named in one line. Not listed: failures the script got as a value (a tool with an output schema whose result carries `structuredContent`, such as a `bash` exit code or an MCP `isError` result), cancelled calls, and edits whose review notes are already shown. The list is added whether the script succeeds or fails, and doesn't change the result's error status.
 
+Codemode results also carry the views their nested calls declared (`details.view`, such as a review's report), as `details.views` keyed by each call's id, in the script's updates and its end (`__lib/tool-view.ts`). pi keeps no nested call's result, so this is how a client such as Piton's apps shows a review run inside a script. A script whose calls declared no view keeps its `details` unchanged.
+
 Rejection policy:
 
 - Rejected with notes: file unchanged; the model continues to address the notes.

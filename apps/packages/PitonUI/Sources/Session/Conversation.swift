@@ -58,7 +58,7 @@ struct TurnCopyButton: View {
     let text: () -> String
 
     var body: some View {
-        PitonCopyButton("Copy response", edges: [.leading, .trailing, .vertical], text: text)
+        PitonCopyButton("Copy response", look: .faint, edges: [.leading, .trailing, .vertical], text: text)
     }
 }
 
@@ -112,7 +112,9 @@ struct UserView: View {
                 if !text.isEmpty {
                     // In the card's top-right corner, revealed by the pointer over the card.
                     Spacer(minLength: theme.space.s)
-                    PitonCopyButton("Copy message", edges: [.trailing, .vertical], reveal: .onHover) { text }
+                    PitonCopyButton("Copy message", look: .faint, edges: [.trailing, .vertical], reveal: .onHover) {
+                        text
+                    }
                 }
             }
             .cardHeading()

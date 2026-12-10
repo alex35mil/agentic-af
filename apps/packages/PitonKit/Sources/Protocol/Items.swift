@@ -39,8 +39,8 @@ public enum ToolAction: Sendable, Hashable {
     case fetched
     /// An MCP server's tool, by the server, as its name reads ("GitHub").
     case called(server: String)
-    /// A review, by its signoff once its report came back.
-    case reviewed(ReviewSignoff?)
+    /// A review, by its report's signoff: any call whose result declared a review view.
+    case reviewed(ReviewSignoff)
     /// Any other tool, by its name.
     case used(tool: String)
 }
@@ -63,7 +63,7 @@ extension ToolAction: Codable {
         case .searched: self = .searched
         case .fetched: self = .fetched
         case .called: self = .called(server: try container.decode(String.self, forKey: .server))
-        case .reviewed: self = .reviewed(try container.decodeIfPresent(ReviewSignoff.self, forKey: .signoff))
+        case .reviewed: self = .reviewed(try container.decode(ReviewSignoff.self, forKey: .signoff))
         case .used: self = .used(tool: try container.decode(String.self, forKey: .tool))
         }
     }
@@ -83,7 +83,7 @@ extension ToolAction: Codable {
             try container.encode(server, forKey: .server)
         case .reviewed(let signoff):
             try container.encode(Kind.reviewed, forKey: .type)
-            try container.encodeIfPresent(signoff, forKey: .signoff)
+            try container.encode(signoff, forKey: .signoff)
         case .used(let tool):
             try container.encode(Kind.used, forKey: .type)
             try container.encode(tool, forKey: .tool)
@@ -103,17 +103,20 @@ public struct NestedCall: Codable, Sendable, Hashable {
     public let status: Status
     public let durationMS: Int?
     public let error: String?
+    /// The view its result declared (a review's report), which its script carried: pi keeps no nested call's result.
+    public let view: ToolView?
 
-    public init(name: String, args: String, status: Status, durationMS: Int?, error: String?) {
+    public init(name: String, args: String, status: Status, durationMS: Int?, error: String?, view: ToolView?) {
         self.name = name
         self.args = args
         self.status = status
         self.durationMS = durationMS
         self.error = error
+        self.view = view
     }
 
     enum CodingKeys: String, CodingKey {
-        case name, args, status, error
+        case name, args, status, error, view
         case durationMS = "duration_ms"
     }
 }

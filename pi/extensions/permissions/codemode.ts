@@ -5,6 +5,7 @@ import {
     type ExtensionToolContext,
     type ToolDefinition,
 } from "@earendil-works/pi-coding-agent"
+import { declaredView, withNestedViews, type NestedViews } from "../__lib/tool-view.js"
 import { decorateReviewCodemode, readReview } from "./review.js"
 
 type Outcome = Awaited<ReturnType<ExtensionToolContext["executeTool"]>>
@@ -111,6 +112,37 @@ export function decorateFailedCalls(native: ToolDefinition): ToolDefinition {
 }
 
 /**
+ * Carry the views the script's calls declared into the script's own result (`details.views`, by each call's id, as
+ * `__lib/tool-view.ts` describes), in its updates and its end: pi keeps a nested call's status but never its result,
+ * so a review run in a script would otherwise lose its report. pi's `details.calls[].id` is the same call id.
+ */
+export function decorateNestedViews(native: ToolDefinition): ToolDefinition {
+    return {
+        ...native,
+        async execute(id, input, signal, onUpdate, ctx) {
+            const views: NestedViews = {}
+            const executeTool: ExtensionToolContext["executeTool"] = async (name, args, options) => {
+                const outcome = await ctx.executeTool(name, args, options)
+                const view = declaredView(outcome.result.details)
+                if (view) views[outcome.toolCall.id] = view
+                return outcome
+            }
+            // Native contexts have a non-configurable executeTool value. Copy descriptors
+            // to preserve live getters while replacing it on a separate context object.
+            const context: ExtensionToolContext = Object.create(Object.getPrototypeOf(ctx), {
+                ...Object.getOwnPropertyDescriptors(ctx),
+                executeTool: { value: executeTool },
+            })
+            const update: typeof onUpdate = onUpdate
+                ? (partial) => onUpdate({ ...partial, details: withNestedViews(partial.details, views) })
+                : undefined
+            const result = await native.execute(id, input, signal, update, context)
+            return { ...result, details: withNestedViews(result.details, views) }
+        },
+    }
+}
+
+/**
  * Register native codemode with Piton's decorators. The review handoff runs inside, so calls it
  * refuses after returning control never reach the failed-call list.
  */
@@ -119,7 +151,8 @@ export function registerCodemode(pi: ExtensionAPI) {
         new Proxy(pi, {
             get(target, property, receiver) {
                 return property === "registerTool"
-                    ? (native: ToolDefinition) => pi.registerTool(decorateFailedCalls(decorateReviewCodemode(native)))
+                    ? (native: ToolDefinition) =>
+                          pi.registerTool(decorateNestedViews(decorateFailedCalls(decorateReviewCodemode(native))))
                     : Reflect.get(target, property, receiver)
             },
         }),
