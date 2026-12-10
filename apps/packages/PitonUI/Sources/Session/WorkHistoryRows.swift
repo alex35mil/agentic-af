@@ -26,7 +26,8 @@ struct WorkHistoryRows: View {
             }
         } else {
             PitonBoxRow("History", systemImage: "clock.arrow.circlepath") {
-                Text(Self.counts(history)).font(.caption).monospacedDigit().foregroundStyle(theme.secondary)
+                Text(Self.counts(history)).font(theme.typography.data(.contextBox(.value))).monospacedDigit()
+                    .foregroundStyle(theme.secondary)
             }
         }
     }
@@ -42,7 +43,9 @@ struct WorkHistoryRows: View {
                 if let status { PitonChip(status) }
             case .finished(let status, let changedAt):
                 HStack(spacing: theme.space.s) {
-                    if let changedAt { Text(Self.time(changedAt)).font(.caption).monospacedDigit() }
+                    if let changedAt {
+                        Text(Self.time(changedAt)).font(theme.typography.data(.contextBox(.value))).monospacedDigit()
+                    }
                     if let status { PitonChip(status) }
                 }
             }

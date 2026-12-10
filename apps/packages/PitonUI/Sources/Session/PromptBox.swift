@@ -482,7 +482,7 @@ private struct SteerButton: View {
                 .frame(width: theme.borderWidth, height: height * 0.55)
             Button("More", systemImage: "chevron.down") { openMenu() }
                 .labelStyle(.iconOnly)
-                .font(.system(size: theme.length("font.caption.size") * 0.8, weight: .semibold))
+                .font(.system(size: theme.typography.points(.caption) * 0.8, weight: .semibold))
                 .frame(width: height * 0.75, height: height)
                 .contentShape(Rectangle())
                 .help("Steer or follow up")

@@ -61,8 +61,9 @@ struct ToolRunView: View {
                         .accessibilityLabel("\(run.failed) failed")
                 }
                 Spacer(minLength: 0)
+                // Beside the `TOOL CALLS` label: its size.
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10))
+                    .font(.system(size: theme.typography.points(.label)))
                     .foregroundStyle(theme.dim)
             }
             .contentShape(Rectangle())

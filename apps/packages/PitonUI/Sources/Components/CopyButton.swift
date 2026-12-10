@@ -77,7 +77,7 @@ struct PitonCopyButton: View {
         }
     }
 
-    private var faintSize: CGFloat { theme.length("font.label.size") }
+    private var faintSize: CGFloat { theme.typography.points(.label) }
 
     @ViewBuilder private var symbol: some View {
         let label = Label(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "square.on.square")

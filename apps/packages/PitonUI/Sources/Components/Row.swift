@@ -49,7 +49,7 @@ struct PitonRow<Trailing: View>: View {
             if let tree {
                 // Indented by depth; a branch's chevron (a click toggles it), a leaf's room for one.
                 HStack(spacing: 0) {
-                    Color.clear.frame(width: CGFloat(tree.depth) * theme.length("font.body.size"))
+                    Color.clear.frame(width: CGFloat(tree.depth) * theme.typography.points(.body))
                     Group {
                         switch tree.kind {
                         case .branch(let open):
@@ -62,15 +62,15 @@ struct PitonRow<Trailing: View>: View {
                             Color.clear
                         }
                     }
-                    .font(.system(size: theme.length("font.caption.size"), weight: .semibold))
-                    .frame(width: theme.length("font.body.size"))
+                    .font(.system(size: theme.typography.points(.caption), weight: .semibold))
+                    .frame(width: theme.typography.points(.body))
                 }
                 .padding(.trailing, -theme.space.s)
             }
             if let systemImage {
                 Image(systemName: systemImage)
                     .foregroundStyle(selected ? theme.accent.fg : theme.secondary)
-                    .frame(width: theme.length("font.body.size") * 1.25)
+                    .frame(width: theme.typography.points(.body) * 1.25)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(marked(title, highlight))

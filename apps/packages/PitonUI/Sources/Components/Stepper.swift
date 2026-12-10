@@ -32,7 +32,7 @@ struct PitonStepper: View {
                 .font(theme.typography.data(.footnote))
                 .foregroundStyle(theme.text)
                 .monospacedDigit()
-                .frame(minWidth: theme.length("font.body.size") * 2.5)
+                .frame(minWidth: theme.typography.points(.body) * 2.5)
                 // The buttons fade themselves (`PitonButton`); the value fades with them.
                 .opacity(isEnabled ? 1 : theme.control.disabled)
             Button("Increase", systemImage: "plus") { value = min(value + step, range.upperBound) }

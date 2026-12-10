@@ -1685,7 +1685,12 @@ Names follow one scheme, shared with the author's other apps: `color.surface.bas
 from the background), `color.text.primary/secondary/tertiary`, `color.border`, and a role per meaning,
 `color.<role>.fg/fill/on-fill` for accent, success, info, warning, and danger (on regular surfaces; behind a filled
 element; on that fill; `fill` follows `fg`). Type is `font.body.*` and `font.mono.*` plus a size per Dynamic Type
-style, spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) with each style's sizes
+style, shared by every screen, and a size per role: a kind of text the user sees, named for where it is
+(`session-list.card.title.size`, `context-panel.box.text.size`, `conversation.message.text.size`,
+`conversation.code.text.size`; small uppercase labels everywhere are `font.label.size`), derived from `font.body.size`
+so it can change alone; the built-in theme sets the Mac's session names and box text a point smaller. A role's other texts (a box's values, a message's headings, tool output) and the
+icons beside them keep their proportion to it; spacing stays on `font.body.size`. The apps resolve every style and
+role into `Typography` once per theme (`TextSize`). Spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) with each style's sizes
 `corner.chamfer.*` and `corner.round.*` and the sizes in effect `corner.*` (they follow the style and are never set),
 and controls `control.<part or state>.<property>`
 (`control.disabled.opacity`). Components add `<component>.<part>.<state>.<property>`.

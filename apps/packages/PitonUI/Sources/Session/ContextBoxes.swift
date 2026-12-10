@@ -16,6 +16,7 @@ struct WorkBox: View {
     @Binding var extended: Bool
     /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
     let extends: Bool
+    @Environment(\.theme) private var theme
 
     var body: some View {
         PitonBox(
@@ -73,7 +74,7 @@ struct WorkBox: View {
         if !current.children.isEmpty {
             PitonBoxDivider()
             PitonBoxRow("Tasks", systemImage: "checklist") {
-                Text(doneLabel(current.children)).font(.caption).monospacedDigit()
+                Text(doneLabel(current.children)).font(theme.typography.data(.contextBox(.value))).monospacedDigit()
             }
             ForEach(Array(listedChildren(current).enumerated()), id: \.offset) { _, child in
                 childRow(child)
@@ -188,10 +189,10 @@ struct DiffBox: View {
                 Text("−\(diff.removed)").foregroundStyle(theme.danger.fg)
                 Spacer(minLength: theme.space.s)
                 Text(diff.files == 1 ? "1 file" : "\(diff.files) files")
-                    .font(theme.typography.data(.caption))
+                    .font(theme.typography.data(.contextBox(.value)))
                     .foregroundStyle(theme.dim)
             }
-            .font(theme.typography.data(.body).weight(.semibold))
+            .font(theme.typography.data(.contextBox(.figure)).weight(.semibold))
             .padding(.horizontal, theme.space.m)
             .padding(.vertical, theme.space.s)
             if extended {
@@ -215,7 +216,7 @@ struct DiffBox: View {
                         Text(footer.joined(separator: " · ")).foregroundStyle(theme.dim)
                     }
                 }
-                .font(theme.typography.data(.caption))
+                .font(theme.typography.data(.contextBox(.value)))
                 .foregroundStyle(theme.secondary)
                 .padding(.horizontal, theme.space.m)
                 .padding(.vertical, theme.space.s)
@@ -257,8 +258,8 @@ struct ContextUseBox: View {
     private func stat(_ value: String, _ label: String) -> some View {
         // The label first, as the box's other labels read (the header, the meters'): what it is, then the number.
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(theme.typography.content(.footnote)).foregroundStyle(theme.dim)
-            Text(value).font(theme.typography.data(.body).weight(.semibold)).foregroundStyle(theme.text)
+            Text(label).font(theme.typography.content(.contextBox(.note))).foregroundStyle(theme.dim)
+            Text(value).font(theme.typography.data(.contextBox(.figure)).weight(.semibold)).foregroundStyle(theme.text)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -344,7 +345,7 @@ struct EnvironmentBox: View {
                     if index > 0 { PitonBoxDivider() }
                     PitonBoxRow(group.label, systemImage: group.symbol) {
                         Text(group.value)
-                            .font(theme.typography.data(.caption))
+                            .font(theme.typography.data(.contextBox(.value)))
                             .foregroundStyle(group.tint ?? theme.dim)
                             .lineLimit(1)
                     }
@@ -356,7 +357,7 @@ struct EnvironmentBox: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, theme.space.m + theme.length("font.body.size") + theme.space.s + 2)
+                        .padding(.leading, theme.space.m + theme.typography.points(.body) + theme.space.s + 2)
                         .padding(.trailing, theme.space.m)
                         .padding(.bottom, theme.space.s)
                     }

@@ -17,7 +17,7 @@ struct OutgoingView: View {
                 SectionLabel("User · not sent", color: theme.danger.fg)
             }
             if !message.text.isEmpty {
-                Text(message.text).font(typography.content()).foregroundStyle(theme.secondary)
+                Text(message.text).font(typography.content(.message(.text))).foregroundStyle(theme.secondary)
             }
             if message.images > 0 {
                 Label(message.images == 1 ? "1 image" : "\(message.images) images", systemImage: "photo")

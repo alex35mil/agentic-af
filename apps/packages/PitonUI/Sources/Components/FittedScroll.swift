@@ -30,7 +30,7 @@ struct RowMetrics {
     let theme: Theme
 
     var row: CGFloat {
-        let line = theme.length("font.body.size") * 1.25
+        let line = theme.typography.points(.body) * 1.25
         return line + 2 * theme.length("row.padding.vertical")
     }
 

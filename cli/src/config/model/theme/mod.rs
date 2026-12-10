@@ -102,6 +102,11 @@ pub struct ThemeFile {
 const BUILT_IN_THEME: &str = r##"
 name = "Piton"
 
+# The Mac takes the session list's names and the context panel's boxes a point smaller than the tokens' defaults.
+[tokens]
+"session-list.card.title.size" = { mac = "{font.body.size} * 0.9375" }
+"context-panel.box.text.size" = { mac = "{font.body.size} * 0.875" }
+
 [palettes.graphite]
 name = "Graphite"
 appearance = "dark"
@@ -859,6 +864,69 @@ mod tests {
         assert_eq!(number(&theme, "font.label.size"), 10.0);
         assert_eq!(number(&theme, "space.l"), 16.0);
         assert_eq!(number(&theme, "font.line-spacing"), 5.0);
+    }
+
+    /// Each kind of text with its own size has its built-in size (a point smaller on the Mac for two), follows the
+    /// base, and changes alone: nothing else moves when one is set.
+    #[test]
+    fn text_role_sizes() {
+        const ROLES: [(&str, f64); 5] = [
+            ("font.label.size", 10.0),
+            ("session-list.card.title.size", 15.0),
+            ("context-panel.box.text.size", 14.0),
+            ("conversation.message.text.size", 16.0),
+            ("conversation.code.text.size", 13.0),
+        ];
+        let theme = resolved(&Catalog::built_in(), &Selection::default());
+        for (key, size) in ROLES {
+            assert_eq!(number(&theme, key), size, "{key}");
+        }
+        let mobile = [10.0, 16.0, 15.0, 16.0, 13.0];
+        for device in [Device::Iphone, Device::Ipad] {
+            let theme = resolve(&Catalog::built_in(), &Selection::default(), device).unwrap();
+            for ((key, _), size) in ROLES.iter().zip(mobile) {
+                assert_eq!(number(&theme, key), size, "{key} on {device:?}");
+            }
+        }
+        let base: TokenValues = toml::from_str("\"font.body.size\" = 20\n").unwrap();
+        let theme = resolved(
+            &Catalog::built_in(),
+            &Selection {
+                tokens: Some(&base),
+                ..Selection::default()
+            },
+        );
+        for (key, size) in ROLES {
+            assert_eq!(number(&theme, key), size * 1.25, "{key}");
+        }
+        let before = resolved(&Catalog::built_in(), &Selection::default());
+        let one: TokenValues =
+            toml::from_str("\"conversation.message.text.size\" = \"{font.body.size} * 1.25\"\n").unwrap();
+        let theme = resolved(
+            &Catalog::built_in(),
+            &Selection {
+                tokens: Some(&one),
+                ..Selection::default()
+            },
+        );
+        assert_eq!(number(&theme, "conversation.message.text.size"), 20.0);
+        for (key, value) in &before.tokens {
+            if key != "conversation.message.text.size" {
+                assert_eq!(&theme.tokens[key], value, "{key}");
+            }
+        }
+        let both: TokenValues = toml::from_str(
+            "\"font.body.size\" = 12\n\"conversation.message.text.size\" = \"{font.body.size} * 1.25\"\n",
+        )
+        .unwrap();
+        let theme = resolved(
+            &Catalog::built_in(),
+            &Selection {
+                tokens: Some(&both),
+                ..Selection::default()
+            },
+        );
+        assert_eq!(number(&theme, "conversation.message.text.size"), 15.0);
     }
 
     /// The light palette derives its surfaces, borders, and text from ink and canvas, like the dark ones.
