@@ -1249,12 +1249,12 @@ impl State {
         ids.iter()
             .map(|id| {
                 let item = tx.tracker_item_view(id)?;
-                let pull_request = match tx.workflow_entity_by_tracker_item(source, &item.item.id)? {
-                    Some(row) => tx.latest_pull_request(row.id)?,
-                    None => None,
+                let pull_requests = match tx.workflow_entity_by_tracker_item(source, &item.item.id)? {
+                    Some(row) => tx.pull_request_views(row.id)?.into_iter().map(recorded).collect(),
+                    None => Vec::new(),
                 };
-                // The PR's state change, else the item's Status change (a PR with no state logged too).
-                let pull_changed = match &pull_request {
+                // The latest PR's state change, else the item's Status change (a PR with no state logged too).
+                let pull_changed = match pull_requests.last() {
                     Some(pull) => tx.last_change_at(
                         &Subject::PullRequest {
                             repository: pull.repository.clone(),
@@ -1275,7 +1275,7 @@ impl State {
                 };
                 Ok(SessionTrackerItem {
                     item,
-                    pull_request,
+                    pull_requests,
                     changed_at,
                 })
             })
@@ -2444,7 +2444,7 @@ mod tests {
             .map(|t| {
                 (
                     t.item.item.id.to_string(),
-                    t.pull_request.as_ref().map(|p| p.number),
+                    t.pull_requests.iter().map(|p| p.number).collect::<Vec<_>>(),
                     t.changed_at,
                 )
             })
@@ -2452,23 +2452,19 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("github:o/r#1".to_string(), Some(5), Some(12 + INTENT_HOLDS_MS)),
-                ("github:o/r#2".to_string(), Some(6), Some(31)),
-                ("github:o/r#3".to_string(), None, None),
+                ("github:o/r#1".to_string(), vec![5], Some(12 + INTENT_HOLDS_MS)),
+                ("github:o/r#2".to_string(), vec![6], Some(31)),
+                ("github:o/r#3".to_string(), vec![], None),
             ]
         );
         assert_eq!(
-            items[0]
-                .pull_request
-                .as_ref()
-                .and_then(|p| p.state.as_ref())
-                .map(|k| k.value),
+            items[0].pull_requests[0].state.as_ref().map(|k| k.value),
             Some(PullState::Merged)
         );
         assert!(
             state.session_tracker_items(Path::new("/p/other"), 7).unwrap()[0]
-                .pull_request
-                .is_none(),
+                .pull_requests
+                .is_empty(),
             "another source"
         );
 

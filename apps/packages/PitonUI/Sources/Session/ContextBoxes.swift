@@ -5,8 +5,8 @@ import SwiftUI
 /// the panel (`ContextPanel`) orders them and hides the ones with nothing to show.
 
 /// What the session works on: its current item (reference, Status, Phase; extended, its plan), its own pull requests
-/// (one flat, several as a sublist), a parent's children with how many are done, Work › History when it took up more
-/// than one item, and its branch row (a working branch into its target, or the base). Extended adds each pull
+/// (one flat, several as a sublist), a parent's children with how many are done, its branch row (a working branch into
+/// its target, or the base), and last Work › History when it took up more than one item. Extended adds each pull
 /// request's checks and lists every child and History item.
 struct WorkBox: View {
     let work: SessionContext.Work
@@ -25,17 +25,17 @@ struct WorkBox: View {
             if let current = work.current {
                 currentRows(current)
             }
-            if let history = work.history {
-                WorkHistoryRows(history: history, extended: extended)
-            }
             if let branch = work.branch {
-                if work.current != nil || work.history != nil { PitonBoxDivider() }
+                if work.current != nil { PitonBoxDivider() }
                 switch branch {
                 case .working(let name, let target):
                     PitonBoxRow(.flow(from: name, to: target), systemImage: "arrow.branch")
                 case .base(let name):
                     PitonBoxRow(.named("Base", name: name), systemImage: "arrow.branch")
                 }
+            }
+            if let history = work.history {
+                WorkHistoryRows(history: history, extended: extended)
             }
         }
     }

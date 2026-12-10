@@ -37,12 +37,13 @@ pub struct ChildRecord {
     pub pull_request: Option<RecordedPullRequest>,
 }
 
-/// An item a session took up, in the order it did: its item with its kept state, its latest pull request, and when what
-/// it shows last changed (the PR's state, else the item's Status; Unix ms), from the change log.
+/// An item a session took up, in the order it did: its item with its kept state, its pull requests in the order they
+/// were recorded, and when what it shows last changed (its latest PR's state, else the item's Status; Unix ms), from
+/// the change log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTrackerItem {
     pub item: TrackerItemView,
-    pub pull_request: Option<RecordedPullRequest>,
+    pub pull_requests: Vec<RecordedPullRequest>,
     pub changed_at: Option<u64>,
 }
 

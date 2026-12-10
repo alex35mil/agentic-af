@@ -26,9 +26,11 @@ import Testing
     #expect(context.work?.branch == .working(name: "514-context", target: "main"))
     #expect(
         context.work?.history?.items.map(\.state) == [
-            .finished(status: "Done", pullRequest: .merged, changedAt: 1_793_000_000_000),
+            .finished(status: "Done", changedAt: 1_793_000_000_000),
             .open(status: "In Review"), .current,
         ])
+    #expect(context.work?.history?.items.first?.pullRequests.map(\.number) == [501], "an item carries its PRs")
+    #expect(context.work?.history.map { [$0.tasks, $0.pullRequests] } == [3, 1])
     #expect(context.diff?.added == 412)
     #expect(context.diff?.listed.first?.path == "src/a.rs")
     #expect(context.context?.percent == 41.2)
@@ -146,7 +148,8 @@ private func work(
                 "items": .array([
                     .object(["title": .string("First"), "state": .string("open")]),
                     .object(["title": .string("Fix it"), "state": .string("current")]),
-                ])
+                ]),
+                "tasks": .integer(2), "pull_requests": .integer(0),
             ]) : .null,
     ])
 }

@@ -1258,15 +1258,16 @@ app's memory until it quits; the setting is never written from there. A box with
     each with its Status and its latest PR's number and state; the `Tasks` row counts them (`3/5 done`, canceled ones
     left out of both). The default shows the open ones; extended shows them all. A grandchild shows under its own
     parent Task, not the Epic.
-  - **History** (`WorkHistory`), only when the session took up more than one item: one flat list in the order it took
-    them up, the first its main item, the last its current one (`Now`). An earlier finished one (Done or Canceled)
-    shows its latest PR's state and when it changed, from the change log (`#571 Merged 14:15`); an open one its
-    Status. A click opens the issue. The default shows one row, `#514 · +2 follow-ups`; extended shows every item.
-    History rows show what's kept; the live read doesn't cover them.
   - **Branch row:** the checked-out branch flowing into its base (two badges, names as written), or `Base main` on the
     base itself (a worker back on `main` after shipping) or a detached HEAD; `Base` stays whole and a long base name
     (an Epic's umbrella branch) is cut with …. With no item, Work shows only the base;
     with no item and no base, there's no Work box.
+  - **History** (`WorkHistory`), last, only when the session took up more than one item: one flat list in the order it
+    took them up, the first its main item, the last its current one (`Now`), each with its pull requests under it and
+    their state. An earlier finished one (Done or Canceled) shows its Status and when it finished, from the change log
+    (its latest PR's state change, else its Status's); an open one its Status. A click opens the issue or the pull
+    request. The default shows one row, `History  3 tasks / 4 PRs` (each item and pull request counted once; the core
+    counts them); extended shows every item. History rows show what's kept; the live read doesn't cover them.
 - **Diff:** the total diff of what would ship: against the merge base of `HEAD` and `origin/<base>` (a worker's
   recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
   `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's

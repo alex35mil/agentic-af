@@ -3315,9 +3315,14 @@ mod tests {
                                     reference: Some("#500".into()),
                                     title: "First".into(),
                                     url: Some("https://github.com/me/app/issues/500".into()),
+                                    pull_requests: vec![PullRequest {
+                                        number: 501,
+                                        url: "https://github.com/me/app/pull/501".into(),
+                                        state: Some(PullState::Merged),
+                                        checks: None,
+                                    }],
                                     state: HistoryState::Finished {
                                         status: Some("Done".into()),
-                                        pull_request: Some(PullState::Merged),
                                         changed_at: Some(1_793_000_000_000),
                                     },
                                 },
@@ -3325,6 +3330,7 @@ mod tests {
                                     reference: Some("#510".into()),
                                     title: "Second".into(),
                                     url: None,
+                                    pull_requests: vec![],
                                     state: HistoryState::Open {
                                         status: Some("In Review".into()),
                                     },
@@ -3333,9 +3339,12 @@ mod tests {
                                     reference: Some("#514".into()),
                                     title: "Add a context panel".into(),
                                     url: Some("https://github.com/me/app/issues/514".into()),
+                                    pull_requests: vec![],
                                     state: HistoryState::Current,
                                 },
                             ],
+                            tasks: 3,
+                            pull_requests: 1,
                         }),
                     }),
                     diff: Some(crate::project::diff::Diff {

@@ -151,8 +151,10 @@ enum PitonBoxLabel {
     }
 }
 
-/// A row of a box: an optional leading symbol, its label, and trailing content. A link row opens its page; on the Mac
-/// the pointer turns into a hand over it. A label cut off with … shows in full in a tooltip.
+/// A row of a box: an optional leading symbol, its label, and trailing content. An indented row starts one symbol's width
+/// in, so its label lines up with the labels of rows that have a symbol; one with a symbol too nests a level deeper (a
+/// History item's pull requests). A link row opens its page; on the Mac the pointer turns into a hand over it. A label
+/// cut off with … shows in full in a tooltip.
 struct PitonBoxRow<Trailing: View>: View {
     let label: PitonBoxLabel
     var systemImage: String?
@@ -163,12 +165,13 @@ struct PitonBoxRow<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: theme.space.s + 2) {
+            if indent {
+                Color.clear.frame(width: theme.length("font.body.size"))
+            }
             if let systemImage {
                 Image(systemName: systemImage)
                     .foregroundStyle(theme.secondary)
                     .frame(width: theme.length("font.body.size"))
-            } else if indent {
-                Color.clear.frame(width: theme.length("font.body.size"))
             }
             labelView
                 .lineLimit(1)

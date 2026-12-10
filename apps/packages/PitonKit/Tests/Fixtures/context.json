@@ -57,9 +57,15 @@
               "reference": "#500",
               "title": "First",
               "url": "https://github.com/me/app/issues/500",
+              "pull_requests": [
+                {
+                  "number": 501,
+                  "url": "https://github.com/me/app/pull/501",
+                  "state": "merged"
+                }
+              ],
               "state": "finished",
               "status": "Done",
-              "pull_request": "merged",
               "changed_at": 1793000000000
             },
             {
@@ -74,7 +80,9 @@
               "url": "https://github.com/me/app/issues/514",
               "state": "current"
             }
-          ]
+          ],
+          "tasks": 3,
+          "pull_requests": 1
         }
       },
       "diff": {

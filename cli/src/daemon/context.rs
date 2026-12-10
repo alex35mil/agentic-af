@@ -754,12 +754,25 @@ fn current_item(
     }
 }
 
-/// Work › History: the items the session took up, in order, the last as current; only when there's more than one.
+/// Work › History: the items the session took up, in order, each with its pull requests, the last as current; only when
+/// there's more than one. Counted for its collapsed row: each item and each pull request once.
 fn work_history(taken: &[SessionTrackerItem], names: Option<&Names>) -> Option<WorkHistory> {
     if taken.len() < 2 {
         return None;
     }
     let last = taken.len() - 1;
+    let mut items_seen: Vec<&TrackerItemId> = Vec::new();
+    let mut pulls_seen: Vec<(&crate::relations::Repository, u64)> = Vec::new();
+    for taken in taken {
+        if !items_seen.contains(&&taken.item.item.id) {
+            items_seen.push(&taken.item.item.id);
+        }
+        for pull in &taken.pull_requests {
+            if !pulls_seen.contains(&(&pull.repository, pull.number)) {
+                pulls_seen.push((&pull.repository, pull.number));
+            }
+        }
+    }
     let items = taken
         .iter()
         .enumerate()
@@ -774,11 +787,6 @@ fn work_history(taken: &[SessionTrackerItem], names: Option<&Names>) -> Option<W
                 ) => HistoryState::Open { status },
                 (false, Some(Lifecycle::Done | Lifecycle::Canceled)) => HistoryState::Finished {
                     status,
-                    pull_request: taken
-                        .pull_request
-                        .as_ref()
-                        .and_then(|p| p.state.as_ref())
-                        .map(|kept| kept.value),
                     changed_at: taken.changed_at,
                 },
             };
@@ -786,11 +794,16 @@ fn work_history(taken: &[SessionTrackerItem], names: Option<&Names>) -> Option<W
                 reference: view.item.reference.clone(),
                 title: view.item.title.clone(),
                 url: view.item.url.clone(),
+                pull_requests: taken.pull_requests.iter().cloned().map(pull_request).collect(),
                 state,
             }
         })
         .collect();
-    Some(WorkHistory { items })
+    Some(WorkHistory {
+        items,
+        tasks: items_seen.len(),
+        pull_requests: pulls_seen.len(),
+    })
 }
 
 /// The files a watched session's facts come from, watched while some app watches it: the checkout's Git state (`HEAD`
@@ -1026,30 +1039,47 @@ mod tests {
     }
 
     /// History only with more than one item: the last is current; an earlier open one shows its Status, a finished one
-    /// its Status, its latest PR's state, and when it changed. The same item taken up again appears again.
+    /// its Status and when it finished; each with its pull requests. The same item taken up again appears again, but
+    /// the counts take each item and each pull request once.
     #[test]
     fn work_history_lists_the_sessions_items_in_order() {
         let names = crate::tracker::live::tests::names();
-        let taken = |n, lifecycle, pull: Option<RecordedPullRequest>, changed_at| SessionTrackerItem {
+        let taken = |n, lifecycle, pulls: Vec<RecordedPullRequest>, changed_at| SessionTrackerItem {
             item: view(n, lifecycle),
-            pull_request: pull,
+            pull_requests: pulls,
             changed_at,
         };
         assert_eq!(
-            work_history(&[taken(1, None, None, None)], Some(&names)),
+            work_history(&[taken(1, None, vec![], None)], Some(&names)),
             None,
             "one item: no History"
         );
+        let parts = || vec![pull(4, PullState::Merged), pull(5, PullState::Merged)];
         let history = work_history(
             &[
-                taken(1, Some(Lifecycle::Done), Some(pull(5, PullState::Merged)), Some(50)),
-                taken(2, Some(Lifecycle::InReview), None, Some(60)),
-                taken(3, Some(Lifecycle::Canceled), None, Some(70)),
-                taken(1, Some(Lifecycle::Done), Some(pull(5, PullState::Merged)), Some(50)),
+                taken(1, Some(Lifecycle::Done), parts(), Some(50)),
+                taken(2, Some(Lifecycle::InReview), vec![pull(6, PullState::Open)], Some(60)),
+                taken(3, Some(Lifecycle::Canceled), vec![], Some(70)),
+                taken(1, Some(Lifecycle::Done), parts(), Some(50)),
             ],
             Some(&names),
         )
         .unwrap();
+        assert_eq!((history.tasks, history.pull_requests), (3, 3), "#1 and its PRs once");
+        let pulls: Vec<Vec<(u64, Option<PullState>)>> = history
+            .items
+            .iter()
+            .map(|i| i.pull_requests.iter().map(|p| (p.number, p.state)).collect())
+            .collect();
+        assert_eq!(
+            pulls,
+            [
+                vec![(4, Some(PullState::Merged)), (5, Some(PullState::Merged))],
+                vec![(6, Some(PullState::Open))],
+                vec![],
+                vec![(4, Some(PullState::Merged)), (5, Some(PullState::Merged))],
+            ]
+        );
         let states: Vec<_> = history
             .items
             .iter()
@@ -1062,7 +1092,6 @@ mod tests {
                     "#1".into(),
                     HistoryState::Finished {
                         status: Some("Done".into()),
-                        pull_request: Some(PullState::Merged),
                         changed_at: Some(50)
                     }
                 ),
@@ -1076,7 +1105,6 @@ mod tests {
                     "#3".into(),
                     HistoryState::Finished {
                         status: Some("Canceled".into()),
-                        pull_request: None,
                         changed_at: Some(70)
                     }
                 ),
@@ -1096,7 +1124,7 @@ mod tests {
     fn the_work_box_needs_an_item_or_a_branch_row() {
         let taken = |n| SessionTrackerItem {
             item: view(n, None),
-            pull_request: None,
+            pull_requests: Vec::new(),
             changed_at: None,
         };
         let facts = local(Some(item(2)), vec![taken(1), taken(2)]).facts(vec![]);

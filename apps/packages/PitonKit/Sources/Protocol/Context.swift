@@ -85,24 +85,38 @@ public struct SessionContext: Decodable, Sendable, Hashable {
         case open, done, canceled
     }
 
-    /// The items the session took up, in order: the first is its main one, the last its current one.
+    /// The items the session took up, in order: the first is its main one, the last its current one. With how many
+    /// items and pull requests that is, each counted once, for the collapsed row.
     public struct WorkHistory: Decodable, Sendable, Hashable {
         public let items: [HistoryItem]
+        public let tasks: Int
+        public let pullRequests: Int
+
+        enum CodingKeys: String, CodingKey {
+            case items, tasks
+            case pullRequests = "pull_requests"
+        }
     }
 
     public struct HistoryItem: Decodable, Sendable, Hashable {
         public let reference: String?
         public let title: String
         public let url: String?
+        /// Its pull requests, in the order they were recorded.
+        public let pullRequests: [PullRequest]
         public let state: HistoryState
 
-        private enum Keys: String, CodingKey { case reference, title, url }
+        private enum Keys: String, CodingKey {
+            case reference, title, url
+            case pullRequests = "pull_requests"
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
             reference = try c.decodeIfPresent(String.self, forKey: .reference)
             title = try c.decode(String.self, forKey: .title)
             url = try c.decodeIfPresent(String.self, forKey: .url)
+            pullRequests = try c.decodeIfPresent([PullRequest].self, forKey: .pullRequests) ?? []
             state = try HistoryState(from: decoder)
         }
     }
@@ -113,12 +127,11 @@ public struct SessionContext: Decodable, Sendable, Hashable {
         case current
         /// Not finished: its Status as last known.
         case open(status: String?)
-        /// Done or canceled: its Status, its latest PR's state, and when that last changed (Unix ms).
-        case finished(status: String?, pullRequest: PullState?, changedAt: UInt64?)
+        /// Done or canceled: its Status, and when it finished (Unix ms).
+        case finished(status: String?, changedAt: UInt64?)
 
         private enum Keys: String, CodingKey {
             case state, status
-            case pullRequest = "pull_request"
             case changedAt = "changed_at"
         }
 
@@ -130,7 +143,6 @@ public struct SessionContext: Decodable, Sendable, Hashable {
             case "finished":
                 self = .finished(
                     status: try c.decodeIfPresent(String.self, forKey: .status),
-                    pullRequest: try c.decodeIfPresent(PullState.self, forKey: .pullRequest),
                     changedAt: try c.decodeIfPresent(UInt64.self, forKey: .changedAt))
             case let state: throw UnknownVariant(kind: "history state", value: state)
             }

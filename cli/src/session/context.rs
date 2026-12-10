@@ -82,10 +82,13 @@ pub enum ChildProgress {
     Canceled,
 }
 
-/// The items the session took up, in order: the first is its main one, the last its current one.
+/// The items the session took up, in order: the first is its main one, the last its current one. With how many items
+/// and pull requests that is, each counted once (an item taken up again is one item), for its collapsed row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkHistory {
     pub items: Vec<HistoryItem>,
+    pub tasks: usize,
+    pub pull_requests: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -95,6 +98,9 @@ pub struct HistoryItem {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Its pull requests, in the order they were recorded, each with its state as last known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests: Vec<PullRequest>,
     #[serde(flatten)]
     pub state: HistoryState,
 }
@@ -110,12 +116,10 @@ pub enum HistoryState {
         #[serde(skip_serializing_if = "Option::is_none")]
         status: Option<String>,
     },
-    /// Done or canceled: its Status, its latest PR's state, and when that last changed (Unix ms).
+    /// Done or canceled: its Status, and when it finished (its latest PR's state change, else its Status's; Unix ms).
     Finished {
         #[serde(skip_serializing_if = "Option::is_none")]
         status: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pull_request: Option<PullState>,
         #[serde(skip_serializing_if = "Option::is_none")]
         changed_at: Option<u64>,
     },
