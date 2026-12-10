@@ -665,3 +665,50 @@ describe("native codemode failed-call list", () => {
         }
     })
 })
+
+describe("native codemode nested views", () => {
+    const view = { type: "review", findings: [], signoff: "approved" }
+
+    it("carries a nested call's view under the call's id, as pi lists it", async () => {
+        const h = await fixture("ask", { allow: ["viewing", "plain"] })
+        try {
+            h.pi.registerTool({
+                name: "viewing",
+                label: "viewing",
+                description: "Declares a view",
+                parameters: Type.Object({}),
+                async execute() {
+                    return { content: [{ type: "text", text: "done" }], details: { view, signoff: "approved" } }
+                },
+            })
+            h.pi.registerTool({
+                name: "plain",
+                label: "plain",
+                description: "Declares nothing",
+                parameters: Type.Object({}),
+                async execute() {
+                    return { content: [{ type: "text", text: "done" }], details: { view: "not a view" } }
+                },
+            })
+            const outcome = await h.run("codemode", { code: "await tools.plain({}); await tools.viewing({});" })
+            const details = outcome.result.details as {
+                calls: { id: string; name: string }[]
+                views: Record<string, unknown>
+            }
+            const viewing = details.calls.find((call) => call.name === "viewing")!
+            assert.deepEqual(details.views, { [viewing.id]: view })
+        } finally {
+            await h.cleanup()
+        }
+    })
+
+    it("leaves a script without nested views unchanged", async () => {
+        const h = await fixture()
+        try {
+            const outcome = await h.run("codemode", { code: 'text("clean");' })
+            assert.equal((outcome.result.details as { views?: unknown }).views, undefined)
+        } finally {
+            await h.cleanup()
+        }
+    })
+})

@@ -8,14 +8,8 @@ import { type Static, Type } from "typebox"
 import * as Git from "../__lib/git.js"
 import * as project from "../__lib/project.js"
 import { compile, parse } from "../__lib/schema.js"
-import { withView } from "../__lib/tool-view.js"
 import { commitDiff, commitRangeDiff, workingTreeDiff } from "./engine/diff.js"
-import {
-    type ReviewReport,
-    reviewAgentOutputInstructions,
-    renderReviewDocument,
-    reviewView,
-} from "./engine/findings.js"
+import { type ReviewReport, reviewAgentOutputInstructions, renderReviewDocument } from "./engine/findings.js"
 import { reviewerEnvironment } from "./engine/model.js"
 import {
     fence,
@@ -25,7 +19,7 @@ import {
     REVIEW_GIT_INSTRUCTIONS,
     truncate,
 } from "./engine/prompt.js"
-import { executeReviewRound } from "./engine/round.js"
+import { executeReviewRound, reviewRoundDetails } from "./engine/round.js"
 
 const RefSchema = Type.String({
     minLength: 1,
@@ -266,7 +260,7 @@ export function registerStandaloneReview(pi: ExtensionAPI): void {
                 signal,
                 onUpdate: (update) => onUpdate?.({ content: [{ type: "text", text: update }], details: undefined }),
             })
-            return { content: [{ type: "text" as const, text }], details: withView(reviewView(report)) }
+            return { content: [{ type: "text" as const, text }], details: reviewRoundDetails(report, {}) }
         },
     })
 }

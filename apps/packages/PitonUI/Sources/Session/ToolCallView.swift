@@ -13,7 +13,7 @@ struct ToolCallView: View {
 
     var body: some View {
         if let view = call.item.view {
-            DeclaredToolView(call: call, view: view)
+            DeclaredToolView(placement: .call(call), view: view)
         } else {
             byKind
         }
@@ -194,7 +194,8 @@ private struct ToolBlock: View {
     }
 }
 
-/// The calls a script made: each one's status, name, arguments, duration, and error.
+/// The calls a script made: each one's status, name, arguments, duration, and error, and under it the view its result
+/// declared (a review's report), which the script carried.
 private struct NestedCalls: View {
     let calls: [NestedCall]
     @Environment(\.theme) private var theme
@@ -224,6 +225,11 @@ private struct NestedCalls: View {
                             .lineLimit(3)
                             .padding(.leading, theme.space.m)
                             .textSelection(.enabled)
+                    }
+                    if let view = call.view {
+                        DeclaredToolView(placement: .nested, view: view)
+                            .padding(.leading, theme.space.m)
+                            .padding(.vertical, 4)
                     }
                 }
             }

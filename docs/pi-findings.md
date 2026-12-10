@@ -131,7 +131,10 @@ queued message's images are on pi's agent queue, and an extension's queued custo
   only the `codemode` call's `toolResult`.
 - The `codemode` call's updates and end carry `details.calls`: `[{id, name, args, status, durationMs?, error?}]`,
   `args` compact JSON (cut at 200 characters), `status` `running`, `ok`, `error`, or `cancelled`. Its first update
-  has `calls: []`; a call still running has the id `<parent>/?`.
+  has `calls: []`; a call still running has the id `<parent>/?`. A finished call's `id` is the id
+  `ctx.executeTool` returns as `outcome.toolCall.id` (pi 1.5.2 `extensions/codemode/execute.js`), so a wrapper of
+  `ctx.executeTool` can key what it learns of a call by the id `details.calls` lists.
+- The persisted `toolResult` keeps the `details` the tool returned, so fields a wrapper adds to it survive a rebuild.
 - The persisted `toolResult` keeps `details.calls`, and adds `nestedCalls {calls: [{id, name, status, arguments,
   durationMs}], complete}` (pi's record for any tool that calls others).
 

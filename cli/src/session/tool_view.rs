@@ -3,6 +3,9 @@
 //! the apps draw it in place of the tool's kind. It keys on what the result declares, never on the tool's name: any tool
 //! can declare a view the core knows. A view it doesn't know, or one that doesn't match, is no view.
 //!
+//! A `codemode` script carries its calls' views in its own result (`details.views`, by each call's id), as pi keeps no
+//! nested call's result; each of the script's calls then shows its own.
+//!
 //! A tool's code, not the model, writes `details`, so a view is exactly what the tool built; the check here keeps a
 //! client from ever receiving one that's malformed.
 
@@ -54,7 +57,12 @@ pub enum Signoff {
 impl ToolView {
     /// The view a result's `details` declares, when it's one the core knows and it matches.
     pub fn of(details: Option<&Value>) -> Option<ToolView> {
-        let view = details?.get("view")?;
+        Self::declared(details?.get("view")?)
+    }
+
+    /// A declared view, when it's one the core knows and it matches: a result's `view`, or a script's call's in its
+    /// `views`.
+    pub fn declared(view: &Value) -> Option<ToolView> {
         serde_json::from_value(view.clone()).ok()
     }
 }

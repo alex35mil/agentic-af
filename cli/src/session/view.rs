@@ -2776,13 +2776,17 @@ mod tests {
     }
 
     /// A `codemode` script's calls aren't items: pi 1.5.2 marks their events with `parentToolCallId`. The script's call
-    /// lists them from `details.calls`, live and from its persisted result.
+    /// lists them from `details.calls`, live and from its persisted result, each with the view the script carried for
+    /// it (`details.views`): a review's report, and its signoff in the actions.
     #[test]
     fn codemode_lists_its_calls_and_they_are_not_items() {
         let call = json!({"type":"toolCall","id":"cm","name":"codemode","arguments":{"code":"await tools.bash({command:'ls'})"}});
         let assistant = json!({"role":"assistant","content":[call],"timestamp":3});
-        let details =
-            json!({"calls":[{"id":"cm/1","name":"bash","args":"{\"command\":\"ls\"}","status":"ok","durationMs":5}]});
+        let details = json!({
+            "calls":[
+                {"id":"cm/1","name":"bash","args":"{\"command\":\"ls\"}","status":"ok","durationMs":5},
+                {"id":"cm/2","name":"review_task","args":"{}","status":"ok"}],
+            "views":{"cm/2":{"type":"review","findings":[],"signoff":"blocked"}}});
         let content = json!([{"type":"text","text":"Script completed"}]);
         let mut view = View::new(1);
         apply_all(
@@ -2809,8 +2813,12 @@ mod tests {
                 json!({"type":"tool_execution_end","toolCallId":"cm","toolName":"codemode","result":{"content":content,"details":details},"isError":false}),
             ],
         );
-        let expected = json!([{"name":"bash","args":"{\"command\":\"ls\"}","status":"done","duration_ms":5}]);
+        let expected = json!([
+            {"name":"bash","args":"{\"command\":\"ls\"}","status":"done","duration_ms":5},
+            {"name":"review_task","args":"{}","status":"done","view":{"type":"review","findings":[],"signoff":"blocked"}}]);
+        let actions = json!([{"type":"ran"},{"type":"reviewed","signoff":"blocked"}]);
         assert_eq!(view.snapshot(50)["items"][1]["kind"]["calls"], expected);
+        assert_eq!(view.snapshot(50)["items"][1]["actions"], actions);
 
         let result = json!({"role":"toolResult","toolCallId":"cm","toolName":"codemode","content":content,"details":details,"isError":false,"timestamp":4});
         let mut rebuilt = View::new(1);
@@ -2823,6 +2831,7 @@ mod tests {
             &[],
         );
         assert_eq!(rebuilt.snapshot(50)["items"][1]["kind"]["calls"], expected);
+        assert_eq!(rebuilt.snapshot(50)["items"][1]["actions"], actions);
     }
 
     /// A view the result declares goes on the item, live and rebuilt, and stays through a later result without one; an

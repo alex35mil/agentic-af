@@ -119,6 +119,10 @@ pub struct NestedCall {
     /// Its error, without a status prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The view its result declared, which the script carried in its own result (`details.views`, by the call's id):
+    /// pi keeps no nested call's result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<ToolView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -166,7 +170,7 @@ impl ToolKind {
         }
     }
 
-    /// What a result (partial or final) adds: read's line count once it's done, codemode's calls.
+    /// What a result (partial or final) adds: read's line count once it's done, codemode's calls with their views.
     pub fn with_result(&mut self, args: &Value, result: &Value, status: ToolStatus) {
         let details = result.get("details");
         match self {
@@ -182,7 +186,8 @@ impl ToolKind {
             }
             ToolKind::Codemode { calls, .. } => {
                 if let Some(Value::Array(nested)) = details.and_then(|d| d.get("calls")) {
-                    *calls = nested.iter().filter_map(nested_call).collect();
+                    let views = details.and_then(|d| d.get("views"));
+                    *calls = nested.iter().filter_map(|call| nested_call(call, views)).collect();
                 }
             }
             ToolKind::Bash { .. } | ToolKind::Edit { .. } | ToolKind::Write { .. } | ToolKind::Other { .. } => {}
@@ -253,8 +258,14 @@ fn read_lines(args: &Value, result: &Value) -> Option<usize> {
     Some(limit.map_or(lines, |limit| lines.min(limit)))
 }
 
-fn nested_call(call: &Value) -> Option<NestedCall> {
+/// A script's call from its `details.calls` entry, with the view its script carried for it in `views` (by the call's id).
+fn nested_call(call: &Value, views: Option<&Value>) -> Option<NestedCall> {
     let name = call.get("name").and_then(Value::as_str)?.to_string();
+    let view = call
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| views.and_then(|views| views.get(id)))
+        .and_then(ToolView::declared);
     let error = call.get("error").and_then(Value::as_str);
     let (status, error) = match call.get("status").and_then(Value::as_str) {
         Some("running") => (NestedStatus::Running, error),
@@ -275,6 +286,7 @@ fn nested_call(call: &Value) -> Option<NestedCall> {
             .and_then(Value::as_f64)
             .map(|ms| ms.round() as u64),
         error: error.filter(|e| !e.is_empty()).map(str::to_string),
+        view,
     })
 }
 
@@ -296,18 +308,21 @@ pub enum ToolAction {
     Fetched,
     /// A call to an MCP server's tool (`mcp__<server>__<tool>`), by the server, as its name reads ("GitHub").
     Called { server: String },
-    /// A review, by its signoff once its report came back.
-    Reviewed { signoff: Option<Signoff> },
+    /// A review, by its report's signoff: any call whose result declares a review view.
+    Reviewed { signoff: Signoff },
     /// Any other tool, by its name.
     Used { tool: String },
 }
 
 impl ToolAction {
     /// The actions of a call to `name`: one for most, a `codemode` script's calls for it (none while it hasn't made any).
-    /// `view` is what the call declared (a review's report).
+    /// `view` is what the call declared (a review's report); a script's calls carry their own.
     pub fn all(name: &str, kind: &ToolKind, view: Option<&ToolView>) -> Vec<ToolAction> {
         match kind {
-            ToolKind::Codemode { calls, .. } => calls.iter().map(|call| Self::named(&call.name, None)).collect(),
+            ToolKind::Codemode { calls, .. } => calls
+                .iter()
+                .map(|call| Self::named(&call.name, call.view.as_ref()))
+                .collect(),
             ToolKind::Read { .. } => vec![ToolAction::Read],
             ToolKind::Bash { .. } => vec![ToolAction::Ran],
             ToolKind::Edit { path } | ToolKind::Write { path } => vec![ToolAction::Edited { file: file_name(path) }],
@@ -315,8 +330,12 @@ impl ToolAction {
         }
     }
 
-    /// The action of a call known only by its tool's name (a script's call), or an unknown tool's.
+    /// The action of a script's call or an unknown tool's: by the view it declared, else by its tool's name.
     fn named(name: &str, view: Option<&ToolView>) -> ToolAction {
+        match view {
+            Some(ToolView::Review { signoff, .. }) => return ToolAction::Reviewed { signoff: *signoff },
+            None => {}
+        }
         if let Some(rest) = name.strip_prefix("mcp__")
             && let Some((server, _tool)) = rest.split_once("__")
         {
@@ -329,11 +348,6 @@ impl ToolAction {
             "bash" => ToolAction::Ran,
             "web_search" => ToolAction::Searched,
             "fetch" => ToolAction::Fetched,
-            "review" => ToolAction::Reviewed {
-                signoff: view.map(|view| match view {
-                    ToolView::Review { signoff, .. } => *signoff,
-                }),
-            },
             _ => ToolAction::Used { tool: name.to_string() },
         }
     }
@@ -459,14 +473,20 @@ mod tests {
             [],
             "before its script calls anything"
         );
-        // Its script's calls, each by its own name.
+        // Its script's calls, each by its own name, or by the view the script carried for it: a review by its signoff
+        // whatever the tool's name. A view that doesn't match, or one for another call, gives nothing.
+        let review = |signoff: &str| json!({"type": "review", "findings": [], "signoff": signoff});
         let mut script = ToolKind::of("codemode", &json!({"code": "x"}));
         script.with_result(
             &json!({}),
-            &json!({"details": {"calls": [
-                {"id": "c/1", "name": "mcp__github__issue_read", "args": "{}", "status": "ok"},
-                {"id": "c/2", "name": "read", "args": "{}", "status": "ok"},
-                {"id": "c/3", "name": "review_task", "args": "{}", "status": "ok"}]}}),
+            &json!({"details": {
+                "calls": [
+                    {"id": "c/1", "name": "mcp__github__issue_read", "args": "{}", "status": "ok"},
+                    {"id": "c/2", "name": "read", "args": "{}", "status": "ok"},
+                    {"id": "c/3", "name": "review_task", "args": "{}", "status": "ok"},
+                    {"id": "c/4", "name": "review_epic", "args": "{}", "status": "ok"},
+                    {"id": "c/5", "name": "review_task", "args": "{}", "status": "ok"}],
+                "views": {"c/3": review("blocked"), "c/4": review("maybe"), "c/9": review("approved")}}}),
             ToolStatus::Done,
         );
         assert_eq!(
@@ -476,20 +496,38 @@ mod tests {
                     server: "GitHub".into()
                 },
                 ToolAction::Read,
+                ToolAction::Reviewed {
+                    signoff: Signoff::Blocked
+                },
+                ToolAction::Used {
+                    tool: "review_epic".into()
+                },
                 ToolAction::Used {
                     tool: "review_task".into()
                 }
             ]
         );
-        // A review, by its signoff once its report came back.
-        let report = ToolView::of(Some(
-            &json!({"view": {"type": "review", "findings": [], "signoff": "approved"}}),
-        ));
+        let ToolKind::Codemode { calls, .. } = &script else {
+            panic!("codemode")
+        };
+        assert!(
+            matches!(calls[2].view, Some(ToolView::Review { .. })),
+            "the call keeps its view"
+        );
+        // A direct call is a review by the view its result declares, not by its name; without one, it's any tool.
+        let report = ToolView::of(Some(&json!({"view": review("approved")})));
+        for name in ["review", "review_task"] {
+            assert_eq!(
+                ToolAction::all(name, &ToolKind::of(name, &json!({})), report.as_ref()),
+                [ToolAction::Reviewed {
+                    signoff: Signoff::Approved
+                }]
+            );
+        }
         assert_eq!(
-            ToolAction::all("review", &ToolKind::of("review", &json!({})), report.as_ref()),
-            [ToolAction::Reviewed {
-                signoff: Some(Signoff::Approved)
-            }]
+            ToolAction::all("review", &ToolKind::of("review", &json!({})), None),
+            [ToolAction::Used { tool: "review".into() }],
+            "a review without its report yet"
         );
     }
 
@@ -632,6 +670,7 @@ mod tests {
                 status: NestedStatus::Done,
                 duration_ms: Some(13),
                 error: None,
+                view: None,
             }
         );
         assert_eq!(calls[1].status, NestedStatus::Rejected);
