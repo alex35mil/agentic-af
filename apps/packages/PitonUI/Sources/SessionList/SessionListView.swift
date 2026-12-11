@@ -82,7 +82,6 @@ struct SessionListView: View {
                 }
             #endif
         }
-        .safeAreaInset(edge: .top) { LinkBanner(link: store.link, endpoint: store.endpoint) }
         .sheet(item: $history) { project in
             ProjectHistoryView(store: store, project: project.path, name: project.name) { key in
                 history = nil
@@ -416,35 +415,5 @@ extension SessionEntry {
     var displayTitle: String {
         if let title { return title }
         return draft.flatMap { $0.text.split(separator: "\n").first.map(String.init) } ?? "New session"
-    }
-}
-
-struct LinkBanner: View {
-    @Environment(\.theme) private var theme
-    let link: Store.Link
-    let endpoint: Endpoint
-    @Environment(\.typography) private var typography
-
-    var body: some View {
-        switch link {
-        case .connected:
-            EmptyView()
-        case .offline:
-            banner("No network", systemImage: "wifi.slash")
-        case .connecting:
-            banner("Connecting to \(endpoint.label)…", systemImage: "antenna.radiowaves.left.and.right")
-        case .unresponsive:
-            banner("\(endpoint.label) isn't answering…", systemImage: "antenna.radiowaves.left.and.right")
-        case .retrying(let error, let attempt, _):
-            banner("Reconnecting (\(attempt)): \(error)", systemImage: "exclamationmark.triangle")
-        }
-    }
-
-    private func banner(_ text: String, systemImage: String) -> some View {
-        PitonBanner(text, role: .warning, systemImage: systemImage)
-            .lineLimit(2)
-            .padding(.horizontal, theme.space.m)
-            .padding(.vertical, theme.space.xs)
-            .background(theme.base)
     }
 }

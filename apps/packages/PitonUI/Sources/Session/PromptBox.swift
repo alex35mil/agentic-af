@@ -32,6 +32,61 @@ struct QueueEditing {
     let cancel: () -> Void
 }
 
+/// A live session's messages the host doesn't have yet, shown in its box (`UnsentTray`): Edit takes one back into the
+/// box, Delete drops it.
+struct UnsentMessages {
+    let messages: [Store.Outgoing]
+    let edit: (Store.Outgoing) -> Void
+    let delete: (Store.Outgoing) -> Void
+
+    static var none: UnsentMessages { UnsentMessages(messages: [], edit: { _ in }, delete: { _ in }) }
+}
+
+/// What a box says over the conversation, just above it.
+enum BoxNote: Equatable {
+    /// The host or the box refused a change (an image, the text).
+    case refused(String)
+    /// Another device's newer text replaced this box's.
+    case replaced
+}
+
+/// A box's note: at the body size, in a card with a ✕. A refusal is outlined in the danger color.
+private struct BoxNoteView: View {
+    let note: BoxNote
+    let close: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: theme.space.s) {
+            switch note {
+            case .refused(let message):
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.danger.fg)
+                Text(message).foregroundStyle(theme.text)
+            case .replaced:
+                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(theme.dim)
+                Text("Updated from another device").foregroundStyle(theme.secondary)
+            }
+            Spacer(minLength: theme.space.s)
+            Button("Close", systemImage: "xmark", action: close)
+                .buttonStyle(PitonButton(.glyph, role: .quiet, size: .s))
+                .labelStyle(.iconOnly)
+        }
+        .font(theme.typography.content(.body))
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, theme.space.m)
+        .padding(.vertical, theme.space.s)
+        .pitonShape(.m, fill: theme.color("menu.background"), border: border)
+        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+    }
+
+    private var border: Color {
+        switch note {
+        case .refused: theme.danger.fg.opacity(0.55)
+        case .replaced: theme.hairline
+        }
+    }
+}
+
 /// Every session screen's prompt box: one surface with its images (thumbnails, `AttachmentsRow`) and its text, which
 /// grows with its content up to the theme's line count and then scrolls, above the buttons row: + (attach images), then
 /// the `leading` controls (model and thinking, and a new session's where and sandbox or host) on the left, Send (or
@@ -50,7 +105,10 @@ struct PromptBox<Leading: View>: View {
     let placeholder: String
     var state: PromptState = .enabled
     let send: PromptSend
+    var unsent: UnsentMessages = .none
     @ViewBuilder let leading: () -> Leading
+    /// The note the user closed: hidden until another one shows.
+    @State private var closedNote: BoxNote?
     @State private var saving: Task<Void, Never>?
     @FocusState private var focused: Bool
     /// The caret or selection in the text: kept while focus is away (a select's menu), and put back when it returns,
@@ -74,7 +132,7 @@ struct PromptBox<Leading: View>: View {
 
     init(
         store: Store, draft: PromptDraft, images: DraftImages, placeholder: String, state: PromptState = .enabled,
-        send: PromptSend, @ViewBuilder leading: @escaping () -> Leading
+        send: PromptSend, unsent: UnsentMessages = .none, @ViewBuilder leading: @escaping () -> Leading
     ) {
         self.store = store
         self.draft = draft
@@ -82,12 +140,19 @@ struct PromptBox<Leading: View>: View {
         self.placeholder = placeholder
         self.state = state
         self.send = send
+        self.unsent = unsent
         self.leading = leading
         _library = State(initialValue: ImageLibrary(store: store))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.length("prompt.gap")) {
+            if !unsent.messages.isEmpty {
+                UnsentTray(
+                    store: store, messages: unsent.messages, edit: takesBack ? unsent.edit : nil,
+                    delete: unsent.delete)
+                Divider().overlay(theme.hairline)
+            }
             if case .live(_, _, _, let editing?, _) = send {
                 EditingBar(editing: editing)
             }
@@ -101,7 +166,6 @@ struct PromptBox<Leading: View>: View {
                 AttachButton(images: images, opening: actions.promptRequests.images)
                 leading()
                 Spacer(minLength: theme.space.s)
-                status
                 buttons
             }
             .disabled(state == .disabled)
@@ -109,6 +173,10 @@ struct PromptBox<Leading: View>: View {
         .padding(theme.length("prompt.padding"))
         // A neutral outline, focused or not.
         .pitonShape(.m, fill: theme.raised, border: theme.color("prompt.border.color"))
+        // Over the conversation's last lines, just above the box: it moves nothing.
+        .overlay(alignment: .top) { noteLayer }
+        // Once it's over, the same note can show again.
+        .onChange(of: note) { _, now in if now == nil { closedNote = nil } }
         .contentShape(Rectangle())
         // Its keys (⇧⌘M, ⇧⌘T, ⇧⌘A, ⇧⌘I by default) while focus is in it.
         .keymapContext(.prompt)
@@ -317,17 +385,39 @@ struct PromptBox<Leading: View>: View {
         .padding(.top, images.isEmpty ? theme.space.xs : 0)
     }
 
-    /// An image change that didn't happen, the host's refusal of the text, or that another device's text replaced it. A
-    /// text save lost with the connection isn't shown: the store sends it again.
-    @ViewBuilder private var status: some View {
-        if let problem = images.problem {
-            Text(problem.description).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg)
-                .lineLimit(1)
-        } else if let refusal = draft.refusal {
-            Text(refusal.message).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
-        } else if draft.replaced {
-            Text("Updated from another device").font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
-                .lineLimit(1)
+    /// What the box has to say: an image change that didn't happen, the host's refusal of the text, or that another
+    /// device's text replaced it. A text save lost with the connection isn't one: the store sends it again.
+    private var note: BoxNote? {
+        if let problem = images.problem { return .refused(problem.description) }
+        if let refusal = draft.refusal { return .refused(refusal.message) }
+        if draft.replaced { return .replaced }
+        return nil
+    }
+
+    /// The note, floating just above the box until closed (or, for another device's text, for the theme's toast
+    /// duration); a new note shows again.
+    @ViewBuilder private var noteLayer: some View {
+        if let note, note != closedNote {
+            BoxNoteView(note: note) { closedNote = note }
+                .alignmentGuide(.top) { $0[.bottom] + theme.space.s }
+                .transition(.opacity)
+                .task(id: note) {
+                    switch note {
+                    case .refused: return
+                    case .replaced:
+                        try? await Task.sleep(for: .seconds(theme.number("toast.duration")))
+                        if !Task.isCancelled { closedNote = note }
+                    }
+                }
+        }
+    }
+
+    /// An unsent message can come back into the box (Edit) only while it holds nothing that it would replace.
+    private var takesBack: Bool {
+        guard state == .enabled, draft.text.isEmpty, images.isEmpty else { return false }
+        switch send {
+        case .live(_, _, _, nil, _): return true
+        case .live, .first: return false
         }
     }
 

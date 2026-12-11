@@ -70,6 +70,16 @@ public struct UnsentWork: Codable, Sendable, Equatable {
         }
     }
 
+    /// How many images wait for upload, across every box.
+    public var imageCount: Int {
+        entries.reduce(0) { count, entry in
+            switch entry {
+            case .attach: count + 1
+            case .message, .detach, .text: count
+            }
+        }
+    }
+
     /// The images waiting for `draft`, in the order they were attached.
     public func images(of draft: String) -> [UnsentImage] {
         entries.compactMap { entry in
@@ -169,6 +179,21 @@ public struct UnsentWork: Codable, Sendable, Equatable {
         }
     }
 
+    /// Takes message `id` back: removed and returned when the host can't have it (`Outgoing.withdrawable`); nil, and
+    /// kept, when a send of it may have reached pi, or it's gone.
+    mutating func withdraw(message id: String) -> Store.Outgoing? {
+        guard
+            let index = entries.firstIndex(where: { entry in
+                switch entry {
+                case .message(let message): message.id == id
+                case .attach, .detach, .text: false
+                }
+            }), case .message(let message) = entries[index], message.withdrawable
+        else { return nil }
+        entries.remove(at: index)
+        return message
+    }
+
     /// Changes a message (its state).
     mutating func update(message id: String, _ change: (inout Store.Outgoing) -> Void) {
         for index in entries.indices {
@@ -198,7 +223,7 @@ public struct UnsentWork: Codable, Sendable, Equatable {
         return false
     }
 
-    /// The next entry to deliver: the oldest, skipping messages that failed (they wait for Retry or Discard).
+    /// The next entry to deliver: the oldest, skipping messages that failed (they wait for Retry or Delete).
     var next: UnsentEntry? {
         entries.first { entry in
             switch entry {

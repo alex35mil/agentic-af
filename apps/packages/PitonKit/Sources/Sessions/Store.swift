@@ -284,7 +284,7 @@ public final class Store {
             let probe = Task { await connection.probe(reason: reason.rawValue) }
             let replacing: Task<Void, Never>? =
                 switch reason {
-                case .foreground:
+                case .foreground, .user:
                     Task { [weak self] in
                         try? await Task.sleep(for: liveness.replaceAfter)
                         guard !Task.isCancelled else { return }
@@ -482,7 +482,7 @@ public final class Store {
         public enum State: Sendable, Equatable, Codable {
             /// On its way, or waiting for the connection to come back; it's re-sent then.
             case sending
-            /// The daemon or pi refused it. `retry` sends it again; `discard` drops it.
+            /// The daemon or pi refused it. `retry` sends it again; `withdraw` takes it back.
             case failed(String)
         }
 
@@ -493,9 +493,43 @@ public final class Store {
         public let mode: SendMode
         /// The prompt box's draft: its images go with the message (the host reads them when it sends).
         public let draft: String?
-        /// How many images went with it, to show.
-        public let images: Int
+        /// The ids of the images that go with it, from the box's draft: what Delete removes.
+        public let images: [String]
         public internal(set) var state: State
+        /// Whether a send of it may have been written to a connection: set and kept on the device before the write. A
+        /// written message whose reply was lost may have reached pi, so it can't be taken back (`withdraw`).
+        public internal(set) var written: Bool
+
+        public init(
+            id: String, session: SessionKey, text: String, mode: SendMode, draft: String?, images: [String],
+            state: State = .sending, written: Bool = false
+        ) {
+            self.id = id
+            self.session = session
+            self.text = text
+            self.mode = mode
+            self.draft = draft
+            self.images = images
+            self.state = state
+            self.written = written
+        }
+
+        /// Whether the user can take it back (`Store.withdraw`): the host can't have it, because no send of it was ever
+        /// written, or the host refused it.
+        public var withdrawable: Bool {
+            switch state {
+            case .failed: true
+            case .sending: !written
+            }
+        }
+    }
+
+    /// What taking an unsent message back is for.
+    public enum Withdrawal: Sendable, Equatable {
+        /// It goes back into its box: its images stay in the draft.
+        case edit
+        /// It's dropped, with its images.
+        case delete
     }
 
     /// The outbox's messages for `session`.
@@ -510,12 +544,11 @@ public final class Store {
     /// Sending ends the session's draft, on the host and here: a save of the box's text the host hasn't confirmed yet is
     /// dropped, so it can't bring the sent text back as the draft after a reconnect.
     public func send(
-        _ session: SessionKey, text: String, mode: SendMode = .prompt, draft: String? = nil, images: Int = 0,
+        _ session: SessionKey, text: String, mode: SendMode = .prompt, draft: String? = nil, images: [String] = [],
         at: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)
     ) {
         let message = Outgoing(
-            id: UUID().uuidString, session: session, text: text, mode: mode, draft: draft, images: images,
-            state: .sending)
+            id: UUID().uuidString, session: session, text: text, mode: mode, draft: draft, images: images)
         unsentWork.send(message, at: at)
         diagnostics.record(
             "outbox.queued message=\(message.id) session=\(session) mode=\(mode.rawValue)", detail: .info)
@@ -534,10 +567,23 @@ public final class Store {
         deliverOutbox()
     }
 
-    public func discard(_ message: Outgoing.ID) {
-        guard let found = outbox.first(where: { $0.id == message }) else { return }
-        unsentWork.answered(.message(found))
+    /// Takes an unsent message back, for `purpose`: the message, or nil when it may have reached pi already (a send of
+    /// it was written and its reply lost) or is gone. It's sent again then, and the daemon passes it on once. Deleting
+    /// removes its images from its draft too, in order (the last one removes a draft without text). The draft's text is
+    /// its box's to save: text typed since the send is newer than the message's.
+    public func withdraw(_ message: Outgoing.ID, for purpose: Withdrawal) -> Outgoing? {
+        guard let withdrawn = unsentWork.withdraw(message: message) else { return nil }
+        diagnostics.record("outbox.withdrawn message=\(message) purpose=\(purpose)", detail: .info)
+        switch purpose {
+        case .edit:
+            break
+        case .delete:
+            if let draft = withdrawn.draft {
+                for image in withdrawn.images { detach(image: image, from: draft) { _ in } }
+            }
+        }
         persist()
+        return withdrawn
     }
 
     /// The task sending the outbox, if one is running.
@@ -615,7 +661,7 @@ public final class Store {
         case .refused(let reason):
             switch entry {
             case .message(let message):
-                // It waits, failed, for Retry or Discard.
+                // It waits, failed, for Retry or Delete.
                 unsentWork.update(message: message.id) { $0.state = .failed(reason) }
             case .attach(let image):
                 unsentWork.answered(entry)
@@ -627,6 +673,11 @@ public final class Store {
             case .text:
                 // The box's next change shows why (a text save) or finds the image already gone (a removal).
                 unsentWork.answered(entry)
+            }
+        case .lost(.notSent):
+            // Never written: the host can't have it, and it can still be taken back unless an earlier send went out.
+            if case .message(let message) = entry, !message.written {
+                unsentWork.update(message: message.id) { $0.written = false }
             }
         case .lost:
             break
@@ -648,6 +699,11 @@ public final class Store {
     private func send(_ entry: UnsentEntry, over connection: Connection) async throws -> Draft? {
         switch entry {
         case .message(let message):
+            // Recorded as maybe with pi before it goes, so a kill or a lost reply can't let the user take it back.
+            if !message.written {
+                unsentWork.update(message: message.id) { $0.written = true }
+                await persist().value
+            }
             try await connection.sendMessage(
                 message.session, text: message.text, mode: message.mode, id: message.id, draft: message.draft)
             return nil

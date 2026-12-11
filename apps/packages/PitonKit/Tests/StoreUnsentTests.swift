@@ -209,7 +209,7 @@ private func image(_ id: String, draft: String = "box") -> UnsentImage {
     let fake = daemon()
     let store = store(fake, root)
     store.attach(image("i1"), data: Data([1])) { _ in }
-    store.send(1, text: "look", draft: "box", images: 1)
+    store.send(1, text: "look", draft: "box", images: ["i1"])
     store.start()
     defer { store.stop() }
     try await until { store.outbox.isEmpty && store.waitingImages(of: "box").isEmpty }
@@ -236,6 +236,104 @@ private func image(_ id: String, draft: String = "box") -> UnsentImage {
     try await until { fake.transports.count == 2 && store.unsentWork.isEmpty }
     let second = fake.transports[1]
     #expect(await second.types().filter { $0.hasPrefix("draft.") } == ["draft.detach"])
+}
+
+/// A message sent while offline can be taken back: Delete drops it and its images, and nothing reaches the host.
+@Test @MainActor func deletingAMessageSentOfflineDropsItAndItsImages() async throws {
+    let root = scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fake = daemon()
+    let store = store(fake, root)
+    store.attach(image("i1"), data: Data([1])) { _ in }
+    store.send(1, text: "look", draft: "box", images: ["i1"])
+    let message = try #require(store.outbox.first)
+    #expect(message.withdrawable)
+    #expect(store.withdraw(message.id, for: .delete) == message)
+    #expect(store.unsentWork.isEmpty, "its image never left the device: it just goes")
+    store.start()
+    defer { store.stop() }
+    try await until { store.link == .connected }
+    let transport = try #require(fake.last)
+    #expect(await transport.types().filter { $0.hasPrefix("draft.") || $0 == "session.send" } == [])
+    try await until { await onDisk(root).isEmpty }
+}
+
+/// A box sent with images leaves its text on the host for the host to drop with the message. Deleting the message
+/// removes its images, then the box saves its emptied text, so nothing of it stays.
+@Test @MainActor func deletingAMessageClearsItsDraftsTextOnTheHost() async throws {
+    let root = scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fake = daemon()
+    let store = store(fake, root)
+    let box = PromptDraft(store: store, target: .session(1), key: "box", existing: "look at this")
+    store.attach(image("i1"), data: Data([1])) { _ in }
+    // Sent with its image: the box empties without saving, as `LiveBox.send` does.
+    store.send(1, text: "look at this", draft: "box", images: ["i1"])
+    box.edit("")
+    let message = try #require(store.outbox.first)
+    #expect(store.withdraw(message.id, for: .delete) == message)
+    #expect(await box.commit() == .lost, "offline: kept, and sent once connected")
+    store.start()
+    defer { store.stop() }
+    try await until { store.unsentWork.isEmpty && fake.last != nil }
+    let transport = try #require(fake.last)
+    let saves = await transport.received.filter { $0.type == "draft.save" }
+    #expect(saves.map { $0.json["text"]?.string } == [""])
+    #expect(await transport.count("session.send") == 0)
+}
+
+/// Edit takes a message back and keeps its images waiting for its box.
+@Test @MainActor func editingAMessageSentOfflineKeepsItsImages() async throws {
+    let root = scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = store(daemon(), root)
+    store.attach(image("i1"), data: Data([1])) { _ in }
+    store.send(1, text: "look", draft: "box", images: ["i1"])
+    let message = try #require(store.outbox.first)
+    #expect(store.withdraw(message.id, for: .edit) == message)
+    #expect(store.outbox.isEmpty)
+    #expect(store.waitingImages(of: "box").map(\.id) == ["i1"])
+}
+
+/// A message whose send went out and whose reply was lost may be with pi: it can't be taken back, and goes again.
+@Test @MainActor func aMessageWhoseSendWentOutCantBeTakenBack() async throws {
+    let root = scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fake = daemon()
+    let store = store(fake, root)
+    store.start()
+    defer { store.stop() }
+    try await until { store.link == .connected }
+    let first = try #require(fake.last)
+    await first.setAnswer { type, _ in type == "session.send" ? .none : .ok(.object([:])) }
+    store.send(1, text: "hello")
+    try await until { await first.count("session.send") == 1 }
+    let message = try #require(store.outbox.first)
+    #expect(message.written)
+    #expect(!message.withdrawable)
+    #expect(store.withdraw(message.id, for: .delete) == nil)
+    #expect(await onDisk(root).messages.first?.written == true, "kept as written before it went")
+    await first.close()
+    try await until { fake.transports.count == 2 && store.outbox.isEmpty }
+    #expect(await fake.transports[1].count("session.send") == 1, "sent again on the next connection")
+}
+
+/// A refused message can be taken back, whether or not its send went out.
+@Test @MainActor func aRefusedMessageCanBeTakenBack() async throws {
+    let root = scratch()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fake = daemon()
+    let store = store(fake, root)
+    store.start()
+    defer { store.stop() }
+    try await until { store.link == .connected }
+    await fake.last?.setAnswer { type, _ in type == "session.send" ? .refused("no such session") : .ok(.object([:])) }
+    store.send(1, text: "nowhere")
+    try await until { if case .failed = store.outbox.first?.state { true } else { false } }
+    let message = try #require(store.outbox.first)
+    #expect(message.withdrawable)
+    #expect(store.withdraw(message.id, for: .delete) == message)
+    #expect(store.outbox.isEmpty)
 }
 
 /// What a store that never connected left on the device reaches the host from the next one, once each.

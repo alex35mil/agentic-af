@@ -552,7 +552,7 @@ struct IntegrationTests {
             state: { "\(store.outbox)" },
             { if case .failed = store.outbox.first?.state { true } else { false } })
         let failed = try #require(store.outbox.first)
-        store.discard(failed.id)
+        #expect(store.withdraw(failed.id, for: .delete) == failed)
         #expect(store.outbox.isEmpty)
         await local.close()
     }
@@ -579,7 +579,7 @@ struct IntegrationTests {
                 id: "relaunch-img", draft: "relaunch-box", target: .session(session), mimeType: "image/png", at: 1),
             data: png
         ) { _ in }
-        closed?.send(session, text: "with an image", draft: "relaunch-box", images: 1)
+        closed?.send(session, text: "with an image", draft: "relaunch-box", images: ["relaunch-img"])
         let other = NewSession(project: daemon.workspace.path, checkout: .source, mode: .host).target
         await #expect(throws: Connection.RequestError.notSent) {
             try await closed?.saveDraft(key: "kept", target: other, text: "typed offline", at: 5)

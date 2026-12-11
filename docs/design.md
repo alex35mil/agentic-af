@@ -1431,6 +1431,23 @@ time, or by message id); reads are retried once on the next connection; watches 
 changes fail, saying which of the two happened. A prompt box shows the host's refusals (`DraftRefusal`), not a change
 lost to a drop: that one is sent again, and the link says what happened.
 
+The apps show the link over every screen (`Sessions/LinkNotice.swift`, drawn by `.linkNotice(store)` at each window's
+root), floating, so nothing moves when it comes and goes: a 2 pt line along the window's top edge (under the status
+bar), its color and motion the state (connecting, an accent sweep; not answering, a warning pulse; reconnecting, a
+warning sweep; no network, steady danger), and under it a chip with the words and a countdown to the next attempt.
+Connected shows nothing; connecting shows only after 1 s, so a quick connection doesn't flash; an attempt while a
+problem shows stays that outage. The chip stays as long as the problem; its ✕ closes it until another problem (or a
+tap on the line), and "Connected" shows for 2 s after a problem. A tap on the chip opens the details: the host, the
+attempt and its error, what waits on this device, and Reconnect now (`wake(.user)`). A Mac host's words name its
+daemon ("Daemon not running"), and it never shows no network.
+
+A box shows its session's unsent messages (not the queue: those the host has) in a tray at its top, "Not sent" while
+the link is down, "Sending" while it goes, or refused with the reason; once the host has one, it shows in the
+conversation. Edit takes one back into the empty box, with its images (still in its draft), and Delete drops it with
+them; both only for a message the host can't have: never written to a connection (recorded on the device before each
+write), or refused. One whose send went out and whose reply was lost goes again. A box's refusals and "Updated from
+another device" float just above it, over the conversation, instead of in its controls row.
+
 What the host hasn't confirmed is one queue in the store (`Sessions/UnsentWork.swift`), in the order the user made it:
 messages, images added to or removed from a box, and a box's text (the last save of each). It's delivered oldest
 first, one at a time, whenever the link is connected: the host gets a box's images before the message that sends them,
@@ -2110,7 +2127,7 @@ app leaves the foreground (iOS, in a background task) or quits (the Mac app wait
 main thread, and the newest always wins. Answered entries leave the file, and an empty queue removes the folder. A
 file that doesn't decode or has another version is moved aside with its images, and the app starts with none. There's
 no host check: session keys are never reused, so a kept message for a session the host doesn't have is refused and
-stays in the outbox, not sent, for Retry or Discard.
+stays in its box's tray, not sent, for Retry or Delete.
 
 #### A new or second Mac
 

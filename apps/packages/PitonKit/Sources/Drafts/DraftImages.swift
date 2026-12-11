@@ -66,7 +66,7 @@ public final class DraftImages {
         self.attached = attached
         self.queue = queue
         self.now = now
-        resume()
+        restore()
     }
 
     /// The images of `draft`'s box, through `store`.
@@ -77,8 +77,9 @@ public final class DraftImages {
         onCreated = { [weak draft] in draft?.created() }
     }
 
-    /// Images an earlier run left waiting for this box show, and the box hears what becomes of them.
-    private func resume() {
+    /// Images waiting for this box's draft show, and the box hears what becomes of them: ones an earlier run left, or
+    /// an unsent message's, taken back into the box (Edit).
+    public func restore() {
         for image in queue.waitingImages(of: key) where !waiting.contains(where: { $0.id == image.id }) {
             waiting.append(Waiting(id: image.id, mimeType: image.mimeType, data: nil))
             let id = image.id

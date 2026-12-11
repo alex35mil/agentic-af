@@ -10,8 +10,9 @@ Records are `info` or `debug`, and the logging level decides which are kept.
 
 **Info** is the default: essential lifecycle/connection events and failures only. These also go to small rotating files
 so agents can investigate an earlier incident, including the connection's liveness (`liveness.unresponsive`,
-`liveness.responsive`, `liveness.dead`), replacements, `store.offline`/`store.online`, and the unsent work
-(`unsent.loaded`, `unsent.taken`, `unsent.refused`, `unsent.lost`). Detailed timing, network-path, ping/pong, snapshot,
+`liveness.responsive`, `liveness.dead`), replacements, `store.offline`/`store.online`, `store.retry_now` (its `reason`:
+`foreground`, `network`, or `user` for Reconnect now), and the unsent work (`unsent.loaded`, `unsent.taken`,
+`unsent.refused`, `unsent.lost`, `outbox.withdrawn` for Edit or Delete). Detailed timing, network-path, ping/pong, snapshot,
 and outbox traces are omitted. The collector makes **no device calls** at Info.
 
 The apps' files take a burst of 60 lines at once, then 20 a second: a reconnect's 30-odd lines are all kept, and a
