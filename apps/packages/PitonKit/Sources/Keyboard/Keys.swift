@@ -110,6 +110,26 @@ public enum Key: String, CaseIterable, Sendable, Hashable {
         }
     }
 
+    /// What a focused text field does with this key pressed without ⌘, ⌃, or ⌥ (⇧ when `shifted`); nil for a key a
+    /// field leaves to the app: ↩ (a field's submit, or the prompt box's send), ⇥, and the function keys.
+    public func fieldUse(shifted: Bool) -> FieldUse? {
+        switch self {
+        case .a, .b, .c, .d, .e, .f, .g, .h, .i, .j, .k, .l, .m, .n, .o, .p, .q, .r, .s, .t, .u, .v, .w, .x, .y, .z,
+            .digit0, .digit1, .digit2, .digit3, .digit4, .digit5, .digit6, .digit7, .digit8, .digit9, .minus,
+            .equal, .leftBracket, .rightBracket, .backslash, .semicolon, .quote, .comma, .period, .slash, .grave,
+            .space:
+            .types
+        case .delete, .forwardDelete: .edits
+        // ⇧↩ breaks the prompt box's line.
+        case .return: shifted ? .edits : nil
+        case .up, .down, .left, .right, .home, .end, .pageUp, .pageDown: .moves
+        case .escape: .dismisses
+        case .tab, .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12, .f13, .f14, .f15, .f16, .f17, .f18,
+            .f19, .f20:
+            nil
+        }
+    }
+
     /// How the key is shown when the layout's own character isn't known, or for a key without one.
     public var symbol: String {
         switch self {

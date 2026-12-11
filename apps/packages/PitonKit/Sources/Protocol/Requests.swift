@@ -148,10 +148,17 @@ public enum Request: Sendable, Hashable {
             if newBlock { fields["new_block"] = .bool(true) }
             fields["changes"] = .array(
                 changes.map { change in
+                    func json(_ action: KeyAction) -> JSON {
+                        switch action {
+                        case .action(let action): .string(action.rawValue)
+                        case .off: .bool(false)
+                        }
+                    }
                     let binding: JSON =
-                        switch change.binding {
-                        case .some(.action(let action)): .string(action.rawValue)
-                        case .some(.off): .bool(false)
+                        switch change.value {
+                        case .some(.every(let action)): json(action)
+                        case .some(.perKind(let kinds)):
+                            .object(Dictionary(uniqueKeysWithValues: kinds.map { ($0.key.rawValue, json($0.value)) }))
                         case nil: .null
                         }
                     return .object(["sequence": .string(change.sequence.description), "binding": binding])

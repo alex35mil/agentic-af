@@ -126,7 +126,11 @@ public struct KeyboardSettings: View {
         let active = recording?.field == field
         PitonShortcutField(
             content: active ? .recording(recording?.chords ?? []) : .keys(shortcut.binding.sequence),
-            detail: shortcut.binding.context != field.action.context ? shortcut.binding.context.title : nil,
+            // The deeper context it's bound in, and, for a row action bound for one of its kinds only, which.
+            detail: [
+                shortcut.binding.context != field.action.context ? shortcut.binding.context.title : nil,
+                Self.kindNote(shortcut.binding, field.action, keymap),
+            ].compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
             warning: shortcut.issue,
             record: {
                 startRecording(
@@ -169,7 +173,16 @@ public struct KeyboardSettings: View {
         let issue: String?
     }
 
-    /// Every sequence that runs `action` in its context or a context inside it, on this device, with what's wrong.
+    /// Which kinds a shortcut works on, when its action has several and the key runs it for only some: "Folders only".
+    static func kindNote(_ binding: ActiveBinding, _ action: AppAction, _ keymap: Keymap) -> String? {
+        guard action.rowKinds.count > 1 else { return nil }
+        let kinds = keymap.kinds(running: action, on: binding.sequence, at: binding.context)
+        guard !kinds.isEmpty, kinds.count < action.rowKinds.count else { return nil }
+        return kinds.map(\.title).joined(separator: ", ") + " only"
+    }
+
+    /// Every sequence that runs `action` in its context or a context inside it, on this device, with what's wrong: one
+    /// per sequence (a key bound for two of its kinds is one shortcut).
     private func shortcuts(for action: AppAction, _ keymap: Keymap) -> [Shortcut] {
         var seen: Set<KeySequence> = []
         var out: [Shortcut] = []
@@ -182,17 +195,38 @@ public struct KeyboardSettings: View {
         return out
     }
 
+    /// Whether a block's binding is one Reset takes for `action`: the action's own, or a `false` on one of its default
+    /// sequences for rows it acts on.
+    private static func resets(_ binding: KeymapBinding, _ action: AppAction, defaults: Set<KeySequence>) -> Bool {
+        switch binding.action {
+        case .action(let bound): return bound == action
+        case .off:
+            guard defaults.contains(binding.sequence) else { return false }
+            switch binding.scope {
+            case .every: return true
+            case .kind(let kind): return action.rowKinds.contains(kind)
+            }
+        }
+    }
+
     /// The entries Reset removes: in the blocks Settings writes for the action's contexts and the "Applies to" devices,
-    /// the action's bindings and the `false`s for its default sequences.
+    /// the action's bindings and the `false`s for its default sequences. A key bound per kind loses only this action's
+    /// kinds; the other kinds' entries stay.
     private func resetChanges(_ action: AppAction, _ keymap: Keymap) -> [(KeymapContext, [KeymapChange])] {
         let defaults = defaults(of: action)
         return action.context.descendantsAndSelf.compactMap { context in
             guard let index = keymap.targetBlock(context, target),
                 let block = keymap.layers.first(where: { $0.1 == .file(index) })?.0
             else { return nil }
-            let changes = block.bindings.filter { sequence, binding in
-                binding == .action(action) || (binding == .off && defaults.contains(sequence))
-            }.map { KeymapChange($0.0, nil) }
+            let reset = block.bindings.filter { Self.resets($0, action, defaults: defaults) }
+            var seen: Set<KeySequence> = []
+            let changes = reset.filter { seen.insert($0.sequence).inserted }.map { binding in
+                // Only the kinds this key does this action's thing for: another action's kind on it stays.
+                let kinds = action.rowKinds.filter { kind in
+                    reset.contains { $0.sequence == binding.sequence && $0.scope.covers(kind) }
+                }
+                return keymap.change(binding.sequence, to: nil, for: kinds, in: context, device: target)
+            }
             return changes.isEmpty ? nil : (context, changes)
         }
     }
@@ -206,22 +240,30 @@ public struct KeyboardSettings: View {
         let targets = Set(action.context.descendantsAndSelf.compactMap { keymap.targetBlock($0, target) })
         let elsewhere = keymap.layers.contains { block, source in
             guard case .file(let index) = source, !targets.contains(index) else { return false }
-            return block.bindings.contains { sequence, binding in
-                binding == .action(action) || (binding == .off && defaults.contains(sequence))
-            }
+            return block.bindings.contains { Self.resets($0, action, defaults: defaults) }
         }
         return elsewhere ? "Also changed by other blocks in your file, which Reset leaves" : nil
     }
 
     private func defaults(of action: AppAction) -> Set<KeySequence> {
-        Set(Keymap.defaults.flatMap(\.bindings).filter { $0.1 == .action(action) }.map(\.0))
+        Set(Keymap.defaults.flatMap(\.bindings).filter { $0.action == .action(action) }.map(\.sequence))
+    }
+
+    /// Why a key a text field uses can't be bound here.
+    static func describe(_ use: FieldUse) -> String {
+        switch use {
+        case .types: "a plain key types into the field here: add ⌘, ⌃, or ⌥"
+        case .edits: "it edits the field's text here: add ⌘, ⌃, or ⌥"
+        case .moves: "it moves the caret or the selection here: add ⌘, ⌃, or ⌥"
+        case .dismisses: "it closes or cancels here: add ⌘, ⌃, or ⌥"
+        }
     }
 
     static func describe(_ issue: KeymapIssue) -> String {
         switch issue {
         case .outsideContext: "Not bound: it can't run there"
         case .reserved: "Not bound: the system uses it"
-        case .plainKey: "Not bound: it needs ⌘, ⌃, or ⌥ here"
+        case .fieldKey(let use): "Not bound: \(describe(use))"
         case .prefixClash(let other): "Not bound: clashes with \(KeyEquivalents.display(other))"
         case .unmarkedOverride(let other): "Takes it from \(other.title) (add override = true to silence)"
         }
@@ -287,7 +329,7 @@ public struct KeyboardSettings: View {
                 "\(KeyEquivalents.display(sequence)) is \(other.title)'s (\(context.title)) on \(Self.name(device)). Remove it there first."
             case .reserved(let device):
                 "\(KeyEquivalents.display(sequence)) is taken by the system on \(Self.name(device))."
-            case .plainKey: "Start with ⌘, ⌃, or ⌥: here a plain key would type into the text field."
+            case .fieldKey(let use): "Not here: \(Self.describe(use))."
             case .outsideContext: "\(action.title) can't run in \(pending.context.title)."
             }
         if let refusal {
@@ -306,7 +348,9 @@ public struct KeyboardSettings: View {
             let removal = keymap.removal(of: old, applyingTo: target)
             edits.append((removal.context, removal.device, removal.appendBlock, [removal.change]))
         }
-        let add = KeymapChange(sequence, .action(action))
+        // The key's whole new value in that block: this action for its kinds, the other kinds' entries kept.
+        let add = keymap.change(
+            sequence, to: .action(action), for: action.rowKinds, in: pending.context, device: target)
         // One write when the removal and the new shortcut go to the same block.
         if let first = edits.first, first.context == pending.context, first.device == target, !first.newBlock {
             edits[0].changes.append(add)
@@ -375,6 +419,10 @@ public struct KeyboardSettings: View {
         case .ipad: "iPad"
         }
     }
+}
+
+extension String {
+    fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 extension KeymapContext {

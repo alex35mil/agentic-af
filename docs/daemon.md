@@ -284,13 +284,21 @@ bindings = {
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`, `picker`, `prompt`, `inspector`; absent: the window), an optional `device`, an optional `override`,
+`conversation`, `picker`, `prompt`, `inspector`, and inside `picker` each picker's own: `projects`, `tracker`,
+`workers`, `command_palette`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
 `rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `switch_session`, `next_session`,
-`previous_session`; in `picker`, every picker's `picker_secondary`, `picker_tertiary`, `picker_actions`,
-`picker_menu`, the new-session project row's `new_session_existing_worker`, and the new-session flow's
-`change_project` (⌘O); in `conversation` (so from its prompt box too), the conversation's `scroll_lines_up` and
+`previous_session`; in `picker`, every picker's `picker_actions` (⌘K) and `picker_menu` (⇧⌘K), the new-session flow's
+`change_project` (⌘O), and the session picker's `session_open` (↩); in `projects`, a project row's `project_continue`
+(↩: where the flow's entry goes), `project_new_worker` (⌘↩), `project_source` (⌥↩), `project_tracker_issue` (⌃↩),
+`project_existing_worker` (⌥⌘↩), `project_favorite`, and `project_select_folder` (←, in the folder tree), a folder row's
+`folder_toggle` (↩), `folder_open` (→), and `folder_close` (←), and both kinds' `copy_path`, `copy_home_path`, and
+`copy_name`; in `tracker`, a new item's `item_start` (↩) and `item_edit_prompt` (⌘↩), a started item's (a worker is
+for it) `item_switch_to_session` (↩) and `item_new_session_in_worker` (⌘↩), both kinds' `item_open_page`,
+`item_copy_link`, `item_open_board`, and `item_copy_board_link`, and the page's `tracker_new_empty_session`, `tab_next`
+(→), and `tab_previous` (←); `worker_open_prompt` (↩) in `workers`; `palette_run` (↩) in `command_palette`; in
+`conversation` (so from its prompt box too), the conversation's `scroll_lines_up` and
 `scroll_lines_down` (15 lines, ⌥⌘↑ and ⌥⌘↓), `scroll_line_up` and `scroll_line_down` (⇧⌥⌘↑ and ⇧⌥⌘↓),
 `scroll_to_first_response` and `scroll_to_last_response` (the latest turn's, ⌥⌘← and ⌥⌘→), and `scroll_to_bottom`
 (⌥⌘B); in `prompt`, a prompt box's
@@ -300,9 +308,16 @@ queued message closest to it), and `cancel_edit` (Esc: while a queued message is
 in `inspector`, `close_inspector` (Esc: back to the session; ⌘W closes it too, and can't be rebound),
 `toggle_inspector_view` (⇥: a diagram's drawing or source), and `copy_inspected` (⌘C on the Mac, the Edit menu's, so
 not a binding: copies what the Inspector shows unless text is selected, which ⌘C copies as usual; bind it to another
-key to add one)) or `false` to turn the sequence off there. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
+key to add one)) or `false` to turn the sequence off there. In `projects` and `tracker`, whose rows come in kinds
+(`project` and `folder`; `new` and `started`), a binding may instead be a table from kind to an action or `false`, so
+one key runs each kind's own action: `return = { project = "project_continue", folder = "folder_toggle" }`. A kind
+left out keeps what other blocks give it; a plain name binds every kind its action has, and `false` every kind. The
+file fails on a table of kinds anywhere else or a kind its context doesn't have. A chord is modifiers (`control`, `option`, `shift`, `command`, any order) and one key
 named by its US-layout position (`k`, `f5`, `left_bracket`, `delete`, `down`), joined by `+`; a sequence is chords
-separated by spaces. The deepest context wins, then the more specific device, then the later block. An unknown name,
+separated by spaces. The deepest context wins, then the more specific device, then the later block, per key and kind.
+Where a field takes typing (the window, the conversation, a prompt box, a picker), a key without ⌘, ⌃, or ⌥ that
+types, edits, or closes isn't bound; ↩ and ⇥ are, and an arrow only for an action that gives it back when it can't
+run (the folder and tab actions, the prompt box's `edit_queued`). An unknown name,
 a chord that doesn't parse, or one sequence bound twice in a block fails the file. Conflicts and keys taken from
 another action without `override` are shown in Settings > Keyboard, which also edits the blocks: it writes `bindings`
 one per line, as above (a TOML 1.1 multi-line inline table), and lays out a one-line `bindings = { … }` that way the

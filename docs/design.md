@@ -1059,30 +1059,33 @@ while choosing.
 
 New Session (⌘N) opens the new-session flow, built for a new worker, as a picker: favorites and recent projects (the
 project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
-its folders closed: → opens a folder and ← closes it, ← on a project selects its folder, a click on a chevron
-toggles it. A project listed above shows in the tree only inside an open folder. Every picker grows with its rows up
+its folders closed: ↩ or a click opens or closes a folder (`folder_toggle`), → opens it and ← closes it (`folder_open`,
+`folder_close`), ← on a project selects its folder (`project_select_folder`), a click on a chevron toggles it. The
+arrows' actions give the keys back to the field's caret while a query is typed. A project listed above shows in the tree only inside an open folder. Every picker grows with its rows up
 to `picker.height` of the window, then scrolls. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
-under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row, ↩
-continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an empty prompt in a
-new worker or the source, ⌥⌘↩ (`new_session_existing_worker`, in the `picker` context) one in an existing worker,
-and ⌘K lists them all. Two more entries skip ahead for the project on screen: New Empty Session (⇧⌘N,
+under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row (`projects` context), ↩
+(`project_continue`) continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an
+empty prompt in a new worker or the source, ⌃↩ its tracker step, ⌥⌘↩ (`project_existing_worker`) one in an existing
+worker, and ⌘K lists them all. Two more entries skip ahead for the project on screen: New Empty Session (⇧⌘N,
 `new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
 `next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step, on
-Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with ↩
-doing that instead of Continue. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
+Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with
+`project_continue` doing that instead, titled for it (Empty Prompt, Tracker Issue…); under the tracker entries the row
+has no separate tracker action. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
 step the user took, and on the root closes the flow, so a flow that skipped ahead never shows the projects on Esc
 (cancelling the trust question there closes it too). Change Project (⌘O in the `picker` context, `change_project`,
 also in a step's ⇧⌘K menu) shows the projects over the current step; choosing one goes on as the entry does, and Esc
 returns to the step below. The tracker step has two tabs next to its field, Priority and Recent (with incoming
-pull requests), both fetched at once: → and ← switch them while the field is empty. Its menu (⇧⌘K) offers New
+pull requests), both fetched at once: → and ← (`tab_next`, `tab_previous`) switch them while the field is empty. Its menu (⇧⌘K) offers New
 Empty Session for the project, and an item's ⌘K its links: open or copy its page, and its board pane when it's on the
 GitHub Project board. Typing hides the tabs and filters both lists' items at once, each once;
 after a pause the
 host's search (`tracker.search`) adds what they don't have, under them (the last results stay while the next search
 runs). An item's ↩ (Start) creates its session at once from the item's `prompt`, in a new worker, as a submit would
 (a failure leaves the text in the box with the error); ⌘↩ (Edit Prompt) opens the prompt to edit first. `#12`,
-`ENG-12`, or a pasted link finds its item even when a worker is for it: that row's ↩ switches to the
-worker's latest session, and its second action opens a new session in that worker. It lists items only: an empty
+`ENG-12`, or a pasted link finds its item even when a worker is for it: such a row is a started item, whose ↩
+(`item_switch_to_session`) switches to the worker's latest session and ⌘↩ (`item_new_session_in_worker`) opens a new
+session in that worker; with no session there yet, ↩ does nothing and a click opens the new session. It lists items only: an empty
 prompt is New Empty Session's or a project row's ⌘↩. A line under the picker's field sweeps while it waits on the
 host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no conversation yet, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
@@ -1793,13 +1796,21 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   Level ⇧⌘T, Attach Images ⇧⌘A open its selects and file picker as a click does; Select Images ⇧⌘I focuses its
   images), and `inspector` (the Inspector, active while it shows whatever focus says: Close Inspector on Esc, Toggle
   Inspector View on ⇥; ⌘W closes it, and on the Mac ⌘C copies what it shows unless text is selected (then the Edit
-  menu copies the selection), both before the window and Edit menus). The tree is fixed in code; a diff view or picker adds a case under the context it
+  menu copies the selection), both before the window and Edit menus), and `picker` (any picker: ⌘T's directly) with
+  each picker's own inside it, from its page while it's the topmost modal: `projects`, `tracker`, `workers`,
+  `command_palette`. The tree is fixed in code; a diff view or picker adds a case under the context it
   lives in. An action can be bound in its context or any context inside it (Stop Session on `x` in the list).
+- **Row kinds:** a picker whose rows differ declares kinds (`PickerRowKind`: `projects` has `project` and `folder`,
+  `tracker` has `new` and `started`), each row says its kind, and each row action says the kinds it acts on. A key
+  there can run each kind's own action (↩ continues on a project and opens a folder), so every action is named for
+  what it does. Resolution takes the selected row's kind (`Keymap.resolve(_:on:kind:)`); a binding for one kind and
+  one for every row layer by the same precedence, per key and kind.
 - **The keymap is blocks.** `Keymap.defaults` is one list of blocks in Swift; the user's `[[keyboard.shortcuts]]`
   blocks in `config.client.toml` (all devices', sent in `daemon.state`, cached for offline start) follow it. A block
   has an optional `context` (an array of names, matching when each is on the focus path in order; absent: the
   window), an optional `device` (`mac`, `mobile`, `iphone`, `ipad`), an optional `override = true`, and `bindings`
-  from a key sequence to an action's name or `false` (off). Several keys may run one action. Conditions beyond
+  from a key sequence to an action's name or `false` (off), or, where rows come in kinds, a table from kind to either.
+  A plain name of a row action binds the kinds it has. Several keys may run one action. Conditions beyond
   context and device (Zed's expressions) will be block fields.
 - **Precedence:** of the blocks matching the focus path and this device, the deepest context wins, then the more
   specific device (`ipad` over `mobile` over none), then the later block (the file's after the defaults).
@@ -1818,6 +1829,11 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   In `conversation` (so from its prompt box too), scrolling the conversation on screen: 15 lines up and down ⌥⌘↑ and
   ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
   ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
+  In `picker`, Show Actions ⌘K, Show Menu ⇧⌘K, Change Project ⌘O, and the session picker's ↩. In `projects`, a project's
+  Continue ↩, New Worker ⌘↩, Source ⌥↩, Tracker Issue ⌃↩, Existing Worker ⌥⌘↩, and Select Its Folder ←; a folder's
+  Open or Close ↩, Open →, Close ←. In `tracker`, a new item's Start ↩ and Edit Prompt ⌘↩, a started item's Switch to
+  Its Session ↩ and New Session in Its Worker ⌘↩, and the tabs on → and ←. ↩ in `workers` and `command_palette`.
+  Favorites, the copy and link actions, and the tracker menu's New Empty Session have no key.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
@@ -1830,23 +1846,29 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   menus and the focused view, so a context's `false` or override always wins over a menu's shortcut. On iOS the
   window registers hidden shortcuts for the active first chords (a plain key only while its context has focus), and
   while a sequence is pending an invisible view takes first responder so typing can't reach the composer.
-- **Issues,** shown in Settings: a binding outside its action's context, one whose first chord is reserved, a plain
-  first key (no ⌘, ⌃, or ⌥, function keys excepted) in a context that holds text (Return excepted in `prompt`, where
-  it types nothing: it sends), or a sequence that's both bound and
-  the prefix of another active binding isn't bound. A user binding that takes a key an earlier layer gives another
+- **Issues,** shown in Settings: a binding outside its action's context or kinds, one whose first chord is reserved,
+  a first key a focused field uses (`FieldUse`: one without ⌘, ⌃, or ⌥ that types, edits (⌫, ⌦, ⇧↩), moves (the
+  arrows, Home, End, Page keys), or closes (Esc), in a context that holds text; ↩, ⇥, and function keys are free, and
+  a key that moves, edits, or closes may go to an action that gives it back when it can't run), or a sequence that's
+  both bound and the prefix of another active binding isn't bound. Settings says which of them it is. A user binding that takes a key an earlier layer gives another
   action still applies, with a warning unless its block says `override = true`.
 - **Reserved chords:** the system's (⌘Tab, ⌘Space, screenshots, ⌃ + arrows on the Mac) and the standard app-menu and
   text-editing ones (⌘Q, ⌘H, ⌘W, ⌘M, ⌘,, the Find menu, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A). Shortcuts the user defined in
   System Settings aren't read.
 - **Command palette** (⌘P; a toolbar button on iOS): a picker over what can run on the focus path it was opened
-  from, each action a row with every shortcut it has there as keycaps; ↩ runs it.
+  from, each action a row with every shortcut it has there as keycaps; ↩ (`palette_run`) runs it.
 - **Pickers** (`PitonPicker`, its state `PickerModel` in PitonKit): a search field over sectioned two-line rows,
   and a footer with the picker's own menu on the left (when it has one) and the selected row's primary action and
-  its actions menu on the right. A row's actions fill the slots in order: ↩ runs the first (the field's submit), the
-  `picker` context's `picker_secondary` (⌘↩) and `picker_tertiary` (⌥↩) the next two; `picker_actions` (⌘K)
-  lists them all, `picker_menu` (⇧⌘K) opens the picker's menu. Esc closes an open menu, else goes back a step
-  (a step keeps its own query and selection), else closes; ⌘W closes. The topmost picker registers with the
-  window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal.
+  its actions menu on the right. Every row and page-menu entry is a keymap action (`PickerAction.action`); a key runs
+  what it's bound to on the page's context and the selected row's kind, and does nothing on a row without that action.
+  A row action's place sets its default key only: first ↩, then ⌘↩, ⌥↩, ⌃↩, written out in `Keymap.defaults`. ↩ is a
+  real binding: the field's submit runs it, and a click runs it too (the row's first action when nothing is on ↩); on
+  the Mac ⌘-click and ⌥-click run the ⌘↩ and ⌥↩ actions (⌃-click is the right click). In ⌘K and the footer the
+  actions bound to ↩, ⌘↩, ⌥↩, ⌃↩ come first, in that order, and every other keeps its declared place, bound or not.
+  `picker_actions` (⌘K) lists them all, `picker_menu` (⇧⌘K) opens the picker's menu. Esc closes an open menu, else
+  goes back a step (a step keeps its own query and selection), else closes; ⌘W closes. The topmost picker registers
+  with the window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal; on iOS
+  its chords are hidden shortcuts, a key whose action gives it back only while that action can run.
 - **Modals close with Esc and ⌘W,** every one: the palette, pickers (new session), sheets, the window's dialog
   (`ActionHandler.dialog`: the trust question, a new worker's protected files), the stop confirmation, the image
   viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
@@ -1860,7 +1882,9 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   shortcut is checked for every device the target covers: a conflict (the same sequence, or a prefix of it either way,
   for another action in an overlapping context) is refused, naming the other action. Removing (×) deletes the key
   from Settings' own block, or writes `false` in the binding's own context for devices at least as specific as its
-  block's, so the `false` wins. Reset (↺) removes the action's keys and `false`s from Settings' blocks. Edits go through `keyboard.edit`, which changes
+  block's, so the `false` wins. Reset (↺) removes the action's keys and `false`s from Settings' blocks. A row action's
+  key is written for its kinds: Settings works out the key's whole new value (keeping the other kinds' entries, a
+  plain name when that alone says it), and a shortcut bound for one of several kinds says which. Edits go through `keyboard.edit`, which changes
   the last block with exactly that context and device and no `override` (or appends one) and leaves the user's other
   blocks and comments as written.
 

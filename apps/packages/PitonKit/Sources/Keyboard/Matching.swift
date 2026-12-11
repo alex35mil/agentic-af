@@ -72,9 +72,10 @@ public enum BindingCheck: Sendable, Hashable {
     case outsideContext
     /// The system or a standard menu takes its first chord on `device`.
     case reserved(ClientDevice)
-    /// Its first chord has no ⌘, ⌃, or ⌥ in a context that holds text.
-    case plainKey
-    /// `action`, bound in `context`, already uses the sequence (or one that starts it, or that it starts) on `device`.
+    /// Its first chord has no ⌘, ⌃, or ⌥ in a context that holds text, and the field uses it.
+    case fieldKey(FieldUse)
+    /// `action`, bound in `context`, already uses the sequence (or one that starts it, or that it starts) on `device`,
+    /// for rows the new binding is for too.
     case conflict(AppAction, KeymapContext, ClientDevice)
 }
 
@@ -85,14 +86,19 @@ extension Keymap {
     ) -> BindingCheck {
         if !context.isWithin(action.context) { return .outsideContext }
         let first = sequence.first
-        if context.takesTyping(first, for: action) { return .plainKey }
-        // Every path the new binding is active on: its context's and each one inside it.
+        if let use = context.refusal(first, for: action) { return .fieldKey(use) }
+        // Every path the new binding is active on (its context's and each one inside it), with each row kind it's for
+        // there: the action's own kinds, or every kind of a picker whose rows have them.
         let paths = KeymapContext.allCases.filter { $0.isWithin(context) }.map(\.path)
         for device in target.devices where action.devices.contains(device) {
             if device.reservedChords.contains(first) { return .reserved(device) }
             let keymap = Keymap(file: file, device: device)
             for path in paths {
-                for other in keymap.active(on: path) {
+                let kinds: [PickerRowKind?] =
+                    action.rowKinds.isEmpty
+                    ? (path.last?.rowKinds.isEmpty ?? true ? [nil] : path.last!.rowKinds.map { $0 })
+                    : action.rowKinds.filter { path.contains($0.context) }.map { $0 }
+                for other in kinds.flatMap({ keymap.active(on: path, kind: $0) }) {
                     guard case .action(let otherAction) = other.binding, otherAction != action else { continue }
                     if other.sequence == sequence || other.sequence.extends(sequence.chords)
                         || sequence.extends(other.sequence.chords)
@@ -107,8 +113,52 @@ extension Keymap {
 }
 
 /// Where Settings' edits go: the block the daemon writes for a context and device (the last with exactly those and no
-/// `override`), and how to take a shortcut away.
+/// `override`), what a key's whole new value is there, and how to take a shortcut away.
 extension Keymap {
+    /// The kinds `sequence` runs `action` for in `block`, in the action's order.
+    public func kinds(running action: AppAction, on sequence: KeySequence, in block: KeymapBlock) -> [PickerRowKind] {
+        let bound = block.bindings.filter { $0.sequence == sequence && $0.action == .action(action) }
+        return action.rowKinds.filter { kind in bound.contains { $0.scope.covers(kind) } }
+    }
+
+    /// The kinds `sequence` runs `action` for on its context's path, as resolved (`active`): which rows a shortcut
+    /// works on.
+    public func kinds(running action: AppAction, on sequence: KeySequence, at context: KeymapContext) -> [PickerRowKind]
+    {
+        action.rowKinds.filter { kind in
+            active(on: context.path, kind: kind).contains { $0.sequence == sequence && $0.binding == .action(action) }
+        }
+    }
+
+    /// `sequence`'s value in the block Settings writes for `context` and `device`, when it has one.
+    public func currentValue(_ sequence: KeySequence, in context: KeymapContext, device: BlockDevice?) -> KeyValue? {
+        guard let index = targetBlock(context, device),
+            let block = layers.first(where: { $0.1 == .file(index) })?.0 ?? file[index].parsed().block
+        else { return nil }
+        let bindings = block.bindings.filter { $0.sequence == sequence }
+        if let every = bindings.first(where: { $0.scope == .every }) { return .every(every.action) }
+        var kinds: [PickerRowKind: KeyAction] = [:]
+        for binding in bindings {
+            if case .kind(let kind) = binding.scope { kinds[kind] = binding.action }
+        }
+        return KeyValue.simplest(kinds)
+    }
+
+    /// The change that makes `sequence` run `value` (nil: nothing of its own) for the rows of `kinds` in the block
+    /// for `context` and `device`, keeping what the key does there for other kinds. No kinds: every row.
+    public func change(
+        _ sequence: KeySequence, to value: KeyAction?, for kinds: [PickerRowKind], in context: KeymapContext,
+        device: BlockDevice?
+    ) -> KeymapChange {
+        guard !kinds.isEmpty else { return KeymapChange(sequence, value.map(KeyValue.every)) }
+        var current = currentValue(sequence, in: context, device: device)
+        for kind in kinds {
+            current =
+                current.map { $0.setting(kind, to: value) }
+                ?? value.flatMap { KeyValue.simplest([kind: $0]) }
+        }
+        return KeymapChange(sequence, current)
+    }
     /// The file index of the block written for `context` and `device`, if there's one.
     public func targetBlock(_ context: KeymapContext, _ device: BlockDevice?) -> Int? {
         let path = Array(context.path.dropFirst()).map(\.rawValue)
@@ -135,16 +185,40 @@ extension Keymap {
         }
         let device = rank(wanted) >= rank(binding.block.device) ? wanted : binding.block.device
         let target = targetBlock(binding.context, device)
+        // The rows it's taken from: the kinds this key runs this action for in its own block (a plain name covering
+        // two kinds goes from both), never another action's kind on the same key.
+        let kinds: [PickerRowKind] =
+            switch (binding.binding, binding.scope) {
+            case (.action(let action), _) where !action.rowKinds.isEmpty:
+                kinds(running: action, on: binding.sequence, in: binding.block)
+            case (_, .kind(let kind)): [kind]
+            case (.action, .every), (.off, .every): []
+            }
+        let off = { self.change(binding.sequence, to: .off, for: kinds, in: binding.context, device: device) }
         switch binding.source {
         case .defaults:
-            return (binding.context, device, KeymapChange(binding.sequence, .off), false)
+            return (binding.context, device, off(), false)
         case .file(let index):
             let own = binding.block.device == device && target == index
-            if own { return (binding.context, device, KeymapChange(binding.sequence, nil), false) }
+            if own {
+                return (
+                    binding.context, device,
+                    change(binding.sequence, to: nil, for: kinds, in: binding.context, device: device), false
+                )
+            }
             // The same context and device: a target before the source loses on order.
             let sameLevel = binding.block.device == device
             let before = target.map { $0 < index } ?? false
-            return (binding.context, device, KeymapChange(binding.sequence, .off), sameLevel && before)
+            // A `false` in a new block holds only these kinds; in Settings' own block, it joins what's there.
+            let appended = sameLevel && before
+            let change =
+                appended
+                ? KeymapChange(
+                    binding.sequence,
+                    kinds.isEmpty
+                        ? .every(.off) : KeyValue.simplest(Dictionary(uniqueKeysWithValues: kinds.map { ($0, .off) })))
+                : off()
+            return (binding.context, device, change, appended)
         }
     }
 }

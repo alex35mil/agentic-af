@@ -3671,7 +3671,9 @@ mod tests {
                     keyboard_shortcuts: toml::from_str::<crate::config::model_client_file_for_tests::ClientFile>(
                         "[[keyboard.shortcuts]]\nbindings = { \"command+k\" = \"command_palette\", \"command+p\" = false }\n\n\
                          [[keyboard.shortcuts]]\ncontext = [\"session_list\"]\ndevice = \"ipad\"\noverride = true\n\
-                         bindings = { j = \"next_session\", \"Command+J x\" = \"stop_session\" }\n",
+                         bindings = { j = \"next_session\", \"Command+J x\" = \"stop_session\" }\n\n\
+                         [[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\n\
+                         bindings = { return = { project = \"project_continue\", folder = false } }\n",
                     )
                     .unwrap()
                     .keyboard
@@ -3772,6 +3774,10 @@ mod tests {
                 "keyboard.json",
                 json!({
                     "contexts": crate::config::KEYBOARD_CONTEXTS,
+                    "row_kinds": crate::config::KEYBOARD_ROW_KINDS
+                        .iter()
+                        .map(|(context, kinds)| (*context, *kinds))
+                        .collect::<std::collections::BTreeMap<_, _>>(),
                     "actions": crate::config::KEYBOARD_ACTIONS,
                     "modifiers": crate::config::Modifier::ALL.map(crate::config::Modifier::name),
                     "keys": crate::config::KEY_NAMES,

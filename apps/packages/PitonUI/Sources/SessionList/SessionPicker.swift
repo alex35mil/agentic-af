@@ -13,7 +13,7 @@ struct SessionPicker: View {
 
     init(handler: ActionHandler) {
         self.handler = handler
-        _model = State(initialValue: PickerModel(Self.page(handler: handler)))
+        _model = State(initialValue: PickerModel(Self.page(handler: handler), keymap: handler.keymap))
     }
 
     var body: some View {
@@ -39,7 +39,7 @@ struct SessionPicker: View {
                 accessories: [.badge(live.status.label, tone(live.status))],
                 keywords: [project, session.checkout.label] + [reference].compactMap { $0 },
                 actions: [
-                    PickerAction("Show", systemImage: "arrow.right") { [weak handler] in
+                    PickerAction(.sessionOpen, title: "Show", systemImage: "arrow.right") { [weak handler] in
                         handler?.switchingSession = false
                         handler?.select(session.key)
                     }
@@ -52,7 +52,7 @@ struct SessionPicker: View {
                 subtitle: subtitle(project, reference), accessories: [.badge("Draft", .quiet)],
                 keywords: [project] + [prompt?.session.checkout.label, reference].compactMap { $0 },
                 actions: [
-                    PickerAction("Open", systemImage: "arrow.right") { [weak handler] in
+                    PickerAction(.sessionOpen, title: "Open", systemImage: "arrow.right") { [weak handler] in
                         handler?.switchingSession = false
                         if let prompt { handler?.selected = .newSession(prompt) }
                     }

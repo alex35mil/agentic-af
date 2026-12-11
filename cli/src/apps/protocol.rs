@@ -348,43 +348,19 @@ pub enum TrustDecisionWire {
     Declined,
 }
 
-/// One change of `keyboard.edit`: `binding` is an action's name, `false`, or `null` (remove the key).
+/// One change of `keyboard.edit`: `binding` is the key's whole new value, as the file takes it (an action's name,
+/// `false`, or an object of row kinds), or `null` (remove the key).
 #[derive(Debug, Deserialize)]
 pub struct KeyboardChangeWire {
     pub sequence: crate::config::KeySequence,
-    pub binding: KeyboardBindingWire,
-}
-
-#[derive(Debug)]
-pub enum KeyboardBindingWire {
-    Action(crate::config::ActionName),
-    Off,
-    Remove,
-}
-
-impl<'de> Deserialize<'de> for KeyboardBindingWire {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        match serde_json::Value::deserialize(deserializer)? {
-            serde_json::Value::Null => Ok(KeyboardBindingWire::Remove),
-            serde_json::Value::Bool(false) => Ok(KeyboardBindingWire::Off),
-            serde_json::Value::String(name) => crate::config::ActionName::parse(&name)
-                .map(KeyboardBindingWire::Action)
-                .map_err(D::Error::custom),
-            serde_json::Value::Bool(true)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::Array(_)
-            | serde_json::Value::Object(_) => Err(D::Error::custom("expected an action's name, false, or null")),
-        }
-    }
+    pub binding: Option<crate::config::Binding>,
 }
 
 impl From<KeyboardChangeWire> for crate::config::BindingChange {
     fn from(wire: KeyboardChangeWire) -> Self {
         let value = match wire.binding {
-            KeyboardBindingWire::Action(action) => crate::config::BindingEdit::Action(action),
-            KeyboardBindingWire::Off => crate::config::BindingEdit::Off,
-            KeyboardBindingWire::Remove => crate::config::BindingEdit::Remove,
+            Some(binding) => crate::config::BindingEdit::Set(binding),
+            None => crate::config::BindingEdit::Remove,
         };
         crate::config::BindingChange {
             sequence: wire.sequence,
@@ -506,5 +482,31 @@ mod tests {
             matches!(&request, ViewRequest::SessionToolDiff { session: 4, call_id } if call_id == "c1"),
             "{request:?}"
         );
+    }
+
+    #[test]
+    fn keyboard_edits_carry_names_false_tables_of_kinds_and_removals() {
+        use crate::config::{Binding, BindingChange, BindingEdit};
+        let request = parse(serde_json::json!({
+            "id": 1, "type": "keyboard.edit", "context": ["picker", "projects"],
+            "changes": [
+                {"sequence": "return", "binding": {"project": "project_continue", "folder": false}},
+                {"sequence": "command+c", "binding": "copy_path"},
+                {"sequence": "command+x", "binding": false},
+                {"sequence": "command+y", "binding": null},
+            ]
+        }));
+        let ViewRequest::KeyboardEdit { changes, .. } = request else {
+            panic!("{request:?}");
+        };
+        let changes: Vec<BindingChange> = changes.into_iter().map(Into::into).collect();
+        assert!(matches!(&changes[0].value, BindingEdit::Set(Binding::PerKind(kinds)) if kinds.len() == 2));
+        assert!(matches!(&changes[1].value, BindingEdit::Set(Binding::Every(_))));
+        assert!(matches!(&changes[2].value, BindingEdit::Set(Binding::Every(_))));
+        assert!(matches!(&changes[3].value, BindingEdit::Remove));
+        let bad = serde_json::from_value::<ViewEnvelope>(serde_json::json!({
+            "id": 2, "type": "keyboard.edit", "changes": [{"sequence": "return", "binding": "fly"}]
+        }));
+        assert!(bad.is_err());
     }
 }

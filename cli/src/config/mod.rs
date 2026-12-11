@@ -26,7 +26,10 @@ use std::path::PathBuf;
 pub use self::model::{
     client as model_client_file_for_tests,
     client::ColumnWidth,
-    keyboard::{ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier},
+    keyboard::{
+        ACTIONS as KEYBOARD_ACTIONS, CONTEXTS as KEYBOARD_CONTEXTS, KEYS as KEY_NAMES, Modifier,
+        ROW_KINDS as KEYBOARD_ROW_KINDS,
+    },
     level::LevelKind,
     tables::{SandboxTable, TrustTable},
     theme as theme_value,
@@ -44,7 +47,7 @@ pub use self::{
         duration::{ConfigDuration, Timeout},
         grants::{GrantEntry, GrantFilter, Grants},
         key::Location,
-        keyboard::{ActionName, BlockDevice, ContextName, KeySequence, KeymapBlock},
+        keyboard::{Binding, BlockDevice, ContextName, KeySequence, KeymapBlock},
         paths::{AGENTS_DIR, LOCAL_DIR, PITON_DIR, Paths, Scope, Sharing, expand_home, home},
         tables::{
             AllGrant, ClaudeCodeOptions, ClaudeLogin, CommandGrant, CommandPattern, CommandRuntime, Effect, FileAccess,

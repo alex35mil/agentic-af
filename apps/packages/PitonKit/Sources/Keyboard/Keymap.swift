@@ -54,20 +54,99 @@ extension Optional where Wrapped == BlockDevice {
     public var devices: [ClientDevice] { ClientDevice.allCases.filter { covers($0) } }
 }
 
-/// What a sequence does in a block: run an action, or nothing (turning off what another layer binds).
+/// What a sequence does for the rows it applies to: run an action, or nothing (turning off what another layer binds).
 public enum KeyAction: Sendable, Hashable {
     case action(AppAction)
     case off
 }
 
-/// One change of a `keyboard.edit`: set `sequence` to `binding`, or remove it from the block (nil).
+/// Which rows a binding applies to: every row (and wherever rows don't come in kinds), or one kind's.
+public enum RowScope: Sendable, Hashable {
+    case every
+    case kind(PickerRowKind)
+
+    /// Whether it applies on a row of `kind` (nil: no row, or rows without kinds).
+    public func covers(_ kind: PickerRowKind?) -> Bool {
+        switch (self, kind) {
+        case (.every, _): true
+        case (.kind(let mine), .some(let kind)): mine == kind
+        case (.kind, nil): false
+        }
+    }
+}
+
+/// A key's whole value in a block, as the file writes it: one action (or `false`) for every row, or one per kind.
+public enum KeyValue: Sendable, Hashable {
+    case every(KeyAction)
+    case perKind([PickerRowKind: KeyAction])
+
+    /// The bindings it makes: a plain name of a row action binds each kind the action has; anything else binds every
+    /// row.
+    public var scoped: [(RowScope, KeyAction)] {
+        switch self {
+        case .every(.off): return [(.every, .off)]
+        case .every(.action(let action)):
+            let kinds = action.rowKinds
+            return kinds.isEmpty ? [(.every, .action(action))] : kinds.map { (.kind($0), .action(action)) }
+        case .perKind(let kinds):
+            return PickerRowKind.allCases.compactMap { kind in kinds[kind].map { (.kind(kind), $0) } }
+        }
+    }
+
+    /// The value with `kind`'s entry set to `action` (nil: removed), written as simply as it reads: a plain name when
+    /// that alone binds exactly these kinds, nil when nothing's left.
+    public func setting(_ kind: PickerRowKind, to action: KeyAction?) -> KeyValue? {
+        var kinds: [PickerRowKind: KeyAction] = [:]
+        for (scope, value) in scoped {
+            switch scope {
+            case .kind(let k): kinds[k] = value
+            case .every: for k in kind.context.rowKinds { kinds[k] = value }
+            }
+        }
+        kinds[kind] = action
+        return KeyValue.simplest(kinds)
+    }
+
+    /// One action for every row.
+    public static func action(_ action: AppAction) -> KeyValue { .every(.action(action)) }
+
+    /// A table of kinds as simply as it reads.
+    public static func simplest(_ kinds: [PickerRowKind: KeyAction]) -> KeyValue? {
+        guard !kinds.isEmpty else { return nil }
+        let actions = Set(kinds.values)
+        if actions.count == 1, let only = actions.first {
+            switch only {
+            case .action(let action) where Set(action.rowKinds) == Set(kinds.keys): return .every(only)
+            case .off where Set(kinds.keys) == Set(kinds.keys.first.map { $0.context.rowKinds } ?? []):
+                return .every(.off)
+            case .action, .off: break
+            }
+        }
+        return .perKind(kinds)
+    }
+}
+
+/// One change of a `keyboard.edit`: set `sequence` to `value`, or remove it from the block (nil).
 public struct KeymapChange: Sendable, Hashable {
     public let sequence: KeySequence
-    public let binding: KeyAction?
+    public let value: KeyValue?
 
-    public init(_ sequence: KeySequence, _ binding: KeyAction?) {
+    public init(_ sequence: KeySequence, _ value: KeyValue?) {
         self.sequence = sequence
-        self.binding = binding
+        self.value = value
+    }
+}
+
+/// One binding of a block: a sequence, the rows it applies to, and what it does.
+public struct KeymapBinding: Sendable, Hashable {
+    public let sequence: KeySequence
+    public let scope: RowScope
+    public let action: KeyAction
+
+    public init(_ sequence: KeySequence, _ action: KeyAction, scope: RowScope = .every) {
+        self.sequence = sequence
+        self.scope = scope
+        self.action = action
     }
 }
 
@@ -84,12 +163,12 @@ public struct KeymapBlock: Sendable, Hashable {
     public var device: BlockDevice?
     /// Its bindings take keys from other actions on purpose: no warning.
     public var overrides: Bool
-    /// In file order.
-    public var bindings: [(KeySequence, KeyAction)]
+    /// In file order; a key bound per kind is one binding per kind.
+    public var bindings: [KeymapBinding]
 
     public init(
         context: [KeymapContext] = [], device: BlockDevice? = nil, overrides: Bool = false,
-        bindings: [(KeySequence, KeyAction)]
+        bindings: [KeymapBinding]
     ) {
         self.context = context
         self.device = device
@@ -97,19 +176,16 @@ public struct KeymapBlock: Sendable, Hashable {
         self.bindings = bindings
     }
 
-    public static func == (a: KeymapBlock, b: KeymapBlock) -> Bool {
-        a.context == b.context && a.device == b.device && a.overrides == b.overrides
-            && a.bindings.map(\.0) == b.bindings.map(\.0) && a.bindings.map(\.1) == b.bindings.map(\.1)
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(context)
-        hasher.combine(device)
-        hasher.combine(overrides)
-        for (sequence, binding) in bindings {
-            hasher.combine(sequence)
-            hasher.combine(binding)
-        }
+    /// A block of plain values, each expanded as the file's would be (`KeyValue.scoped`).
+    public init(
+        context: [KeymapContext] = [], device: BlockDevice? = nil, overrides: Bool = false,
+        values: [(KeySequence, KeyValue)]
+    ) {
+        self.init(
+            context: context, device: device, overrides: overrides,
+            bindings: values.flatMap { sequence, value in
+                value.scoped.map { KeymapBinding(sequence, $0.1, scope: $0.0) }
+            })
     }
 
     /// The context a binding applies in: the last name of its path, or `app`.
@@ -138,7 +214,14 @@ public struct KeymapBlockWire: Codable, Sendable, Hashable {
     /// Sorted by key: a block can't bind one sequence twice, so order inside it never decides anything.
     public let bindings: [(String, BindingWire)]
 
+    /// A key's value as written: an action's name, `false`, or a table of row kinds (sorted by kind).
     public enum BindingWire: Sendable, Hashable {
+        case action(String)
+        case off
+        case perKind([String: ActionWire])
+    }
+
+    public enum ActionWire: Sendable, Hashable {
         case action(String)
         case off
     }
@@ -161,13 +244,25 @@ public struct KeymapBlockWire: Codable, Sendable, Hashable {
         device = try c.decodeIfPresent(String.self, forKey: .device)
         overrides = try c.decodeIfPresent(Bool.self, forKey: .overrides) ?? false
         let raw = try c.decodeIfPresent([String: JSON].self, forKey: .bindings) ?? [:]
+        let fail = { (key: String) in
+            DecodingError.dataCorruptedError(
+                forKey: .bindings, in: c, debugDescription: "\(key): expected an action's name, false, or row kinds")
+        }
         bindings = try raw.sorted { $0.key < $1.key }.map { key, value in
             switch value {
-            case .string(let name): (key, .action(name))
-            case .bool(false): (key, .off)
-            case .null, .bool, .integer, .number, .array, .object:
-                throw DecodingError.dataCorruptedError(
-                    forKey: .bindings, in: c, debugDescription: "\(key): expected an action's name or false")
+            case .string(let name): return (key, .action(name))
+            case .bool(false): return (key, .off)
+            case .object(let kinds):
+                var out: [String: ActionWire] = [:]
+                for (kind, value) in kinds {
+                    switch value {
+                    case .string(let name): out[kind] = .action(name)
+                    case .bool(false): out[kind] = .off
+                    case .null, .bool, .integer, .number, .array, .object: throw fail(key)
+                    }
+                }
+                return (key, .perKind(out))
+            case .null, .bool, .integer, .number, .array: throw fail(key)
             }
         }
     }
@@ -182,6 +277,14 @@ public struct KeymapBlockWire: Codable, Sendable, Hashable {
             switch value {
             case .action(let name): object[key] = .string(name)
             case .off: object[key] = .bool(false)
+            case .perKind(let kinds):
+                object[key] = .object(
+                    kinds.mapValues { value in
+                        switch value {
+                        case .action(let name): .string(name)
+                        case .off: .bool(false)
+                        }
+                    })
             }
         }
         try c.encode(JSON.object(object), forKey: .bindings)
@@ -203,7 +306,8 @@ public struct KeymapBlockWire: Codable, Sendable, Hashable {
     }
 
     /// The block, with what this app can't read: a block with an unknown context or device is dropped whole, a
-    /// binding with an unreadable sequence or an unknown action is dropped alone.
+    /// binding with an unreadable sequence, an unknown action, or an unknown kind is dropped alone (one kind of a
+    /// table alone).
     public func parsed() -> (block: KeymapBlock?, unknown: [String]) {
         var unknown: [String] = []
         var context: [KeymapContext] = []
@@ -218,29 +322,49 @@ public struct KeymapBlockWire: Codable, Sendable, Hashable {
             guard let parsed = BlockDevice(rawValue: name) else { return (nil, ["device \(name)"]) }
             device = parsed
         }
-        var bindings: [(KeySequence, KeyAction)] = []
+        var values: [(KeySequence, KeyValue)] = []
         for (key, value) in self.bindings {
             guard let sequence = try? KeySequence(parsing: key) else {
                 unknown.append(key)
                 continue
             }
-            switch value {
-            case .off: bindings.append((sequence, .off))
-            case .action(let name):
-                guard let action = AppAction(rawValue: name) else {
-                    unknown.append("\(key) = \(name)")
-                    continue
+            func action(_ wire: ActionWire, _ label: String) -> KeyAction? {
+                switch wire {
+                case .off: return .off
+                case .action(let name):
+                    guard let action = AppAction(rawValue: name) else {
+                        unknown.append("\(label) = \(name)")
+                        return nil
+                    }
+                    return .action(action)
                 }
-                bindings.append((sequence, .action(action)))
+            }
+            switch value {
+            case .off: values.append((sequence, .every(.off)))
+            case .action(let name):
+                if let parsed = action(.action(name), key) { values.append((sequence, .every(parsed))) }
+            case .perKind(let kinds):
+                var parsed: [PickerRowKind: KeyAction] = [:]
+                for (name, wire) in kinds.sorted(by: { $0.key < $1.key }) {
+                    guard let kind = PickerRowKind(rawValue: name), context.last?.rowKinds.contains(kind) == true
+                    else {
+                        unknown.append("\(key).\(name)")
+                        continue
+                    }
+                    if let value = action(wire, "\(key).\(name)") { parsed[kind] = value }
+                }
+                if !parsed.isEmpty { values.append((sequence, .perKind(parsed))) }
             }
         }
-        return (KeymapBlock(context: context, device: device, overrides: overrides, bindings: bindings), unknown)
+        return (KeymapBlock(context: context, device: device, overrides: overrides, values: values), unknown)
     }
 }
 
 /// One binding in effect, with where it comes from.
 public struct ActiveBinding: Sendable, Hashable {
     public let sequence: KeySequence
+    /// The rows it applies to.
+    public let scope: RowScope
     public let binding: KeyAction
     /// The context it applies in.
     public let context: KeymapContext
@@ -261,12 +385,12 @@ public enum Resolution: Sendable, Hashable {
 
 /// Why a binding isn't bound, or is bound with a warning.
 public enum KeymapIssue: Sendable, Hashable {
-    /// The action can't run in the context it's bound in. Not bound.
+    /// The action can't run in the context it's bound in, or on the kind of row it's bound for. Not bound.
     case outsideContext
     /// Its first chord is taken by the system or a standard menu on this device. Not bound.
     case reserved
-    /// Its first chord has no ⌘, ⌃, or ⌥ in a context that holds text. Not bound.
-    case plainKey
+    /// Its first chord has no ⌘, ⌃, or ⌥ in a context that holds text, and the field uses it (`FieldUse`). Not bound.
+    case fieldKey(FieldUse)
     /// It's also the prefix of another binding active with it (or the other way round), and this one lost. Not bound.
     case prefixClash(KeySequence)
     /// It takes a sequence an earlier layer binds to `action`, and its block doesn't say `override = true`. Bound.
@@ -275,7 +399,7 @@ public enum KeymapIssue: Sendable, Hashable {
     /// Whether the binding is still in effect.
     public var keepsBinding: Bool {
         switch self {
-        case .outsideContext, .reserved, .plainKey, .prefixClash: false
+        case .outsideContext, .reserved, .fieldKey, .prefixClash: false
         case .unmarkedOverride: true
         }
     }
@@ -313,7 +437,7 @@ public struct Keymap: Sendable, Hashable {
 
     /// The app's default bindings.
     public static let defaults: [KeymapBlock] = [
-        KeymapBlock(bindings: [
+        KeymapBlock(values: [
             (KeySequence(KeyChord(.n, [.command])), .action(.newSession)),
             (KeySequence(KeyChord(.n, [.shift, .command])), .action(.newEmptySession)),
             (KeySequence(KeyChord(.n, [.option, .command])), .action(.newSessionFromTracker)),
@@ -330,7 +454,7 @@ public struct Keymap: Sendable, Hashable {
         // (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
         KeymapBlock(
             context: [.conversation],
-            bindings: [
+            values: [
                 (KeySequence(KeyChord(.up, [.option, .command])), .action(.scrollLinesUp)),
                 (KeySequence(KeyChord(.down, [.option, .command])), .action(.scrollLinesDown)),
                 (KeySequence(KeyChord(.up, [.option, .shift, .command])), .action(.scrollLineUp)),
@@ -341,7 +465,7 @@ public struct Keymap: Sendable, Hashable {
             ]),
         KeymapBlock(
             context: [.prompt],
-            bindings: [
+            values: [
                 (KeySequence(KeyChord(.m, [.shift, .command])), .action(.changeModel)),
                 (KeySequence(KeyChord(.t, [.shift, .command])), .action(.changeThinking)),
                 (KeySequence(KeyChord(.a, [.shift, .command])), .action(.attachImages)),
@@ -354,25 +478,61 @@ public struct Keymap: Sendable, Hashable {
                 // Only while a queued message is open in the box: Cancel's key.
                 (KeySequence(KeyChord(.escape)), .action(.cancelEdit)),
             ]),
-        // Every picker's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
-        // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
+        // Every picker's: a row's actions (⌘K), the page's menu (⇧⌘K), the new-session flow's projects over the step
+        // it's on (⌘O), and the session picker's row (↩; each picker context inside binds its own ↩).
         KeymapBlock(
             context: [.picker],
-            bindings: [
-                (KeySequence(KeyChord(.return, [.command])), .action(.pickerSecondary)),
-                (KeySequence(KeyChord(.return, [.option])), .action(.pickerTertiary)),
-                (KeySequence(KeyChord(.k, [.command])), .action(.pickerActions)),
-                (KeySequence(KeyChord(.k, [.shift, .command])), .action(.pickerMenu)),
-                (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
-                // The new-session flow's: the projects over the step it's on.
-                (KeySequence(KeyChord(.o, [.command])), .action(.changeProject)),
+            values: [
+                (KeySequence(KeyChord(.k, [.command])), .every(.action(.pickerActions))),
+                (KeySequence(KeyChord(.k, [.shift, .command])), .every(.action(.pickerMenu))),
+                (KeySequence(KeyChord(.o, [.command])), .every(.action(.changeProject))),
+                (KeySequence(KeyChord(.return)), .every(.action(.sessionOpen))),
             ]),
+        // A row action's place sets its default key: first ↩, then ⌘↩, ⌥↩, ⌃↩. Folders and tabs move on → and ←,
+        // giving the keys back to the field's caret while a query is typed.
+        KeymapBlock(
+            context: [.picker, .projects],
+            values: [
+                (
+                    KeySequence(KeyChord(.return)),
+                    .perKind([.project: .action(.projectContinue), .folder: .action(.folderToggle)])
+                ),
+                (KeySequence(KeyChord(.return, [.command])), .every(.action(.projectNewWorker))),
+                (KeySequence(KeyChord(.return, [.option])), .every(.action(.projectSource))),
+                (KeySequence(KeyChord(.return, [.control])), .every(.action(.projectTrackerIssue))),
+                (KeySequence(KeyChord(.return, [.option, .command])), .every(.action(.projectExistingWorker))),
+                (KeySequence(KeyChord(.right)), .every(.action(.folderOpen))),
+                (
+                    KeySequence(KeyChord(.left)),
+                    .perKind([.folder: .action(.folderClose), .project: .action(.projectSelectFolder)])
+                ),
+            ]),
+        KeymapBlock(
+            context: [.picker, .tracker],
+            values: [
+                (
+                    KeySequence(KeyChord(.return)),
+                    .perKind([.new: .action(.itemStart), .started: .action(.itemSwitchToSession)])
+                ),
+                (
+                    KeySequence(KeyChord(.return, [.command])),
+                    .perKind([.new: .action(.itemEditPrompt), .started: .action(.itemNewSessionInWorker)])
+                ),
+                (KeySequence(KeyChord(.right)), .every(.action(.tabNext))),
+                (KeySequence(KeyChord(.left)), .every(.action(.tabPrevious))),
+            ]),
+        KeymapBlock(
+            context: [.picker, .workers], values: [(KeySequence(KeyChord(.return)), .every(.action(.workerOpenPrompt)))]
+        ),
+        KeymapBlock(
+            context: [.picker, .commandPalette],
+            values: [(KeySequence(KeyChord(.return)), .every(.action(.paletteRun)))]),
         // The Inspector's: Esc goes back to the session, ⇥ toggles its view. ⌘W closes it and ⌘C copies what it shows
         // too, in the window's key handling before the keymap (they're the window and Edit menus', so no binding can
         // take them). A kind inside the Inspector that wants these keys binds them in its own context.
         KeymapBlock(
             context: [.inspector],
-            bindings: [
+            values: [
                 (KeySequence(KeyChord(.escape)), .action(.closeInspector)),
                 (KeySequence(KeyChord(.tab)), .action(.toggleInspectorView)),
             ]),
@@ -380,17 +540,19 @@ public struct Keymap: Sendable, Hashable {
 
     // MARK: Resolution
 
-    /// Every binding active on `path`, one per sequence: the winner by context depth, then device specificity, then
-    /// layer order. Bindings with an issue that removes them are left out; a winning `false` is kept (it's `.off`).
-    public func active(on path: [KeymapContext]) -> [ActiveBinding] {
+    /// Every binding active on `path` with a row of `kind` selected (nil: none, or rows without kinds), one per
+    /// sequence: the winner by context depth, then device specificity, then layer order. Bindings with an issue that
+    /// removes them are left out; a winning `false` is kept (it's `.off`).
+    public func active(on path: [KeymapContext], kind: PickerRowKind? = nil) -> [ActiveBinding] {
         resolved(on: path).compactMap { entry in
-            entry.issues.allSatisfy(\.keepsBinding) ? entry.binding : nil
+            entry.issues.allSatisfy(\.keepsBinding) && entry.binding.scope.covers(kind) ? entry.binding : nil
         }
+        .winnersBySequence()
     }
 
-    /// What `sequence` does on `path`.
-    public func resolve(_ sequence: KeySequence, on path: [KeymapContext]) -> Resolution {
-        let active = active(on: path)
+    /// What `sequence` does on `path` with a row of `kind` selected.
+    public func resolve(_ sequence: KeySequence, on path: [KeymapContext], kind: PickerRowKind? = nil) -> Resolution {
+        let active = active(on: path, kind: kind)
         if let exact = active.first(where: { $0.sequence == sequence }) {
             switch exact.binding {
             case .action(let action): return .action(action)
@@ -402,9 +564,12 @@ public struct Keymap: Sendable, Hashable {
         return active.contains { $0.sequence.extends(sequence.chords) && $0.binding != .off } ? .prefix : .unbound
     }
 
-    /// Every sequence that runs `action` on `path`, in layer order.
-    public func sequences(for action: AppAction, on path: [KeymapContext]) -> [ActiveBinding] {
-        active(on: path).filter { $0.binding == .action(action) }
+    /// Every sequence that runs `action` on `path` with a row of `kind` selected, in layer order. For a row action
+    /// without a kind given, its first kind's.
+    public func sequences(for action: AppAction, on path: [KeymapContext], kind: PickerRowKind? = nil)
+        -> [ActiveBinding]
+    {
+        active(on: path, kind: kind ?? action.rowKinds.first).filter { $0.binding == .action(action) }
     }
 
     /// The first single-chord sequence that runs `action` on `path`: what a menu item shows.
@@ -418,7 +583,9 @@ public struct Keymap: Sendable, Hashable {
         public let issues: [KeymapIssue]
     }
 
-    /// The winning binding of each sequence on `path`, with its issues, in layer order.
+    /// The winning binding of each sequence and row scope on `path`, with its issues, in layer order. A binding for
+    /// one kind and one for every row are both kept: `active` picks per kind, the kind's own winning when it's deeper
+    /// or later.
     public func resolved(on path: [KeymapContext]) -> [Entry] {
         // Candidates: every binding whose block matches the path.
         struct Candidate {
@@ -431,21 +598,34 @@ public struct Keymap: Sendable, Hashable {
         var order = 0
         for (block, source) in layers {
             guard let depth = block.depth(on: path) else { continue }
-            for (sequence, binding) in block.bindings {
+            for entry in block.bindings {
+                let (sequence, scope, binding) = (entry.sequence, entry.scope, entry.action)
                 candidates.append(
                     Candidate(
                         binding: ActiveBinding(
-                            sequence: sequence, binding: binding, context: block.innermost, block: block,
-                            source: source),
+                            sequence: sequence, scope: scope, binding: binding, context: block.innermost,
+                            block: block, source: source),
                         depth: depth, specificity: block.device.specificity(on: device), order: order))
                 order += 1
             }
         }
+        // Two scopes meet when one row gets both: the same kind, or every row and any kind.
+        func meet(_ a: RowScope, _ b: RowScope) -> Bool {
+            switch (a, b) {
+            case (.every, _), (_, .every): true
+            case (.kind(let x), .kind(let y)): x == y
+            }
+        }
+        struct Slot: Hashable {
+            let sequence: KeySequence
+            let scope: RowScope
+        }
         let wins = { (a: Candidate, b: Candidate) -> Bool in
             (a.depth, a.specificity, a.order) > (b.depth, b.specificity, b.order)
         }
-        // The winner per sequence, among the candidates that aren't refused outright.
-        var winners: [KeySequence: Candidate] = [:]
+        // The winner per sequence and scope, among the candidates that aren't refused outright; a scope another one
+        // beats on every row it covers drops out.
+        var winners: [Slot: Candidate] = [:]
         var refused: [(Candidate, [KeymapIssue])] = []
         for candidate in candidates {
             let issues = Self.ownIssues(candidate.binding, device: device)
@@ -453,37 +633,47 @@ public struct Keymap: Sendable, Hashable {
                 refused.append((candidate, issues))
                 continue
             }
-            let sequence = candidate.binding.sequence
-            if let current = winners[sequence], !wins(candidate, current) { continue }
-            winners[sequence] = candidate
+            let slot = Slot(sequence: candidate.binding.sequence, scope: candidate.binding.scope)
+            if let current = winners[slot], !wins(candidate, current) { continue }
+            winners[slot] = candidate
         }
-        // Overrides: a user binding taking a sequence that an earlier layer binds to another action.
+        for (slot, candidate) in winners where slot.scope != .every {
+            // A kind's binding a later or deeper one for every row beats.
+            if let every = winners[Slot(sequence: slot.sequence, scope: .every)], wins(every, candidate) {
+                winners[slot] = nil
+            }
+        }
+        // Overrides: a user binding taking a sequence that an earlier layer binds, for the same rows, to another action.
         func overrideIssue(_ winner: Candidate) -> KeymapIssue? {
             guard case .file = winner.binding.source, !winner.binding.block.overrides,
                 case .action(let action) = winner.binding.binding
             else { return nil }
             let earlier = candidates.filter { other in
-                other.binding.sequence == winner.binding.sequence && wins(winner, other)
-                    && Self.ownIssues(other.binding, device: device).isEmpty
+                other.binding.sequence == winner.binding.sequence && meet(other.binding.scope, winner.binding.scope)
+                    && wins(winner, other) && Self.ownIssues(other.binding, device: device).isEmpty
             }
             guard let taken = earlier.max(by: { wins($1, $0) }), case .action(let other) = taken.binding.binding,
                 other != action
             else { return nil }
             return .unmarkedOverride(other)
         }
-        // Prefix clashes: a sequence active with a longer one it starts. The deeper or later one keeps it.
-        var lost: [KeySequence: KeySequence] = [:]
+        // Prefix clashes: a sequence active with a longer one it starts, for rows they share. The deeper or later one
+        // keeps it.
+        var lost: [Slot: KeySequence] = [:]
         let live = winners.values.filter { $0.binding.binding != .off }
         for a in live {
-            for b in live where b.binding.sequence.extends(a.binding.sequence.chords) {
+            for b in live
+            where b.binding.sequence.extends(a.binding.sequence.chords) && meet(a.binding.scope, b.binding.scope) {
                 let loser = wins(a, b) ? b : a
                 let winner = loser.binding.sequence == a.binding.sequence ? b : a
-                lost[loser.binding.sequence] = winner.binding.sequence
+                lost[Slot(sequence: loser.binding.sequence, scope: loser.binding.scope)] = winner.binding.sequence
             }
         }
         var entries: [(Int, Entry)] = winners.values.map { winner in
             var issues: [KeymapIssue] = []
-            if let other = lost[winner.binding.sequence] { issues.append(.prefixClash(other)) }
+            if let other = lost[Slot(sequence: winner.binding.sequence, scope: winner.binding.scope)] {
+                issues.append(.prefixClash(other))
+            }
             if let issue = overrideIssue(winner) { issues.append(issue) }
             return (winner.order, Entry(binding: winner.binding, issues: issues))
         }
@@ -491,15 +681,37 @@ public struct Keymap: Sendable, Hashable {
         return entries.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    /// What's wrong with a binding on its own: outside its action's context, reserved, a plain key where text is
-    /// typed. `false` has none.
+    /// What's wrong with a binding on its own: outside its action's context or kinds, reserved, a key the focused field
+    /// uses. `false` has none.
     static func ownIssues(_ binding: ActiveBinding, device: ClientDevice) -> [KeymapIssue] {
         guard case .action(let action) = binding.binding else { return [] }
         var issues: [KeymapIssue] = []
-        if !binding.context.isWithin(action.context) { issues.append(.outsideContext) }
+        let fitsKind: Bool =
+            switch binding.scope {
+            case .every: action.rowKinds.isEmpty
+            case .kind(let kind): action.rowKinds.contains(kind)
+            }
+        if !binding.context.isWithin(action.context) || !fitsKind { issues.append(.outsideContext) }
         let first = binding.sequence.first
         if device.reservedChords.contains(first) { issues.append(.reserved) }
-        if binding.context.takesTyping(first, for: action) { issues.append(.plainKey) }
+        if let use = binding.context.refusal(first, for: action) { issues.append(.fieldKey(use)) }
         return issues
+    }
+}
+
+extension [ActiveBinding] {
+    /// One per sequence: a kind's own binding over one for every row (both already passed `covers`), else the first.
+    fileprivate func winnersBySequence() -> [ActiveBinding] {
+        var seen: [KeySequence: Int] = [:]
+        var out: [ActiveBinding] = []
+        for binding in self {
+            if let index = seen[binding.sequence] {
+                if case .kind = binding.scope, case .every = out[index].scope { out[index] = binding }
+                continue
+            }
+            seen[binding.sequence] = out.count
+            out.append(binding)
+        }
+        return out
     }
 }

@@ -81,8 +81,9 @@ private struct KeyDispatch: ViewModifier {
                     let composing = (event.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
                     let consumed = MainActor.assumeIsolated {
                         // The topmost picker (in this window): its keys, and Esc closing its menu or stepping back,
-                        // before Esc and ⌘W close it.
-                        if !(composing && chord == KeyChord(.escape)), handler.pressInPicker(chord) {
+                        // before Esc and ⌘W close it. While an input method composes, its plain keys (↩ commits,
+                        // Esc cancels, the arrows pick) are the composition's.
+                        if !(composing && !chord.hasCommandModifier), handler.pressInPicker(chord) {
                             return true
                         }
                         // Esc and ⌘W close the topmost modal first, wherever focus is in it.
@@ -161,10 +162,19 @@ private struct KeyDispatch: ViewModifier {
             .allowsHitTesting(false)
         }
 
-        /// The picker context's first chords, and Esc and ⌘W.
+        /// The topmost picker's first chords (its page and selected row's), and Esc and ⌘W. A key whose action gives it
+        /// back (→ and ←: the caret's while a query is typed) only while that action can run: a shortcut takes its key
+        /// whatever it returns.
         private var pickerChords: [KeyChord] {
-            let bound = handler.keymap.active(on: KeymapContext.picker.path)
-                .filter { $0.context == .picker }.map(\.sequence.first)
+            guard let model = handler.activePicker?.model else { return [] }
+            let bound = handler.keymap.active(on: model.path, kind: model.kind).filter { binding in
+                guard case .action(let action) = binding.binding else { return false }
+                switch action.pickerUse {
+                case .none: return false
+                case .move, .entry: return !action.passesThroughWhenUnavailable || model.canRun(action)
+                }
+            }
+            .map(\.sequence.first)
             return Array(Set(bound + [KeyChord(.escape), KeyChord(.w, [.command])]))
         }
 

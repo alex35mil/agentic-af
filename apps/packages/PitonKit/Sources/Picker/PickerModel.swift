@@ -1,30 +1,28 @@
 import Foundation
 import Observation
 
-/// One thing a picker's row or menu can do: a title, an optional symbol and keymap action (whose binding its keycap
-/// shows), and what it runs. A row's actions in order fill the picker's slots: the first runs on ↩, the second on
-/// the `picker_secondary` binding (⌘↩), the third on `picker_tertiary` (⌥↩); all are in its ⌘K menu.
+/// One thing a picker's row or menu can do: the keymap action it is (its binding is its key, shown on its keycap), the
+/// row's title for it, an optional symbol, and what it runs. Every entry is a keymap action; a key runs the selected
+/// row's entry for the action bound to it, and does nothing on a row without one.
 public struct PickerAction: Identifiable {
-    public let id: String
+    public let action: AppAction
     public let title: String
     public var systemImage: String?
-    /// The keymap action this runs, when it has one outside the slots: its own binding shows next to it.
-    public var keymapAction: AppAction?
     /// A destructive action is drawn as one.
     public var destructive: Bool
-    /// The menu group it's listed under (Copy); nil: the first, untitled one, whose actions fill the slots (↩, ⌘↩, ⌥↩).
-    /// A grouped action runs from ⌘K only.
+    /// The ⌘K menu group it's listed under (Copy, Links); nil: the first, untitled one. Only groups the menu.
     public var group: String?
     public let run: @MainActor () -> Void
 
+    public var id: String { action.rawValue }
+
     public init(
-        _ title: String, id: String? = nil, systemImage: String? = nil, keymapAction: AppAction? = nil,
-        destructive: Bool = false, group: String? = nil, run: @escaping @MainActor () -> Void
+        _ action: AppAction, title: String? = nil, systemImage: String? = nil, destructive: Bool = false,
+        group: String? = nil, run: @escaping @MainActor () -> Void
     ) {
-        self.id = id ?? title
-        self.title = title
+        self.action = action
+        self.title = title ?? action.title
         self.systemImage = systemImage
-        self.keymapAction = keymapAction
         self.destructive = destructive
         self.group = group
         self.run = run
@@ -32,7 +30,7 @@ public struct PickerAction: Identifiable {
 }
 
 /// A row of a picker: a primary line, an optional secondary line under it, trailing details, the words a search
-/// matches besides the title, and its actions (the first is ↩'s).
+/// matches besides the title, its kind (in a picker whose rows come in kinds), and its actions in their declared order.
 public struct PickerItem: Identifiable {
     public let id: String
     public let title: String
@@ -45,12 +43,15 @@ public struct PickerItem: Identifiable {
     public var tree: PickerTreePlace?
     /// When it's listed: always, only without a query, or only in a search's results.
     public var visibility: PickerVisibility
+    /// Its kind, in a picker whose rows come in kinds (a project or a folder); nil elsewhere.
+    public var kind: PickerRowKind?
 
     public init(
         id: String, title: String, subtitle: String? = nil, systemImage: String? = nil,
-        accessories: [PickerAccessory] = [], keywords: [String] = [], actions: [PickerAction],
-        tree: PickerTreePlace? = nil, visibility: PickerVisibility = .always
+        accessories: [PickerAccessory] = [], keywords: [String] = [], kind: PickerRowKind? = nil,
+        actions: [PickerAction], tree: PickerTreePlace? = nil, visibility: PickerVisibility = .always
     ) {
+        self.kind = kind
         self.visibility = visibility
         self.id = id
         self.title = title
@@ -163,6 +164,8 @@ public enum PickerStatus: Equatable, Sendable {
 /// One screen of a picker: its title (the footer shows it, and where it is in the steps), the search field's
 /// placeholder, its sections, how it searches, its status, and its own menu (⇧⌘K), when it has one.
 public struct PickerPage {
+    /// The picker context its keys resolve in (`projects`, `tracker`, …; `picker` for one without its own).
+    public let context: KeymapContext
     public let title: String
     public var placeholder: String
     public var sections: [PickerSection]
@@ -182,11 +185,13 @@ public struct PickerPage {
     public var tabs: PickerTabs?
 
     public init(
-        title: String, placeholder: String = "Search…", sections: [PickerSection], search: PickerSearch = .local,
-        status: PickerStatus = .ready, menu: [PickerAction]? = nil, empty: String = "No matches",
-        left: (@MainActor () -> Void)? = nil, toggle: (@MainActor (String, Bool) -> Void)? = nil,
-        tabs: PickerTabs? = nil
+        context: KeymapContext = .picker, title: String, placeholder: String = "Search…", sections: [PickerSection],
+        search: PickerSearch = .local, status: PickerStatus = .ready, menu: [PickerAction]? = nil,
+        empty: String = "No matches", left: (@MainActor () -> Void)? = nil,
+        toggle: (@MainActor (String, Bool) -> Void)? = nil, tabs: PickerTabs? = nil
     ) {
+        precondition(context.isWithin(.picker), "a picker page's context is a picker's")
+        self.context = context
         self.toggle = toggle
         self.tabs = tabs
         self.title = title
@@ -200,10 +205,43 @@ public struct PickerPage {
     }
 }
 
-/// Which slot a key fills: a row's first, second, or third action.
-public enum PickerSlot: Int, Sendable, CaseIterable {
-    case primary = 0
-    case secondary, tertiary
+/// A picker's keys in effect for one page and selected row: what each key runs, and each action's key.
+public struct PickerKeys: Sendable {
+    private let byChord: [KeySequence: AppAction]
+    private let byAction: [AppAction: KeySequence]
+
+    init(_ active: [ActiveBinding]) {
+        var byChord: [KeySequence: AppAction] = [:]
+        var byAction: [AppAction: KeySequence] = [:]
+        for binding in active {
+            guard case .action(let action) = binding.binding else { continue }
+            byChord[binding.sequence] = action
+            if byAction[action] == nil { byAction[action] = binding.sequence }
+        }
+        self.byChord = byChord
+        self.byAction = byAction
+    }
+
+    /// The action a single key runs.
+    public func action(for chord: KeyChord) -> AppAction? { byChord[KeySequence(chord)] }
+
+    /// The key an action runs on, when it has one: what its keycap shows.
+    public func key(for action: AppAction) -> KeySequence? { byAction[action] }
+}
+
+/// The keys that order a row's actions in ⌘K and the footer, in that order: ↩, ⌘↩, ⌥↩, ⌃↩. The action bound to one
+/// comes first; every other keeps its declared place.
+public enum PickerSlotKey: CaseIterable, Sendable {
+    case plain, command, option, control
+
+    public var chord: KeyChord {
+        switch self {
+        case .plain: KeyChord(.return)
+        case .command: KeyChord(.return, [.command])
+        case .option: KeyChord(.return, [.option])
+        case .control: KeyChord(.return, [.control])
+        }
+    }
 }
 
 /// A picker's state: the query, the selection, the open menu, and the stack of pages (a step pushes one; back pops
@@ -246,12 +284,22 @@ public final class PickerModel {
     /// Each pushed page's query and selection, restored when it's popped back to.
     private var saved: [(query: String, selected: String?)] = []
 
-    public init(_ root: PickerPage) {
+    /// The device's keymap: what each key runs here. Its owner sets it again when the host's blocks change.
+    public var keymap: Keymap
+
+    public init(_ root: PickerPage, keymap: Keymap) {
         pages = [root]
+        self.keymap = keymap
         selectFirstIfNeeded()
     }
 
     public var page: PickerPage { pages[pages.count - 1] }
+
+    /// The page's focus path: its keys resolve on it.
+    public var path: [KeymapContext] { page.context.path }
+
+    /// The selected row's kind, when its picker's rows come in kinds.
+    public var kind: PickerRowKind? { selected?.kind }
 
     /// The steps so far, root first: the footer's breadcrumb.
     public var trail: [String] { pages.map(\.title) }
@@ -315,13 +363,6 @@ public final class PickerModel {
         query.trimmingCharacters(in: .whitespaces).isEmpty ? page.tabs : nil
     }
 
-    /// → (`forward`) and ← with no query: a tree row opens or closes, else the page's next or previous tab shows
-    /// (wrapping). False when the key isn't the page's (with a query, they move the field's caret).
-    @discardableResult
-    public func horizontal(forward: Bool) -> Bool {
-        toggle(open: forward) || cycleTab(forward: forward)
-    }
-
     private func cycleTab(forward: Bool) -> Bool {
         guard menu == nil, let tabs, tabs.tabs.count > 1,
             let index = tabs.tabs.firstIndex(where: { $0.id == tabs.current })
@@ -337,12 +378,109 @@ public final class PickerModel {
         items.first { $0.id == selectedID }
     }
 
-    /// The selected row's action for a slot, when it has one.
-    public func action(_ slot: PickerSlot) -> PickerAction? {
-        // Only the untitled group fills the slots: a grouped action (Copy) is in ⌘K only.
-        guard let actions = selected?.actions.filter({ $0.group == nil }), actions.indices.contains(slot.rawValue)
-        else { return nil }
-        return actions[slot.rawValue]
+    // MARK: Keys
+
+    /// The keys in effect on the page and the selected row, resolved once: read it once per drawing, not per keycap.
+    public var keys: PickerKeys { PickerKeys(keymap.active(on: path, kind: kind)) }
+
+    /// The action `key` runs here on the selected row, when one is bound to it.
+    public func boundAction(_ key: KeyChord) -> AppAction? { keys.action(for: key) }
+
+    /// The selected row's actions as ⌘K and the footer list them: the ones bound to ↩, ⌘↩, ⌥↩, ⌃↩ first, in that
+    /// order; every other in its declared place, bound or not.
+    public var orderedActions: [PickerAction] {
+        guard let actions = selected?.actions else { return [] }
+        let keys = keys
+        // An action on two slot keys is listed once, at the first.
+        var first: Set<AppAction> = []
+        let slotted = PickerSlotKey.allCases.compactMap { slot in
+            keys.action(for: slot.chord).flatMap { bound in actions.first { $0.action == bound } }
+        }
+        .filter { first.insert($0.action).inserted }
+        return slotted + actions.filter { !first.contains($0.action) }
+    }
+
+    /// What a click or tap on the selected row runs, for the footer: the action on ↩ when it can run (a row entry, or a
+    /// move of the picker's own), else the row's first entry. Its title is the entry's, or the action's for a move.
+    public var primary: (action: AppAction, title: String)? {
+        if let bound = boundAction(KeyChord(.return)), canRun(bound) {
+            return (bound, entry(for: bound)?.title ?? bound.title)
+        }
+        return selected?.actions.first.map { ($0.action, $0.title) }
+    }
+
+    /// Whether `action` can run now: the picker does it (a menu to open, a folder, a tab), or the selected row or the
+    /// page's menu has it.
+    public func canRun(_ action: AppAction) -> Bool {
+        switch action.pickerUse {
+        case .none: false
+        case .move(let move): canMove(move)
+        case .entry: entry(for: action) != nil
+        }
+    }
+
+    /// Runs `action`; false when it can't (the row doesn't have it), and nothing happens.
+    @discardableResult
+    public func run(_ action: AppAction) -> Bool {
+        guard canRun(action) else { return false }
+        switch action.pickerUse {
+        case .none: return false
+        case .move(let move): return perform(move)
+        case .entry:
+            guard let entry = entry(for: action) else { return false }
+            menu = nil
+            entry.run()
+            return true
+        }
+    }
+
+    /// The field's submit (↩): whatever ↩ is bound to here.
+    @discardableResult
+    public func submit() -> Bool {
+        boundAction(KeyChord(.return)).map(run) ?? false
+    }
+
+    /// A click or tap on row `id`: selects it and runs its ↩ action, else its first; with ⌘ or ⌥ held (the Mac), the
+    /// action bound to ⌘↩ or ⌥↩, when it has one.
+    public func click(_ id: String, modifiers: Set<Modifier> = []) {
+        select(id)
+        let slot: PickerSlotKey? =
+            modifiers == [.command] ? .command : modifiers == [.option] ? .option : modifiers.isEmpty ? .plain : nil
+        if let slot, slot != .plain {
+            if let bound = boundAction(slot.chord), entry(for: bound) != nil { run(bound) }
+            return
+        }
+        // What ↩ runs here (a move too), else the row's first.
+        if let bound = boundAction(KeyChord(.return)), run(bound) { return }
+        guard let first = selected?.actions.first else { return }
+        menu = nil
+        first.run()
+    }
+
+    /// The selected row's entry for `action`, else the page menu's.
+    private func entry(for action: AppAction) -> PickerAction? {
+        selected?.actions.first { $0.action == action } ?? page.menu?.first { $0.action == action }
+    }
+
+    private func canMove(_ move: PickerMove) -> Bool {
+        switch move {
+        case .showActions: !(selected?.actions.isEmpty ?? true)
+        case .showMenu: !(page.menu?.isEmpty ?? true)
+        case .openFolder: treeMove(open: true, dryRun: true)
+        case .closeFolder, .selectFolder: treeMove(open: false, dryRun: true)
+        case .nextTab, .previousTab: menu == nil && (tabs?.tabs.count ?? 0) > 1
+        }
+    }
+
+    private func perform(_ move: PickerMove) -> Bool {
+        switch move {
+        case .showActions: open(.actions)
+        case .showMenu: open(.picker)
+        case .openFolder: treeMove(open: true, dryRun: false)
+        case .closeFolder, .selectFolder: treeMove(open: false, dryRun: false)
+        case .nextTab: cycleTab(forward: true)
+        case .previousTab: cycleTab(forward: false)
+        }
     }
 
     // MARK: Changes
@@ -361,22 +499,6 @@ public final class PickerModel {
         guard pages.indices.contains(depth) else { return false }
         pages[depth] = page
         if depth == pages.count - 1 { selectFirstIfNeeded() }
-        return true
-    }
-
-    /// The action that runs `keymapAction` (one with its own binding): the selected row's (beyond the slots), else the
-    /// page's own menu's (Change Project), when either has one.
-    public func action(for keymapAction: AppAction) -> PickerAction? {
-        selected?.actions.first { $0.keymapAction == keymapAction }
-            ?? page.menu?.first { $0.keymapAction == keymapAction }
-    }
-
-    /// Runs the selected row's action for `keymapAction`; false when it has none.
-    @discardableResult
-    public func run(_ keymapAction: AppAction) -> Bool {
-        guard let action = action(for: keymapAction) else { return false }
-        menu = nil
-        action.run()
         return true
     }
 
@@ -415,26 +537,23 @@ public final class PickerModel {
         if let id { select(id) }
     }
 
-    /// → (`open`) and ← on a tree row, while the query is empty (with one, they move the field's caret): on a branch
-    /// they open and close it (already so, nothing happens); on a leaf ← selects its parent. False when the key isn't
-    /// the tree's.
-    @discardableResult
-    public func toggle(open: Bool) -> Bool {
+    /// A tree row's move, while the query is empty (with one, the arrows are the field's caret's): opening a closed
+    /// branch (`open`), closing an open one, or, on a leaf, selecting its parent. False when there's nothing to do (an
+    /// open branch to open, a root leaf), so the key goes on to the field; `dryRun` only says whether there is.
+    private func treeMove(open: Bool, dryRun: Bool) -> Bool {
         guard query.isEmpty, menu == nil, let item = selected, let place = item.tree, let toggle = page.toggle else {
             return false
         }
         switch (open, place.kind) {
         case (true, .branch(open: false)):
-            toggle(item.id, true)
+            if !dryRun { toggle(item.id, true) }
         case (false, .branch(open: true)):
-            toggle(item.id, false)
-        case (true, .branch(open: true)), (false, .branch(open: false)):
-            break
+            if !dryRun { toggle(item.id, false) }
+        case (true, .branch(open: true)), (false, .branch(open: false)), (true, .leaf):
+            return false
         case (false, .leaf):
             guard let parent = place.parent else { return false }
-            select(parent)
-        case (true, .leaf):
-            return false
+            if !dryRun { select(parent) }
         }
         return true
     }
@@ -468,22 +587,13 @@ public final class PickerModel {
 
     public func closeMenu() { menu = nil }
 
-    /// The entries of the open menu.
+    /// The entries of the open menu: a row's in `orderedActions` order.
     public var menuEntries: [PickerAction] {
         switch menu {
-        case .actions: selected?.actions ?? []
+        case .actions: orderedActions
         case .picker: page.menu ?? []
         case nil: []
         }
-    }
-
-    /// Runs the selected row's action in a slot; false when it has none.
-    @discardableResult
-    public func run(_ slot: PickerSlot) -> Bool {
-        guard let action = action(slot) else { return false }
-        menu = nil
-        action.run()
-        return true
     }
 
     // MARK: Internals
