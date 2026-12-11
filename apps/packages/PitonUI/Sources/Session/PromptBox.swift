@@ -297,7 +297,8 @@ struct PromptBox<Leading: View>: View {
             .onChange(of: actions.focused) { _, context in
                 switch context {
                 case .sessionList: takeFocus()
-                case .app, .conversation, .prompt, .picker, .inspector: break
+                case .app, .conversation, .prompt, .picker, .inspector, .projects, .tracker, .workers, .commandPalette:
+                    break
                 }
             }
         #endif

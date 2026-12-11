@@ -249,6 +249,18 @@
           "j": "next_session",
           "command+j x": "stop_session"
         }
+      },
+      {
+        "context": [
+          "picker",
+          "projects"
+        ],
+        "bindings": {
+          "return": {
+            "project": "project_continue",
+            "folder": false
+          }
+        }
       }
     ],
     "theme": {

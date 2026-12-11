@@ -1,11 +1,16 @@
 import PitonKit
 import SwiftUI
 
+#if os(macOS)
+    import AppKit
+#endif
+
 /// A picker, Raycast-style: a search field over sectioned two-line rows, and a footer with the picker's own menu on
 /// the left (⇧⌘K, when it has one) and the selected row's primary action and its actions menu (⌘K) on the right. ↑↓
-/// move, ↩ runs the first action, ⌘↩ and ⌥↩ the second and third; Esc closes an open menu, else goes back a step,
-/// else closes; ⌘W closes. The keys beyond the field's go through the window's `ActionHandler`
-/// (`pressInPicker`), which reaches this picker while it's the topmost modal.
+/// move; every other key runs what the keymap binds it to on the page and the selected row (`PickerModel`): ↩ is the
+/// field's submit, a click runs the ↩ action (⌘- and ⌥-click on the Mac, the ⌘↩ and ⌥↩ ones). Esc closes an open
+/// menu, else goes back a step, else closes; ⌘W closes. The keys beyond the field's go through the window's
+/// `ActionHandler` (`pressInPicker`), which reaches this picker while it's the topmost modal.
 ///
 /// Present it in a `PickerOverlay` (or full-screen on the iPhone) where it joins the modal stack: `close` is what
 /// closing does. The search field holds focus while no menu is open: anything that takes it gives it back.
@@ -45,7 +50,7 @@ struct PitonPicker: View {
                     }
                 }
             }
-            .onSubmit { model.run(.primary) }
+            .onSubmit { model.submit() }
             .onKeyPress(.downArrow) {
                 model.move(1)
                 return .handled
@@ -54,9 +59,10 @@ struct PitonPicker: View {
                 model.move(-1)
                 return .handled
             }
-            // → and ← with no query: a tree row opens or closes, else the tabs switch; with one, they're the caret's.
-            .onKeyPress(.rightArrow) { model.horizontal(forward: true) ? .handled : .ignored }
-            .onKeyPress(.leftArrow) { model.horizontal(forward: false) ? .handled : .ignored }
+            // → and ←: what they're bound to (folders, tabs) while it can run; else the caret's. On iOS the field sees
+            // them here; the Mac's key monitor sees them first already.
+            .onKeyPress(.rightArrow) { handler.pressInPicker(KeyChord(.right)) ? .handled : .ignored }
+            .onKeyPress(.leftArrow) { handler.pressInPicker(KeyChord(.left)) ? .handled : .ignored }
             // On iOS the focused field sees Esc before the window's hidden shortcuts: it goes through the
             // picker's own order here (menu, step, close). The Mac's key monitor sees it first already.
             .onKeyPress(.escape) {
@@ -103,6 +109,8 @@ struct PitonPicker: View {
             takeFocus()
         }
         .onDisappear { handler.unregister(picker: id) }
+        // The host's keymap changed (Settings, the file): the picker's keys follow.
+        .onChange(of: handler.keymap, initial: true) { _, keymap in model.keymap = keymap }
         // The arrows and ↩ are the field's; a menu's are the menu's. An open menu's field takes focus: this field lets
         // it go (two fields claiming focus, the outer one wins). Focus returns here when the menu closes, and whenever
         // something else takes it while no menu is open.
@@ -178,8 +186,7 @@ struct PitonPicker: View {
 
     private func row(_ item: PickerItem) -> some View {
         Button {
-            model.select(item.id)
-            model.run(.primary)
+            model.click(item.id, modifiers: Self.heldModifiers)
         } label: {
             PitonRow(
                 item.title, subtitle: item.subtitle, systemImage: item.systemImage,
@@ -194,10 +201,7 @@ struct PitonPicker: View {
             }
             .tree(model.query.isEmpty ? item.tree : nil) {
                 model.select(item.id)
-                switch item.tree?.kind {
-                case .branch(let open): model.toggle(open: !open)
-                case .leaf, nil: break
-                }
+                model.run(.folderToggle)
             }
         }
         .buttonStyle(.plain)
@@ -238,17 +242,34 @@ struct PitonPicker: View {
         FuzzyMatch.matched(model.query, in: text) ?? []
     }
 
+    /// The modifiers held with a click: ⌘ and ⌥ pick the ⌘↩ and ⌥↩ actions on the Mac (⌃-click is its right click).
+    /// iOS reports none to a button.
+    private static var heldModifiers: Set<Modifier> {
+        #if os(macOS)
+            let flags = NSEvent.modifierFlags
+            var held: Set<Modifier> = []
+            if flags.contains(.command) { held.insert(.command) }
+            if flags.contains(.option) { held.insert(.option) }
+            if flags.contains(.control) { held.insert(.control) }
+            if flags.contains(.shift) { held.insert(.shift) }
+            return held
+        #else
+            return []
+        #endif
+    }
+
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: theme.space.m) {
+        let keys = model.keys
+        return HStack(spacing: theme.space.m) {
             if model.page.menu != nil {
                 Button {
                     model.open(.picker)
                 } label: {
                     HStack(spacing: theme.space.xs) {
                         Image(systemName: "line.3.horizontal")
-                        PitonActionKeycap(action: .pickerMenu, path: KeymapContext.picker.path)
+                        if let key = keys.key(for: .pickerMenu) { PitonKeycap(key) }
                     }
                 }
                 .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
@@ -260,13 +281,13 @@ struct PitonPicker: View {
                 .foregroundStyle(theme.dim)
                 .lineLimit(1)
             Spacer(minLength: theme.space.m)
-            if let primary = model.action(.primary) {
+            if let primary = model.primary {
                 Button {
-                    model.run(.primary)
+                    if let id = model.selectedID { model.click(id) }
                 } label: {
                     HStack(spacing: theme.space.xs) {
                         Text(primary.title)
-                        PitonKeycap(KeyChord(.return))
+                        if let key = keys.key(for: primary.action) { PitonKeycap(key) }
                     }
                 }
                 .buttonStyle(PitonButton(.ghost, size: .s))
@@ -279,7 +300,7 @@ struct PitonPicker: View {
                 } label: {
                     HStack(spacing: theme.space.xs) {
                         Text("Actions")
-                        PitonActionKeycap(action: .pickerActions, path: KeymapContext.picker.path)
+                        if let key = keys.key(for: .pickerActions) { PitonKeycap(key) }
                     }
                 }
                 .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
@@ -301,11 +322,12 @@ struct PitonPicker: View {
 
     @ViewBuilder private var menu: some View {
         if let open = model.menu {
+            let keys = model.keys
             PitonMenuList(
-                entries: model.menuEntries.enumerated().map { index, action in
+                entries: model.menuEntries.map { action in
                     MenuEntry(
                         id: action.id, title: action.title, systemImage: action.systemImage,
-                        shortcut: shortcut(for: action, at: index, in: open),
+                        shortcut: keys.key(for: action.action),
                         role: action.destructive ? .danger : .quiet, section: action.group, run: action.run)
                 },
                 title: open == .actions ? model.selected?.title : model.page.title,
@@ -321,21 +343,6 @@ struct PitonPicker: View {
         }
     }
 
-    /// The key a menu entry runs on: a row's first three are the slots (↩, ⌘↩, ⌥↩); else the entry's own keymap
-    /// action's binding, when it has one.
-    private func shortcut(for action: PickerAction, at index: Int, in menu: PickerModel.Menu) -> KeySequence? {
-        let path = KeymapContext.picker.path
-        // The untitled group comes first and fills the slots; a grouped action has only its own keymap action's key.
-        if case .actions = menu, action.group == nil {
-            switch PickerSlot(rawValue: index) {
-            case .primary: return KeySequence(KeyChord(.return))
-            case .secondary: return handler.keymap.sequences(for: .pickerSecondary, on: path).first?.sequence
-            case .tertiary: return handler.keymap.sequences(for: .pickerTertiary, on: path).first?.sequence
-            case nil: break
-            }
-        }
-        return action.keymapAction.flatMap { handler.keymap.sequences(for: $0, on: handler.path).first?.sequence }
-    }
 }
 
 /// A picker over the window (`PitonOverlay`): a click on the scrim closes the picker's open menu first, like Esc,

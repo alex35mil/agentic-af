@@ -129,13 +129,14 @@ public final class ActionHandler {
         case .commandPalette: return palette == nil
         case .switchSession: return !switchingSession && !store.switchable.isEmpty
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
-        // The open picker's: it runs them while it's the topmost modal.
-        case .pickerSecondary, .pickerTertiary, .pickerActions, .pickerMenu:
-            return activePicker != nil
-        // A picker row's own action (the new-session project's existing worker), when the selected row has it; a
-        // page's own (the new-session flow's Change Project), when the page has it.
-        case .newSessionExistingWorker, .changeProject:
-            return activePicker?.model.action(for: action) != nil
+        // The open picker's, while it's the topmost modal: its own moves (menus, folders, tabs), or the selected row's
+        // or the page menu's entry for it (a row without one does nothing).
+        case .changeProject, .pickerActions, .pickerMenu, .sessionOpen, .projectContinue, .projectNewWorker,
+            .projectSource, .projectTrackerIssue, .projectExistingWorker, .projectFavorite, .projectSelectFolder,
+            .folderToggle, .folderOpen, .folderClose, .copyPath, .copyHomePath, .copyName, .itemStart, .itemEditPrompt,
+            .itemSwitchToSession, .itemNewSessionInWorker, .itemOpenPage, .itemCopyLink, .itemOpenBoard,
+            .itemCopyBoardLink, .trackerNewEmptySession, .tabNext, .tabPrevious, .workerOpenPrompt, .paletteRun:
+            return activePicker?.model.canRun(action) ?? false
         // The box on the focus path: its selects and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
         // The box on the focus path sends, unless a menu or a modal is open.
@@ -160,7 +161,12 @@ public final class ActionHandler {
         case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
         case .newSessionFromTracker: picking = PickerStart(entry: .tracker(.priority), project: shownProject)
         case .newSessionFromRecent: picking = PickerStart(entry: .tracker(.recent), project: shownProject)
-        case .newSessionExistingWorker, .changeProject: activePicker?.model.run(action)
+        case .changeProject, .pickerActions, .pickerMenu, .sessionOpen, .projectContinue, .projectNewWorker,
+            .projectSource, .projectTrackerIssue, .projectExistingWorker, .projectFavorite, .projectSelectFolder,
+            .folderToggle, .folderOpen, .folderClose, .copyPath, .copyHomePath, .copyName, .itemStart, .itemEditPrompt,
+            .itemSwitchToSession, .itemNewSessionInWorker, .itemOpenPage, .itemCopyLink, .itemOpenBoard,
+            .itemCopyBoardLink, .trackerNewEmptySession, .tabNext, .tabPrevious, .workerOpenPrompt, .paletteRun:
+            activePicker?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
         case .refreshCredentials: refreshingCredentials = true
@@ -168,10 +174,6 @@ public final class ActionHandler {
         case .switchSession: switchingSession = true
         case .nextSession: moveSelection(by: 1)
         case .previousSession: moveSelection(by: -1)
-        case .pickerSecondary: activePicker?.model.run(.secondary)
-        case .pickerTertiary: activePicker?.model.run(.tertiary)
-        case .pickerActions: activePicker?.model.open(.actions)
-        case .pickerMenu: activePicker?.model.open(.picker)
         case .changeModel: promptRequests.model += 1
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
@@ -282,8 +284,10 @@ public final class ActionHandler {
     }
 
     /// A key while a picker is on top, before the modal stack and the keymap: Esc closes its menu, else steps back,
-    /// else closes it; ⌘W closes its menu, else closes it; its context's bindings (⌘↩, ⌥↩, ⌘K, ⇧⌘K) run its actions. ↩ and the
-    /// arrows are its view's own (the search field's). True when the key was the picker's.
+    /// else closes it; ⌘W closes its menu, else closes it; any other key runs what it's bound to on the picker's page and
+    /// selected row (`PickerModel.boundAction`). A bound action the row doesn't have takes the key and does nothing,
+    /// except one that gives its key back (→ and ← while a query is typed: the caret's). True when the key was the
+    /// picker's.
     func pressInPicker(_ chord: KeyChord) -> Bool {
         guard let picker = activePicker, !ShortcutRecording.shared.isRecording else { return false }
         if chord == KeyChord(.escape) {
@@ -300,19 +304,13 @@ public final class ActionHandler {
             }
             return true
         }
-        // → and ← while the query is empty: a tree row opens or closes, else the page's tabs switch. Here, before the
-        // search field's editor takes them for the caret; with a query they're the caret's.
-        if chord == KeyChord(.right) || chord == KeyChord(.left) {
-            return picker.model.horizontal(forward: chord == KeyChord(.right))
-        }
-        let path = KeymapContext.picker.path
-        switch keymap.resolve(KeySequence(chord), on: path) {
-        // A picker's key runs only where it can (⌥⌘↩ on a project row); elsewhere it passes on.
-        case .action(let action) where action.context == .picker && canRun(action, on: path):
-            perform(action, on: path)
-            return true
-        case .action, .prefix, .off, .unbound:
-            return false
+        guard let action = picker.model.boundAction(chord) else { return false }
+        switch action.pickerUse {
+        // The window's, the prompt's, the conversation's: not the picker's to run.
+        case .none: return false
+        case .move, .entry:
+            if picker.model.run(action) { return true }
+            return !action.passesThroughWhenUnavailable
         }
     }
 

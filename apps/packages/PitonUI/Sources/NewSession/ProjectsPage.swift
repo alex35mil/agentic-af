@@ -3,8 +3,9 @@ import SwiftUI
 
 /// The new-session flow's projects page, for its root and for Change Project: favorites and recent projects (the one
 /// `shown` listed first when it isn't among them), then every project under the roots as a folder tree under On Disk (→
-/// and ← open and close a folder; a search finds any project by name, then by path). A project row's actions are its
-/// owner's (`actions`), then Add to Favorites and the Copy group; a folder's are Open or Close and Copy.
+/// and ← open and close a folder; a search finds any project by name, then by path). A project row (kind `project`)
+/// has its owner's actions (`actions`), then Add to Favorites and the Copy group; a folder (kind `folder`) has Open or
+/// Close and Copy. Every one is a keymap action in the `projects` context.
 @MainActor
 @Observable
 final class ProjectsPage {
@@ -125,7 +126,7 @@ final class ProjectsPage {
             sections.append(PickerSection(tree.truncated ? "On Disk (partly read)" : "On Disk", items: rows))
         }
         return PickerPage(
-            title: title, placeholder: "Search projects", sections: sections,
+            context: .projects, title: title, placeholder: "Search projects", sections: sections,
             status: failure.map(PickerStatus.failed) ?? (loading ? .loading : .ready),
             empty: "No projects under the roots",
             left: left,
@@ -151,8 +152,9 @@ final class ProjectsPage {
         case .folder(let open):
             return PickerItem(
                 id: Self.treeID(row.path), title: row.name, systemImage: open ? "folder.fill" : "folder",
+                kind: .folder,
                 actions: [
-                    PickerAction(open ? "Close" : "Open") { [weak self] in
+                    PickerAction(.folderToggle, title: open ? "Close" : "Open") { [weak self] in
                         guard let self else { return }
                         if open { openFolders.remove(row.path) } else { openFolders.insert(row.path) }
                         changed()
@@ -192,27 +194,27 @@ final class ProjectsPage {
         let favorite = favorites.contains { $0.path == project.path }
         all.append(
             PickerAction(
-                favorite ? "Remove from Favorites" : "Add to Favorites", id: "favorite",
+                .projectFavorite, title: favorite ? "Remove from Favorites" : "Add to Favorites",
                 systemImage: favorite ? "star.slash" : "star", group: "Project"
             ) { [weak self] in self?.setFavorite(project, !favorite) })
         all += Self.copyActions(project.path)
         return PickerItem(
             id: id ?? project.path, title: project.name, subtitle: Self.abbreviated(project.path),
-            systemImage: "shippingbox", keywords: [Self.relative(project.path)], actions: all, tree: tree,
-            visibility: visibility)
+            systemImage: "shippingbox", keywords: [Self.relative(project.path)], kind: .project, actions: all,
+            tree: tree, visibility: visibility)
     }
 
     /// A path's Copy actions, grouped in ⌘K: the absolute path, the path from the home folder (`~/…`), the folder's
     /// name.
     private static func copyActions(_ path: String) -> [PickerAction] {
         [
-            PickerAction("Copy Absolute Path", id: "copy.path", systemImage: "doc.on.doc", group: "Copy") {
+            PickerAction(.copyPath, systemImage: "doc.on.doc", group: "Copy") {
                 Pasteboard.copy(path)
             },
-            PickerAction("Copy Home Path", id: "copy.home", systemImage: "house", group: "Copy") {
+            PickerAction(.copyHomePath, systemImage: "house", group: "Copy") {
                 Pasteboard.copy(abbreviated(path))
             },
-            PickerAction("Copy Name", id: "copy.name", systemImage: "textformat", group: "Copy") {
+            PickerAction(.copyName, systemImage: "textformat", group: "Copy") {
                 Pasteboard.copy(URL(fileURLWithPath: path).lastPathComponent)
             },
         ]

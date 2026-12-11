@@ -59,6 +59,42 @@ private let diagram = SessionInspector.Subject.diagram(MarkdownDiagram(source: "
     #expect(!actions.pressInInspector(KeyChord(.v, [.command]), textSelected: false))
 }
 
+/// The topmost picker takes its keys by what they're bound to on its page and row: ↩ and ⌘↩ run the row's entries; a
+/// key bound to an action the row lacks takes the key and does nothing; → and ← go back to the field while a query
+/// is typed, since their folder actions can't run then.
+@MainActor
+@Test func thePickerTakesItsKeys() {
+    let actions = handler()
+    var ran: [String] = []
+    let folder = PickerItem(
+        id: "apps", title: "apps", kind: .folder, actions: [PickerAction(.folderToggle) { ran.append("toggle") }],
+        tree: .init(depth: 0, parent: nil, kind: .branch(open: false)))
+    let project = PickerItem(
+        id: "p", title: "Piton", kind: .project,
+        actions: [
+            PickerAction(.projectContinue) { ran.append("continue") },
+            PickerAction(.projectNewWorker) { ran.append("new worker") },
+        ])
+    let model = PickerModel(
+        PickerPage(
+            context: .projects, title: "Projects", sections: [PickerSection(nil, items: [project, folder])],
+            toggle: { _, _ in ran.append("opened") }),
+        keymap: actions.keymap)
+    let id = UUID()
+    actions.modals.push(id) {}
+    actions.register(picker: model, id: id, close: {})
+    #expect(actions.pressInPicker(KeyChord(.return, [.command])))
+    // ⌥↩ is the source's: this row has none. Taken, nothing runs.
+    #expect(actions.pressInPicker(KeyChord(.return, [.option])))
+    #expect(ran == ["new worker"])
+    model.move(1)
+    #expect(actions.pressInPicker(KeyChord(.right)))
+    #expect(ran == ["new worker", "opened"])
+    model.query = "a"
+    #expect(!actions.pressInPicker(KeyChord(.right)), "the caret's while a query is typed")
+    #expect(!actions.pressInPicker(KeyChord(.n, [.command])), "the window's")
+}
+
 /// Showing another session closes the Inspector; showing the same one keeps it.
 @MainActor
 @Test func anotherSessionClosesTheInspector() {

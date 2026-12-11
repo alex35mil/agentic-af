@@ -15,8 +15,17 @@
 //!
 //! A sequence is chords separated by spaces; a chord is modifiers and one key joined by `+` (modifiers in any order,
 //! written control, option, shift, command), the key named by its position on a US layout. A binding is an action's
-//! name or `false` (off). The apps own the defaults, precedence, and every rule that needs them (an action outside its
-//! context, conflicts, overrides, reserved keys); this module checks the grammar and the names. PitonKit mirrors it
+//! name or `false` (off). In a picker context whose rows come in kinds (`ROW_KINDS`), it may instead be a table from
+//! kind to a name or `false`, so one key runs each kind's own action:
+//!
+//! ```toml
+//! [[keyboard.shortcuts]]
+//! context = ["picker", "projects"]
+//! bindings = { return = { project = "project_continue", folder = "folder_toggle" } }
+//! ```
+//!
+//! The apps own the defaults, precedence, and every rule that needs them (an action outside its context or kind,
+//! conflicts, overrides, reserved keys); this module checks the grammar and the names. PitonKit mirrors it
 //! (`Keyboard/`), and the `fixtures` test writes the names below for PitonKit to check against its own.
 
 use std::{fmt, str::FromStr};
@@ -144,7 +153,24 @@ pub const KEYS: &[&str] = &[
 ];
 
 /// The contexts a block may name: every one below the window (the window itself is a block without `context`).
-pub const CONTEXTS: &[&str] = &["session_list", "conversation", "picker", "prompt", "inspector"];
+pub const CONTEXTS: &[&str] = &[
+    "session_list",
+    "conversation",
+    "picker",
+    "prompt",
+    "inspector",
+    "projects",
+    "tracker",
+    "workers",
+    "command_palette",
+];
+
+/// The picker contexts whose rows come in kinds, with their kinds: a block whose innermost context is one of these
+/// may bind a key per kind.
+pub const ROW_KINDS: &[(&str, &[&str])] = &[("projects", &["project", "folder"]), ("tracker", &["new", "started"])];
+
+/// Every row kind's name, of any context.
+const ROW_KIND_NAMES: &[&str] = &["project", "folder", "new", "started"];
 
 /// The app actions a binding may run.
 pub const ACTIONS: &[&str] = &[
@@ -152,7 +178,6 @@ pub const ACTIONS: &[&str] = &[
     "new_empty_session",
     "new_session_from_tracker",
     "new_session_from_recent",
-    "new_session_existing_worker",
     "change_project",
     "rename_session",
     "stop_session",
@@ -161,10 +186,35 @@ pub const ACTIONS: &[&str] = &[
     "switch_session",
     "next_session",
     "previous_session",
-    "picker_secondary",
-    "picker_tertiary",
     "picker_actions",
     "picker_menu",
+    "session_open",
+    "project_continue",
+    "project_new_worker",
+    "project_source",
+    "project_tracker_issue",
+    "project_existing_worker",
+    "project_favorite",
+    "project_select_folder",
+    "folder_toggle",
+    "folder_open",
+    "folder_close",
+    "copy_path",
+    "copy_home_path",
+    "copy_name",
+    "item_start",
+    "item_edit_prompt",
+    "item_switch_to_session",
+    "item_new_session_in_worker",
+    "item_open_page",
+    "item_copy_link",
+    "item_open_board",
+    "item_copy_board_link",
+    "tracker_new_empty_session",
+    "tab_next",
+    "tab_previous",
+    "worker_open_prompt",
+    "palette_run",
     "change_model",
     "change_thinking",
     "attach_images",
@@ -342,19 +392,76 @@ macro_rules! named {
 
 named!(ContextName, CONTEXTS, "context");
 named!(ActionName, ACTIONS, "action");
+named!(RowKind, ROW_KIND_NAMES, "row kind");
 
-/// What a sequence does in a block: run an action, or nothing (`false`, turning off what another layer binds).
+impl ContextName {
+    /// The kinds its rows come in; empty for a context without kinds.
+    pub fn row_kinds(self) -> &'static [&'static str] {
+        ROW_KINDS
+            .iter()
+            .find(|(context, _)| *context == self.0)
+            .map_or(&[], |(_, kinds)| kinds)
+    }
+}
+
+/// What a key does for the rows it applies to: run an action, or nothing (`false`, turning off what another layer
+/// binds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Binding {
+pub enum KeyAction {
     Action(ActionName),
     Off,
 }
 
-impl Serialize for Binding {
+impl Serialize for KeyAction {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Binding::Action(action) => action.serialize(serializer),
-            Binding::Off => serializer.serialize_bool(false),
+            KeyAction::Action(action) => action.serialize(serializer),
+            KeyAction::Off => serializer.serialize_bool(false),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyAction {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Name(String),
+            Flag(bool),
+        }
+        match Raw::deserialize(deserializer).map_err(|_| D::Error::custom("expected an action's name or false"))? {
+            Raw::Name(name) => ActionName::parse(&name)
+                .map(KeyAction::Action)
+                .map_err(D::Error::custom),
+            Raw::Flag(false) => Ok(KeyAction::Off),
+            Raw::Flag(true) => Err(D::Error::custom(
+                "true isn't a binding: name an action, or false to turn it off",
+            )),
+        }
+    }
+}
+
+/// What a sequence does in a block: one action (or `false`) for every row, or, in a context whose rows come in kinds,
+/// one per kind (a kind left out keeps what other layers give it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Binding {
+    Every(KeyAction),
+    PerKind(IndexMap<RowKind, KeyAction>),
+}
+
+impl Serialize for Binding {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            Binding::Every(action) => action.serialize(serializer),
+            Binding::PerKind(kinds) => {
+                let mut map = serializer.serialize_map(Some(kinds.len()))?;
+                for (kind, action) in kinds {
+                    map.serialize_entry(kind.as_str(), action)?;
+                }
+                map.end()
+            }
         }
     }
 }
@@ -365,52 +472,118 @@ impl<'de> Deserialize<'de> for Binding {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Raw {
-            Name(String),
-            Flag(bool),
+            Kinds(IndexMap<String, toml::Value>),
+            Every(toml::Value),
         }
-        match Raw::deserialize(deserializer).map_err(|_| D::Error::custom("expected an action's name or false"))? {
-            Raw::Name(name) => ActionName::parse(&name).map(Binding::Action).map_err(D::Error::custom),
-            Raw::Flag(false) => Ok(Binding::Off),
-            Raw::Flag(true) => Err(D::Error::custom(
-                "true isn't a binding: name an action, or false to turn it off",
-            )),
+        let action = |value: toml::Value| -> Result<KeyAction, D::Error> {
+            match value {
+                toml::Value::String(name) => ActionName::parse(&name)
+                    .map(KeyAction::Action)
+                    .map_err(D::Error::custom),
+                toml::Value::Boolean(false) => Ok(KeyAction::Off),
+                toml::Value::Boolean(true) => Err(D::Error::custom(
+                    "true isn't a binding: name an action, or false to turn it off",
+                )),
+                toml::Value::Integer(_)
+                | toml::Value::Float(_)
+                | toml::Value::Datetime(_)
+                | toml::Value::Array(_)
+                | toml::Value::Table(_) => Err(D::Error::custom("expected an action's name or false")),
+            }
+        };
+        match Raw::deserialize(deserializer)
+            .map_err(|_| D::Error::custom("expected an action's name, false, or a table of row kinds"))?
+        {
+            Raw::Every(value) => action(value).map(Binding::Every),
+            Raw::Kinds(raw) => {
+                if raw.is_empty() {
+                    return Err(D::Error::custom("an empty table of row kinds binds nothing"));
+                }
+                let mut kinds = IndexMap::new();
+                for (kind, value) in raw {
+                    kinds.insert(RowKind::parse(&kind).map_err(D::Error::custom)?, action(value)?);
+                }
+                Ok(Binding::PerKind(kinds))
+            }
         }
     }
 }
 
 /// One `[[keyboard.shortcuts]]` block.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawBlock")]
 pub struct KeymapBlock {
     /// The context path its bindings apply in; empty: the window.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub context: Vec<ContextName>,
     /// The devices it applies to; `None`: every device.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<BlockDevice>,
     /// Its bindings take keys from other actions on purpose: no warning.
-    #[serde(default, rename = "override", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(rename = "override", skip_serializing_if = "std::ops::Not::not")]
     pub overrides: bool,
     /// In file order, keys canonical.
-    #[serde(default, deserialize_with = "bindings")]
     pub bindings: IndexMap<String, Binding>,
 }
 
-/// The bindings, each key parsed and written back canonically; a key written twice in two forms is refused.
-fn bindings<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IndexMap<String, Binding>, D::Error> {
-    use serde::de::Error;
-    let raw = IndexMap::<String, Binding>::deserialize(deserializer)?;
-    let mut out = IndexMap::new();
-    for (key, binding) in raw {
-        let sequence: KeySequence = key
-            .parse()
-            .map_err(|e: ChordError| D::Error::custom(format!("{key:?}: {e}")))?;
-        let canonical = sequence.to_string();
-        if out.insert(canonical.clone(), binding).is_some() {
-            return Err(D::Error::custom(format!("{canonical:?} is bound twice in one block")));
+/// A block as written, before its bindings are checked against its context.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBlock {
+    #[serde(default)]
+    context: Vec<ContextName>,
+    #[serde(default)]
+    device: Option<BlockDevice>,
+    #[serde(default, rename = "override")]
+    overrides: bool,
+    #[serde(default)]
+    bindings: IndexMap<String, Binding>,
+}
+
+impl TryFrom<RawBlock> for KeymapBlock {
+    type Error = String;
+
+    /// Each key parsed and written back canonically (a key written twice in two forms is refused), and a table of row
+    /// kinds only where the block's innermost context has those kinds.
+    fn try_from(raw: RawBlock) -> Result<Self, String> {
+        let kinds = raw.context.last().map_or(&[][..], |context| context.row_kinds());
+        let mut bindings = IndexMap::new();
+        for (key, binding) in raw.bindings {
+            let sequence: KeySequence = key.parse().map_err(|e: ChordError| format!("{key:?}: {e}"))?;
+            let canonical = sequence.to_string();
+            match &binding {
+                Binding::Every(_) => {}
+                Binding::PerKind(per_kind) => {
+                    if kinds.is_empty() {
+                        return Err(format!(
+                            "{canonical:?}: a table of row kinds needs a context whose rows come in kinds ({})",
+                            ROW_KINDS
+                                .iter()
+                                .map(|(context, _)| *context)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    if let Some(kind) = per_kind.keys().find(|kind| !kinds.contains(&kind.as_str())) {
+                        return Err(format!(
+                            "{canonical:?}: {:?} isn't a row kind here; one of {}",
+                            kind.as_str(),
+                            kinds.join(", ")
+                        ));
+                    }
+                }
+            }
+            if bindings.insert(canonical.clone(), binding).is_some() {
+                return Err(format!("{canonical:?} is bound twice in one block"));
+            }
         }
+        Ok(KeymapBlock {
+            context: raw.context,
+            device: raw.device,
+            overrides: raw.overrides,
+            bindings,
+        })
     }
-    Ok(out)
 }
 
 /// `[keyboard]`.
@@ -482,19 +655,86 @@ mod tests {
         let blocks = file.keyboard.shortcuts;
         assert_eq!(blocks.len(), 2);
         assert!(blocks[0].context.is_empty() && blocks[0].device.is_none() && !blocks[0].overrides);
-        assert_eq!(blocks[0].bindings.get("command+p"), Some(&Binding::Off));
+        assert_eq!(
+            blocks[0].bindings.get("command+p"),
+            Some(&Binding::Every(KeyAction::Off))
+        );
         assert_eq!(blocks[1].context[0].as_str(), "conversation");
         assert_eq!(blocks[1].device, Some(BlockDevice::Ipad));
         assert!(blocks[1].overrides);
         // The key reads back canonically.
         assert!(matches!(
             blocks[1].bindings.get("command+j u"),
-            Some(Binding::Action(_))
+            Some(Binding::Every(KeyAction::Action(_)))
         ));
         // Multi-line inline tables (TOML 1.1).
         let multiline =
             parse("[[keyboard.shortcuts]]\nbindings = {\n  j = \"next_session\",\n  k = \"previous_session\",\n}\n");
         assert!(multiline.is_ok(), "{multiline:?}");
+    }
+
+    #[test]
+    fn a_picker_with_row_kinds_binds_a_key_per_kind() {
+        let file = parse(
+            "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\n\
+             bindings = { return = { project = \"project_continue\", folder = false }, \"command+c\" = \"copy_path\" }\n",
+        )
+        .unwrap();
+        let block = &file.keyboard.shortcuts[0];
+        let Some(Binding::PerKind(kinds)) = block.bindings.get("return") else {
+            panic!("{block:?}");
+        };
+        let names: Vec<(&str, KeyAction)> = kinds.iter().map(|(k, a)| (k.as_str(), *a)).collect();
+        assert_eq!(
+            names,
+            [
+                (
+                    "project",
+                    KeyAction::Action(ActionName::parse("project_continue").unwrap())
+                ),
+                ("folder", KeyAction::Off)
+            ]
+        );
+        assert!(matches!(block.bindings.get("command+c"), Some(Binding::Every(_))));
+        // It's written back as a table.
+        let json = serde_json::to_value(block).unwrap();
+        assert_eq!(
+            json["bindings"]["return"],
+            serde_json::json!({"project": "project_continue", "folder": false})
+        );
+    }
+
+    #[test]
+    fn a_table_of_kinds_needs_a_context_with_those_kinds() {
+        for (text, says) in [
+            (
+                "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"workers\"]\nbindings = { return = { project = \"worker_open_prompt\" } }\n",
+                "needs a context whose rows come in kinds",
+            ),
+            (
+                "[[keyboard.shortcuts]]\nbindings = { return = { project = \"project_continue\" } }\n",
+                "needs a context whose rows come in kinds",
+            ),
+            (
+                "[[keyboard.shortcuts]]\ncontext = [\"projects\"]\nbindings = { return = { new = \"item_start\" } }\n",
+                "\"new\" isn't a row kind here",
+            ),
+            (
+                "[[keyboard.shortcuts]]\ncontext = [\"tracker\"]\nbindings = { return = { done = \"item_start\" } }\n",
+                "done",
+            ),
+            (
+                "[[keyboard.shortcuts]]\ncontext = [\"tracker\"]\nbindings = { return = { new = \"fly\" } }\n",
+                "fly",
+            ),
+            (
+                "[[keyboard.shortcuts]]\ncontext = [\"tracker\"]\nbindings = { return = {} }\n",
+                "empty",
+            ),
+        ] {
+            let error = parse(text).unwrap_err().to_string();
+            assert!(error.contains(says), "{text}: {error}");
+        }
     }
 
     #[test]

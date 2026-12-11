@@ -10,7 +10,9 @@
 //! }
 //! ```
 //!
-//! Keys are matched by their parsed sequence, so `"command+shift+k"` and `"shift+command+k"` are the same key.
+//! Keys are matched by their parsed sequence, so `"command+shift+k"` and `"shift+command+k"` are the same key. A change
+//! sets a key's whole value (an action, `false`, or a table of row kinds, which the apps work out), written as given; a
+//! table of row kinds is written inline on the key's line (`return = { project = "project_continue" }`).
 
 use std::path::Path;
 
@@ -18,21 +20,20 @@ use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, RawString, Table,
 
 use super::edit::{EditError, write_document};
 use crate::config::model::{
-    keyboard::{ActionName, BlockDevice, ContextName, KeySequence},
+    keyboard::{Binding, BlockDevice, ContextName, KeyAction, KeySequence},
     paths::{Paths, Scope},
 };
 
-/// One binding change: set a sequence to an action or `false`, or remove it from the block.
+/// One binding change: set a sequence to a binding, or remove it from the block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingChange {
     pub sequence: KeySequence,
     pub value: BindingEdit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingEdit {
-    Action(ActionName),
-    Off,
+    Set(Binding),
     Remove,
 }
 
@@ -164,9 +165,8 @@ fn set(block: &mut Table, change: &BindingChange, path: &Path) -> Result<bool, E
         key: "keyboard.shortcuts.bindings".into(),
     };
     let wanted = change.sequence.to_string();
-    let value = match change.value {
-        BindingEdit::Action(action) => Some(Value::from(action.as_str())),
-        BindingEdit::Off => Some(Value::from(false)),
+    let value = match &change.value {
+        BindingEdit::Set(binding) => Some(binding_value(binding)),
         BindingEdit::Remove => None,
     };
     if !block.contains_key("bindings") {
@@ -274,10 +274,38 @@ fn raw_text(raw: Option<&RawString>) -> String {
 
 const BINDING_INDENT: &str = "    ";
 
+fn key_action_value(action: KeyAction) -> Value {
+    match action {
+        KeyAction::Action(action) => Value::from(action.as_str()),
+        KeyAction::Off => Value::from(false),
+    }
+}
+
+/// A binding as TOML: a name, `false`, or a one-line table of row kinds.
+fn binding_value(binding: &Binding) -> Value {
+    match binding {
+        Binding::Every(action) => key_action_value(*action),
+        Binding::PerKind(kinds) => {
+            let mut table = InlineTable::new();
+            for (kind, action) in kinds {
+                table.insert(kind.as_str(), key_action_value(*action));
+            }
+            table.fmt();
+            Value::InlineTable(table)
+        }
+    }
+}
+
 fn same_value(old: &Value, new: &Value) -> bool {
     match (old, new) {
         (Value::String(a), Value::String(b)) => a.value() == b.value(),
         (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
+        (Value::InlineTable(a), Value::InlineTable(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|((ka, va), (kb, vb))| ka == kb && same_value(va, vb))
+        }
         _ => false,
     }
 }
@@ -302,7 +330,89 @@ mod tests {
     }
 
     fn action(name: &str) -> BindingEdit {
-        BindingEdit::Action(ActionName::parse(name).unwrap())
+        BindingEdit::Set(Binding::Every(KeyAction::Action(
+            crate::config::model::keyboard::ActionName::parse(name).unwrap(),
+        )))
+    }
+
+    const OFF: BindingEdit = BindingEdit::Set(Binding::Every(KeyAction::Off));
+
+    fn kinds(pairs: &[(&str, &str)]) -> BindingEdit {
+        use crate::config::model::keyboard::{ActionName, RowKind};
+        BindingEdit::Set(Binding::PerKind(
+            pairs
+                .iter()
+                .map(|(kind, name)| {
+                    (
+                        RowKind::parse(kind).unwrap(),
+                        KeyAction::Action(ActionName::parse(name).unwrap()),
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    #[test]
+    fn a_key_is_set_to_a_table_of_row_kinds_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        write(
+            &paths,
+            "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\nbindings = { \"command+c\" = \"copy_path\" }\n",
+        );
+        let projects = vec![
+            ContextName::parse("picker").unwrap(),
+            ContextName::parse("projects").unwrap(),
+        ];
+        // Settings worked out the new value: copy_path keeps projects, folders get folder_toggle.
+        edit_keymap(
+            &paths,
+            &projects,
+            None,
+            BlockTarget::Last,
+            &[change(
+                "command+c",
+                kinds(&[("project", "copy_path"), ("folder", "folder_toggle")]),
+            )],
+        )
+        .unwrap();
+        assert_eq!(
+            file(&paths),
+            "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\nbindings = {\n\
+             \x20   \"command+c\" = { project = \"copy_path\", folder = \"folder_toggle\" },\n\
+             }\n"
+        );
+        // And back to a plain name.
+        edit_keymap(
+            &paths,
+            &projects,
+            None,
+            BlockTarget::Last,
+            &[change("command+c", action("copy_path"))],
+        )
+        .unwrap();
+        assert!(
+            file(&paths).contains("\"command+c\" = \"copy_path\","),
+            "{}",
+            file(&paths)
+        );
+        let parsed: ClientFile = toml::from_str(&file(&paths)).unwrap();
+        assert_eq!(parsed.keyboard.shortcuts[0].bindings.len(), 1);
+    }
+
+    #[test]
+    fn a_table_of_row_kinds_is_refused_where_rows_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        write(&paths, "");
+        let refused = edit_keymap(
+            &paths,
+            &list(),
+            None,
+            BlockTarget::Last,
+            &[change("return", kinds(&[("project", "copy_path")]))],
+        );
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     fn list() -> Vec<ContextName> {
@@ -328,10 +438,7 @@ mod tests {
             &list(),
             Some(BlockDevice::Mac),
             BlockTarget::Last,
-            &[
-                change("j", action("next_session")),
-                change("Command+Shift+K", BindingEdit::Off),
-            ],
+            &[change("j", action("next_session")), change("Command+Shift+K", OFF)],
         )
         .unwrap();
         let text = file(&paths);
@@ -401,14 +508,7 @@ context = [\"session_list\"]
         assert!(!text.contains("k = "), "{text}");
         assert!(text.contains("\"command+shift+j\""), "{text}");
         // A new block goes after every block, even with a matching one before it.
-        edit_keymap(
-            &paths,
-            &list(),
-            None,
-            BlockTarget::New,
-            &[change("x", BindingEdit::Off)],
-        )
-        .unwrap();
+        edit_keymap(&paths, &list(), None, BlockTarget::New, &[change("x", OFF)]).unwrap();
         let parsed: ClientFile = toml::from_str(&file(&paths)).unwrap();
         assert_eq!(parsed.keyboard.shortcuts.len(), 4);
         let last = parsed.keyboard.shortcuts.last().unwrap();
@@ -454,7 +554,7 @@ context = [\"session_list\"]
             None,
             BlockTarget::Last,
             &[
-                change("option+shift+command+n", BindingEdit::Off),
+                change("option+shift+command+n", OFF),
                 change("shift+command+n", action("new_empty_session")),
             ],
         )
