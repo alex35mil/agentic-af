@@ -75,7 +75,7 @@ enum HostSettingGroup: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .host: "This host"
-        case .zones: "Context panel zones (%)"
+        case .zones: "Widget zones (%)"
         case .tailnet: "Remote access"
         case .daemon: "Daemon"
         case .debugging: "Debugging"
@@ -136,7 +136,8 @@ struct HostSettingRow: View {
         case (true, .map(let values)):
             MapSettingField(
                 label: label, rows: SettingValueType.mapRows(setting.value), values: values, save: save(_:))
-        case (false, _):
+        // A client setting with its own control in Settings > Appearance: shown here as it is.
+        case (false, _), (true, .sessionWidgets):
             LabeledContent {
                 Text(setting.valueType.text(setting.value)).textSelection(.enabled)
             } label: {

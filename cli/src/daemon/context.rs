@@ -1,4 +1,4 @@
-//! Reading a live session's context facts for its panel, off the session's task: its work item and pull requests (the
+//! Reading a live session's context facts for its widgets, off the session's task: its work item and pull requests (the
 //! work relations, with their kept state, which a live read of the tracker and forge refreshes), what its checkout
 //! changes (Git), and its account's rate limits. A read follows an event, never a timer: the session asks
 //! (`context_wanted`) when a watcher comes and when a run settles; a write through the project's tracker or forge MCP
@@ -7,12 +7,12 @@
 //! (`ContextWatch`). Reads are debounced per session, run in the background, and handed back as `ContextFacts` and
 //! `ContextLimits`.
 //!
-//! The panel is about the session: its current item (the latest it took up) in full, a parent's children, the items it
+//! The widgets are about the session: its current item (the latest it took up) in full, a parent's children, the items it
 //! took up before (Work › History), and its branch or base. It draws from the relations first: a watcher coming and a
 //! recorded relation send what's kept at once, before the debounced live read.
 //!
 //! The tracker and forge are read only while some app watches the session. What a read finds is kept in the relations
-//! (`Source::Read`); the panel shows what's kept. A session's last read is reused for a minute while it covered every
+//! (`Source::Read`); the widgets show what's kept. A session's last read is reused for a minute while it covered every
 //! item and pull request listed; a write through the tracker's or forge's servers drops it. A role whose read failed
 //! writes nothing, so the kept values stay, with its problem. Nothing here runs for a session nobody watches.
 
@@ -31,7 +31,7 @@ use crate::{
     session::{
         ContextWanted, SessionCmd, SessionKey,
         context::{
-            BranchRow, ChildProgress, CurrentItem, Facts, HistoryItem, HistoryState, LimitsBox, Problem, PullRequest,
+            BranchRow, ChildProgress, CurrentItem, Facts, HistoryItem, HistoryState, LimitsUse, Problem, PullRequest,
             Work, WorkChild, WorkHistory, WorkItem,
         },
     },
@@ -332,7 +332,7 @@ impl Daemon {
         }
     }
 
-    /// Sends a session the limits box its panel shows now, and, while it's watched, again when the earliest window it
+    /// Sends a session the limits its Limits widget shows now, and, while it's watched, again when the earliest window it
     /// shows in use passes its reset time, so that window then reads as reset.
     fn send_limits(self: &Arc<Self>, key: SessionKey) {
         let (provider, watched) = lock(&self.context_reads)
@@ -346,7 +346,7 @@ impl Daemon {
         let limits = provider.and_then(|provider| {
             let store = lock(&self.limits);
             let (kept, scope) = store.for_session(key, &provider)?;
-            Some(LimitsBox {
+            Some(LimitsUse {
                 provider: kept.report.provider.clone(),
                 five_hour: kept.report.five_hour.map(|w| w.at(now, zones)),
                 weekly: kept.report.weekly.map(|w| w.at(now, zones)),
@@ -455,7 +455,7 @@ impl Daemon {
         }
     }
 
-    /// Sends a session the panel from what's kept (the relations and Git), with no live read: at once when a watcher
+    /// Sends a session its widgets' context from what's kept (the relations and Git), with no live read: at once when a watcher
     /// comes or a relation is recorded, and after a live read kept its answer.
     async fn send_kept(self: &Arc<Self>, key: SessionKey) {
         if let Some(local) = self.read_local(key).await {
@@ -512,7 +512,7 @@ impl Daemon {
         .ok()
     }
 
-    /// Builds the panel's facts from `local` and hands them to the session, unless a newer build was sent already.
+    /// Builds the widgets' facts from `local` and hands them to the session, unless a newer build was sent already.
     fn send_facts(&self, key: SessionKey, local: Local) {
         let problems = {
             let mut reads = lock(&self.context_reads);
@@ -712,7 +712,7 @@ impl Local {
         };
         Facts {
             work,
-            // Nothing would ship: no box.
+            // Nothing would ship: no Diff widget.
             diff: self.diff.filter(|d| d.files > 0),
             checked_at,
             problems,
@@ -1200,10 +1200,10 @@ mod tests {
         }
     }
 
-    /// The Work box comes with a current item or a branch row; with neither, none. The current item is what the facts
+    /// The Work widget comes with a current item or a branch row; with neither, none. The current item is what the facts
     /// were read for, History beside it.
     #[test]
-    fn the_work_box_needs_an_item_or_a_branch_row() {
+    fn the_work_widget_needs_an_item_or_a_branch_row() {
         let taken = |n| SessionTrackerItem {
             item: view(n, None),
             pull_requests: Vec::new(),

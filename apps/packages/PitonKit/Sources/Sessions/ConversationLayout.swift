@@ -1,7 +1,8 @@
 import Foundation
 
-/// Where a session's conversation column, and the context panel docked to its right edge, go in the detail beside the
-/// session list. The column is centered on the window, not on the detail: the sidebar doesn't push it off center. When
+/// Where a session's conversation column, and the side panel of the session's widgets docked to its right edge, go in
+/// the detail beside the session list. The column is centered on the window, not on the detail: the sidebar doesn't
+/// push it off center. When
 /// the detail can't hold the column centered (a narrow window, a wide sidebar), the column keeps its width and moves
 /// only as far as it must; when the detail is narrower than the column, the column takes all of it. The panel needs
 /// the column to keep at least its minimum width beside it, else it isn't shown.

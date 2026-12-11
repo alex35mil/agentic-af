@@ -171,7 +171,7 @@ export function clearFactsCache(): void {
 
 /**
  * Tells the daemon that a call through MCP server `server` that may have changed something succeeded. When it's the
- * project's tracker or forge server, the session's context panel reads its facts again. The daemon answers `ok`
+ * project's tracker or forge server, the session's widgets read their facts again. The daemon answers `ok`
  * whether or not it reads anything.
  */
 export function reportChanged(session: SessionChannel, server: string, signal?: AbortSignal): Promise<void> {

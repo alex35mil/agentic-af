@@ -26,7 +26,7 @@ public struct AppearanceSettings: View {
             if let store {
                 ThemeChoice(store: store)
                 LayoutChoice(store: store)
-                ContextChoice(store: store)
+                WidgetChoice(store: store)
             }
             Section {
                 fontRow(.textFont, title: "Text", detail: "Messages and titles.", design: .default)

@@ -17,7 +17,7 @@ public enum RelativeAge {
         }
     }
 
-    /// A box header's age: "now", else "4m ago".
+    /// A widget header's age: "now", else "4m ago".
     public static func ago(since date: Date, now: Date) -> String {
         switch short(since: date, now: now) {
         case "now": "now"

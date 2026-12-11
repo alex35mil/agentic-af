@@ -37,7 +37,7 @@ pub struct DaemonConfig {
     pub roots: Vec<String>,
     /// Projects the apps offer first when creating a session, in order, as written (`~/` expanded where they're read).
     pub favorites: Vec<String>,
-    /// Where the context panel's bars turn yellow and red.
+    /// Where the widgets' bars turn yellow and red.
     pub zones: ZonesConfig,
     /// The pairs runs' verbs are picked from (`[verbs]`).
     pub verbs: crate::session::runs::Verbs,

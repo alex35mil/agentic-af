@@ -1,38 +1,38 @@
 import PitonKit
 import SwiftUI
 
-/// The context panel's boxes, one view each. Each takes its slice of the session's context and whether it's extended;
-/// the panel (`ContextPanel`) orders them and hides the ones with nothing to show.
+/// The session's widgets, one view each. Each takes its slice of the session's context and whether it's extended;
+/// `SessionWidgetsView` orders them and hides the ones with nothing to show.
 
 /// What the session works on: its current item (reference, Status, Phase; extended, its plan), its own pull requests
 /// (one flat, several as a sublist), a parent's children with how many are done, its branch row (a working branch into
 /// its target, or the base), and last Work › History when it took up more than one item. Extended adds each pull
 /// request's checks and lists every child and History item.
-struct WorkBox: View {
+struct WorkWidget: View {
     let work: SessionContext.Work
     let checkedAt: UInt64?
     /// Failed tracker or forge reads: the live facts shown are the last good ones. A warning mark in the header says so.
     let problems: [SessionContext.Problem]
     @Binding var extended: Bool
-    /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
+    /// Whether extending shows more (`SessionWidget.extends(in:)`): the header's switch shows only then.
     let extends: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(
-            title: "Work", note: checkedAt.map { PitonBoxNote(updated: date($0)) }, problem: problem,
+        PitonWidget(
+            title: "Work", note: checkedAt.map { PitonWidgetNote(updated: date($0)) }, problem: problem,
             extended: extends ? $extended : nil
         ) {
             if let current = work.current {
                 currentRows(current)
             }
             if let branch = work.branch {
-                if work.current != nil { PitonBoxDivider() }
+                if work.current != nil { PitonWidgetDivider() }
                 switch branch {
                 case .working(let name, let target):
-                    PitonBoxRow(.flow(from: name, to: target), systemImage: "arrow.branch")
+                    PitonWidgetRow(.flow(from: name, to: target), systemImage: "arrow.branch")
                 case .base(let name):
-                    PitonBoxRow(.named("Base", name: name), systemImage: "arrow.branch")
+                    PitonWidgetRow(.named("Base", name: name), systemImage: "arrow.branch")
                 }
             }
             if let history = work.history {
@@ -43,7 +43,7 @@ struct WorkBox: View {
 
     @ViewBuilder
     private func currentRows(_ current: SessionContext.CurrentItem) -> some View {
-        PitonBoxRow(
+        PitonWidgetRow(
             current.item.reference ?? current.item.title,
             detail: current.item.reference == nil ? nil : current.item.title,
             systemImage: "smallcircle.filled.circle", link: current.item.url
@@ -51,12 +51,12 @@ struct WorkBox: View {
             if let status = current.item.status { PitonChip(status, role: .accent) }
         }
         if let phase = current.item.phase {
-            PitonBoxDivider()
-            PitonBoxRow("Phase", systemImage: "circle.lefthalf.filled") { PitonChip(phase) }
+            PitonWidgetDivider()
+            PitonWidgetRow("Phase", systemImage: "circle.lefthalf.filled") { PitonChip(phase) }
         }
         if extended, let plan = current.plan {
-            PitonBoxDivider()
-            PitonBoxRow("Plan", systemImage: "list.bullet", link: plan) {
+            PitonWidgetDivider()
+            PitonWidgetRow("Plan", systemImage: "list.bullet", link: plan) {
                 Image(systemName: "arrow.up.right").font(.caption)
             }
         }
@@ -64,17 +64,17 @@ struct WorkBox: View {
         case 0:
             EmptyView()
         case 1:
-            PitonBoxDivider()
+            PitonWidgetDivider()
             pull(current.pullRequests[0], systemImage: "arrow.triangle.pull", indent: false)
         default:
-            PitonBoxDivider()
-            PitonBoxRow("Pull requests", systemImage: "arrow.triangle.pull")
+            PitonWidgetDivider()
+            PitonWidgetRow("Pull requests", systemImage: "arrow.triangle.pull")
             ForEach(current.pullRequests) { pull($0, systemImage: nil, indent: true) }
         }
         if !current.children.isEmpty {
-            PitonBoxDivider()
-            PitonBoxRow("Tasks", systemImage: "checklist") {
-                Text(doneLabel(current.children)).font(theme.typography.data(.contextBox(.value))).monospacedDigit()
+            PitonWidgetDivider()
+            PitonWidgetRow("Tasks", systemImage: "checklist") {
+                Text(doneLabel(current.children)).font(theme.typography.data(.widget(.value))).monospacedDigit()
             }
             ForEach(Array(listedChildren(current).enumerated()), id: \.offset) { _, child in
                 childRow(child)
@@ -110,7 +110,7 @@ struct WorkBox: View {
             ["#\(pull.number)", pull.state.map { $0.label.lowercased() }].compactMap { $0 }.joined(separator: " ")
         }
         let detail = [child.reference == nil ? nil : child.title, pull].compactMap { $0 }.joined(separator: " · ")
-        return PitonBoxRow(
+        return PitonWidgetRow(
             child.reference ?? child.title, detail: detail.isEmpty ? nil : detail, link: child.url, indent: true
         ) {
             if let status = child.status { PitonChip(status) }
@@ -119,7 +119,7 @@ struct WorkBox: View {
 
     private func pull(_ pull: SessionContext.PullRequest, systemImage: String?, indent: Bool) -> some View {
         let detail = extended ? pull.checks.map(checks) : nil
-        return PitonBoxRow(
+        return PitonWidgetRow(
             "#\(pull.number)", detail: detail, systemImage: systemImage, link: pull.url, indent: indent
         ) {
             if let state = pull.state { PitonChip(state.label, role: state.role) }
@@ -173,30 +173,30 @@ extension SessionContext.PullState {
     }
 }
 
-/// The total diff against the base (the Work box's branch row names it, right above); extended, the biggest files and
+/// The total diff against the base (the Work widget's branch row names it, right above); extended, the biggest files and
 /// how many are uncommitted.
-struct DiffBox: View {
+struct DiffWidget: View {
     let diff: SessionContext.Diff
     @Binding var extended: Bool
-    /// Whether extending shows more (`ContextBox.extends(in:)`): the header's switch shows only then.
+    /// Whether extending shows more (`SessionWidget.extends(in:)`): the header's switch shows only then.
     let extends: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(title: "Diff", extended: extends ? $extended : nil) {
+        PitonWidget(title: "Diff", extended: extends ? $extended : nil) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space.m) {
                 Text("+\(diff.added)").foregroundStyle(theme.success.fg)
                 Text("−\(diff.removed)").foregroundStyle(theme.danger.fg)
                 Spacer(minLength: theme.space.s)
                 Text(diff.files == 1 ? "1 file" : "\(diff.files) files")
-                    .font(theme.typography.data(.contextBox(.value)))
+                    .font(theme.typography.data(.widget(.value)))
                     .foregroundStyle(theme.dim)
             }
-            .font(theme.typography.data(.contextBox(.figure)).weight(.semibold))
+            .font(theme.typography.data(.widget(.figure)).weight(.semibold))
             .padding(.horizontal, theme.space.m)
             .padding(.vertical, theme.space.s)
             if extended {
-                PitonBoxDivider()
+                PitonWidgetDivider()
                 VStack(alignment: .leading, spacing: theme.space.xs) {
                     ForEach(diff.listed) { file in
                         HStack(spacing: theme.space.s) {
@@ -216,7 +216,7 @@ struct DiffBox: View {
                         Text(footer.joined(separator: " · ")).foregroundStyle(theme.dim)
                     }
                 }
-                .font(theme.typography.data(.contextBox(.value)))
+                .font(theme.typography.data(.widget(.value)))
                 .foregroundStyle(theme.secondary)
                 .padding(.horizontal, theme.space.m)
                 .padding(.vertical, theme.space.s)
@@ -226,18 +226,18 @@ struct DiffBox: View {
 }
 
 /// The context window's use; extended, the session's tokens, cost, and tool calls.
-struct ContextUseBox: View {
+struct ContextWidget: View {
     let usage: SessionContext.ContextUse
     @Binding var extended: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBox(title: "Context", extended: $extended) {
+        PitonWidget(title: "Context", extended: $extended) {
             PitonMeter(
                 label: "Window", value: windowValue, fraction: usage.percent.map { $0 / 100 },
                 zone: usage.zone ?? .normal)
             if extended {
-                PitonBoxDivider()
+                PitonWidgetDivider()
                 HStack(spacing: 0) {
                     stat(TokenCount.text(usage.totalTokens), "tokens")
                     stat(Self.dollars(usage.cost), "cost")
@@ -256,10 +256,10 @@ struct ContextUseBox: View {
     }
 
     private func stat(_ value: String, _ label: String) -> some View {
-        // The label first, as the box's other labels read (the header, the meters'): what it is, then the number.
+        // The label first, as the widget's other labels read (the header, the meters'): what it is, then the number.
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(theme.typography.content(.contextBox(.note))).foregroundStyle(theme.dim)
-            Text(value).font(theme.typography.data(.contextBox(.figure)).weight(.semibold)).foregroundStyle(theme.text)
+            Text(label).font(theme.typography.content(.widget(.note))).foregroundStyle(theme.dim)
+            Text(value).font(theme.typography.data(.widget(.figure)).weight(.semibold)).foregroundStyle(theme.text)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -275,15 +275,15 @@ struct ContextUseBox: View {
 }
 
 /// The account's 5-hour and weekly limits, with when the report came and, with more than one account, whose.
-struct LimitsBox: View {
-    let limits: SessionContext.LimitsBox
+struct LimitsWidget: View {
+    let limits: SessionContext.LimitsUse
 
     var body: some View {
-        PitonBox(title: "Limits", note: PitonBoxNote(label: limits.scope, updated: reported)) {
+        PitonWidget(title: "Limits", note: PitonWidgetNote(label: limits.scope, updated: reported)) {
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 VStack(spacing: 0) {
                     if let window = limits.fiveHour { meter("5-hour", window, now: context.date) }
-                    if limits.fiveHour != nil, limits.weekly != nil { PitonBoxDivider() }
+                    if limits.fiveHour != nil, limits.weekly != nil { PitonWidgetDivider() }
                     if let window = limits.weekly { meter("Weekly", window, now: context.date) }
                 }
                 .opacity(stale(context.date) ? 0.55 : 1)
@@ -322,7 +322,7 @@ struct LimitsBox: View {
 }
 
 /// Sandbox or host, the clients, and fnox: three tags with their details on hover; extended, one row each.
-struct EnvironmentBox: View {
+struct EnvironmentWidget: View {
     let environment: SessionContext.Environment
     @Binding var extended: Bool
     @Environment(\.theme) private var theme
@@ -336,16 +336,16 @@ struct EnvironmentBox: View {
     }
 
     var body: some View {
-        PitonBox(title: "Environment", extended: $extended) {
+        PitonWidget(title: "Environment", extended: $extended) {
             if extended {
                 // One fact per row, named, its value on the right; its items (presets, clients, secrets) as a cloud of
                 // badges under it, lined up with its label, so they read apart from the facts' names. Hairlines only
                 // between facts.
                 ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
-                    if index > 0 { PitonBoxDivider() }
-                    PitonBoxRow(group.label, systemImage: group.symbol) {
+                    if index > 0 { PitonWidgetDivider() }
+                    PitonWidgetRow(group.label, systemImage: group.symbol) {
                         Text(group.value)
-                            .font(theme.typography.data(.contextBox(.value)))
+                            .font(theme.typography.data(.widget(.value)))
                             .foregroundStyle(group.tint ?? theme.dim)
                             .lineLimit(1)
                     }

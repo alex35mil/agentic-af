@@ -92,10 +92,10 @@ public final class Store {
     /// images) lives as long as it's here. Changes only on a watch, an unwatch, or a session ending, never with a model:
     /// a view reading it doesn't redraw for every streamed change.
     public var shown: Set<SessionKey> { Set(watchers.keys).union(kept.sessions) }
-    /// Watched live sessions' context panels, by key: the daemon's latest.
+    /// What watched live sessions' widgets show, by key: the daemon's latest.
     public private(set) var contexts: [SessionKey: SessionContext] = [:]
-    /// The context boxes switched in each session, kept while the app runs; a session's switches outlive its watch.
-    public var contextModes = ContextBoxModes()
+    /// The widgets switched in each session, kept while the app runs; a session's switches outlive its watch.
+    public var widgetModes = SessionWidgetModes()
     /// Where the user left each conversation reading, while the app runs: it opens there again. A conversation left
     /// following its end has none. Not observed: the conversation reads it as it opens, and writes it as it scrolls. Kept
     /// with the view its item is of, so a spot from before pi started again is never looked for among new ids.

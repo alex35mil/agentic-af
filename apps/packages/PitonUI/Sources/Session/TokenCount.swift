@@ -1,4 +1,4 @@
-/// A token count as the session's views show it: 1900000 → "1.9M", 412000 → "412k". The context panel and the
+/// A token count as the session's views show it: 1900000 → "1.9M", 412000 → "412k". The Context widget and the
 /// Compacted block read counts the same way.
 enum TokenCount {
     static func text(_ n: UInt64) -> String {

@@ -104,7 +104,7 @@ impl LimitsScope {
         &self.provider
     }
 
-    /// How a panel names it when the provider has more than one: short, and never a credential.
+    /// How the Limits widget names it when the provider has more than one: short, and never a credential.
     pub fn label(&self, home: &Path) -> String {
         let short = |path: &Path| match path.strip_prefix(home) {
             Ok(rest) => format!("~/{}", rest.display()),

@@ -1,6 +1,6 @@
 //! The daemon's rate limits: the newest report per account ([`crate::session::limits`]), and which account each live
 //! session's providers use ([`crate::session::scope`]), decided at its launch. A session's report goes to its scope for
-//! the report's provider; panels read the scope's newest, whichever session reported it.
+//! the report's provider; Limits widgets read the scope's newest, whichever session reported it.
 
 use std::collections::BTreeMap;
 
@@ -47,7 +47,7 @@ impl Store {
             .find(|scope| scope.provider() == provider)
     }
 
-    /// What a session's panel shows for `provider` (its current model's): the scope's newest report, and the scope
+    /// What a session's Limits widget shows for `provider` (its current model's): the scope's newest report, and the scope
     /// itself when the provider has more than one with a report.
     pub fn for_session(&self, session: SessionKey, provider: &str) -> Option<(&Kept, Option<&LimitsScope>)> {
         let scope = self.scope(session, provider)?;

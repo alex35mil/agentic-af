@@ -102,7 +102,7 @@ pub enum RelationRequest {
     WorkflowEntities,
 }
 
-/// What a request does to the relations: records something (the source's watched panels and the session list then
+/// What a request does to the relations: records something (the source's watched sessions' widgets and the session list then
 /// read again), or only reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Effect {
@@ -187,8 +187,8 @@ impl Checkouts {
     }
 }
 
-/// Answers one request from `session`'s pi. A request that recorded something has the source's watched panels and the
-/// session list read again.
+/// Answers one request from `session`'s pi. A request that recorded something has the source's watched sessions' widgets
+/// and the session list read again.
 pub fn serve(daemon: &std::sync::Arc<Daemon>, session: SessionKey, request: RelationRequest) -> RelationAnswer {
     let effect = match &request {
         RelationRequest::WorkflowEntityStarted(_)

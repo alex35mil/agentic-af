@@ -21,7 +21,7 @@ Publishes Pi status entries (`ctx.ui.setStatus`) that editor integrations such a
 - Each window is read on its own. One whose percentage is missing or not a number is left out, and so is a reset time that's missing or not a number.
 - Each provider keeps its latest payload in memory. They survive model and session switches and reset when extensions reload.
 - A payload with at least one window replaces the stored values. A window or reset time the provider stops reporting disappears, so an old value never looks current. A payload with neither window is ignored.
-- After every update and on `model_select`, the current provider's values are published. Publishing a stored report again keeps its `at`, so a reader that merges reports from several sessions (the Piton daemon's context panel) keeps the newest by when the provider sent it, not by when it was published.
+- After every update and on `model_select`, the current provider's values are published. Publishing a stored report again keeps its `at`, so a reader that merges reports from several sessions (the Piton daemon's Limits widget) keeps the newest by when the provider sent it, not by when it was published.
 
 ## Configuration
 

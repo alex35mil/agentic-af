@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The detail beside the session list: the conversation column (the conversation's items and the prompt box), at most the host's
 /// `layout.column_max_width` wide (`LayoutPreferences`), centered on the window rather than on the detail, so the
-/// sidebar doesn't push it off center (`ConversationLayout` places it); and the selected session's context panel.
+/// sidebar doesn't push it off center (`ConversationLayout` places it); and the side panel of the selected session's widgets.
 ///
 /// - **Mac:** the panel is docked to the column's right edge. When the window can't hold both, the column moves left
 ///   only as far as it must, then narrows; when it would get narrower than `layout.column.min.width`, the panel isn't
@@ -45,7 +45,7 @@ struct SessionLayout<Content: View>: View {
                     .frame(width: CGFloat(layout.area))
                 switch (session, layout.panel) {
                 case (let session?, .docked):
-                    ContextPanel(store: store, session: session)
+                    SessionWidgetsView(store: store, session: session)
                         .frame(width: theme.length("layout.panel.width"))
                 case (nil, _), (.some, .hidden):
                     EmptyView()
@@ -118,7 +118,7 @@ struct SessionLayout<Content: View>: View {
                     .allowsHitTesting(visible > 0)
                 HStack(spacing: 0) {
                     PitonDivider(axis: .vertical)
-                    ContextPanel(store: store, session: session)
+                    SessionWidgetsView(store: store, session: session)
                         .padding(.leading, theme.space.l)
                         .background(theme.base)
                 }

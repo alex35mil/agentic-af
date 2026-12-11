@@ -946,8 +946,8 @@ One JSON object per line after the hello `{"protocol":"view","version":1,"client
 `id` and get exactly one `{"type":"reply","id","ok":true,"data"}` or `{"type":"reply","id","ok":false,"error"}`.
 Pushed lines have no id: `sessions {sessions}` (after `sessions.subscribe`, then on every change),
 `snapshot {session, view, seq, items, has_more, state}`, `catch_up {session, view, seq, items, state}` (see
-"Resume" above), `change {session, seq, change}`, `context {session, context}` (a watched live session's context panel,
-see "Context panel").
+"Resume" above), `change {session, seq, change}`, `context {session, context}` (what a watched live session's widgets
+show, see "Session widgets").
 
 Requests are taken in the order they arrive: what one does to a session (a message queued for pi, a watch) happens
 before the next is read, so a client's messages reach pi in the order it sent them. Replies come when each request's
@@ -1133,7 +1133,7 @@ One state decides who moves the conversation (`ConversationScroll`), and the vie
   one shows it at once, following its end (the scroll view's initial offset anchored at the bottom), with no hidden
   wait, and catches it up in one update ("Resume" under "Session view"). The bench's `switching` phase measures its
   first frame 0 pt short of where it settles. Stopping watching still happens on every switch: watching costs the host
-  (streamed changes, the context panel's Git, tracker, and forge work). A kept session that stops or ends is let go.
+  (streamed changes, the session widgets' Git, tracker, and forge work). A kept session that stops or ends is let go.
 - **Where the user was reading:** a session left reading returns to the same line, on every device, for as long as the
   app runs (`Store.readingSpots`, dropped when the session ends). A spot is an entry and how far the visible top is into
   it (`ReadingSpot`), not a content y: a lazy stack estimates the heights of entries it hasn't drawn, differently in
@@ -1236,9 +1236,9 @@ area can't hold it centered, it moves only as far as it must, and only then narr
 view still spans the whole area, so it scrolls with the pointer anywhere; only its content keeps to the column. It
 shows no scroll bar (`.never`): with a mouse connected, the Mac's scroll bars are always shown and take room, a bar
 down the middle of the window beside a centered column; the ↓ button above the box goes back to the end. A new
-session's screen and a session that isn't live keep to the same column. The selected session's context panel (below,
-"Context panel"; at the very top of its column, where the conversation's area starts under the toolbar) goes with
-it:
+session's screen and a session that isn't live keep to the same column. The selected session's widgets (below,
+"Session widgets") go with it in a side panel, its content starting at the very top of its column, where the
+conversation's area starts under the toolbar:
 
 - **Mac:** docked to the column's right edge, `layout.panel.width` wide; the column stays centered on the window and
   the panel hangs off its right. When the window can't hold both, the column moves left as far as it must, then
@@ -1254,12 +1254,16 @@ it:
   push comes before the back swipe, so closing it never also goes back to the list. The session's "…" menu has Context to open it (not the list rows' menu, which acts on
   sessions that may not be shown). Changing the selection puts it away. Esc and ⌘W close it as a modal.
 
-#### Context panel
+#### Session widgets
 
-What's around a live session, in boxes (`ContextPanel`, `ContextBoxes`; `PitonBox` tiles in the session cards' style),
-the ones `[context] panels` lists for the device, in that order (unset: all five), each Default or Extended as
-`[context] extended` says (unset: none). A box's header button switches its mode in that session alone, kept in the
-app's memory until it quits; the setting is never written from there. A box with nothing to show is left out.
+What's around a live session, in widgets (`SessionWidgetsView`, `Widgets.swift`; `PitonWidget` tiles in the session
+cards' style): the ones `[session] widgets` lists for the device, in that order (unset: all five), each Default or
+Extended as its entry says (`{ name = "diff", extended = true }`; a name alone: Default). The list is one setting per
+device section (`SessionWidgetList` in PitonKit); Settings > Appearance > Session Widgets (`WidgetChoice`) shows, hides,
+moves, and extends widgets by writing the whole list of the section in effect, a widget with no option set by its
+name, so switching one back leaves the file as it was. A widget's header button switches its mode in that session
+alone, kept in the app's memory until it quits (`SessionWidgetModes`); the setting is never written from there. A
+widget with nothing to show is left out.
 
 - **Work:** what the session works on.
   - **Current item:** the latest item the session took up (`session_tracker_items`: the one it was created for, then each
@@ -1273,7 +1277,7 @@ app's memory until it quits; the setting is never written from there. A box with
   - **Branch row:** the checked-out branch flowing into its base (two badges, names as written), or `Base main` on the
     base itself (a worker back on `main` after shipping) or a detached HEAD; `Base` stays whole and a long base name
     (an Epic's umbrella branch) is cut with …. With no item, Work shows only the base;
-    with no item and no base, there's no Work box.
+    with no item and no base, there's no Work widget.
   - **History** (`WorkHistory`), last, only when the session took up more than one item: one flat list in the order it
     took them up, the first its main item, the last its current one (`Now` while it's open), each with its pull
     requests under it and their state. A finished one (Done or Canceled), the current one included, shows its Status
@@ -1285,7 +1289,7 @@ app's memory until it quits; the setting is never written from there. A box with
   recorded base, else the source's default branch), with uncommitted and untracked (not ignored) files counted in;
   `+added −removed` and the file count. Extended adds the biggest files, how many are uncommitted, and the branch's
   commits ahead and behind. With nothing to ship (no changed file, committed or not) the daemon sends no diff, so the
-  box is left out.
+  widget is left out.
 - **Context:** the context window's use (pi's `get_session_stats`). Extended adds the session's tokens, cost, and tool
   calls.
 - **Limits:** the account's 5-hour and weekly use (below), with when the report came.
@@ -1301,18 +1305,18 @@ app's memory until it quits; the setting is never written from there. A box with
   of badges (`PitonFlow`): the presets, each client by name with its kind's symbol (the kind in its tooltip), each
   secret the proxy injects.
 
-A click anywhere on a box's header switches its mode; its mark is a flat chevron (about 41°, flatter than SF Symbols'
-`chevron.down`) that bends into a flat line when Extended. A box whose extended form would show nothing more (a Work box without a plan,
-checks, finished children, or History to add; a Diff box without files or a footer; `ContextBox.extends(in:)`) has no
+A click anywhere on a widget's header switches its mode; its mark is a flat chevron (about 41°, flatter than SF Symbols'
+`chevron.down`) that bends into a flat line when Extended. A widget whose extended form would show nothing more (a Work widget without a plan,
+checks, finished children, or History to add; a Diff widget without files or a footer; `SessionWidget.extends(in:)`) has no
 chevron and its header switches nothing. Tooltips are Piton's, drawn over the window in the menus' colors and never
 taking a click: on the Mac after the pointer rests briefly, gone when it leaves; a click on the view, or a tap on touch,
 toggles it (on touch it also hides after a few seconds). Where the click is the container's (`TooltipTap`), the Mac
 shows it on hover alone: a mode-switching header's age and warning mark (a tap on touch still toggles them), a link
 row's cut label (on touch the tap opens the link). A text cut off with … shows in full in one, only while it's cut. The Work and Limits headers show their last update as an age (`2m ago`), the time in its tooltip
-(`Updated 10:42`); the age ticks every minute, like a session card's time (`PitonBoxNote`). On the Mac the pointer turns into a hand over a clickable row or header. A box whose facts are old (the Work box after a failed tracker or
-forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context box's
+(`Updated 10:42`); the age ticks every minute, like a session card's time (`PitonWidgetNote`). On the Mac the pointer turns into a hand over a clickable row or header. A widget whose facts are old (the Work widget after a failed tracker or
+forge read) shows a warning mark beside its title; its tooltip, a tap on touch, says what failed. The Context widget's
 cost is in US dollars, `$104.53`, whatever the device's region. Clients name themselves in their hello (`client`),
-which the panel shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read
+which the Environment widget shows: the Mac app sends its computer name (System Settings > General > About), so two Macs read
 differently. The iPhone app sends `UIDevice.current.name`, which iOS reports as the model's generic name ("iPhone")
 unless the app has Apple's user-assigned device name entitlement, which it doesn't; there's no separate label
 setting.
@@ -1336,7 +1340,7 @@ Every read follows an event, never a timer:
 Reads are debounced 2 s per session and run off the session's task. Changes made elsewhere (CI checks finishing, a
 merge on github.com) show at the next of these events.
 
-- **Database first:** when a watcher comes and when a relation is recorded, the daemon first sends the panel from
+- **Database first:** when a watcher comes and when a relation is recorded, the daemon first sends the context from
   what's kept (the relations and Git, no live read), then reads live after the debounce. Each build is numbered before
   it reads, and an older one is never sent over a newer one. The Work header's age (`checked_at`) is the newest live
   read that confirmed the current item's Status or Phase or its own PRs' state or checks; while only workflow tools
@@ -1360,13 +1364,13 @@ merge on github.com) show at the next of these events.
   The workflow pairs its finished parts with these PRs by branch. A session's read is reused for a minute while it
   covered every item and PR listed (the part PRs it found included); a newly listed
   item or PR, or a write through the tracker or forge, reads again (a read already running when the write lands keeps nothing). A
-  failed role writes nothing, so the kept values stay, and the Work box shows the problem. The panel shows what's
+  failed role writes nothing, so the kept values stay, and the Work widget shows the problem. The widgets show what's
   kept, named as the tracker names it.
 
 **Limits** come only from the turns sessions already make: the pi package's status extension publishes
 `status:limits` with the provider's windows, the provider, and `at` (when the report arrived, kept when it's re-sent on
 a session start or model switch). The daemon keeps the newest report by `at` per account (`session/limits.rs`), so
-spending in one session updates every panel of that account, and an old report re-sent never replaces a newer one. A
+spending in one session updates every Limits widget of that account, and an old report re-sent never replaces a newer one. A
 window past its reset time shows as reset; a report older than 15 minutes is dimmed. Nothing asks a vendor for usage:
 there's no usage request, and no credential is read.
 
@@ -1375,8 +1379,8 @@ name, type, and defining file, as `fnox list --sources` prints them; proxy rules
 secret: one account), else a credential variable in pi's environment (its name and the file that set it), else the
 provider's login directory (`claude-code`: `PI_CLAUDE_CODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR`, `~/.claude`;
 `openai-codex`: pi's agent directory). Never a value: nothing reads, hashes, or stores a credential. When sources can't
-tell two accounts are one they stay apart (less fresh, never wrong); with more than one account for a provider, the box
-names which. Left out: an account re-logged in the same directory shares the old one's numbers until its next turn.
+tell two accounts are one they stay apart (less fresh, never wrong); with more than one account for a provider, the Limits
+widget names which. Left out: an account re-logged in the same directory shares the old one's numbers until its next turn.
 
 Creating a session keeps one layout from the submit until the session is live: centered where the conversation will be,
 its project, checkout, its item's reference, and "host" when it runs outside the sandbox, on one line (`SessionHeader`;
@@ -1743,9 +1747,9 @@ from the background), `color.text.primary/secondary/tertiary`, `color.border`, a
 `color.<role>.fg/fill/on-fill` for accent, success, info, warning, and danger (on regular surfaces; behind a filled
 element; on that fill; `fill` follows `fg`). Type is `font.body.*` and `font.mono.*` plus a size per Dynamic Type
 style, shared by every screen, and a size per role: a kind of text the user sees, named for where it is
-(`session-list.card.title.size`, `context-panel.box.text.size`, `conversation.message.text.size`,
+(`session-list.card.title.size`, `session.widget.text.size`, `conversation.message.text.size`,
 `conversation.code.text.size`; small uppercase labels everywhere are `font.label.size`), derived from `font.body.size`
-so it can change alone; the built-in theme sets the Mac's session names and box text a point smaller. A role's other texts (a box's values, a message's headings, tool output) and the
+so it can change alone; the built-in theme sets the Mac's session names and widget text a point smaller. A role's other texts (a widget's values, a message's headings, tool output) and the
 icons beside them keep their proportion to it; spacing stays on `font.body.size`. The apps resolve every style and
 role into `Typography` once per theme (`TextSize`). Spacing `space.*`, the corner style `shape.corner` (`chamfer` or `round`) with each style's sizes
 `corner.chamfer.*` and `corner.round.*` and the sizes in effect `corner.*` (they follow the style and are never set),
@@ -2105,8 +2109,8 @@ reference, title, and URL as last seen, and its last-known Status and Phase, eac
 its directory and branch contract as a JSON sum type; its tracker item, or a local Task's title; its parent; its plan's
 page; and, from migration 7, its workflow state as opaque JSON and that state's revision), `pull_requests` (a workflow
 entity's pull requests, a part's order and title, last-known state and checks), `state_changes` (every kept change,
-with its source and time), `session_tracker_items` (the tracker items each session took up, in order; the last is its current one, which the context panel's
-Work box and the session list follow), and `workers` (each worker
+with its source and time), `session_tracker_items` (the tracker items each session took up, in order; the last is its current one, which the Work
+widget and the session list follow), and `workers` (each worker
 the daemon created: path, source, item, base branch; the only record of a worker's item and base). Rows
 decode into Rust sum types at the boundary; a value this binary doesn't know is an encoding error.
 
@@ -2569,9 +2573,9 @@ link included); tracker items are stable IDs. Workflow entity requests answer `{
 {why, …}, message}` with nothing changed (`outside_shared`, `workflow_entity_conflict`, `unknown_workflow_entity`,
 `unknown_tracker_item`, `unknown_pull_request`, `unknown_parent`, `parent_is_not_a_parent`, `local_not_task`,
 `tracker_item_elsewhere`, `child_missing`, `not_a_part_task`, `pull_request_elsewhere`, `stale_state`).
-`workflow_entities` answers `{type: "workflow_entities", workflow_entities}`. A request that writes has the project's watched panels and the session list read again. The context
-panel, worker bases, and the session list's groups read the relations; the live read keeps what it finds in them
-(`Source::Read`), and records a Task's part PRs it finds on the forge (see the context panel's live read).
+`workflow_entities` answers `{type: "workflow_entities", workflow_entities}`. A request that writes has the project's watched sessions' widgets and the session list read again. The session
+widgets, worker bases, and the session list's groups read the relations; the live read keeps what it finds in them
+(`Source::Read`), and records a Task's part PRs it finds on the forge (see the session widgets' live read).
 
 **Facts** (`agent/facts.rs`). `facts` answers the session's view in one line, `{"type": "facts", …}`, decided once at
 launch and kept on the session's handle:

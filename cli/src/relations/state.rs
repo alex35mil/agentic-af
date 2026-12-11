@@ -159,7 +159,7 @@ mod tests {
     }
 
     /// #679: `start_task` reported Planning (43.8 s) as it prepared the board write; a read at 45 s, before the write
-    /// landed, found none and the panel dropped Planning until the next read. The intent now holds against it; a read
+    /// landed, found none and the Work widget dropped Planning until the next read. The intent now holds against it; a read
     /// that finds the same confirms it; a minute on, a read that still differs wins.
     #[test]
     fn an_intent_holds_against_a_read_before_its_write_lands() {

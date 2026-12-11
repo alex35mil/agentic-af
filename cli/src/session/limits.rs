@@ -130,7 +130,7 @@ impl Limits {
         self.kept.get(scope)
     }
 
-    /// How many scopes of `provider` have a report: a panel names its scope only when there's more than one.
+    /// How many scopes of `provider` have a report: the Limits widget names its scope only when there's more than one.
     pub fn scopes_of(&self, provider: &str) -> usize {
         self.kept.keys().filter(|scope| scope.provider() == provider).count()
     }

@@ -2,7 +2,7 @@
 //! iPhone, iPad). Settings are grouped (`[appearance]`), and each takes one value for every device or a table of
 //! device sections (`code_font = { default = "Iosevka", ipad = "Berkeley Mono" }`); the most specific section that
 //! matches a device wins. A device keeps a value of its own in its app, never in a file. `[keyboard]` is in
-//! [`super::keyboard`]; `[layout]` is here.
+//! [`super::keyboard`]; `[layout]` and `[session]` are here.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -223,43 +223,156 @@ pub struct ClientFile {
     #[serde(default)]
     pub layout: LayoutGroup,
     #[serde(default)]
-    pub context: ContextGroup,
+    pub session: SessionGroup,
 }
 
-/// `[context]`: the session's context panel:
+/// `[session]`: the session's view. Its widgets are one list, in display order; each entry is a widget's name, or a
+/// table with its `name` and options. A device's list says everything about that device:
 ///
 /// ```toml
-/// [context]
-/// panels = ["work", "diff", "limits"]   # which boxes, in order; unset: all five
-/// extended = ["diff"]                   # the boxes that start extended; unset: none
+/// [session]
+/// widgets = [{ name = "work", extended = true }, "diff", "limits"]   # unset: all five, none extended
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ContextGroup {
+pub struct SessionGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub panels: Option<PerDevice<Vec<ContextPanel>>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extended: Option<PerDevice<Vec<ContextPanel>>>,
+    pub widgets: Option<PerDevice<SessionWidgets>>,
 }
 
-/// A box of the context panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextPanel {
+/// A device's widgets, in display order, each at most once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct SessionWidgets(Vec<SessionWidget>);
+
+impl<'de> Deserialize<'de> for SessionWidgets {
+    /// Refuses a widget listed twice: its options would disagree.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let widgets = Vec::<SessionWidget>::deserialize(deserializer)?;
+        for (index, widget) in widgets.iter().enumerate() {
+            if widgets[..index].iter().any(|earlier| earlier.name() == widget.name()) {
+                return Err(serde::de::Error::custom(format!(
+                    "the widget `{}` is listed twice",
+                    widget.name()
+                )));
+            }
+        }
+        Ok(Self(widgets))
+    }
+}
+
+/// A widget of the session's view, with its options. Written as its name when no option is set, else as a table with
+/// its `name` and the options set, so switching an option back leaves the file as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionWidget {
     /// The work item, its plan, pull requests, and branch.
-    Work,
+    Work { extended: bool },
     /// What the checkout changes against its base.
-    Diff,
+    Diff { extended: bool },
     /// The context window's use and the session's totals.
-    Context,
-    /// The account's 5-hour and weekly limits.
+    Context { extended: bool },
+    /// The account's 5-hour and weekly limits: one form only.
     Limits,
     /// Sandbox or host, clients, fnox.
-    Environment,
+    Environment { extended: bool },
 }
 
-impl ContextPanel {
+impl SessionWidget {
     pub const NAMES: [&'static str; 5] = ["work", "diff", "context", "limits", "environment"];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SessionWidget::Work { .. } => "work",
+            SessionWidget::Diff { .. } => "diff",
+            SessionWidget::Context { .. } => "context",
+            SessionWidget::Limits => "limits",
+            SessionWidget::Environment { .. } => "environment",
+        }
+    }
+}
+
+/// A widget's table form, as written: `name` picks the widget, and each takes only its own options.
+#[derive(Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+enum WidgetTable {
+    Work {
+        #[serde(default)]
+        extended: bool,
+    },
+    Diff {
+        #[serde(default)]
+        extended: bool,
+    },
+    Context {
+        #[serde(default)]
+        extended: bool,
+    },
+    Limits {},
+    Environment {
+        #[serde(default)]
+        extended: bool,
+    },
+}
+
+impl From<WidgetTable> for SessionWidget {
+    fn from(table: WidgetTable) -> Self {
+        match table {
+            WidgetTable::Work { extended } => SessionWidget::Work { extended },
+            WidgetTable::Diff { extended } => SessionWidget::Diff { extended },
+            WidgetTable::Context { extended } => SessionWidget::Context { extended },
+            WidgetTable::Limits {} => SessionWidget::Limits,
+            WidgetTable::Environment { extended } => SessionWidget::Environment { extended },
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionWidget {
+    /// A name is the widget with no option set; a table is its name and options.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let raw = toml::Value::deserialize(deserializer)?;
+        let table = match raw {
+            toml::Value::String(name) => toml::Value::Table(toml::Table::from_iter([(
+                "name".to_string(),
+                toml::Value::String(name),
+            )])),
+            toml::Value::Table(_) => raw,
+            toml::Value::Integer(_)
+            | toml::Value::Float(_)
+            | toml::Value::Boolean(_)
+            | toml::Value::Datetime(_)
+            | toml::Value::Array(_) => {
+                return Err(D::Error::custom(
+                    "a widget is its name, or a table with its `name` and options",
+                ));
+            }
+        };
+        WidgetTable::deserialize(table)
+            .map(SessionWidget::from)
+            .map_err(D::Error::custom)
+    }
+}
+
+impl Serialize for SessionWidget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            SessionWidget::Work { extended: true }
+            | SessionWidget::Diff { extended: true }
+            | SessionWidget::Context { extended: true }
+            | SessionWidget::Environment { extended: true } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("name", self.name())?;
+                map.serialize_entry("extended", &true)?;
+                map.end()
+            }
+            SessionWidget::Work { extended: false }
+            | SessionWidget::Diff { extended: false }
+            | SessionWidget::Context { extended: false }
+            | SessionWidget::Limits
+            | SessionWidget::Environment { extended: false } => serializer.serialize_str(self.name()),
+        }
+    }
 }
 
 /// `[layout]`: how the apps arrange a session's window:
@@ -608,11 +721,130 @@ mod tests {
                 },
                 "keyboard": {},
                 "layout": {},
-                "context": {},
+                "session": {},
             })
         );
         // Read back from JSON, as the apps' writes are.
         let json: PerDevice<serde_json::Value> = serde_json::from_value(serde_json::json!({"ipad": "B"})).unwrap();
         assert_eq!(json.get(DeviceSection::Ipad), Some(&serde_json::json!("B")));
+    }
+
+    fn widgets(text: &str) -> Result<PerDevice<SessionWidgets>, toml::de::Error> {
+        parse(&format!("[session]\nwidgets = {text}\n")).map(|file| file.session.widgets.unwrap())
+    }
+
+    fn on(value: &PerDevice<SessionWidgets>, device: Device) -> Vec<SessionWidget> {
+        value.resolve(device).map(|(w, _)| w.0.clone()).unwrap_or_default()
+    }
+
+    /// One list of names, in display order.
+    #[test]
+    fn widgets_are_a_plain_list() {
+        let value = widgets("[\"limits\", \"work\", \"environment\"]").unwrap();
+        assert_eq!(
+            on(&value, Device::Ipad),
+            [
+                SessionWidget::Limits,
+                SessionWidget::Work { extended: false },
+                SessionWidget::Environment { extended: false },
+            ]
+        );
+        assert_eq!(on(&widgets("[]").unwrap(), Device::Mac), []);
+    }
+
+    /// Names and tables mix, and each device takes its own list, as the issue's example writes them.
+    #[test]
+    fn widgets_mix_names_and_tables_per_device() {
+        let value = widgets(
+            r#"{ default = [{ name = "work", extended = true }, "diff", "context", "limits", "environment"], mac = [{ name = "work", extended = true }, { name = "diff", extended = true }, "context", "limits", "environment"], iphone = ["work", "limits"] }"#,
+        )
+        .unwrap();
+        let rest = [
+            SessionWidget::Context { extended: false },
+            SessionWidget::Limits,
+            SessionWidget::Environment { extended: false },
+        ];
+        let ipad = [
+            &[
+                SessionWidget::Work { extended: true },
+                SessionWidget::Diff { extended: false },
+            ][..],
+            &rest,
+        ]
+        .concat();
+        let mac = [
+            &[
+                SessionWidget::Work { extended: true },
+                SessionWidget::Diff { extended: true },
+            ][..],
+            &rest,
+        ]
+        .concat();
+        assert_eq!(on(&value, Device::Ipad), ipad);
+        assert_eq!(on(&value, Device::Mac), mac);
+        assert_eq!(
+            on(&value, Device::Iphone),
+            [SessionWidget::Work { extended: false }, SessionWidget::Limits]
+        );
+        // A table with no option set is the widget's default form.
+        assert_eq!(
+            on(
+                &widgets("[{ name = \"diff\" }, { name = \"limits\" }]").unwrap(),
+                Device::Mac
+            ),
+            [SessionWidget::Diff { extended: false }, SessionWidget::Limits]
+        );
+    }
+
+    /// An unknown or repeated name, an option a widget doesn't take, or an entry of another shape fails the file; so
+    /// does the old `[context]`.
+    #[test]
+    fn widgets_are_checked() {
+        for (bad, says) in [
+            ("[\"wrok\"]", "wrok"),
+            ("[{ name = \"wrok\" }]", "wrok"),
+            (
+                "[\"diff\", { name = \"diff\", extended = true }]",
+                "`diff` is listed twice",
+            ),
+            ("{ iphone = [\"work\", \"work\"] }", "`work` is listed twice"),
+            ("[{ name = \"limits\", extended = true }]", "extended"),
+            ("[{ name = \"work\", collapsed = true }]", "collapsed"),
+            ("[{ extended = true }]", "name"),
+            ("[1]", "a widget is its name"),
+            ("\"work\"", ""),
+        ] {
+            let err = widgets(bad).unwrap_err().to_string();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+        for old in [
+            "[context]\npanels = [\"work\"]\n",
+            "[context]\nextended = [\"diff\"]\n",
+            "[session]\npanels = [\"work\"]\n",
+        ] {
+            assert!(parse(old).is_err(), "{old}");
+        }
+    }
+
+    /// Written back, an entry with no option set is its name and one with options a table: what the file holds.
+    #[test]
+    fn widgets_serialize_as_written() {
+        let value =
+            widgets("[{ name = \"work\", extended = true }, { name = \"diff\", extended = false }, \"limits\"]")
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&value).unwrap(),
+            serde_json::json!([{"name": "work", "extended": true}, "diff", "limits"])
+        );
+        // Read back from JSON, as the apps' writes are.
+        let json: SessionWidgets =
+            serde_json::from_value(serde_json::json!(["context", {"name": "environment", "extended": true}])).unwrap();
+        assert_eq!(
+            json.0,
+            [
+                SessionWidget::Context { extended: false },
+                SessionWidget::Environment { extended: true }
+            ]
+        );
     }
 }

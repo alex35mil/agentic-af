@@ -481,7 +481,7 @@ pub enum Request {
     /// session lives. A struct variant, so a stray field is refused (serde ignores them on a unit variant).
     Lifts {},
     /// A call through MCP server `server` that may have changed something succeeded (the pi package's MCP extension):
-    /// when it's the project's tracker or forge server, the session's context panel reads its facts again
+    /// when it's the project's tracker or forge server, the session's widgets read their facts again
     /// (`daemon/context.rs`).
     Changed { server: String },
     /// A workflow entity started in this session (`relations.rs`): the session takes its item up.

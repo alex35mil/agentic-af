@@ -3379,7 +3379,7 @@ mod tests {
                         tool_calls: 86,
                         zone: Some(Zone::Normal),
                     }),
-                    limits: Some(LimitsBox {
+                    limits: Some(LimitsUse {
                         provider: "claude-code".into(),
                         five_hour: Some(WindowNow::Reset { at: 1_793_359_800 }),
                         weekly: Some(WindowNow::Used {

@@ -252,7 +252,7 @@ impl SessionTask {
                     drop(shared);
                     let provider = self.view.provider().map(str::to_string);
                     self.view.on_state_data(data);
-                    // The model's provider decides which account's limits the panel shows.
+                    // The model's provider decides which account's limits the Limits widget shows.
                     if self.view.provider() != provider.as_deref() && !self.watchers.is_empty() {
                         self.want_context();
                     }

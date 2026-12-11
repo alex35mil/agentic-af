@@ -52,7 +52,8 @@ impl WriteLevel {
     }
 
     /// Whether a table value is written inline on its key's line (`code_font = { mac = "A" }`) rather than as a
-    /// `[table]`: the client file's per-device values, so each setting reads on one line.
+    /// `[table]`, and a list of tables as an inline array rather than `[[table]]` blocks: the client file's per-device
+    /// values and its widget lists, so each setting reads on one line.
     fn inline_tables(&self) -> bool {
         match self {
             WriteLevel::Client => true,
@@ -216,7 +217,7 @@ impl<'a> Items<'a> {
                 Some(value) => {
                     let item = item_from_json(&parts, value, path)?;
                     Some(match (inline_tables, item) {
-                        (true, item @ toml_edit::Item::Table(_)) => {
+                        (true, item @ (toml_edit::Item::Table(_) | toml_edit::Item::ArrayOfTables(_))) => {
                             let mut value = item.into_value().map_err(|_| EditError::Value {
                                 path: path.to_path_buf(),
                                 reason: format!("{}: not a value", change.key),
@@ -224,13 +225,8 @@ impl<'a> Items<'a> {
                             value.decor_mut().clear();
                             toml_edit::Item::Value(value)
                         }
-                        (
-                            true | false,
-                            item @ (toml_edit::Item::None
-                            | toml_edit::Item::Value(_)
-                            | toml_edit::Item::Table(_)
-                            | toml_edit::Item::ArrayOfTables(_)),
-                        ) => item,
+                        (true | false, item @ (toml_edit::Item::None | toml_edit::Item::Value(_)))
+                        | (false, item @ (toml_edit::Item::Table(_) | toml_edit::Item::ArrayOfTables(_))) => item,
                     })
                 }
                 None => None,

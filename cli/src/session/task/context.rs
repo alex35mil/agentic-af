@@ -1,4 +1,4 @@
-//! The session's context panel: the parts the task knows (pi's stats, its watchers, how it runs), the facts the daemon
+//! The session's widgets: the parts the task knows (pi's stats, its watchers, how it runs), the facts the daemon
 //! reads for it (`ContextFacts`) and its account's limits (`ContextLimits`), and sending watchers a `context` line
 //! whenever what they'd see changed.
 
@@ -44,7 +44,7 @@ impl SessionTask {
         self.publish_context();
     }
 
-    /// The clients the panel lists: each watching app by its device, then each attached RPC client.
+    /// The clients the Environment widget lists: each watching app by its device, then each attached RPC client.
     pub(super) fn refresh_clients(&mut self) {
         use crate::session::context::ClientKind;
         let mut clients: Vec<ClientKind> = self

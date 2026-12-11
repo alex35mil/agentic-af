@@ -14,7 +14,7 @@ public actor Connection {
         case session(SessionModel)
         /// A watched session's stream had a gap or an unknown item; it's being re-watched for a snapshot.
         case resyncing(SessionKey)
-        /// A watched session's context panel changed.
+        /// What a watched session's widgets show changed.
         case context(ContextLine)
         /// A probe is out on a silent connection and hasn't answered within `Liveness.unresponsiveAfter`.
         case unresponsive

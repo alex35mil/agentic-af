@@ -133,8 +133,8 @@ for tests). Inside a session, `piton` uses the session's (it asks the daemon). E
 
 - **`config.host.toml`** (and `config.host.local.toml`, not committed): how the daemon runs on this host and this
   host's preferences. Only this file can stop the daemon from starting; a typo in it does.
-- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, `[layout]`, and `[keyboard]` for the keymap), each for every device or per device
-  (below); the host serves each client the values for its device.
+- **`config.client.toml`:** the apps' preferences, grouped (`[appearance]`, `[layout]`, `[session]`, and `[keyboard]` for the keymap), each for every device or per
+  device (below); the host serves each client the values for its device.
 - **`config.toml`** (and `config.local.toml`): the defaults every project inherits, the chain's farthest level. The
   daemon reads its `[sandbox]` and `[workers]` for each launch, and its `[models]` (below) for its own model runs.
 
@@ -178,7 +178,7 @@ login_shell = true        # base environment from `$SHELL -l`
 terminate_after = "15s"   # after closing stdin, before SIGTERM
 kill_after = "3s"         # after SIGTERM, before SIGKILL
 
-[zones.window]            # the context panel's window bar, in percent: yellow from warning, red from danger
+[zones.window]            # the Context widget's window bar, in percent: yellow from warning, red from danger
 warning = 80              # defaults tuned for 1M-token windows (pi compacts at about 98%)
 danger = 90
 
@@ -249,10 +249,11 @@ column_max_width = { default = 860, mac = 960 }  # points, 480 to 2400: the wide
 session_cards = { default = "normal", iphone = "compact" }  # normal, compact: how much a session list card shows;
                                                          # unset: normal
 
-[context]                                 # the session's context panel
-panels = { default = ["work", "diff", "context", "limits", "environment"], iphone = ["work", "limits"] }
-                                          # which boxes, in order; unset: all five
-extended = ["diff"]                       # the boxes that start extended; unset: none
+[session.widgets]         # the session's widgets, in order: a name, or a table with its name and options;
+                          # unset: all five, none extended
+default = [{ name = "work", extended = true }, "diff", "context", "limits", "environment"]
+mac     = [{ name = "work", extended = true }, { name = "diff", extended = true }, "context", "limits", "environment"]
+iphone  = ["work", "limits"]
 
 [[keyboard.shortcuts]]                    # no context: anywhere in the window
 bindings = {
@@ -282,6 +283,13 @@ bindings = {
     "command+j s" = "stop_session",
 }
 ```
+
+`[session] widgets` lists the session's widgets (`work`, `diff`, `context`, `limits`, `environment`) in display order.
+Each entry is a widget's name, or a table with its `name` and options: `extended = true` starts it extended (every
+widget but `limits`, which has one form). Per device only at the setting level: a device's list says which widgets it
+shows, in what order, and each one's options. An unknown or repeated name, or an option the widget doesn't take, fails
+the file. Settings > Appearance writes the whole list of the section in effect there, a widget with no option set as
+its name.
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
 `conversation`, `picker`, `prompt`, `inspector`; absent: the window), an optional `device`, an optional `override`,
@@ -357,10 +365,10 @@ from it and are shared by every screen, so setting one changes every text drawn 
 a size of their own, derived from the base, so each can change alone (built in, at the base of 16; where the Mac's
 differs, the built-in theme sets it a point smaller, in its `mac` section):
 
-- `font.label.size` (10): small uppercase labels, everywhere (project headers, a card's place and state, box titles, a
+- `font.label.size` (10): small uppercase labels, everywhere (project headers, a card's place and state, widget titles, a
   message's sender and time, `TOOL CALLS`), and the badges and small buttons beside them;
 - `session-list.card.title.size` (16; Mac 15): a session's name on its card in the session list;
-- `context-panel.box.text.size` (15; Mac 14): the context panel's boxes (row and meter labels; their values, figures,
+- `session.widget.text.size` (15; Mac 14): the session's widgets (row and meter labels; their values, figures,
   and notes keep their proportion to it, in whole points);
 - `conversation.message.text.size` (16): a message's text, its inline code, headings, and tables;
 - `conversation.code.text.size` (13): code blocks in messages and a tool call's diff; a tool's input and output keep their

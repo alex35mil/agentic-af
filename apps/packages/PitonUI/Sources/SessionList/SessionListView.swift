@@ -70,7 +70,7 @@ struct SessionListView: View {
             .scrollContentBackground(.hidden)
             // Room after the last row, so it doesn't sit on the list's bottom edge.
             .contentMargins(.bottom, theme.space.l, for: .scrollContent)
-            // No scroll bar, as the conversation and the context panel: with a mouse connected the Mac's scroll bars are
+            // No scroll bar, as the conversation and the session's widgets: with a mouse connected the Mac's scroll bars are
             // always shown and take room.
             .scrollIndicators(.never)
             .background(GridBackground())

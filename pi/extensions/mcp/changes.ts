@@ -1,7 +1,7 @@
 /**
  * Reports MCP writes to piton's daemon: after a call that may have changed something (its tool isn't marked
  * `readOnlyHint`) and succeeded, the daemon hears which server it went through. When that's the project's tracker or
- * forge server, the session's context panel reads its facts again, so a pull request the agent just opened or merged
+ * forge server, the session's widgets read their facts again, so a pull request the agent just opened or merged
  * shows at once instead of after the run. Fire and forget: a failed report changes nothing for the call. Outside a
  * session the daemon launched, nothing is sent.
  */
