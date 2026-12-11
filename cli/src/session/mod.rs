@@ -184,7 +184,7 @@ pub enum Internal {
     State,
     /// The conversation, to (re)build the session view.
     Entries,
-    /// The context window's use and the session's totals, for its context panel.
+    /// The context window's use and the session's totals, for its widgets.
     SessionStats,
 }
 
@@ -227,7 +227,7 @@ pub enum SessionCmd {
         watcher: ClientId,
         tx: WatchTx,
         from: WatchFrom,
-        /// The device of the app watching, and its name (the device's own, from the hello): the context panel lists
+        /// The device of the app watching, and its name (the device's own, from the hello): the Environment widget lists
         /// watchers by them.
         device: crate::config::Device,
         name: Option<String>,
@@ -236,7 +236,7 @@ pub enum SessionCmd {
     /// keeps them and sends watchers the context when it changed.
     ContextFacts(Box<context::Facts>),
     /// The account's rate limits changed: the task sends watchers the context when it changed.
-    ContextLimits(Option<context::LimitsBox>),
+    ContextLimits(Option<context::LimitsUse>),
     /// `[zones.window]` changed: the context window's use is zoned by these from now on.
     WindowZones(crate::config::Zones),
     /// `[verbs]` changed: the next runs' verbs are picked from these.
@@ -568,7 +568,7 @@ pub struct LaunchSpec {
     pub package: launch::package::PackageLoad,
     /// pi's initial session name (`--name`): the session's title.
     pub name: Option<String>,
-    /// How the context panel names where it runs: host, or the sandbox's profile and presets.
+    /// How the Environment widget names where it runs: host, or the sandbox's profile and presets.
     pub context_mode: context::Mode,
 }
 

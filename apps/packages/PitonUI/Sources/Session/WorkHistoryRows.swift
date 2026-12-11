@@ -1,7 +1,7 @@
 import PitonKit
 import SwiftUI
 
-/// Work › History at the end of the Work box: the items the session took up, in order, as one flat list, each with its
+/// Work › History at the end of the Work widget: the items the session took up, in order, as one flat list, each with its
 /// pull requests under it. Collapsed, one row (`History  3 tasks / 4 PRs`, each counted once); extended, a row per item,
 /// the current one lit with a `Now` chip, a finished one with when it finished and its Status, an open one with its
 /// Status, and under each its pull requests with their state. A click on an item opens its issue, on a pull request
@@ -12,28 +12,29 @@ struct WorkHistoryRows: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        PitonBoxDivider()
+        PitonWidgetDivider()
         if extended {
-            PitonBoxRow("History", systemImage: "clock.arrow.circlepath")
+            PitonWidgetRow("History", systemImage: "clock.arrow.circlepath")
             ForEach(Array(history.items.enumerated()), id: \.offset) { _, item in
                 row(item)
                 ForEach(item.pullRequests) { pull in
                     // Under its item: indented, then its symbol, so its number lines up past the item's.
-                    PitonBoxRow("#\(pull.number)", systemImage: "arrow.triangle.pull", link: pull.url, indent: true) {
+                    PitonWidgetRow("#\(pull.number)", systemImage: "arrow.triangle.pull", link: pull.url, indent: true)
+                    {
                         if let state = pull.state { PitonChip(state.label, role: state.role) }
                     }
                 }
             }
         } else {
-            PitonBoxRow("History", systemImage: "clock.arrow.circlepath") {
-                Text(Self.counts(history)).font(theme.typography.data(.contextBox(.value))).monospacedDigit()
+            PitonWidgetRow("History", systemImage: "clock.arrow.circlepath") {
+                Text(Self.counts(history)).font(theme.typography.data(.widget(.value))).monospacedDigit()
                     .foregroundStyle(theme.secondary)
             }
         }
     }
 
     private func row(_ item: SessionContext.HistoryItem) -> some View {
-        PitonBoxRow(
+        PitonWidgetRow(
             Self.name(item), detail: item.reference == nil ? nil : item.title, link: item.url, indent: true
         ) {
             switch item.state {
@@ -44,7 +45,7 @@ struct WorkHistoryRows: View {
             case .finished(let status, let changedAt):
                 HStack(spacing: theme.space.s) {
                     if let changedAt {
-                        Text(Self.time(changedAt)).font(theme.typography.data(.contextBox(.value))).monospacedDigit()
+                        Text(Self.time(changedAt)).font(theme.typography.data(.widget(.value))).monospacedDigit()
                     }
                     if let status { PitonChip(status) }
                 }

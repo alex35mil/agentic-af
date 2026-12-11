@@ -61,7 +61,7 @@ pub struct VerbsTable {
     pub pairs: Option<Vec<[String; 2]>>,
 }
 
-/// `[zones]`: where the context panel's bars turn yellow and red, in percent of what they measure:
+/// `[zones]`: where the widgets' bars turn yellow and red, in percent of what they measure:
 ///
 /// ```toml
 /// [zones.window]                  # the context window; unset: 80 and 90

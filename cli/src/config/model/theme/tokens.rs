@@ -493,7 +493,7 @@ pub static TOKENS: &[Token] = &[
         Length,
         "\"{font.body.size} * 0.625\"",
         "Small uppercase labels, everywhere: the session list's project headers, a card's place and state, the \
-         context panel's box titles, a message's sender and time, `TOOL CALLS`, menu sections; and the badges, \
+         session's widget titles, a message's sender and time, `TOOL CALLS`, menu sections; and the badges, \
          chips, and small buttons beside them.",
     ),
     token(
@@ -503,10 +503,10 @@ pub static TOKENS: &[Token] = &[
         "A session's name on its card in the session list, and a draft card's first line.",
     ),
     token(
-        "context-panel.box.text.size",
+        "session.widget.text.size",
         Length,
         "\"{font.body.size} * 0.9375\"",
-        "The context panel's boxes: their rows' and meters' labels (Window, 5-hour, Weekly). Their values, \
+        "The session's widgets: their rows' and meters' labels (Window, 5-hour, Weekly). Their values, \
          figures, and notes keep their proportion to it.",
     ),
     token(
@@ -764,12 +764,12 @@ pub static TOKENS: &[Token] = &[
         "The outline of the row under the pointer.",
     ),
     token("row.hover.border.width", Length, "0", "That outline's width. 0: none."),
-    // Tiles: the session list's cards and the context panel's boxes, solid surfaces without an outline.
+    // Tiles: the session list's cards and the session's widgets, solid surfaces without an outline.
     token(
         "tile.background",
         Color,
         "\"lighten({color.surface.base}, 4%)\"",
-        "A tile's fill: a session card, a context panel box.",
+        "A tile's fill: a session card, a session widget.",
     ),
     token(
         "tile.selected.background",
@@ -793,7 +793,7 @@ pub static TOKENS: &[Token] = &[
         "meter.normal.color",
         Color,
         "\"{color.ink} @ 0.3\"",
-        "A context panel meter's bar while its value is in no warning or danger zone: neutral and quieter than its \
+        "A widget meter's bar while its value is in no warning or danger zone: neutral and quieter than its \
          label, so a colored bar means look here.",
     ),
     token(
@@ -1025,13 +1025,13 @@ pub static TOKENS: &[Token] = &[
         "layout.panel.width",
         Length,
         "\"{font.body.size} * 20\"",
-        "The context panel beside a session's conversation column.",
+        "The side panel beside a session's conversation column, which holds the session's widgets.",
     ),
     token(
         "layout.column.min.width",
         Length,
         "\"{font.body.size} * 25\"",
-        "The narrowest the conversation column gets beside the context panel; narrower, the panel isn't shown.",
+        "The narrowest the conversation column gets beside the side panel; narrower, the panel isn't shown.",
     ),
     token(
         "overlay.offset",

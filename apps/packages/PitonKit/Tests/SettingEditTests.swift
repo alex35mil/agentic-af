@@ -6,7 +6,7 @@ import Testing
 @Test func emptyTextResetsEveryType() {
     let types: [SettingValueType] = [
         .bool, .text, .textList, .integer, .duration(never: true), .choice(options: ["a"]), .choiceList(options: ["a"]),
-        .map(values: ["allow", "deny"]),
+        .map(values: ["allow", "deny"]), .sessionWidgets(names: ["work"]),
     ]
     for type in types {
         #expect(type.parse("  \n ") == .null, "\(type)")

@@ -1,4 +1,4 @@
-//! A session's work items and pull requests as they are now, for its context panel: each item's tracker Status (and
+//! A session's work items and pull requests as they are now, for its widgets: each item's tracker Status (and
 //! Phase, on a GitHub Project that has the field), each pull request's state and checks on the forge, and each GitHub
 //! issue's part PRs (the forge's PRs that say `Part of` it). One round trip for the tracker (a missing item can take a
 //! Linear read one more) and two in parallel for the forge (its PRs, and the issues' timelines), read with the role's

@@ -4,7 +4,7 @@ import { entityItem, type EntityStatus } from "../__lib/entity.js"
 import { entityRelations } from "../__lib/entity-record.js"
 
 // The state a workflow tool sets on the tracker or forge, reported to piton's daemon as the tool prepares or records
-// the change, so the context panel shows it without waiting for a live read (`cli/src/agent/relations.rs`). The
+// the change, so the session's widgets show it without waiting for a live read (`cli/src/agent/relations.rs`). The
 // tracker and forge stay the truth: a change the agent doesn't complete is corrected by the next live read. A report
 // that fails never fails the tool; its result says so in `keptState`.
 

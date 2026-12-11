@@ -41,6 +41,8 @@ extension SettingValueType {
                         value: String(line[split.upperBound...]).trimmingCharacters(in: .whitespaces)))
             }
             return Self.mapValue(rows, values: values)
+        // Not text: Settings > Appearance edits it with its own control.
+        case .sessionWidgets: return nil
         }
     }
 

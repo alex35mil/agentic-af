@@ -20,7 +20,7 @@ Verified on pi 1.5.2 (2026-12-06). `get_session_stats` answers at once, before a
 contextWindow, percent}`. Before any turn `contextUsage` is zeros (`tokens: 0`, `percent: 0`); after one with the faux
 model: `{tokens: 1755, contextWindow: 100000, percent: 1.755}` (a fraction of a percent, not rounded). pi's RPC docs say
 `tokens` and `percent` are `null` right after a compaction until the next response, and `contextUsage` is absent without
-a model; the context panel shows no window then (`session/context.rs`).
+a model; the Context widget shows no window then (`session/context.rs`).
 
 ## Session files (`session-file`, `resume`)
 

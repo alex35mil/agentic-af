@@ -360,7 +360,7 @@ const scenarios = {
         await pi.close();
     },
 
-    // get_session_stats before and after a turn: the context panel's window use and totals.
+    // get_session_stats before and after a turn: the Context widget's window use and totals.
     async "session-stats"() {
         const s = scratch();
         const pi = startPi(s);

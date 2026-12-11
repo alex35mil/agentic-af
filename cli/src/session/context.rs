@@ -1,7 +1,7 @@
-//! What's around a live session, for its context panel: its work item and pull requests, what its checkout changes,
+//! What's around a live session, for its widgets: its work item and pull requests, what its checkout changes,
 //! how full its context window is, its account's rate limits, and where and how it runs. The daemon builds it
-//! (`daemon/context.rs`) and sends it to the session's watchers as `context` lines; the apps draw it. Each box is
-//! absent when there's nothing to show, and the panel hides it.
+//! (`daemon/context.rs`) and sends it to the session's watchers as `context` lines; the apps draw it. Each widget's part is
+//! absent when there's nothing to show, and the apps leave that widget out.
 
 use serde::Serialize;
 
@@ -16,7 +16,7 @@ pub struct SessionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUse>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub limits: Option<LimitsBox>,
+    pub limits: Option<LimitsUse>,
     pub environment: Environment,
     /// Unix ms of the newest live read that confirmed the current item's kept Status, Phase, or its pull requests'
     /// state; absent while only workflow tools reported them.
@@ -245,7 +245,7 @@ impl Zone {
 
 /// The account's rate limits for the session's current provider.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct LimitsBox {
+pub struct LimitsUse {
     pub provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub five_hour: Option<WindowNow>,
@@ -324,7 +324,7 @@ pub struct Facts {
 pub struct Parts {
     pub facts: Facts,
     pub stats: Option<ContextUse>,
-    pub limits: Option<LimitsBox>,
+    pub limits: Option<LimitsUse>,
     pub environment: Environment,
 }
 

@@ -1,7 +1,7 @@
 //! Work relations, for every caller: a session's workflow tools (`agent/relations.rs`), the daemon's own worker and
-//! session operations, the context panel's reads and its live read's write-back, and the session list's groups. Each
+//! session operations, the session widgets' reads and their live read's write-back, and the session list's groups. Each
 //! operation runs in one transaction on the state database (`state/relations.rs`) and answers with what's stored. A
-//! read that fails is logged and reads as nothing: what it feeds (a worker's base, the panel, the list) carries on.
+//! read that fails is logged and reads as nothing: what it feeds (a worker's base, the widgets, the list) carries on.
 
 use std::path::Path;
 
@@ -126,12 +126,12 @@ impl super::Daemon {
         logged(source, "work base", lock(&self.state).work_base(source, item))
     }
 
-    /// What the relations say about `item` in `source`, for its session's panel.
+    /// What the relations say about `item` in `source`, for its session's widgets.
     pub(super) fn work(&self, source: &Path, item: &TrackerItemId) -> Option<WorkRecord> {
         logged(source, "work", lock(&self.state).work(source, item))
     }
 
-    /// The items `session` took up, in order, with what its panel's History shows.
+    /// The items `session` took up, in order, with what its Work widget's History shows.
     pub(super) fn session_tracker_items(&self, source: &Path, session: SessionKey) -> Vec<SessionTrackerItem> {
         logged(
             source,
@@ -179,7 +179,7 @@ impl super::Daemon {
         }
     }
 
-    /// What a live read of the tracker found about `item`. A failed write is logged; the panel shows what's kept.
+    /// What a live read of the tracker found about `item`. A failed write is logged; the widgets show what's kept.
     /// Answers when the latest hold the read met ends (a tool's report too young to correct), for a read then.
     pub(super) fn tracker_item_read(
         &self,

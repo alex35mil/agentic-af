@@ -10,7 +10,7 @@ import SwiftUI
 public final class ActionHandler {
     let store: Store
     /// What the detail shows: a session (the one Stop Session stops), or a new session's prompt. Changing it closes the
-    /// touch context panel and the Inspector: they were the old session's.
+    /// touch side panel of widgets and the Inspector: they were the old session's.
     var selected: Selected? {
         didSet {
             guard selected != oldValue else { return }
@@ -23,7 +23,7 @@ public final class ActionHandler {
     var inspector: SessionInspector? {
         didSet { if inspector != oldValue { matcher.cancel() } }
     }
-    /// On touch, the context panel is slid in over the conversation (`SessionLayout`). The Mac's is always shown.
+    /// On touch, the side panel of the session's widgets is slid in over the conversation (`SessionLayout`). The Mac's is always shown.
     var contextShown = false
     /// The new-session flow's picker, while it's shown: the project it starts on.
     var picking: PickerStart?

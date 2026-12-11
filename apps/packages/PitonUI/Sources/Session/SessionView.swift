@@ -202,7 +202,7 @@ struct ConversationView: View {
                 }
             }
             // The same inset as the box's band on the sides and below, so the cards and the box line up. None above: the
-            // first card starts where the conversation's area does, level with the context panel's first box, which
+            // first card starts where the conversation's area does, level with the session's first widget, which
             // has none either; a top inset inside the scroll content scrolled away and left them misaligned.
             .padding(.horizontal, theme.space.l)
             .padding(.bottom, theme.space.l)

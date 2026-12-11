@@ -245,13 +245,13 @@ public struct RootView: View {
         }
     }
 
-    /// The selected session in the conversation column, with its context panel (`SessionLayout`).
+    /// The selected session in the conversation column, with its widgets (`SessionLayout`).
     private var sessionDetail: some View {
         SessionLayout(store: store, session: shownSession) { selectedDetail }
     }
 
-    /// The session whose context the panel shows: the selected one while its conversation shows (it's live). A session
-    /// being created, failed, or stopped shows a centered screen instead, with no panel, as a new session does.
+    /// The session whose context the widgets show: the selected one while its conversation shows (it's live). A session
+    /// being created, failed, or stopped shows a centered screen instead, with no widgets, as a new session does.
     private var shownSession: SessionKey? { watched }
 
     @ViewBuilder private var selectedDetail: some View {

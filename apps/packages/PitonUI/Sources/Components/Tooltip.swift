@@ -14,7 +14,7 @@ struct WindowTooltip: Identifiable {
 enum TooltipTap {
     /// Toggles the tooltip.
     case toggles
-    /// A click is its container's (a box header that switches modes): the Mac shows the tooltip on hover alone. Touch has
+    /// A click is its container's (a widget header that switches modes): the Mac shows the tooltip on hover alone. Touch has
     /// no hover, so a tap still toggles it: the only way to read it there.
     case containerClicks
     /// A click and a tap are its container's (a link row opens): the Mac shows the tooltip on hover alone, touch never.

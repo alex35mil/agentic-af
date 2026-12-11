@@ -258,7 +258,6 @@
         "mode": "system",
         "tokens": {
           "border.width": 1.0,
-          "context-panel.box.text.size": 14.0,
           "control.disabled.opacity": 0.35,
           "control.icon.glyph": 15.0,
           "control.icon.size": 38.0,
@@ -322,6 +321,7 @@
           "row.selected.border.width": 0.0,
           "row.selected.indicator.width": 0.0,
           "session-list.card.title.size": 15.0,
+          "session.widget.text.size": 14.0,
           "shape.corner": "round",
           "space.base": 4.0,
           "space.l": 16.0,

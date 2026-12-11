@@ -10,7 +10,7 @@ enum TileEmphasis: Equatable {
 }
 
 /// A tile: content on a solid surface in the theme's panel shape, without an outline: the session list's cards and the
-/// context panel's boxes. The selected one gets a stronger fill, square leading corners in every corner style, and a
+/// session's widgets. The selected one gets a stronger fill, square leading corners in every corner style, and a
 /// straight bar the tile's full height at its leading edge, its only accent. Nothing lightens under the pointer: a
 /// clickable tile turns the Mac's pointer into a hand instead (`clickable`). Tokens: `tile.background`,
 /// `tile.nested.background`, `tile.selected.background`, `tile.selected.indicator.color`, `.width`. Applied as

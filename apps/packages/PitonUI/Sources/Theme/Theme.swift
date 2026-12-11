@@ -337,25 +337,25 @@ public enum FontChoice: Hashable, Sendable, RawRepresentable {
 
 /// The sizes the UI draws text at, each tied to a Dynamic Type style so it scales with the system setting: the text
 /// styles every screen shares, small uppercase labels (`label`, also a role), and the roles: a kind of text on one
-/// screen with its own token, so it can change alone. A role's other texts (a box's values, a message's headings) are a
+/// screen with its own token, so it can change alone. A role's other texts (a widget's values, a message's headings) are a
 /// fixed ratio of its token, the proportion they had to it, so one setting moves them together.
 enum TextSize: Hashable, CaseIterable {
     case headline, body, callout, footnote, caption, label
     /// A session's name on its card in the session list.
     case sessionCardTitle
-    /// The context panel's boxes.
-    case contextBox(ContextBox)
+    /// The session's widgets.
+    case widget(Widget)
     /// A message's text in the conversation.
     case message(Message)
     /// Code in the conversation.
     case conversationCode(ConversationCode)
 
-    enum ContextBox: Hashable, CaseIterable {
+    enum Widget: Hashable, CaseIterable {
         /// Row and meter labels.
         case text
         /// Values and details beside them: a meter's value, a row's detail, counts.
         case value
-        /// Large figures: the Diff box's totals, the Context box's stats.
+        /// Large figures: the Diff widget's totals, the Context widget's stats.
         case figure
         /// Small notes: a stat's name, a tag.
         case note
@@ -379,7 +379,7 @@ enum TextSize: Hashable, CaseIterable {
 
     static let allCases: [TextSize] =
         [.headline, .body, .callout, .footnote, .caption, .label, .sessionCardTitle]
-        + ContextBox.allCases.map(TextSize.contextBox) + Message.allCases.map(TextSize.message)
+        + Widget.allCases.map(TextSize.widget) + Message.allCases.map(TextSize.message)
         + ConversationCode.allCases.map(TextSize.conversationCode)
 
     /// The theme token it's sized from.
@@ -392,7 +392,7 @@ enum TextSize: Hashable, CaseIterable {
         case .caption: "font.caption.size"
         case .label: "font.label.size"
         case .sessionCardTitle: "session-list.card.title.size"
-        case .contextBox: "context-panel.box.text.size"
+        case .widget: "session.widget.text.size"
         case .message: "conversation.message.text.size"
         case .conversationCode: "conversation.code.text.size"
         }
@@ -400,17 +400,17 @@ enum TextSize: Hashable, CaseIterable {
 
     /// Its points from its token's: the token's own for a style and a role's main text; for a role's other texts, a
     /// share of it rounded to a whole point, so they stay whole whatever the role is set to. Each share gives the size
-    /// they had at the role's iOS default (a box's values 12 where its text is 15) and the nearest whole size at the
+    /// they had at the role's iOS default (a widget's values 12 where its text is 15) and the nearest whole size at the
     /// Mac's, a point smaller (values 12 where the text is 14).
     func points(token: CGFloat) -> CGFloat {
         let share: CGFloat
         switch self {
-        case .headline, .body, .callout, .footnote, .caption, .label, .sessionCardTitle, .contextBox(.text),
+        case .headline, .body, .callout, .footnote, .caption, .label, .sessionCardTitle, .widget(.text),
             .message(.text), .conversationCode(.text):
             return token
-        case .contextBox(.value): share = 0.825
-        case .contextBox(.figure): share = 16 / 15
-        case .contextBox(.note): share = 13 / 15
+        case .widget(.value): share = 0.825
+        case .widget(.figure): share = 16 / 15
+        case .widget(.note): share = 13 / 15
         case .message(.heading): share = 17 / 16
         case .message(.subheading): share = 15 / 16
         case .conversationCode(.output): share = 12 / 13
@@ -421,10 +421,10 @@ enum TextSize: Hashable, CaseIterable {
     var style: Font.TextStyle {
         switch self {
         case .headline, .message(.heading): .headline
-        case .body, .sessionCardTitle, .message(.text), .contextBox(.figure): .body
-        case .callout, .contextBox(.text), .message(.subheading): .callout
-        case .footnote, .contextBox(.note), .conversationCode(.text): .footnote
-        case .caption, .contextBox(.value), .conversationCode(.output): .caption
+        case .body, .sessionCardTitle, .message(.text), .widget(.figure): .body
+        case .callout, .widget(.text), .message(.subheading): .callout
+        case .footnote, .widget(.note), .conversationCode(.text): .footnote
+        case .caption, .widget(.value), .conversationCode(.output): .caption
         case .label: .caption2
         }
     }
@@ -433,10 +433,10 @@ enum TextSize: Hashable, CaseIterable {
         var uiStyle: UIFont.TextStyle {
             switch self {
             case .headline, .message(.heading): .headline
-            case .body, .sessionCardTitle, .message(.text), .contextBox(.figure): .body
-            case .callout, .contextBox(.text), .message(.subheading): .callout
-            case .footnote, .contextBox(.note), .conversationCode(.text): .footnote
-            case .caption, .contextBox(.value), .conversationCode(.output): .caption1
+            case .body, .sessionCardTitle, .message(.text), .widget(.figure): .body
+            case .callout, .widget(.text), .message(.subheading): .callout
+            case .footnote, .widget(.note), .conversationCode(.text): .footnote
+            case .caption, .widget(.value), .conversationCode(.output): .caption1
             case .label: .caption2
             }
         }

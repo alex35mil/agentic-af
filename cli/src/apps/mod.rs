@@ -40,8 +40,8 @@ use crate::{
     },
 };
 
-/// Serves one view connection from a client on `device`, named `name` in its hello (the device's own name: the context
-/// panel lists watchers by it): `lines` are its requests, `out` its outgoing lines. Returns when `lines` ends.
+/// Serves one view connection from a client on `device`, named `name` in its hello (the device's own name: the
+/// Environment widget lists watchers by it): `lines` are its requests, `out` its outgoing lines. Returns when `lines` ends.
 pub async fn serve(
     daemon: Arc<Daemon>,
     device: crate::config::Device,

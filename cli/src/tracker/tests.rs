@@ -1249,7 +1249,7 @@ async fn linear_links_to_another_team_are_refused() {
     assert!(theirs.contains("ENG's") && theirs.contains("(ALE)"), "{theirs}");
 }
 
-/// The panel's live read asks for the current item and its children in one query. A child the tracker answers as
+/// The widgets' live read asks for the current item and its children in one query. A child the tracker answers as
 /// missing (GitHub: an error and a null alias; Linear: an error that nulls the whole answer) is left out and the others
 /// are kept; the current item missing fails the read.
 #[tokio::test]
@@ -1368,7 +1368,7 @@ async fn the_live_read_keeps_the_items_a_partial_answer_has() {
     );
 }
 
-/// The panel's live read asks the forge, in one query under the tracker's repository, for each issue's timeline: a part
+/// The widgets' live read asks the forge, in one query under the tracker's repository, for each issue's timeline: a part
 /// is a PR in the forge's repository whose body has the exact `Part of` line for it (`#N` in its own repository,
 /// `owner/repo#N` from another), each once, finished ones first in the order they closed, then open ones. An issue the
 /// forge can't see is left out.

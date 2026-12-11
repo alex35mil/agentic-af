@@ -46,6 +46,11 @@ pub enum ValueType {
     Map {
         values: &'static [&'static str],
     },
+    /// The session's widgets: a list of the listed names, each once, each its name or a table with its `name` and
+    /// options (`extended`).
+    SessionWidgets {
+        names: &'static [&'static str],
+    },
 }
 
 #[derive(Debug)]
@@ -137,7 +142,7 @@ pub static CATALOG: &[Entry] = &[
         json!(c.stop.terminate_after)
     }),
     host("stop.kill_after", DURATION, Live, |c| json!(c.stop.kill_after)),
-    // The context panel's bars, in percent; the file's check keeps each in 1...100 and warning below danger.
+    // The widgets' bars, in percent; the file's check keeps each in 1...100 and warning below danger.
     host("zones.window.warning", Integer, Live, |c| json!(c.zones.window.warning)),
     host("zones.window.danger", Integer, Live, |c| json!(c.zones.window.danger)),
     host("zones.limits.warning", Integer, Live, |c| json!(c.zones.limits.warning)),
@@ -216,21 +221,12 @@ pub static CATALOG: &[Entry] = &[
         // Unset (`null`): the apps' normal cards.
         null,
     ),
-    // Unset (`null`): every box, in the apps' order; none extended.
+    // Unset (`null`): every widget, in the apps' order; none extended.
     entry_of(
         Scope::Client,
-        CONTEXT_PANELS,
-        ValueType::ChoiceList {
-            options: &crate::config::ContextPanel::NAMES,
-        },
-        Live,
-        null,
-    ),
-    entry_of(
-        Scope::Client,
-        CONTEXT_EXTENDED,
-        ValueType::ChoiceList {
-            options: &crate::config::ContextPanel::NAMES,
+        SESSION_WIDGETS,
+        ValueType::SessionWidgets {
+            names: &crate::config::SessionWidget::NAMES,
         },
         Live,
         null,
@@ -297,9 +293,8 @@ pub const CORNER_CHAMFER_L: &str = "appearance.tokens.\"corner.chamfer.l\"";
 pub const COLUMN_MAX_WIDTH: &str = "layout.column_max_width";
 /// The session list's card density.
 pub const SESSION_CARDS: &str = "layout.session_cards";
-/// The context panel's boxes, in order, and those shown extended.
-pub const CONTEXT_PANELS: &str = "context.panels";
-pub const CONTEXT_EXTENDED: &str = "context.extended";
+/// The session's widgets, in order, with their options.
+pub const SESSION_WIDGETS: &str = "session.widgets";
 
 /// A `[workers.permissions]` key: unset asks.
 const WORKER_PERMISSION: ValueType = ValueType::Choice {
@@ -465,7 +460,9 @@ impl Snapshot {
     pub fn check_editable(&self, change: &Change) -> Result<(), SetError> {
         let current = self.values.get(&(change.scope, change.key));
         match (entry(change.scope, change.key), current) {
-            (Some(entry), Some(value)) if has_options(value) => Err(SetError::NotEditable { key: entry.key }),
+            (Some(entry), Some(value)) if has_options(entry.value_type, value) => {
+                Err(SetError::NotEditable { key: entry.key })
+            }
             (Some(_) | None, _) => Ok(()),
         }
     }
@@ -515,7 +512,7 @@ impl Snapshot {
                     location,
                     value_type: entry.value_type,
                     applies,
-                    editable: entry.editable && !has_options(&value),
+                    editable: entry.editable && !has_options(entry.value_type, &value),
                     warning: self.warnings.get(&id).cloned(),
                     value,
                 }
@@ -698,8 +695,7 @@ pub fn validate(scope: Scope, key: &str, value: &Value, destination: Destination
     let value = match value {
         Value::Null => None,
         Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-            check_type(entry, value)?;
-            Some(value.clone())
+            Some(check_type(entry, value)?)
         }
     };
     let target = match (scope, destination.local, destination.section) {
@@ -727,14 +723,26 @@ fn catalog_key(key: &str) -> crate::config::KeyPath {
     crate::config::KeyPath::parse(key).expect("catalog keys are TOML keys")
 }
 
-/// A list with an entry that isn't a name, such as `presets = [{ name = "pi-claude-code", login = "keychain" }]`: the
-/// apps' list control can't show the options, so the value is edited in the file.
-fn has_options(value: &Value) -> bool {
-    value.as_array().is_some_and(|items| items.iter().any(Value::is_object))
+/// A choice list with an entry that isn't a name, such as
+/// `presets = [{ name = "pi-claude-code", login = "keychain" }]`: the apps' list control can't show the options, so the
+/// value is edited in the file. The session's widgets have their own control, options included.
+fn has_options(value_type: ValueType, value: &Value) -> bool {
+    match value_type {
+        ValueType::ChoiceList { .. } => value.as_array().is_some_and(|items| items.iter().any(Value::is_object)),
+        Bool
+        | Text
+        | TextList
+        | Integer
+        | ValueType::Duration { .. }
+        | ValueType::Choice { .. }
+        | ValueType::Map { .. }
+        | ValueType::SessionWidgets { .. } => false,
+    }
 }
 
-/// The value has the entry's type, so the apps' controls and the file agree.
-fn check_type(entry: &Entry, value: &Value) -> Result<(), SetError> {
+/// The value has the entry's type, so the apps' controls and the file agree; it's returned in the file's form (the
+/// session's widgets as the file writes them: a widget with no option set by its name).
+fn check_type(entry: &Entry, value: &Value) -> Result<Value, SetError> {
     let integer = |value: &Value| value.as_i64().is_some_and(|n| n >= 0);
     let (ok, expected) = match entry.value_type {
         Bool => (value.is_boolean(), "true or false"),
@@ -775,9 +783,17 @@ fn check_type(entry: &Entry, value: &Value) -> Result<(), SetError> {
             }),
             "a table of keys to the listed values",
         ),
+        ValueType::SessionWidgets { .. } => {
+            return <crate::config::SessionWidgets as serde::Deserialize>::deserialize(value)
+                .map(|widgets| file_value(&widgets))
+                .map_err(|_| SetError::WrongType {
+                    key: entry.key,
+                    expected: "a list of widgets, each its name or a table with its name and options, each once",
+                });
+        }
     };
     match ok {
-        true => Ok(()),
+        true => Ok(value.clone()),
         false => Err(SetError::WrongType {
             key: entry.key,
             expected,
@@ -892,6 +908,7 @@ mod tests {
             let default = (entry.default)(&defaults);
             let sample = match entry.value_type {
                 ValueType::ChoiceList { options } => json!([options[0]]),
+                ValueType::SessionWidgets { names } => json!([{ "name": names[0], "extended": true }, names[1]]),
                 Bool => json!(default != json!(true)),
                 Text => json!("/x"),
                 // `workers.skip` takes relative paths.
@@ -1460,5 +1477,97 @@ mod tests {
         let cards = |device| info(&snapshot.info(device), Scope::Client, SESSION_CARDS).value.clone();
         assert_eq!(cards(Device::Iphone), json!("compact"));
         assert_eq!(cards(Device::Mac), Value::Null, "the apps' default");
+    }
+
+    /// Settings writes the whole list of the section in effect. Extending a widget writes its table, an inline array
+    /// even when every entry is a table; switching it back writes its name, so the file is as it was. The list stays
+    /// editable with tables in it, and a list the file refuses never reaches it.
+    #[test]
+    fn widgets_round_trip_through_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(&paths.global).unwrap();
+        let path = paths.global.join("config.client.toml");
+        // As Piton lays out a list it writes: one entry per line.
+        let original = "# mine\n[session]\nwidgets = [\n    \"work\",\n    \"diff\",\n]\n";
+        std::fs::write(&path, original).unwrap();
+        let set = |value: Value, to: DeviceSection, device| {
+            write(
+                &paths,
+                &validate(Scope::Client, SESSION_WIDGETS, &value, section(to, device))?,
+            )
+        };
+        let every = DeviceSection::Default;
+        set(json!([{"name": "work", "extended": true}, "diff"]), every, Device::Mac).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("widgets = [\n    { name = \"work\", extended = true },\n    \"diff\",\n]"),
+            "{text}"
+        );
+        // Every entry a table: still the setting's array, not `[[session.widgets]]` blocks.
+        set(
+            json!([{"name": "work", "extended": true}, {"name": "diff", "extended": true}]),
+            every,
+            Device::Mac,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(
+                "widgets = [\n    { name = \"work\", extended = true },\n    { name = \"diff\", extended = true },\n]"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("[["), "{text}");
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        assert_eq!(snapshot.error, None);
+        assert!(info(&snapshot.info(Device::Mac), Scope::Client, SESSION_WIDGETS).editable);
+        // Back, sent as tables with the option off: the names again.
+        set(
+            json!([{"name": "work", "extended": false}, {"name": "diff"}]),
+            every,
+            Device::Mac,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        // Per device: each section keeps its own list, written in the file's form.
+        set(json!(["work", "limits"]), DeviceSection::Iphone, Device::Iphone).unwrap();
+        set(
+            json!([{"name": "diff", "extended": true}]),
+            DeviceSection::Mac,
+            Device::Mac,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(
+                "widgets = { default = [\"work\", \"diff\"], iphone = [\"work\", \"limits\"], mac = [{ name = \"diff\", extended = true }] }"
+            ),
+            "{text}"
+        );
+        let snapshot = Snapshot::new(&paths, &no_tools());
+        let seen = |device| {
+            info(&snapshot.info(device), Scope::Client, SESSION_WIDGETS)
+                .value
+                .clone()
+        };
+        assert_eq!(seen(Device::Mac), json!([{"name": "diff", "extended": true}]));
+        assert_eq!(seen(Device::Iphone), json!(["work", "limits"]));
+        assert_eq!(seen(Device::Ipad), json!(["work", "diff"]));
+
+        // Refused before anything is written: a repeat, an unknown name, an option a widget doesn't take.
+        let before = std::fs::read_to_string(&path).unwrap();
+        for bad in [
+            json!(["work", "work"]),
+            json!(["wrok"]),
+            json!([{"name": "limits", "extended": true}]),
+        ] {
+            assert!(
+                matches!(set(bad.clone(), every, Device::Mac), Err(SetError::WrongType { .. })),
+                "{bad}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 }

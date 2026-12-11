@@ -36,7 +36,7 @@ pub use self::read::resolve::McpServer;
 pub use self::{
     check::portability::warnings as portability_warnings,
     model::{
-        client::{AppearanceGroup, ContextPanel, Device, DeviceSection, PerDevice, SessionCards},
+        client::{AppearanceGroup, Device, DeviceSection, PerDevice, SessionCards, SessionWidget, SessionWidgets},
         daemon::{
             Build, DaemonConfig, IntegrationChoice, IntegrationConfig, TailnetConfig, Zones, ZonesConfig,
             default_socket,

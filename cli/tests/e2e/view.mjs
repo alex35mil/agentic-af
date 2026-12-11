@@ -444,7 +444,7 @@ const tests = {
         c.close();
     },
 
-    async "the context panel: a watched live session gets context lines, after a daemon restart too"(ctx) {
+    async "the session's widgets: a watched live session gets context lines, after a daemon restart too"(ctx) {
         let c = viewClient(ctx, "mac");
         await c.req("sessions.subscribe");
         const key = await settled(c, ctx.ws);
@@ -473,7 +473,7 @@ const tests = {
         c.close();
     },
 
-    async "the context panel follows the checkout's Git: a commit shows its diff without a settled run; no diff, no box"(ctx) {
+    async "the widgets follow the checkout's Git: a commit shows its diff without a settled run; no diff, no Diff widget"(ctx) {
         // A real repository with an origin: the diff is measured against `origin/main`.
         const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" }).toString().trim();
         const origin = join(ctx.dir, "origin.git");
@@ -490,11 +490,11 @@ const tests = {
         const key = await settled(c, repo);
         const contexts = () => c.lines.filter((m) => m.type === "context" && m.session === key);
         await c.wait(() => contexts().length > 0, 20000);
-        // Nothing would ship on `main` against `origin/main`: no diff, so no box (and no `main → main` either).
+        // Nothing would ship on `main` against `origin/main`: no diff, so no Diff widget (and no `main → main` either).
         await sleep(2500);
         const clean = contexts().at(-1).context;
         assert.equal(clean.diff, undefined, JSON.stringify(clean));
-        // A commit, with no prompt and no settled run: the watch reads the facts again and the box appears.
+        // A commit, with no prompt and no settled run: the watch reads the facts again and the Diff widget appears.
         writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
         git(repo, "add", "a.txt");
         git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "a");
@@ -1389,16 +1389,16 @@ const tests = {
         assert.deepEqual(itemSession.checkout, { kind: "worker", name: "12-fix-login-flow" });
         const itemWorker = (await c.req("project.workers", { project: repo })).workers.find((w) => w.name === "12-fix-login-flow");
         assert.equal(itemWorker.item_id, "github:me/repo#12");
-        // Watched, its panel follows the work relations: a Task and its PR recorded mid-session by a session's workflow
-        // tools (as start and submission record them) show in the Work box without a prompt or a settled run. The box
+        // Watched, its widgets follow the work relations: a Task and its PR recorded mid-session by a session's workflow
+        // tools (as start and submission record them) show in the Work widget without a prompt or a settled run. The widget
         // comes from what's kept at once, before the live read's 2 s debounce.
         const watchedAt = Date.now();
         await c.req("session.watch", { session: drafted.key });
         const contextsOf = () => c.lines.filter((m) => m.type === "context" && m.session === drafted.key).map((m) => m.context);
         const first = await c.wait((m) => m.type === "context" && m.session === drafted.key && m.context.work, 20000).catch((e) => {
-            throw new Error(`no Work box: ${JSON.stringify(contextsOf()).slice(0, 800)} (${e.message.slice(0, 80)})`);
+            throw new Error(`no Work widget: ${JSON.stringify(contextsOf()).slice(0, 800)} (${e.message.slice(0, 80)})`);
         });
-        assert.ok(Date.now() - watchedAt < 1900, `the Work box came after ${Date.now() - watchedAt} ms: not before the live read`);
+        assert.ok(Date.now() - watchedAt < 1900, `the Work widget came after ${Date.now() - watchedAt} ms: not before the live read`);
         assert.equal(first.context.work.current.item.reference, "#12");
         assert.deepEqual(first.context.work.branch, { kind: "base", name: "main" }, "on its base: the base row");
         const recorder = (await live(c, repo, { prompt: "env" })).key;
@@ -1434,11 +1434,11 @@ const tests = {
                 throw new Error(`no recorded PR: ${JSON.stringify(contextsOf().at(-1)?.work).slice(0, 600)} (${e.message.slice(0, 80)})`);
             });
         assert.equal(recorded.context.work.current.pull_requests[0].url, "https://github.com/me/repo/pull/77");
-        // The recorder started no item; its tools starting #12 make it its current item: in its panel and in the list.
+        // The recorder started no item; its tools starting #12 make it its current item: in its widgets and in the list.
         const taken = await c
             .wait((m) => m.type === "context" && m.session === recorder && m.context.work?.current?.item?.reference === "#12", 10000)
             .catch((e) => {
-                throw new Error(`the recorder's panel didn't follow its item (${e.message.slice(0, 80)})`);
+                throw new Error(`the recorder's widgets didn't follow its item (${e.message.slice(0, 80)})`);
             });
         assert.equal(taken.context.work.history, undefined, "one item: no History");
         const recorderEntry = (await c.req("sessions.list")).sessions.find((s) => s.key === recorder);

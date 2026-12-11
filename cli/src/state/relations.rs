@@ -43,7 +43,7 @@ enum ChangeKind {
     PullState,
 }
 
-/// A pull request as the panel's readers take it.
+/// A pull request as the widgets' readers take it.
 fn recorded(pull: PullRequestView) -> RecordedPullRequest {
     RecordedPullRequest {
         repository: pull.repository,
@@ -1226,7 +1226,7 @@ impl State {
         }
     }
 
-    /// What the relations say about the entity `item` names in `source`, for its session's context panel: its plan's
+    /// What the relations say about the entity `item` names in `source`, for its session's widgets: its plan's
     /// page, its pull requests, and, for a parent, its children's (and their children's) in plan order, each naming its
     /// child, each once. None when no entity is that item.
     pub fn work(&self, source: &Path, item: &TrackerItemId) -> Result<Option<WorkRecord>> {

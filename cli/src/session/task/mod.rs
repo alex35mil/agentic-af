@@ -314,7 +314,7 @@ struct SessionTask {
     /// pi's pid, from its stream: a refusal of another pid is a process pi started (an MCP server).
     pi_pid: Option<i32>,
     next_stream: u64,
-    /// What the context panel shows, and the context last sent to watchers (sent again only when it changed).
+    /// What the session's widgets show, and the context last sent to watchers (sent again only when it changed).
     context: crate::session::context::Parts,
     context_sent: Option<Arc<str>>,
     /// `[zones.window]` as last handed (`WindowZones`): the task's `config` is the one it started with.

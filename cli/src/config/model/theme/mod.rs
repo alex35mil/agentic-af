@@ -102,10 +102,10 @@ pub struct ThemeFile {
 const BUILT_IN_THEME: &str = r##"
 name = "Piton"
 
-# The Mac takes the session list's names and the context panel's boxes a point smaller than the tokens' defaults.
+# The Mac takes the session list's names and the session's widgets a point smaller than the tokens' defaults.
 [tokens]
 "session-list.card.title.size" = { mac = "{font.body.size} * 0.9375" }
-"context-panel.box.text.size" = { mac = "{font.body.size} * 0.875" }
+"session.widget.text.size" = { mac = "{font.body.size} * 0.875" }
 
 [palettes.graphite]
 name = "Graphite"
@@ -873,7 +873,7 @@ mod tests {
         const ROLES: [(&str, f64); 5] = [
             ("font.label.size", 10.0),
             ("session-list.card.title.size", 15.0),
-            ("context-panel.box.text.size", 14.0),
+            ("session.widget.text.size", 14.0),
             ("conversation.message.text.size", 16.0),
             ("conversation.code.text.size", 13.0),
         ];

@@ -49,77 +49,6 @@ import Testing
     #expect(empty.context.environment.mode == .host)
 }
 
-private func state(panels: JSON, extended: JSON) throws -> DaemonState {
-    func setting(_ key: String, _ value: JSON) -> JSON {
-        .object([
-            "key": .string(key), "scope": .string("client"), "value": value,
-            "location": .object(["kind": .string("devices"), "sections": .object([:]), "section": .null]),
-            "value_type": .object(["kind": .string("choice_list"), "options": .array([])]),
-            "applies": .object(["kind": .string("live")]), "editable": .bool(true),
-        ])
-    }
-    let json: JSON = .object([
-        "version": .string("0.1.0 (abc)"), "host_id": .string("h"), "keep_awake": .bool(true), "awake": .bool(false),
-        "sessions": .integer(0),
-        "logging": .object(["policy": .object(["mode": .string("info")]), "default": .string("info")]),
-        "settings_error": .null, "credential_refresh": .object(["state": .string("none")]),
-        "keyboard_shortcuts": .array([]),
-        "theme": .object(["error": .string("no theme"), "contrast": .array([]), "themes": .array([])]),
-        "settings": .array([
-            setting(ContextPreferences.panelsKey, panels), setting(ContextPreferences.extendedKey, extended),
-        ]),
-    ])
-    return try json.decode(DaemonState.self)
-}
-
-@Test func theContextBoxesAreTheHostsThenTheCacheThenAll() throws {
-    let suite = "piton.tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let context = ContextPreferences(defaults: defaults)
-    #expect(context.panels(nil) == ContextBox.allCases)
-    #expect(context.extended(nil).isEmpty)
-
-    let set = try state(
-        panels: .array([.string("limits"), .string("work"), .string("future"), .string("limits")]),
-        extended: .array([.string("diff")]))
-    #expect(context.panels(set) == [.limits, .work], "in order, each once, unknown names skipped")
-    #expect(context.extended(set) == [.diff])
-    context.cache(set)
-    #expect(context.panels(nil) == [.limits, .work])
-    #expect(context.extended(nil) == [.diff])
-
-    let unset = try state(panels: .null, extended: .null)
-    #expect(context.panels(unset) == ContextBox.allCases)
-    #expect(context.extended(unset).isEmpty)
-}
-
-@Test func settingsSwitchesABoxsStartingModeInTheExtendedList() {
-    #expect(ContextPreferences.toggled(.work, in: []) == .array([.string("work")]))
-    #expect(ContextPreferences.toggled(.work, in: [.work, .diff]) == .array([.string("diff")]))
-    #expect(
-        ContextPreferences.toggled(.environment, in: [.diff])
-            == .array([.string("diff"), .string("environment")]),
-        "the boxes' order")
-}
-
-@Test func switchingABoxsModeChangesItInThatSessionAlone() {
-    var modes = ContextBoxModes()
-    #expect(modes.extended(.work, in: 1, defaults: [.diff]) == false, "the setting's mode until switched")
-    #expect(modes.extended(.diff, in: 1, defaults: [.diff]))
-    modes.toggle(.work, in: 1, defaults: [.diff])
-    modes.toggle(.diff, in: 1, defaults: [.diff])
-    #expect(modes.extended(.work, in: 1, defaults: [.diff]))
-    #expect(modes.extended(.diff, in: 1, defaults: [.diff]) == false)
-    #expect(modes.extended(.work, in: 2, defaults: [.diff]) == false, "another session keeps the setting's")
-    #expect(modes.extended(.diff, in: 2, defaults: [.diff]))
-    // A switched box keeps its session's mode when the setting changes; the others follow the setting.
-    #expect(modes.extended(.work, in: 1, defaults: []))
-    #expect(modes.extended(.environment, in: 1, defaults: [.environment]))
-    modes.toggle(.work, in: 1, defaults: [])
-    #expect(modes.extended(.work, in: 1, defaults: [.work]) == false, "switched back, it's the session's still")
-}
-
 /// A session's context with only `work` and `diff` set, as the daemon sends it.
 private func context(work: JSON = .null, diff: JSON = .null) throws -> SessionContext {
     try JSON.object([
@@ -171,26 +100,27 @@ private func diff(listed: Int, files: Int, uncommitted: Int = 0, ahead: Int = 0,
     ])
 }
 
-@Test func aBoxExtendsOnlyWhenItsExtendedFormShowsMore() throws {
+@Test func aWidgetExtendsOnlyWhenItsExtendedFormShowsMore() throws {
     let bare = try context(work: work(pulls: [pull(1, state: "open")]), diff: diff(listed: 0, files: 0))
-    #expect(!ContextBox.work.extends(in: bare), "one PR without checks, no plan: nothing more")
-    #expect(!ContextBox.diff.extends(in: bare), "no files, no footer: nothing more")
-    #expect(!ContextBox.limits.extends(in: bare), "Limits has no extended form")
-    #expect(ContextBox.context.extends(in: bare) && ContextBox.environment.extends(in: bare), "always another form")
-    #expect(!ContextBox.work.extends(in: try context()), "no work at all")
+    #expect(!SessionWidget.work.extends(in: bare), "one PR without checks, no plan: nothing more")
+    #expect(!SessionWidget.diff.extends(in: bare), "no files, no footer: nothing more")
+    #expect(!SessionWidget.limits.extends(in: bare), "Limits has no extended form")
+    #expect(
+        SessionWidget.context.extends(in: bare) && SessionWidget.environment.extends(in: bare), "always another form")
+    #expect(!SessionWidget.work.extends(in: try context()), "no work at all")
 
-    #expect(ContextBox.work.extends(in: try context(work: work(plan: .string("https://example.com/plan")))))
-    #expect(ContextBox.work.extends(in: try context(work: work(pulls: [pull(1, state: "open", checks: "passing")]))))
+    #expect(SessionWidget.work.extends(in: try context(work: work(plan: .string("https://example.com/plan")))))
+    #expect(SessionWidget.work.extends(in: try context(work: work(pulls: [pull(1, state: "open", checks: "passing")]))))
     let merged = try context(work: work(pulls: [pull(1, state: "open"), pull(2, state: "merged")]))
-    #expect(!ContextBox.work.extends(in: merged), "every PR of the current item listed already, merged or not")
+    #expect(!SessionWidget.work.extends(in: merged), "every PR of the current item listed already, merged or not")
     let finished = try context(work: work(children: ["open", "done", "canceled"]))
-    #expect(ContextBox.work.extends(in: finished), "finished children the default form leaves out")
+    #expect(SessionWidget.work.extends(in: finished), "finished children the default form leaves out")
     #expect(finished.work?.current?.collapsedChildren.map(\.progress) == [.open])
-    #expect(!ContextBox.work.extends(in: try context(work: work(children: ["open", "open"]))), "every child listed")
-    #expect(ContextBox.work.extends(in: try context(work: work(history: true))), "History's every item")
-    #expect(!ContextBox.work.extends(in: try context(work: work(current: false))), "only the branch row")
+    #expect(!SessionWidget.work.extends(in: try context(work: work(children: ["open", "open"]))), "every child listed")
+    #expect(SessionWidget.work.extends(in: try context(work: work(history: true))), "History's every item")
+    #expect(!SessionWidget.work.extends(in: try context(work: work(current: false))), "only the branch row")
 
-    #expect(ContextBox.diff.extends(in: try context(diff: diff(listed: 2, files: 2))), "its files")
-    #expect(ContextBox.diff.extends(in: try context(diff: diff(listed: 0, files: 0, uncommitted: 1))), "its footer")
-    #expect(ContextBox.diff.extends(in: try context(diff: diff(listed: 0, files: 0, ahead: 2))), "commits ahead")
+    #expect(SessionWidget.diff.extends(in: try context(diff: diff(listed: 2, files: 2))), "its files")
+    #expect(SessionWidget.diff.extends(in: try context(diff: diff(listed: 0, files: 0, uncommitted: 1))), "its footer")
+    #expect(SessionWidget.diff.extends(in: try context(diff: diff(listed: 0, files: 0, ahead: 2))), "commits ahead")
 }

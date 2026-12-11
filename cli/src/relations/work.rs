@@ -1,6 +1,6 @@
 //! What the daemon's readers take from the relations: a work item's base branch, for a new worker ([`WorkBase`]); its
-//! published plan, pull requests, and children, for its session's context panel ([`WorkRecord`]); the items a session
-//! took up, for its panel's History and the session list ([`SessionTrackerItem`]); and each parent's children, for the session
+//! published plan, pull requests, and children, for its session's widgets ([`WorkRecord`]); the items a session
+//! took up, for its Work widget's History and the session list ([`SessionTrackerItem`]); and each parent's children, for the session
 //! list's groups ([`ParentRecord`]). `state/relations.rs` answers them.
 
 use serde::Serialize;
@@ -19,7 +19,7 @@ pub enum WorkBase {
     Parent { branch: String },
 }
 
-/// What the relations say about a work item, for its session's context panel.
+/// What the relations say about a work item, for its session's widgets.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkRecord {
     /// The published plan's page (a GitHub issue comment, a Linear document).

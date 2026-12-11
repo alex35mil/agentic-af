@@ -1,6 +1,6 @@
 import Foundation
 
-// A live session's context panel, as the daemon sends it to the session's watchers (`context` lines).
+// What a live session's widgets show, as the daemon sends it to the session's watchers (`context` lines).
 // Mirrored from the daemon's `session/context.rs`: see `Protocol.swift`.
 
 public struct ContextLine: Decodable, Sendable, Hashable {
@@ -8,12 +8,12 @@ public struct ContextLine: Decodable, Sendable, Hashable {
     public let context: SessionContext
 }
 
-/// What's around a live session. Each box is nil when there's nothing to show: the panel hides it.
+/// What's around a live session. Each widget's part is nil when there's nothing to show: the widget is left out.
 public struct SessionContext: Decodable, Sendable, Hashable {
     public let work: Work?
     public let diff: Diff?
     public let context: ContextUse?
-    public let limits: LimitsBox?
+    public let limits: LimitsUse?
     public let environment: Environment
     /// Unix ms of the newest live read that confirmed the current item's state; nil while only tools reported it.
     public let checkedAt: UInt64?
@@ -29,7 +29,7 @@ public struct SessionContext: Decodable, Sendable, Hashable {
         work = try c.decodeIfPresent(Work.self, forKey: .work)
         diff = try c.decodeIfPresent(Diff.self, forKey: .diff)
         context = try c.decodeIfPresent(ContextUse.self, forKey: .context)
-        limits = try c.decodeIfPresent(LimitsBox.self, forKey: .limits)
+        limits = try c.decodeIfPresent(LimitsUse.self, forKey: .limits)
         environment = try c.decode(Environment.self, forKey: .environment)
         checkedAt = try c.decodeIfPresent(UInt64.self, forKey: .checkedAt)
         problems = try c.decodeIfPresent([Problem].self, forKey: .problems) ?? []
@@ -233,7 +233,7 @@ public struct SessionContext: Decodable, Sendable, Hashable {
         case normal, warning, danger
     }
 
-    public struct LimitsBox: Decodable, Sendable, Hashable {
+    public struct LimitsUse: Decodable, Sendable, Hashable {
         public let provider: String
         public let fiveHour: Window?
         public let weekly: Window?

@@ -1,19 +1,19 @@
 import PitonKit
 import SwiftUI
 
-/// A context panel box: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
-/// and a mode mark when the box has an extended form) over rows separated by hairlines. Built from `PitonTile`, so it
-/// shares the session cards' look. A box with two modes switches on a click anywhere in its header: the mark is a
+/// A session widget: a tile with a small uppercase header (a warning mark when its facts are old, a trailing note,
+/// and a mode mark when the widget has an extended form) over rows separated by hairlines. Built from `PitonTile`, so
+/// it shares the session cards' look. A widget with two modes switches on a click anywhere in its header: the mark is a
 /// chevron down while it's Default and bends into a flat line when Extended.
-struct PitonBox<Content: View>: View {
+struct PitonWidget<Content: View>: View {
     let title: String
-    /// The header's note: when the box's facts are from (an age that ticks every minute), with an optional label before
+    /// The header's note: when the widget's facts are from (an age that ticks every minute), with an optional label before
     /// it (an account).
-    var note: PitonBoxNote?
-    /// Why the box's facts are old (a failed read): a warning mark beside the title, the details in its tooltip (a tap
+    var note: PitonWidgetNote?
+    /// Why the widget's facts are old (a failed read): a warning mark beside the title, the details in its tooltip (a tap
     /// on touch).
     var problem: String?
-    /// The box's mode, when it has two: the header's chevron switches it.
+    /// The widget's mode, when it has two: the header's chevron switches it.
     var extended: Binding<Bool>?
     @ViewBuilder var content: () -> Content
     @Environment(\.theme) private var theme
@@ -38,7 +38,7 @@ struct PitonBox<Content: View>: View {
             if let problem { ProblemMark(details: problem, tap: tap) }
             Spacer(minLength: theme.space.s)
             if let note {
-                // Ages are relative to now: they tick every minute, not only when the box's facts change.
+                // Ages are relative to now: they tick every minute, not only when the widget's facts change.
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     let text = note.text(now: context.date)
                     Text(text)
@@ -81,9 +81,9 @@ struct PitonBox<Content: View>: View {
     }
 }
 
-/// A box header's note: when its facts are from, with an optional label before the age (an account). Shown as
+/// A widget header's note: when its facts are from, with an optional label before the age (an account). Shown as
 /// `label · 2m ago`; its tooltip names the label and the time (`Updated 10:42`).
-struct PitonBoxNote {
+struct PitonWidgetNote {
     var label: String?
     let updated: Date
 
@@ -96,7 +96,7 @@ struct PitonBoxNote {
     }
 }
 
-/// A box's mode mark: a chevron pointing down (`flat` 0) whose arms straighten into a flat line (`flat` 1). Animating
+/// A widget's mode mark: a chevron pointing down (`flat` 0) whose arms straighten into a flat line (`flat` 1). Animating
 /// `flat` bends one into the other, so it never disappears and reappears.
 private struct ModeMark: Shape {
     var flat: CGFloat
@@ -118,7 +118,7 @@ private struct ModeMark: Shape {
     }
 }
 
-/// A box's warning: a small mark in the warning color whose tooltip holds the details.
+/// A widget's warning: a small mark in the warning color whose tooltip holds the details.
 private struct ProblemMark: View {
     let details: String
     let tap: TooltipTap
@@ -135,7 +135,7 @@ private struct ProblemMark: View {
 
 /// What a row says: text with an optional dim detail, text with a name as a badge at the row's end (`Base main`), or a
 /// flow from one name to another as two badges (a branch into its target), names kept as written.
-enum PitonBoxLabel {
+enum PitonWidgetLabel {
     case text(String, detail: String?)
     /// The text stays whole; a long name is what's cut.
     case named(String, name: String)
@@ -151,12 +151,12 @@ enum PitonBoxLabel {
     }
 }
 
-/// A row of a box: an optional leading symbol, its label, and trailing content. An indented row starts one symbol's width
+/// A row of a widget: an optional leading symbol, its label, and trailing content. An indented row starts one symbol's width
 /// in, so its label lines up with the labels of rows that have a symbol; one with a symbol too nests a level deeper (a
 /// History item's pull requests). A link row opens its page; on the Mac the pointer turns into a hand over it. A label
 /// cut off with … shows in full in a tooltip.
-struct PitonBoxRow<Trailing: View>: View {
-    let label: PitonBoxLabel
+struct PitonWidgetRow<Trailing: View>: View {
+    let label: PitonWidgetLabel
     var systemImage: String?
     var link: String?
     var indent = false
@@ -206,18 +206,18 @@ struct PitonBoxRow<Trailing: View>: View {
         case .text(let text, let detail):
             HStack(spacing: theme.space.xs + 2) {
                 Text(text)
-                    .font(theme.typography.content(.contextBox(.text)))
+                    .font(theme.typography.content(.widget(.text)))
                     .foregroundStyle(theme.text)
                 if let detail {
                     Text(detail)
-                        .font(theme.typography.data(.contextBox(.value)))
+                        .font(theme.typography.data(.widget(.value)))
                         .foregroundStyle(theme.dim)
                 }
             }
         case .named(let text, let name):
             HStack(spacing: theme.space.s) {
                 Text(text)
-                    .font(theme.typography.content(.contextBox(.text)))
+                    .font(theme.typography.content(.widget(.text)))
                     .foregroundStyle(theme.text)
                     .fixedSize()
                 Spacer(minLength: 0)
@@ -274,19 +274,19 @@ private struct SourceTargetLayout: Layout {
     }
 }
 
-extension PitonBoxRow where Trailing == EmptyView {
+extension PitonWidgetRow where Trailing == EmptyView {
     init(
         _ text: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false
     ) {
         self.init(.text(text, detail: detail), systemImage: systemImage, link: link, indent: indent) { EmptyView() }
     }
 
-    init(_ label: PitonBoxLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false) {
+    init(_ label: PitonWidgetLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false) {
         self.init(label, systemImage: systemImage, link: link, indent: indent) { EmptyView() }
     }
 }
 
-extension PitonBoxRow {
+extension PitonWidgetRow {
     init(
         _ text: String, detail: String? = nil, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
         @ViewBuilder trailing: @escaping () -> Trailing
@@ -295,7 +295,7 @@ extension PitonBoxRow {
     }
 
     init(
-        _ label: PitonBoxLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
+        _ label: PitonWidgetLabel, systemImage: String? = nil, link: String? = nil, indent: Bool = false,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.label = label
@@ -306,8 +306,8 @@ extension PitonBoxRow {
     }
 }
 
-/// A hairline between a box's rows.
-struct PitonBoxDivider: View {
+/// A hairline between a widget's rows.
+struct PitonWidgetDivider: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -315,7 +315,7 @@ struct PitonBoxDivider: View {
     }
 }
 
-/// A box's value in a small rounded chip, in a role's tint: a status, a state.
+/// A widget's value in a small rounded chip, in a role's tint: a status, a state.
 struct PitonChip: View {
     let text: String
     var role: Role = .quiet
@@ -342,9 +342,9 @@ struct PitonMeter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: theme.space.xs + 2) {
             HStack {
-                Text(label).font(theme.typography.content(.contextBox(.text))).foregroundStyle(theme.secondary)
+                Text(label).font(theme.typography.content(.widget(.text))).foregroundStyle(theme.secondary)
                 Spacer(minLength: theme.space.s)
-                Text(value).font(theme.typography.data(.contextBox(.value))).foregroundStyle(theme.text).lineLimit(1)
+                Text(value).font(theme.typography.data(.widget(.value))).foregroundStyle(theme.text).lineLimit(1)
             }
             if let fraction {
                 GeometryReader { geometry in
@@ -404,7 +404,7 @@ struct PitonTags<Tag: Identifiable>: View {
                 Image(systemName: symbol)
                 Text(title).lineLimit(1)
             }
-            .font(theme.typography.content(.contextBox(.note)))
+            .font(theme.typography.content(.widget(.note)))
             .foregroundStyle(tint ?? theme.secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, theme.space.s)
