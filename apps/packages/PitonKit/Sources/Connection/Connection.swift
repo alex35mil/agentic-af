@@ -149,7 +149,7 @@ public actor Connection {
         let flag = Task { [liveness] in
             try? await Task.sleep(for: liveness.unresponsiveAfter)
             guard !Task.isCancelled else { return }
-            await self.markSilent()
+            self.markSilent()
         }
         let alive = await transport.probe(within: liveness.answer, reason: reason)
         flag.cancel()
