@@ -29,6 +29,8 @@ private final class Daemon: @unchecked Sendable {
     let log: URL
     /// The test daemon's global configuration folder.
     let config: URL
+    /// Where the test's stores keep their unsent work, instead of the app's Application Support.
+    var unsent: UnsentStorage { .directory(dir.appendingPathComponent("unsent")) }
     private var process = Process()
     private var environment: [String: String] = [:]
 
@@ -421,7 +423,8 @@ struct IntegrationTests {
     @Test @MainActor func storeReconnects() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let store = Store(endpoint: .local(socket: daemon.socket), client: "store-test", device: .mac)
+        let store = Store(
+            endpoint: .local(socket: daemon.socket), client: "store-test", device: .mac, unsent: daemon.unsent)
         store.start()
         defer { store.stop() }
         let describe = { @MainActor in
@@ -509,7 +512,8 @@ struct IntegrationTests {
         defer { daemon.stop() }
         let local = try await daemon.connect("seed")
         let session = (key: try await local.live(daemon.workspace.path), ())
-        let store = Store(endpoint: .local(socket: daemon.socket), client: "outbox", device: .mac)
+        let store = Store(
+            endpoint: .local(socket: daemon.socket), client: "outbox", device: .mac, unsent: daemon.unsent)
         store.start()
         defer { store.stop() }
         try await eventually { store.link == .connected }
@@ -553,12 +557,68 @@ struct IntegrationTests {
         await local.close()
     }
 
+    /// Unsent work outlives the app: a message, an image, and a text save made by a store that never connected reach
+    /// the host from a new store on the same folder, each once, the image with the message.
+    @Test @MainActor func unsentWorkSurvivesARelaunch() async throws {
+        let daemon = try Daemon()
+        defer { daemon.stop() }
+        let local = try await daemon.connect("seed")
+        let session = try await local.live(daemon.workspace.path)
+        let endpoint = Endpoint.local(socket: daemon.socket)
+        // A 2×2 RGB PNG.
+        let png = try #require(
+            Data(
+                base64Encoded:
+                    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM/////w8AH+4F+7C4l8kAAAAASUVORK5CYII="
+            ))
+
+        // Never connected: nothing goes, everything is kept on the device.
+        var closed: Store? = Store(endpoint: endpoint, client: "closed", device: .mac, unsent: daemon.unsent)
+        closed?.attach(
+            UnsentImage(
+                id: "relaunch-img", draft: "relaunch-box", target: .session(session), mimeType: "image/png", at: 1),
+            data: png
+        ) { _ in }
+        closed?.send(session, text: "with an image", draft: "relaunch-box", images: 1)
+        let other = NewSession(project: daemon.workspace.path, checkout: .source, mode: .host).target
+        await #expect(throws: Connection.RequestError.notSent) {
+            try await closed?.saveDraft(key: "kept", target: other, text: "typed offline", at: 5)
+        }
+        await closed?.flushUnsent()
+        closed = nil
+
+        let store = Store(endpoint: endpoint, client: "relaunched", device: .mac, unsent: daemon.unsent)
+        store.start()
+        defer { store.stop() }
+        store.watch(session)
+        let userMessages = { @MainActor in
+            store.models[session]?.items.compactMap { item -> UserItem? in
+                if case .user(let user) = item { user } else { nil }
+            } ?? []
+        }
+        try await eventually(
+            state: { "unsent=\(store.unsentWork.entries.count) drafts=\(store.drafts.map(\.text))" },
+            {
+                store.unsentWork.isEmpty && userMessages().count == 2
+                    && store.drafts.contains { $0.key == "kept" && $0.text == "typed offline" }
+            })
+        let sent = try #require(userMessages().last)
+        #expect(sent.content.array?.contains { $0["type"]?.string == "image" } == true, "the image went with it")
+        // Nothing is left: a new store finds nothing.
+        let next = Store(endpoint: endpoint, client: "next", device: .mac, unsent: daemon.unsent)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(next.unsentWork.isEmpty)
+        await local.close()
+    }
+
     /// Keep-awake from the app: the daemon's state is pushed, the toggle changes it, and the phone sees it too.
     @Test @MainActor func keepAwakeToggle() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let mac = Store(endpoint: .local(socket: daemon.socket), client: "mac", device: .mac)
-        let phone = Store(endpoint: .remote(url: try await daemon.webSocketURL()), client: "phone", device: .iphone)
+        let mac = Store(endpoint: .local(socket: daemon.socket), client: "mac", device: .mac, unsent: daemon.unsent)
+        let phone = Store(
+            endpoint: .remote(url: try await daemon.webSocketURL()), client: "phone", device: .iphone,
+            unsent: daemon.unsent)
         mac.start()
         phone.start()
         defer {
@@ -590,8 +650,10 @@ struct IntegrationTests {
     @Test @MainActor func hostLoggingSwitch() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let mac = Store(endpoint: .local(socket: daemon.socket), client: "mac", device: .mac)
-        let phone = Store(endpoint: .remote(url: try await daemon.webSocketURL()), client: "phone", device: .iphone)
+        let mac = Store(endpoint: .local(socket: daemon.socket), client: "mac", device: .mac, unsent: daemon.unsent)
+        let phone = Store(
+            endpoint: .remote(url: try await daemon.webSocketURL()), client: "phone", device: .iphone,
+            unsent: daemon.unsent)
         mac.start()
         phone.start()
         defer {
@@ -615,7 +677,9 @@ struct IntegrationTests {
             daemon.thaw()
             daemon.stop()
         }
-        let store = Store(endpoint: .remote(url: try await daemon.webSocketURL()), client: "verify", device: .mac)
+        let store = Store(
+            endpoint: .remote(url: try await daemon.webSocketURL()), client: "verify", device: .mac,
+            unsent: daemon.unsent)
         store.start()
         defer { store.stop() }
         try await eventually { store.link == .connected }
@@ -642,7 +706,9 @@ struct IntegrationTests {
     @Test @MainActor func idleWebSocketStaysUp() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let store = Store(endpoint: .remote(url: try await daemon.webSocketURL()), client: "idle", device: .mac)
+        let store = Store(
+            endpoint: .remote(url: try await daemon.webSocketURL()), client: "idle", device: .mac, unsent: daemon.unsent
+        )
         store.start()
         defer { store.stop() }
         try await eventually { store.link == .connected }
@@ -661,7 +727,7 @@ struct IntegrationTests {
         let session = (key: try await local.live(daemon.workspace.path, prompt: "seed"), ())
         let url = try await daemon.webSocketURL()
         for endpoint in [Endpoint.local(socket: daemon.socket), .remote(url: url)] {
-            let store = Store(endpoint: endpoint, client: "reopen", device: .mac)
+            let store = Store(endpoint: endpoint, client: "reopen", device: .mac, unsent: daemon.unsent)
             store.start()
             defer { store.stop() }
             try await eventually { store.link == .connected && !store.sessions.isEmpty }

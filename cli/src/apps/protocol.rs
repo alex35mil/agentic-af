@@ -93,16 +93,19 @@ pub enum ViewRequest {
         text: String,
         at: u64,
     },
-    /// Adds an image to a draft (`data` base64), creating the draft for `target` when needed: replies with the draft.
+    /// Adds an image to a draft (`data` base64) as `image`, the client's id for it, creating the draft for `target` when
+    /// needed: replies with the draft. Sent again with the same id, it adds nothing.
     #[serde(rename = "draft.attach")]
     DraftAttach {
         draft: crate::session::DraftKey,
+        image: crate::session::attachments::ImageId,
         target: crate::daemon::DraftTargetRequest,
         mime_type: String,
         data: String,
         at: u64,
     },
-    /// Removes one image from a draft: replies `{draft?}`, absent when the draft is gone (no text, no images left).
+    /// Removes one image from a draft: replies `{draft?}`, absent when the draft is gone (no text, no images left). An
+    /// image or draft already gone is done: the draft as kept, or none.
     #[serde(rename = "draft.detach")]
     DraftDetach {
         draft: crate::session::DraftKey,

@@ -11,7 +11,7 @@ use crate::{
     launch::LaunchMode,
     session::{
         CheckoutOf, Draft, DraftKey, DraftTarget, NewCheckout, SessionKey,
-        attachments::{AttachError, ImageType},
+        attachments::{AttachError, ImageId, ImageType},
         lock,
     },
 };
@@ -285,10 +285,13 @@ impl Daemon {
         Ok(())
     }
 
-    /// Adds an image to the draft `key` (creating the draft for `target` when there's none): the draft as kept.
+    /// Adds image `id` to the draft `key` (creating the draft for `target` when there's none): the draft as kept. A
+    /// draft that already lists `id` (the same attach sent again after its reply was lost) is kept as it is.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach_image(
         &self,
         key: DraftKey,
+        id: &ImageId,
         target: TargetRequest,
         mime_type: &str,
         data: &str,
@@ -296,6 +299,11 @@ impl Daemon {
         caller: super::Caller,
     ) -> Result<Draft> {
         let mut drafts = lock(&self.drafts.0);
+        if let Some(kept) = drafts.get(&key)
+            && kept.images.iter().any(|image| image.id == id.as_str())
+        {
+            return Ok(kept.clone());
+        }
         let mut draft = match drafts.get(&key) {
             Some(kept) => kept.clone(),
             None => Draft {
@@ -306,7 +314,7 @@ impl Daemon {
                 updated_at: at,
             },
         };
-        let image = self.attachments.add(&key, draft.images.len(), mime_type, data)?;
+        let image = self.attachments.add(&key, id, draft.images.len(), mime_type, data)?;
         draft.images.push(image.clone());
         draft.updated_at = draft.updated_at.max(at);
         if let Err(e) = lock(&self.state).put_draft(&draft) {
@@ -320,16 +328,21 @@ impl Daemon {
     }
 
     /// Removes one image from a draft; a draft left with no text and no images is gone. The draft as kept, or none.
+    /// Removing what's already gone is done, not an error, so a removal sent again after its reply was lost settles:
+    /// an image the draft doesn't list leaves the draft as it is, and a draft that's gone (the first removal took its
+    /// last image) stays gone.
     pub fn detach_image(&self, key: &DraftKey, image: &str) -> Result<Saved> {
         let mut drafts = lock(&self.drafts.0);
         let Some(kept) = drafts.get(key) else {
-            return Err(RouteError::NoDraft { key: key.clone() });
+            return Ok(Saved { draft: None });
         };
         let mut draft = kept.clone();
         let before = draft.images.len();
         draft.images.retain(|i| i.id != image);
         if draft.images.len() == before {
-            return Err(crate::session::attachments::AttachError::Unknown { id: image.to_string() }.into());
+            return Ok(Saved {
+                draft: Some(kept.clone()),
+            });
         }
         if draft.is_empty() {
             lock(&self.state).delete_draft(key)?;
@@ -414,7 +427,15 @@ impl Daemon {
             ) else {
                 continue;
             };
-            kept = Some(self.attach_image(key.clone(), target.clone(), mime_type, data, at, super::Caller::Apps)?);
+            kept = Some(self.attach_image(
+                key.clone(),
+                &ImageId::fresh(),
+                target.clone(),
+                mime_type,
+                data,
+                at,
+                super::Caller::Apps,
+            )?);
         }
         Ok(kept)
     }

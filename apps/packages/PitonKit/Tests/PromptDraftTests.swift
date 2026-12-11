@@ -203,12 +203,11 @@ private func ticking() -> @MainActor () -> UInt64 {
     }
     await draft.retarget(.session(2), send: retarget)
     #expect(retargeted.isEmpty, "nothing on the host yet")
-    let images = DraftImages(
-        key: { draft.key }, target: draft.target,
-        attach: { key, _, _, _ in try makeDraft(key, "", 1) },
-        detach: { _, _ in nil })
+    let queue = FakeImageQueue()
+    let images = DraftImages(key: { draft.key }, target: draft.target, queue: queue)
     images.onCreated = { draft.created() }
     await images.add([("image/png", Data([1]))])
+    queue.deliver()
     await draft.retarget(.session(3), send: retarget)
     #expect(retargeted == ["k"])
 }
@@ -295,16 +294,11 @@ private func ticking() -> @MainActor () -> UInt64 {
     draft.follow(session: HostDraft(key: "mac", text: "from the mac"))
     #expect(draft.key == "mac")
     #expect(draft.text == "from the mac")
-    var attachedTo: [String] = []
-    let images = DraftImages(
-        key: { draft.key }, target: draft.target,
-        attach: { key, _, _, _ in
-            attachedTo.append(key)
-            return try makeDraft(key, "from the mac", 3)
-        },
-        detach: { _, _ in nil })
+    let queue = FakeImageQueue()
+    let images = DraftImages(key: { draft.key }, target: draft.target, queue: queue)
     await images.add([("image/png", Data([1]))])
-    #expect(attachedTo == ["mac"], "the image goes to the same draft")
+    queue.deliver()
+    #expect(Array(queue.hosted.keys) == ["mac"], "the image goes to the same draft")
     draft.edit("from the mac, and the ipad")
     await draft.commit()
     #expect(host.saves.last?.key == "mac")

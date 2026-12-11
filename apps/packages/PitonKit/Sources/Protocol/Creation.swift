@@ -3,7 +3,7 @@ import Foundation
 // Creating a session: how the prompt is sent, the repository's trust question, and the outcome.
 // Mirrored from the daemon: see `Protocol.swift`.
 
-public enum SendMode: String, Sendable {
+public enum SendMode: String, Sendable, Codable {
     /// A prompt when idle; a follow-up while the agent works.
     case prompt
     case steer

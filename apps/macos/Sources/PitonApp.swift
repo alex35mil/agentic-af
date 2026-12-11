@@ -11,6 +11,11 @@ struct PitonApp: App {
     /// The role and the host's address, and the one connection that follows them. Owned by the app, not a window:
     /// changing the role from Settings with the main window closed reconnects too.
     @State private var connection = Connection()
+    @NSApplicationDelegateAdaptor(Quitting.self) private var quitting
+
+    init() {
+        Quitting.connection = connection
+    }
 
     var body: some Scene {
         WindowGroup(id: "main") {
@@ -102,8 +107,27 @@ final class Connection {
         // The Mac's own name (System Settings > General > About), so the host can tell two Macs apart. From the system
         // configuration store: no network lookups, unlike `Host.current()`.
         let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
-        store = endpoint.map { Store(endpoint: $0, client: name, device: .mac) }
+        store = endpoint.map {
+            Store(endpoint: $0, client: name, device: .mac, unsent: .directory(UnsentStorage.device))
+        }
         store?.start()
+    }
+}
+
+/// Quitting waits until what the host hasn't confirmed is on the device: a quit handler can't wait for a write, so the
+/// app says it'll quit later and does once it's written.
+final class Quitting: NSObject, NSApplicationDelegate {
+    @MainActor static var connection: Connection?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let store = Self.connection?.store else { return .terminateNow }
+            Task { @MainActor in
+                await store.flushUnsent()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
     }
 }
 

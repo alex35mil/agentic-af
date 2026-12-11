@@ -126,14 +126,33 @@ private func temporaryLoggingDirectory() throws -> URL {
     for file in files { #expect(try Data(contentsOf: file).count <= 64) }
 }
 
-@Test func retryStormIsRateLimited() throws {
+/// A retry storm is bounded; what it discards is counted on the next line kept.
+@Test func retryStormIsRateLimited() {
+    var rate = LogRate()
+    let start = ContinuousClock.now
+    var admitted = 0
+    for _ in 0..<1000 {
+        if case .admit = rate.admit(now: start) { admitted += 1 }
+    }
+    #expect(admitted == 60)
+    // A second later, 20 more; the first says how many were discarded.
+    #expect(rate.admit(now: start + .seconds(1)) == .admit(dropped: 940))
+    #expect(rate.admit(now: start + .seconds(1)) == .admit(dropped: 0))
+}
+
+/// A reconnect writes its lines in one burst (the phone, 2026-12-11: the drop's and the new connection's, about 30
+/// within a second): every one is kept.
+@Test func aReconnectsBurstIsKept() async throws {
     let dir = try temporaryLoggingDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
-    let ring = RotatingLog(directory: dir, fileBytes: 4096, files: 2)
-    for _ in 0..<1000 { try ring.append(Data("event\n".utf8), now: Date(timeIntervalSince1970: 100)) }
-    #expect(try String(contentsOf: ring.file(0), encoding: .utf8).split(separator: "\n").count == 20)
-    try ring.append(Data("next\n".utf8), now: Date(timeIntervalSince1970: 101))
-    #expect(try String(contentsOf: ring.file(0), encoding: .utf8).split(separator: "\n").count == 21)
+    let settings = dir.appendingPathComponent("settings.json")
+    let logging = AppLogging(directory: dir.appendingPathComponent("files"), source: .stored(settings: settings))
+    try await logging.setPolicy(.debug(expiration: .manual))
+    for index in 0..<40 { logging.record("line \(index)") }
+    await logging.drain()
+    let text = try String(contentsOf: logging.directory.appendingPathComponent("current.log"), encoding: .utf8)
+    for index in 0..<40 { #expect(text.contains("line \(index)\n"), "line \(index)") }
+    #expect(!text.contains("logging.dropped"))
 }
 
 @Test func unavailableStorageDoesNotBreakLogging() async throws {

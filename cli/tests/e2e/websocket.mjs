@@ -139,12 +139,12 @@ const tests = {
         const c = wsClient(ctx, "photos", "iphone");
         assert.equal(await c.opened, true);
         const target = newSession(ctx.ws);
-        const { draft } = await c.req("draft.attach", { draft: "big", target, mime_type: "image/png", data: large, at: 1 });
+        const { draft } = await c.req("draft.attach", { draft: "big", image: "p1", target, mime_type: "image/png", data: large, at: 1 });
         assert.equal(draft.images.length, 1);
         assert.ok(draft.images[0].size > 17 * 1024 * 1024);
         // Over the draft limit (20 MiB): refused with the reason, and the connection stays.
         const over = Buffer.concat([header, Buffer.alloc(21 * 1024 * 1024)]).toString("base64");
-        const refused = await c.reqRaw("draft.attach", { draft: "big", target, mime_type: "image/png", data: over, at: 2 });
+        const refused = await c.reqRaw("draft.attach", { draft: "big", image: "p2", target, mime_type: "image/png", data: over, at: 2 });
         assert.equal(refused.ok, false);
         assert.match(refused.error, /the limit is/);
         assert.equal(c.closed, false);

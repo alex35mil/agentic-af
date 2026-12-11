@@ -342,12 +342,21 @@ fn handle(
             .into(),
         ViewRequest::DraftAttach {
             draft,
+            image,
             target,
             mime_type,
             data,
             at,
         } => daemon
-            .attach_image(draft, target, &mime_type, &data, at, crate::daemon::Caller::Apps)
+            .attach_image(
+                draft,
+                &image,
+                target,
+                &mime_type,
+                &data,
+                at,
+                crate::daemon::Caller::Apps,
+            )
             .map(|draft| json!({"draft": draft}))
             .map_err(|e| e.to_string())
             .into(),

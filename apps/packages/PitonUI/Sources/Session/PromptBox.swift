@@ -346,12 +346,17 @@ struct PromptBox<Leading: View>: View {
         return false
     }
 
-    /// Nothing to send: no text, no images (or images still uploading). A queued message open in the box always sends:
-    /// sent empty, the core removes it from the queue.
+    /// Nothing to send yet. A live session's message waits in the store's queue behind the box's images still on their
+    /// way, so they count. A first prompt (a new session, a failed run's retry) is made from the host's draft at once,
+    /// so it waits until they're there. A queued message open in the box always sends: sent empty, the core removes it
+    /// from the queue.
     private var empty: Bool {
-        if !images.uploading.isEmpty { return true }
-        if case .live(_, _, _, _?, _) = send { return false }
-        return draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.attached.isEmpty
+        switch send {
+        case .live(_, _, _, _?, _): return false
+        case .live: break
+        case .first: if !images.waiting.isEmpty { return true }
+        }
+        return draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty
     }
 
     @ViewBuilder private var buttons: some View {

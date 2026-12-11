@@ -652,9 +652,10 @@ private let decoder = JSONDecoder()
         Request.sessionSend(7, messageID: "m2", text: "", mode: .prompt, draft: "d9").json(id: "y")["draft"]?.string
             == "d9")
     let attach = Request.draftAttach(
-        key: "d1", target: .session(7), mimeType: "image/png", data: Data([1, 2, 3]), at: 4
+        key: "d1", image: "i9", target: .session(7), mimeType: "image/png", data: Data([1, 2, 3]), at: 4
     ).json(id: "a")
     #expect(attach["type"]?.string == "draft.attach")
+    #expect(attach["image"]?.string == "i9")
     #expect(attach["data"]?.string == "AQID")
     #expect(attach["mime_type"]?.string == "image/png")
     #expect(Request.draftDetach(key: "d1", image: "i1").json(id: "a")["image"]?.string == "i1")

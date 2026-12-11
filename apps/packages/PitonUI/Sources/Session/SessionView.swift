@@ -610,10 +610,11 @@ private struct LiveBox: View {
         }
         // The store keeps it until the daemon confirms it, re-sending after a reconnect. The host drops the draft when
         // the message is sent; the box empties now, and saves that so it follows the host's copy again.
-        // The images go with it: the host reads them from the draft when it sends, and drops them with it.
-        let images = attachments.attached.count
+        // The images go with it: the host reads them from the draft when it sends, and drops them with it. Images still
+        // on their way count too: the message goes after their uploads, in the store's queue.
+        let images = attachments.count
         store.send(session, text: text, mode: mode, draft: images > 0 ? draft.key : nil, images: images)
-        attachments.follow(nil)
+        attachments.cleared()
         attachments.sent()
         draft.sent()
         draft.edit("")

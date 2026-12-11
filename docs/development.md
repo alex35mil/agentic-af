@@ -122,8 +122,8 @@ Every suite belongs to one group by what it needs, and each group is a task. `sc
 
 - Minimum OS: iOS 27, macOS 27.
 - One app per platform, "Piton": `com.alex35mil.piton.ios`, `com.alex35mil.piton.macos`, in every build configuration.
-  Conversation state lives in the daemon; the apps keep local address/logging preferences, bounded logs, and an
-  in-memory outbox. A separate dev variant protects no saved conversations. Shared IDs use the bare prefix:
+  Conversation state lives in the daemon; the apps keep local address/logging preferences, bounded logs, and their
+  unsent work (messages, images, and text the host hasn't confirmed) in Application Support. A separate dev variant protects no saved conversations. Shared IDs use the bare prefix:
   `group.com.alex35mil.piton`.
 - Signing: Apple Development, team `Q62V4YP545`, automatic. Push (APNs), TestFlight, and the privileged
   helper need an active Apple Developer Program membership.

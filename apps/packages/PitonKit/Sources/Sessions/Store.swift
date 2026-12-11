@@ -102,12 +102,18 @@ public final class Store {
     @ObservationIgnored public var readingSpots: [SessionKey: SavedSpot] = [:]
     /// The last failed request, for the UI to show.
     public var lastError: String?
+    /// What the host hasn't confirmed, in the order the user made it: messages, images added to or removed from a box,
+    /// and a box's text. Kept on the device (`unsent`), and delivered oldest first whenever the link is connected.
+    public private(set) var unsentWork = UnsentWork()
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it
     /// (it then appears in the conversation); see `send`.
-    public private(set) var outbox: [Outgoing] = []
-    /// Prompt boxes' text saves the host hasn't answered, the last one per draft key; see `saveDraft`. Sent again after
-    /// reconnecting, after the outbox.
-    private(set) var unsavedDrafts: [UnsavedDraft] = []
+    public var outbox: [Outgoing] { unsentWork.messages }
+    /// Prompt boxes' text saves the host hasn't answered, the last one per draft key; see `saveDraft`.
+    var unsavedDrafts: [UnsavedDraft] { unsentWork.texts }
+    /// Writes the unsent work to the device, off the main thread.
+    private let writer: UnsentWriter
+    /// Loading what an earlier run left: nothing is delivered before it's in.
+    private var loading: Task<Void, Never>?
 
     public let endpoint: Endpoint
     private let client: String
@@ -148,17 +154,60 @@ public final class Store {
     /// How long a read lost with its connection waits for the next one.
     static let readWait: Duration = .seconds(15)
 
-    /// A store that reaches `endpoint` through `connector` (tests pass one over a fake transport).
-    public init(endpoint: Endpoint, client: String, device: ClientDevice, connector: Connector) {
+    /// A store that reaches `endpoint` through `connector` (tests pass one over a fake transport), keeping its unsent
+    /// work in `unsent`. What an earlier run left there is loaded first and delivered once connected.
+    public init(
+        endpoint: Endpoint, client: String, device: ClientDevice, connector: Connector, unsent: UnsentStorage
+    ) {
         self.endpoint = endpoint
         self.client = client
         self.device = device
         self.connector = connector
+        writer = UnsentWriter(unsent, endpoint: endpoint)
+        let writer = writer
+        let diagnostics = diagnostics
+        loading = Task { [weak self] in
+            let loaded = await writer.load()
+            switch loaded {
+            case .none:
+                break
+            case .work(let work):
+                diagnostics.record(
+                    "unsent.loaded entries=\(work.entries.count) messages=\(work.messages.count)", detail: .info)
+                self?.unsentWork.prepend(work)
+            case .setAside:
+                diagnostics.record("unsent.set_aside reason=unreadable", detail: .info)
+            case .failed(let code):
+                diagnostics.record("unsent.load_failed code=\(code)", detail: .info)
+            }
+            self?.loading = nil
+            self?.deliverOutbox()
+        }
     }
 
     /// A store that reaches `endpoint` through its own transport (`Connector.standard`).
-    public convenience init(endpoint: Endpoint, client: String, device: ClientDevice) {
-        self.init(endpoint: endpoint, client: client, device: device, connector: .standard(endpoint))
+    public convenience init(endpoint: Endpoint, client: String, device: ClientDevice, unsent: UnsentStorage) {
+        self.init(endpoint: endpoint, client: client, device: device, connector: .standard(endpoint), unsent: unsent)
+    }
+
+    /// Writes what's unsent now (the latest wins). Messages and images are written as soon as they're made; text
+    /// only while the connection isn't known to be live, or when `withText` (leaving the foreground).
+    @discardableResult
+    private func persist(withText: Bool = false) -> Task<Void, Never> {
+        let work = unsentWork.persisted(withText: withText || !link.isConnected)
+        writes += 1
+        let version = writes
+        let writer = writer
+        return Task { await writer.write(work, version: version) }
+    }
+
+    /// Writes made so far, numbering each so the writer never lets an older one replace a newer one.
+    @ObservationIgnored private var writes: UInt64 = 0
+
+    /// Writes everything the host hasn't confirmed, text included, and returns once it's on disk: for leaving the
+    /// foreground (iOS suspends the app soon after) and for quitting.
+    public func flushUnsent() async {
+        await persist(withText: true).value
     }
 
     /// Starts connecting (and keeps reconnecting) until `stop`.
@@ -187,6 +236,7 @@ public final class Store {
 
     public func stop() {
         diagnostics.record("store.stop")
+        releaseTextWaiters()
         pathMonitor?.cancel()
         pathMonitor = nil
         lastPath = nil
@@ -360,8 +410,19 @@ public final class Store {
                 return
             }
             diagnostics.record("subscription.started \(label) waited=\(queued.duration(to: .now))")
-            let ok = await self.attempt { try await request(connection) }
-            diagnostics.record("subscription.finished \(label) ok=\(ok) elapsed=\(queued.duration(to: .now))")
+            let outcome: String
+            do {
+                try await request(connection)
+                outcome = "ok"
+            } catch let error as Connection.RequestError where error.isLost {
+                // Redone by the reconnect (`prepare`): not an error to show.
+                outcome = "lost"
+            } catch {
+                self.lastError = String(describing: error)
+                outcome = "failed"
+            }
+            diagnostics.record(
+                "subscription.finished \(label) outcome=\(outcome) elapsed=\(queued.duration(to: .now))")
         }
     }
 
@@ -410,14 +471,15 @@ public final class Store {
         _ = kept.take(session)
         contexts[session] = nil
         readingSpots[session] = nil
-        for index in outbox.indices where outbox[index].session == session && outbox[index].state == .sending {
-            outbox[index].state = .failed("the session ended")
+        for message in outbox where message.session == session && message.state == .sending {
+            unsentWork.update(message: message.id) { $0.state = .failed("the session ended") }
         }
+        persist()
     }
 
     /// A message the user sent that the daemon hasn't confirmed.
-    public struct Outgoing: Sendable, Identifiable, Equatable {
-        public enum State: Sendable, Equatable {
+    public struct Outgoing: Sendable, Identifiable, Equatable, Codable {
+        public enum State: Sendable, Equatable, Codable {
             /// On its way, or waiting for the connection to come back; it's re-sent then.
             case sending
             /// The daemon or pi refused it. `retry` sends it again; `discard` drops it.
@@ -454,43 +516,42 @@ public final class Store {
         let message = Outgoing(
             id: UUID().uuidString, session: session, text: text, mode: mode, draft: draft, images: images,
             state: .sending)
-        unsavedDrafts.removeAll { $0.target == .session(session) && $0.at <= at }
-        outbox.append(message)
+        unsentWork.send(message, at: at)
         diagnostics.record(
             "outbox.queued message=\(message.id) session=\(session) mode=\(mode.rawValue)", detail: .info)
-        deliverOutbox()
+        // On the device before it goes: a kill or a crash from here on can't lose it.
+        let written = persist()
+        Task { [weak self] in
+            await written.value
+            self?.deliverOutbox()
+        }
     }
 
     /// Sends a failed message again.
     public func retry(_ message: Outgoing.ID) {
-        guard let index = outbox.firstIndex(where: { $0.id == message }) else { return }
-        outbox[index].state = .sending
+        unsentWork.update(message: message) { $0.state = .sending }
+        persist()
         deliverOutbox()
     }
 
     public func discard(_ message: Outgoing.ID) {
-        outbox.removeAll { $0.id == message }
+        guard let found = outbox.first(where: { $0.id == message }) else { return }
+        unsentWork.answered(.message(found))
+        persist()
     }
 
     /// The task sending the outbox, if one is running.
     private var delivering: Task<Void, Never>?
 
-    /// Sends the outbox's messages one at a time, oldest first, each after the previous one's reply, so pi gets them
-    /// in the order the user wrote them; then the draft saves the connection lost, oldest first. Messages go first:
-    /// sending one ends its session's draft on the host, so a draft typed after it must be saved after it. Stops when
-    /// the connection drops; `run` starts it again after reconnecting.
+    /// Delivers the unsent work one entry at a time, oldest first, each after the previous one's reply: the host gets a
+    /// box's images before the message that sends them, and a message before the text typed after it. Stops when the
+    /// connection drops; it starts again whenever the link is connected (`transition`). Nothing goes before what an
+    /// earlier run left is loaded.
     private func deliverOutbox() {
-        guard delivering == nil else { return }
+        guard delivering == nil, loading == nil else { return }
         delivering = Task { [weak self] in
-            while let self, let connection = self.connection, self.link.isConnected {
-                let delivered: Bool
-                if let message = self.outbox.first(where: { $0.state == .sending }) {
-                    delivered = await self.deliver(message, over: connection)
-                } else if let draft = self.unsavedDrafts.min(by: { $0.at < $1.at }) {
-                    delivered = await self.resave(draft, over: connection)
-                } else {
-                    break
-                }
+            while let self, let connection = self.connection, self.link.isConnected, let entry = self.unsentWork.next {
+                let delivered = await self.deliver(entry, over: connection)
                 // A connection that dropped meanwhile may already have been replaced: carry on over the new one.
                 if !delivered && self.connection === connection { break }
             }
@@ -498,41 +559,135 @@ public final class Store {
         }
     }
 
-    /// Sends a lost draft save again; false when the connection dropped before the reply.
-    private func resave(_ draft: UnsavedDraft, over connection: Connection) async -> Bool {
-        diagnostics.record("draft.resend at=\(draft.at)")
+    /// What a delivered entry came to.
+    private enum Delivery {
+        /// The host took it.
+        case taken
+        /// The host refused it, saying why.
+        case refused(String)
+        /// The connection lost it: it goes again on the next one.
+        case lost(Connection.RequestError)
+    }
+
+    /// Text saves waiting their turn in the queue (`saveDraft`), by draft key: told the host's answer.
+    @ObservationIgnored private var textWaiters:
+        [String: (at: UInt64, continuation: CheckedContinuation<Draft?, Error>)] = [:]
+
+    /// Tells the save waiting for `draft` (the same one, not an older or newer save of its key) how it went.
+    private func answerText(_ draft: UnsavedDraft, _ result: Result<Draft?, Error>) {
+        guard let waiter = textWaiters[draft.key], waiter.at == draft.at else { return }
+        textWaiters[draft.key] = nil
+        waiter.continuation.resume(with: result)
+    }
+
+    /// The connection ended: saves still waiting their turn won't get it on this one. They stay queued, and the box
+    /// hears they were lost.
+    private func releaseTextWaiters() {
+        let waiting = textWaiters
+        textWaiters.removeAll()
+        if !waiting.isEmpty { persist(withText: true) }
+        for waiter in waiting.values { waiter.continuation.resume(throwing: Connection.RequestError.notSent) }
+    }
+
+    /// Sends one entry; false when the connection dropped before the reply.
+    private func deliver(_ entry: UnsentEntry, over connection: Connection) async -> Bool {
+        let outcome: Delivery
+        var kept: Draft?
         do {
-            _ = try await save(draft, over: connection)
-            return true
+            kept = try await send(entry, over: connection)
+            outcome = .taken
         } catch let error as Connection.RequestError where error.isLost {
-            return false
+            outcome = .lost(error)
         } catch {
-            // Refused: `save` dropped it, and the box's next save shows why.
-            return true
+            outcome = .refused(String(describing: error))
+            if case .text(let draft) = entry { answerText(draft, .failure(error)) }
+        }
+        if case .text(let draft) = entry {
+            switch outcome {
+            case .taken: answerText(draft, .success(kept))
+            case .lost(let error): answerText(draft, .failure(error))
+            case .refused: break
+            }
+        }
+        switch outcome {
+        case .taken:
+            unsentWork.answered(entry)
+        case .refused(let reason):
+            switch entry {
+            case .message(let message):
+                // It waits, failed, for Retry or Discard.
+                unsentWork.update(message: message.id) { $0.state = .failed(reason) }
+            case .attach(let image):
+                unsentWork.answered(entry)
+                images[image.id] = nil
+                tell(image.id, .refused(DraftRefusal(message: reason)))
+            case .detach(_, let image):
+                unsentWork.answered(entry)
+                tell("detach:\(image)", .refused(DraftRefusal(message: reason)))
+            case .text:
+                // The box's next change shows why (a text save) or finds the image already gone (a removal).
+                unsentWork.answered(entry)
+            }
+        case .lost:
+            break
+        }
+        record(entry, outcome)
+        // Lost: whatever text is unanswered goes to the device too, while the link still reads connected.
+        switch outcome {
+        case .taken, .refused: persist()
+        case .lost: persist(withText: true)
+        }
+        switch outcome {
+        case .taken, .refused: return true
+        case .lost: return false
         }
     }
 
-    /// Sends one message; false when the connection dropped before the reply.
-    private func deliver(_ message: Outgoing, over connection: Connection) async -> Bool {
-        let id = message.id
-        do {
-            diagnostics.record("outbox.sending message=\(id)")
+    /// Sends one entry over `connection`; a text save's reply is the draft as the host keeps it.
+    @discardableResult
+    private func send(_ entry: UnsentEntry, over connection: Connection) async throws -> Draft? {
+        switch entry {
+        case .message(let message):
             try await connection.sendMessage(
-                message.session, text: message.text, mode: message.mode, id: id, draft: message.draft)
-            diagnostics.record("outbox.confirmed message=\(id)", detail: .info)
-            discard(id)
-            return true
-        } catch let error as Connection.RequestError where error.isLost {
-            // Maybe it reached pi (`unconfirmed`), maybe not (`notSent`): it's sent again with the same id after
-            // reconnecting, and the daemon passes it on only if it hadn't.
-            diagnostics.record("outbox.lost message=\(id) error=\(Diagnostics.failure(error))", detail: .info)
-            return false
-        } catch {
-            diagnostics.record("outbox.failed message=\(id) error=\(Diagnostics.failure(error))", detail: .info)
-            if let index = outbox.firstIndex(where: { $0.id == id }) {
-                outbox[index].state = .failed(String(describing: error))
+                message.session, text: message.text, mode: message.mode, id: message.id, draft: message.draft)
+            return nil
+        case .text(let draft):
+            return try await connection.saveDraft(
+                key: draft.key, target: draft.target, text: draft.text, at: draft.at)
+        case .attach(let image):
+            guard let data = await writer.image(image.id) ?? images[image.id] else {
+                // Its data is gone (a failed write, then a relaunch): nothing to send.
+                throw Connection.RequestError.refused("the image's data wasn't kept")
             }
-            return true
+            // Recorded as maybe on the host before it goes, so a removal after a kill tells the host.
+            unsentWork.markSent(image: image.id, of: image.draft)
+            await persist().value
+            let draft = try await connection.attachImage(
+                key: image.draft, image: image.id, target: image.target, mimeType: image.mimeType, data: data,
+                at: image.at)
+            images[image.id] = nil
+            tell(image.id, .attached(draft.images))
+            return nil
+        case .detach(let draft, let image):
+            let kept = try await connection.detachImage(key: draft, image: image)
+            tell("detach:\(image)", .removed(kept?.images))
+            return nil
+        }
+    }
+
+    private func record(_ entry: UnsentEntry, _ outcome: Delivery) {
+        let what: String =
+            switch entry {
+            case .message(let message): "message=\(message.id)"
+            case .attach(let image): "attach image=\(image.id)"
+            case .detach(_, let image): "detach image=\(image)"
+            case .text(let draft): "text at=\(draft.at)"
+            }
+        switch outcome {
+        case .taken: diagnostics.record("unsent.taken \(what)", detail: .info)
+        case .refused: diagnostics.record("unsent.refused \(what)", detail: .info)
+        case .lost(let error):
+            diagnostics.record("unsent.lost \(what) error=\(Diagnostics.failure(error))", detail: .info)
         }
     }
 
@@ -677,45 +832,114 @@ public final class Store {
     /// a repeat of one it already has.
     public func saveDraft(key: String, target: DraftTarget, text: String, at: UInt64) async throws -> Draft? {
         let draft = UnsavedDraft(key: key, target: target, text: text, at: at)
-        keep(draft)
-        guard let connection, link.isConnected else { throw Connection.RequestError.notSent }
-        return try await save(draft, over: connection)
-    }
-
-    /// Keeps `draft` as its key's last save, unless a newer one is kept already.
-    private func keep(_ draft: UnsavedDraft) {
-        if let index = unsavedDrafts.firstIndex(where: { $0.key == draft.key }) {
-            if unsavedDrafts[index].at <= draft.at { unsavedDrafts[index] = draft }
-        } else {
-            unsavedDrafts.append(draft)
+        unsentWork.save(draft)
+        // Not connected: kept, and sent once the link is.
+        guard let connection, link.isConnected, loading == nil else {
+            persist(withText: true)
+            deliverOutbox()
+            throw Connection.RequestError.notSent
         }
-    }
-
-    /// Sends a kept draft save. Answered (kept or refused), it's no longer kept, unless a newer save of its key replaced
-    /// it meanwhile; lost with the connection, it stays for the next one.
-    private func save(_ draft: UnsavedDraft, over connection: Connection) async throws -> Draft? {
+        // A message to its session made before it is still on its way: sending ends the session's draft on the host, so
+        // this save waits its turn, in order, and hears the host's answer when it comes. Any other save goes at once.
+        guard !unsentWork.waitsForMessage(draft) else {
+            return try await withCheckedThrowingContinuation { continuation in
+                textWaiters.removeValue(forKey: key)?.continuation.resume(throwing: Connection.RequestError.notSent)
+                textWaiters[key] = (at, continuation)
+                deliverOutbox()
+            }
+        }
+        // Unanswered after `overdue`: written, whatever the link says yet.
+        let overdue = connector.liveness.overdue
+        let watch = Task { [weak self] in
+            try? await Task.sleep(for: overdue)
+            guard !Task.isCancelled, let self, self.unsavedDrafts.contains(draft) else { return }
+            self.persist(withText: true)
+        }
+        defer { watch.cancel() }
         do {
-            let kept = try await connection.saveDraft(
-                key: draft.key, target: draft.target, text: draft.text, at: draft.at)
-            unsavedDrafts.removeAll { $0.key == draft.key && $0.at <= draft.at }
+            let kept = try await connection.saveDraft(key: key, target: target, text: text, at: at)
+            unsentWork.answered(.text(draft))
+            persist()
             return kept
         } catch let error as Connection.RequestError where error.isLost {
+            persist(withText: true)
             throw error
         } catch {
-            unsavedDrafts.removeAll { $0.key == draft.key && $0.at <= draft.at }
+            unsentWork.answered(.text(draft))
+            persist()
             throw error
         }
     }
 
-    /// Adds an image to a draft: the draft as kept. Throws the host's refusal (a type, a limit).
-    public func attachImage(key: String, target: DraftTarget, mimeType: String, data: Data) async throws -> Draft {
-        try await require().attachImage(
-            key: key, target: target, mimeType: mimeType, data: data, at: UInt64(Date().timeIntervalSince1970 * 1000))
+    // MARK: Images
+
+    /// What became of an image added to or removed from a box.
+    public enum ImageOutcome: Sendable, Equatable {
+        /// The host has it now: the draft's images as the host keeps them.
+        case attached([DraftImage])
+        /// The host doesn't have it any more: the draft's images, or nil when the draft is gone.
+        case removed([DraftImage]?)
+        /// The host refused it (a type, a limit).
+        case refused(DraftRefusal)
     }
 
-    /// Removes one image from a draft: the draft as kept, or nil when it's gone.
-    public func detachImage(key: String, image: String) async throws -> Draft? {
-        try await require().detachImage(key: key, image: image)
+    /// The boxes waiting to hear what became of their images, by image id: told once the host answers.
+    @ObservationIgnored private var imageWatchers: [String: @MainActor (ImageOutcome) -> Void] = [:]
+    /// Images' data until it's on the device (`UnsentWriter.storeImage`), so an upload never waits for the write.
+    @ObservationIgnored private var images: [String: Data] = [:]
+
+    /// Adds an image to its box: kept on the device, then uploaded in order (before a message sent from the box after
+    /// it). `outcome` hears when the host has it, or refused it.
+    public func attach(_ image: UnsentImage, data: Data, outcome: @escaping @MainActor (ImageOutcome) -> Void) {
+        images[image.id] = data
+        imageWatchers[image.id] = outcome
+        unsentWork.attach(image)
+        diagnostics.record("unsent.attach image=\(image.id) bytes=\(data.count)", detail: .info)
+        let writer = writer
+        Task { [weak self] in
+            // The data before its entry, so a kept entry always has its image.
+            do { try await writer.storeImage(image.id, data: data) } catch {
+                self?.diagnostics.record("unsent.image_write_failed code=\((error as NSError).code)", detail: .info)
+            }
+            await self?.persist().value
+            self?.deliverOutbox()
+        }
+    }
+
+    /// Removes an image from its box. One that never left the device just goes; one the host may have (its upload went
+    /// out, or the host listed it) is removed there in order. `outcome` hears when the host answers, if it must.
+    public func detach(image: String, from draft: String, outcome: @escaping @MainActor (ImageOutcome) -> Void) {
+        switch unsentWork.remove(image: image, from: draft) {
+        case .local:
+            imageWatchers[image] = nil
+            images[image] = nil
+            let writer = writer
+            Task { await writer.discardImage(image) }
+        case .queued:
+            imageWatchers["detach:\(image)"] = outcome
+            deliverOutbox()
+        }
+        persist()
+    }
+
+    /// The images still waiting for `draft`'s box, from this run or an earlier one.
+    public func waitingImages(of draft: String) -> [UnsentImage] {
+        unsentWork.images(of: draft)
+    }
+
+    /// A waiting image's data: in memory, or kept on the device.
+    public func waitingImage(_ id: String) async -> Data? {
+        if let data = images[id] { return data }
+        return await writer.image(id)
+    }
+
+    /// A box opened after its image was attached (an earlier run's) hears what becomes of it too.
+    public func watch(image id: String, outcome: @escaping @MainActor (ImageOutcome) -> Void) {
+        imageWatchers[id] = outcome
+    }
+
+    private func tell(_ key: String, _ outcome: ImageOutcome) {
+        imageWatchers.removeValue(forKey: key)?(outcome)
     }
 
     /// One image of a draft, with its data.
@@ -1036,6 +1260,10 @@ public final class Store {
             trace.record(
                 "connect.ended elapsed=\(started.duration(to: .now)) cancelled=\(Task.isCancelled)", detail: .info)
             if self.connection === connection { self.connection = nil }
+            // Saves waiting their turn are kept, and go on the next connection: their boxes hear they were lost. The link
+            // still reads connected until `retry`, so the text is written explicitly.
+            releaseTextWaiters()
+            persist(withText: true)
             if Task.isCancelled { return }
             // A replacement ready to take over is adopted at once.
             if replacement != nil { continue }
@@ -1111,6 +1339,8 @@ public final class Store {
             contexts[line.session] = line.context
         case .unresponsive:
             transition(.unresponsive)
+            // Not known to be live: text the host hasn't answered goes to the device.
+            persist(withText: true)
         case .responsive:
             transition(.responsive)
         }

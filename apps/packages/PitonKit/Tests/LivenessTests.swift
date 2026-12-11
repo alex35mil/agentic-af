@@ -126,6 +126,44 @@ private func connect(_ transport: FakeTransport, _ liveness: Liveness = fastLive
     await connection.close()
 }
 
+/// The phone, 2026-12-11 11:18:57: the connection died just after a request whose reply could be an image. On a
+/// transport that reports bytes, the image's flat allowance doesn't hold the check back: silence is noticed as usual.
+@Test func aLargeReplyDoesNotHideADeadConnectionWhenBytesAreReported() async throws {
+    let transport = FakeTransport { _, _ in .none }
+    await transport.advance(sent: 100, received: 100)
+    let liveness = Liveness(
+        idle: .milliseconds(100), overdue: .milliseconds(60), answer: .milliseconds(60),
+        replaceAfter: .milliseconds(30), unresponsiveAfter: .milliseconds(30), largeReply: .seconds(20))
+    let connection = try await connect(transport, liveness)
+    let request = Task { try await connection.send(.sessionImage(1, image: 2)) }
+    await transport.setSilent(true)
+    let started = ContinuousClock.now
+    for await _ in connection.events {}
+    #expect(started.duration(to: .now) < .seconds(2), "noticed without waiting out the image's 20 s")
+    request.cancel()
+}
+
+/// On a transport that has reported bytes, a slow large write whose counts don't move while it's written still isn't
+/// taken for a drop before its allowance runs out.
+@Test func aSlowLargeWriteKeepsItsAllowanceWhenBytesAreReported() async throws {
+    let transport = FakeTransport { _, _ in .none }
+    await transport.advance(sent: 100, received: 100)
+    // 4 KiB/s: a 2 KiB message holds the probe for half a second.
+    let liveness = Liveness(
+        idle: .milliseconds(100), overdue: .milliseconds(60), answer: .milliseconds(60),
+        replaceAfter: .milliseconds(30), unresponsiveAfter: .milliseconds(30), minimumRate: 4 * 1024,
+        largeReply: .milliseconds(100))
+    let connection = try await connect(transport, liveness)
+    let big = Request.draftSave(
+        key: "k", target: .session(1), text: String(repeating: "x", count: 2 * 1024), at: 1)
+    let request = Task { try await connection.send(big) }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await transport.probes == 0, "held back by the write's allowance")
+    #expect(await connection.isOpen)
+    request.cancel()
+    await connection.close()
+}
+
 @Test func transferProgressCountsAsLife() async throws {
     let transport = FakeTransport()
     let connection = try await connect(transport)

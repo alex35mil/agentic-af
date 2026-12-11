@@ -26,8 +26,8 @@ public final class AppLogging: @unchecked Sendable {
     public let source: Source
     private let lock = NSLock()
     private var storedPolicy: LoggingPolicy
-    private var budgetStarted = ContinuousClock.now
-    private var budget = 0
+    /// Bounds a retry storm without losing an ordinary burst (a reconnect writes 30-odd lines at once). Under `lock`.
+    private var rate = LogRate()
     // Accessed only on queue.
     private var lastFileError: ContinuousClock.Instant?
     private let queue = DispatchQueue(label: "piton.logging", qos: .utility)
@@ -129,7 +129,11 @@ public final class AppLogging: @unchecked Sendable {
     /// Used by tests and orderly callers to wait until already-admitted writes finish; never called by the UI's log path.
     func drain() async { try? await perform {} }
 
-    private enum Admission { case discard, record }
+    private enum Admission {
+        case discard
+        /// Record it, after saying how many were discarded before it.
+        case record(dropped: Int)
+    }
 
     private func admit(_ detail: Detail) -> Admission {
         lock.lock()
@@ -138,20 +142,24 @@ public final class AppLogging: @unchecked Sendable {
         case (.info, .debug): return .discard
         case (.info, .info), (.debug, .info), (.debug, .debug): break
         }
-        if budgetStarted.duration(to: .now) >= .seconds(1) {
-            budgetStarted = .now
-            budget = 0
+        switch rate.admit(now: .now) {
+        case .discard: return .discard
+        case .admit(let dropped): return .record(dropped: dropped)
         }
-        guard budget < 20 else { return .discard }
-        budget += 1
-        return .record
     }
 
     public func record(_ event: String, category: String = "connection", detail: Detail = .debug) {
+        let dropped: Int
         switch admit(detail) {
         case .discard: return
-        case .record: break
+        case .record(let count): dropped = count
         }
+        // A gap in the file is visible: the lines a storm cost are counted where it ends.
+        if dropped > 0 { write("logging.dropped count=\(dropped)", category: "logging", detail: .info) }
+        write(event, category: category, detail: detail)
+    }
+
+    private func write(_ event: String, category: String, detail: Detail) {
         // Event strings are authored by callers; never pass protocol bodies, localized errors, or credentials.
         let bounded = String(event.prefix(4096))
         let logger = Logger(subsystem: Diagnostics.subsystem, category: category)
@@ -177,16 +185,45 @@ public final class AppLogging: @unchecked Sendable {
     }
 }
 
+/// How many lines the files take: a burst of `burst` at once, then `perSecond` (a token bucket). It bounds a retry storm
+/// without cutting an ordinary burst short, and counts what it discards so the file says so.
+struct LogRate {
+    var burst = 60.0
+    var perSecond = 20.0
+    private var tokens = 60.0
+    private var refilled: ContinuousClock.Instant?
+    private var dropped = 0
+
+    enum Outcome: Equatable {
+        case discard
+        /// Record it; `dropped` lines were discarded since the last one recorded.
+        case admit(dropped: Int)
+    }
+
+    mutating func admit(now: ContinuousClock.Instant) -> Outcome {
+        if let refilled {
+            let elapsed = refilled.duration(to: now) / .seconds(1)
+            tokens = min(burst, tokens + max(elapsed, 0) * perSecond)
+        }
+        refilled = now
+        guard tokens >= 1 else {
+            dropped += 1
+            return .discard
+        }
+        tokens -= 1
+        defer { dropped = 0 }
+        return .admit(dropped: dropped)
+    }
+}
+
 /// A fixed-size ring. The active file is opened for each batch, so collector snapshots don't depend on a long-lived fd.
 /// Calls must be serialized by the owner. At most `files * fileBytes` bytes are retained, including the active file.
+/// How much is written is `AppLogging`'s to bound (`LogRate`).
 final class RotatingLog: @unchecked Sendable {
     let directory: URL
     let fileBytes: Int
     let files: Int
     private let gate = NSLock()
-    // Protected by gate; a global rate limit also bounds repeated retry storms.
-    private var window = Date.distantPast
-    private var count = 0
 
     init(directory: URL, fileBytes: Int, files: Int) {
         precondition(fileBytes > 0 && files > 0)
@@ -202,12 +239,6 @@ final class RotatingLog: @unchecked Sendable {
     func append(_ data: Data, now: Date) throws {
         gate.lock()
         defer { gate.unlock() }
-        if now.timeIntervalSince(window) >= 1 {
-            window = now
-            count = 0
-        }
-        guard count < 20 else { return }
-        count += 1
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // Also recover a bounded ring if a previous build used larger files.

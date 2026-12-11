@@ -7,7 +7,9 @@ import Testing
 @MainActor
 private func handler() -> ActionHandler {
     ActionHandler(
-        store: Store(endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac))
+        store: Store(
+            endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac,
+            unsent: .memory))
 }
 
 private let diagram = SessionInspector.Subject.diagram(MarkdownDiagram(source: "graph TD\n A --> B"), .drawing)
