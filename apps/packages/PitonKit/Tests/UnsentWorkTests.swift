@@ -4,7 +4,7 @@ import Testing
 @testable import PitonKit
 
 private func message(_ id: String, session: SessionKey = 1) -> Store.Outgoing {
-    Store.Outgoing(id: id, session: session, text: id, mode: .prompt, draft: nil, images: 0, state: .sending)
+    Store.Outgoing(id: id, session: session, text: id, mode: .prompt, draft: nil, images: [])
 }
 
 private func text(_ key: String, _ text: String, at: UInt64, session: SessionKey = 1) -> UnsavedDraft {
@@ -63,7 +63,25 @@ private func image(_ id: String, draft: String = "box") -> UnsentImage {
     #expect(work.next == .message(message("m2")))
     work.answered(.message(message("m2")))
     #expect(work.next == nil)
-    #expect(work.messages.map(\.id) == ["m1"], "a failed message waits for Retry or Discard")
+    #expect(work.messages.map(\.id) == ["m1"], "a failed message waits for Retry or Delete")
+}
+
+/// A message the host can't have comes back (never written, or refused); one whose send went out stays, to go again.
+@Test func onlyAMessageTheHostCantHaveIsWithdrawn() {
+    var work = UnsentWork()
+    work.send(message("never"), at: 1)
+    var written = message("written")
+    written.written = true
+    work.send(written, at: 2)
+    var refused = message("refused")
+    refused.written = true
+    refused.state = .failed("no such session")
+    work.send(refused, at: 3)
+    #expect(work.withdraw(message: "never")?.id == "never")
+    #expect(work.withdraw(message: "written") == nil, "it may have reached pi")
+    #expect(work.withdraw(message: "refused")?.id == "refused")
+    #expect(work.withdraw(message: "gone") == nil)
+    #expect(work.messages.map(\.id) == ["written"])
 }
 
 /// A text save answered is done only while it's the one kept: a newer save made meanwhile stays.

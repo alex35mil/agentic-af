@@ -188,9 +188,6 @@ struct ConversationView: View {
                         .onDisappear { frames.frames[entry.id] = nil }
                     }
                 }
-                ForEach(store.outbox(for: session)) { message in
-                    OutgoingView(message: message, store: store)
-                }
                 // What waits for the agent, until it's delivered: editable, removable, switchable.
                 if let queue = model?.state?.queue, !queue.messages.isEmpty {
                     QueuedMessagesView(
@@ -560,13 +557,37 @@ private struct LiveBox: View {
                 // The queued message closest to the box: the last one shown that can still change.
                 editLast: model?.state?.queue.messages.last(where: \.changeable).map { message in
                     { queue.open(message) }
-                })
+                }),
+            unsent: UnsentMessages(
+                messages: store.outbox(for: session), edit: { message in takeBack(message) },
+                delete: { message in delete(message) })
         ) {
             ModelControls(
                 store: store, source: .live(session), choice: .defaults,
                 current: (model?.state?.model, model?.state?.thinkingLevel)
             ) { choice in change(choice) }
         }
+    }
+
+    /// An unsent message back into the box (Edit): its text, and its images, still in the box's draft (on the host, or
+    /// waiting on this device). The box is empty: it's offered only then.
+    private func takeBack(_ message: Store.Outgoing) {
+        guard store.withdraw(message.id, for: .edit) != nil else { return }
+        if message.draft != nil {
+            attachments.follow(store.sessions.first { $0.key == session }?.draft?.images)
+            attachments.restore()
+        }
+        draft.edit(message.text)
+        let draft = draft
+        Task { await draft.commit() }
+    }
+
+    /// Drops an unsent message and its images (Delete). A box sent with images left its text on the host, for the host
+    /// to drop with the message: the box saves what it shows now (empty, or typed since), so the text doesn't come back.
+    private func delete(_ message: Store.Outgoing) {
+        guard store.withdraw(message.id, for: .delete) != nil, message.draft == draft.key else { return }
+        let draft = draft
+        Task { await draft.commit() }
     }
 
     /// The queued message open in the prompt box, as the state shows it.
@@ -612,15 +633,15 @@ private struct LiveBox: View {
         // the message is sent; the box empties now, and saves that so it follows the host's copy again.
         // The images go with it: the host reads them from the draft when it sends, and drops them with it. Images still
         // on their way count too: the message goes after their uploads, in the store's queue.
-        let images = attachments.count
-        store.send(session, text: text, mode: mode, draft: images > 0 ? draft.key : nil, images: images)
+        let images = attachments.attached.map(\.id) + attachments.waiting.map(\.id)
+        store.send(session, text: text, mode: mode, draft: images.isEmpty ? nil : draft.key, images: images)
         attachments.cleared()
         attachments.sent()
         draft.sent()
         draft.edit("")
         // With images, the host drops the draft itself once it sent them; saving the emptied text now would delete
         // the draft, and its images with it, before the message reads them.
-        guard images == 0 else { return }
+        guard images.isEmpty else { return }
         let draft = draft
         Task { await draft.commit() }
     }

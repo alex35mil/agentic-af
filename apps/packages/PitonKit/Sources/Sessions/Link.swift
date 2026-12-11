@@ -86,5 +86,8 @@ extension Store {
         case foreground
         /// The device's network changed (Wi-Fi to cellular, a VPN switching).
         case network
+        /// The user asked to reconnect now (the connection's details): as coming back to the foreground, an unanswered
+        /// check opens a replacement.
+        case user
     }
 }

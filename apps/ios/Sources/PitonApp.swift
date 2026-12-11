@@ -60,6 +60,8 @@ struct RemoteRoot: View {
 
     var body: some View {
         layout
+            // The link over every screen, the tabs and the split view alike.
+            .linkNotice(store)
             .pitonTheme(store.theme)
             .onAppear { store.start() }
             .onDisappear { store.stop() }

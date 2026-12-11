@@ -21,7 +21,7 @@ struct PitonApp: App {
         WindowGroup(id: "main") {
             Group {
                 if let store = connection.store {
-                    RootView(store: store)
+                    RootView(store: store).linkNotice(store)
                 } else {
                     Onboarding(role: connection.roleBinding, hostAddress: connection.hostAddressBinding)
                 }
@@ -34,6 +34,7 @@ struct PitonApp: App {
         Settings {
             if let store = connection.store {
                 MacSettings(store: store, role: connection.roleBinding, hostAddress: connection.hostAddressBinding)
+                    .linkNotice(store)
             } else {
                 Onboarding(role: connection.roleBinding, hostAddress: connection.hostAddressBinding)
             }

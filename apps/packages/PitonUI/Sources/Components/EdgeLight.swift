@@ -7,18 +7,21 @@ import SwiftUI
     import UIKit
 #endif
 
-/// Work going on in a block: a thin light sweeping along its bottom edge, in the accent color. Laid over the block's
-/// bottom (`.overlay(alignment: .bottom) { PitonEdgeLight() }`).
+/// Work going on along an edge: a thin light sweeping across it, in a role's color (the accent by default). Laid over
+/// a block's bottom while it works (`.overlay(alignment: .bottom) { PitonEdgeLight() }`), or the window's top while
+/// the connection is being opened (`LinkNoticeView`), `height` thick (the theme's border width by default).
 ///
 /// Core Animation runs the sweep (a gradient layer's position in a small platform view), as `PitonSpinner`'s bars, so
 /// no SwiftUI view updates or lays out per frame. With Reduce Motion the light stands still in the middle.
 struct PitonEdgeLight: View {
+    var role: Role = .accent
+    var height: CGFloat?
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Sweep(color: theme.accent.fg, animated: !reduceMotion)
-            .frame(height: theme.borderWidth)
+        Sweep(color: role.colors(theme).fg, animated: !reduceMotion)
+            .frame(height: height ?? theme.borderWidth)
             .frame(maxWidth: .infinity)
             .accessibilityHidden(true)
     }
