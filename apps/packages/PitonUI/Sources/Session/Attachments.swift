@@ -204,16 +204,11 @@ enum AttachableImages {
         }
     #endif
 
-    /// The images on the pasteboard: files first, else image data; none when it holds text only.
-    @MainActor static func pasted() -> [(mimeType: String, data: Data)] {
-        #if canImport(UIKit)
-            let board = UIPasteboard.general
-            if let urls = board.urls, !urls.isEmpty {
-                let files = urls.filter(\.isFileURL).compactMap(read(url:))
-                if !files.isEmpty { return files }
-            }
-            return board.images?.compactMap { $0.png.map { ("image/png", $0) } } ?? []
-        #else
+    #if os(macOS)
+        /// The images ⌘V attaches: image files first; else image data, but only when the pasteboard holds no text, which
+        /// pastes into the field instead. Files come before that check because Finder puts a copied file's name on the
+        /// pasteboard as text too.
+        @MainActor static func pasted() -> [(mimeType: String, data: Data)] {
             let board = NSPasteboard.general
             if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
                 as? [URL], !urls.isEmpty
@@ -221,15 +216,146 @@ enum AttachableImages {
                 let files = urls.compactMap(read(url:))
                 if !files.isEmpty { return files }
             }
+            guard board.string(forType: .string) == nil else { return [] }
             for type in [NSPasteboard.PasteboardType.png, .tiff] {
                 if let data = board.data(forType: type) {
                     return taken(data, type: type == .png ? .png : .tiff).map { [$0] } ?? []
                 }
             }
             return []
-        #endif
-    }
+        }
+    #endif
 }
+
+#if os(iOS)
+    /// Pasting into the prompt box on iOS: every Paste (the edit menu's, ⌘V, the keyboard's paste suggestion) goes to the
+    /// field's text view, which pastes only text. Installed on that view (`install(on:)`) as its paste delegate, the
+    /// handler pastes each item that reads as text as plain text, and takes image-only items out of the text: when none of
+    /// a paste's items carried text, its images go to `paste`, while `enabled`.
+    ///
+    /// The text view is SwiftUI's own (the first responder while the field has focus): a stopgap until the prompt has its
+    /// own text view, which takes this over. The keyboard's suggestion offers an image only to a text view that edits
+    /// attributed text, so the view does while the pasteboard holds images and no text; the pasted text stays plain.
+    @MainActor final class ImagePasteHandler: NSObject, UITextPasteDelegate {
+        var enabled = false
+        var paste: ([(mimeType: String, data: Data)]) -> Void = { _ in }
+        private weak var textView: UITextView?
+        /// One paste's items, as the view hands them over one by one; read once the paste is done.
+        private var batch: [PastedItem] = []
+        private var observers: [NSObjectProtocol] = []
+
+        private enum PastedItem {
+            case text
+            case image(NSItemProvider)
+        }
+
+        /// Becomes `textView`'s paste delegate (the view holds it weakly: the box keeps it) and lets it take images.
+        func install(on textView: UITextView) {
+            if textView !== self.textView {
+                self.textView = textView
+                var types = textView.pasteConfiguration?.acceptableTypeIdentifiers ?? []
+                if !types.contains(UTType.image.identifier) {
+                    types.append(UTType.image.identifier)
+                    textView.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: types)
+                }
+                textView.pasteDelegate = self
+            }
+            if observers.isEmpty {
+                // A copy here, and one in another app (seen when this one is active again).
+                for name in [UIPasteboard.changedNotification, UIApplication.didBecomeActiveNotification] {
+                    observers.append(
+                        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+                            [weak self] _ in
+                            MainActor.assumeIsolated { self?.followPasteboard() }
+                        })
+                }
+            }
+            followPasteboard()
+        }
+
+        /// Attributed editing only while the pasteboard holds images and no text: what the keyboard's suggestion needs to
+        /// offer an image. Metadata only, so no paste prompt.
+        private func followPasteboard() {
+            let board = UIPasteboard.general
+            textView?.allowsEditingTextAttributes = board.hasImages && !board.hasStrings
+        }
+
+        func textPasteConfigurationSupporting(
+            _ supporting: any UITextPasteConfigurationSupporting, transform item: any UITextPasteItem
+        ) {
+            let provider = item.itemProvider
+            if provider.canLoadObject(ofClass: String.self) {
+                // Its string, not the view's default (which with attributed editing keeps styling and images).
+                collect(.text)
+                Task {
+                    if let string = await Self.string(provider) {
+                        item.setResult(string: string)
+                    } else {
+                        item.setNoResult()
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                item.setNoResult()
+                collect(.image(provider))
+            } else {
+                item.setNoResult()
+            }
+        }
+
+        func textPasteConfigurationSupporting(
+            _ supporting: any UITextPasteConfigurationSupporting,
+            combineItemAttributedStrings itemStrings: [NSAttributedString], for textRange: UITextRange
+        ) -> NSAttributedString {
+            // Plain text in the field's font: the source's styling never shows.
+            let joined = itemStrings.map(\.string).joined()
+            let font = (supporting as? UITextView)?.font
+            return NSAttributedString(string: joined, attributes: font.map { [.font: $0] } ?? [:])
+        }
+
+        /// The view hands over a paste's items one after another in one turn: the batch is read on the next.
+        private func collect(_ item: PastedItem) {
+            if batch.isEmpty { Task { self.finish() } }
+            batch.append(item)
+        }
+
+        private func finish() {
+            let items = batch
+            batch = []
+            var providers: [NSItemProvider] = []
+            for item in items {
+                switch item {
+                case .text: return
+                case .image(let provider): providers.append(provider)
+                }
+            }
+            guard enabled, !providers.isEmpty else { return }
+            Task {
+                var images: [(mimeType: String, data: Data)] = []
+                for provider in providers {
+                    if let image = await Self.load(provider) { images.append(image) }
+                }
+                if !images.isEmpty { paste(images) }
+            }
+        }
+
+        /// The provider's text; nil when it can't be loaded.
+        private static func string(_ provider: NSItemProvider) async -> String? {
+            await withCheckedContinuation { done in
+                _ = provider.loadObject(ofClass: String.self) { string, _ in done.resume(returning: string) }
+            }
+        }
+
+        /// The provider's image data in a type the host takes; nil when it can't be loaded or converted.
+        private static func load(_ provider: NSItemProvider) async -> (mimeType: String, data: Data)? {
+            let data: Data? = await withCheckedContinuation { done in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    done.resume(returning: data)
+                }
+            }
+            return data.flatMap { AttachableImages.taken($0, type: nil) }
+        }
+    }
+#endif
 
 #if os(macOS)
     /// ⌘V in the window while `active` (the prompt box has focus): when the pasteboard has images, `paste` gets them and

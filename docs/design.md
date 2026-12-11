@@ -1089,10 +1089,15 @@ Every session screen ends in the same prompt box (`PromptBox`): one surface draw
 control, the text above a buttons row. The text grows with its lines up to the theme's `prompt.lines.max`, then
 scrolls. The draft's images show as thumbnails above the text, each with a remove button (`AttachmentsRow`); they're
 added with + (on the Mac the system file picker, several at once; on iOS a menu first: Photo Library, the system's
-photo picker, which needs no access to the library, or Files), by ⌘V with an image on the pasteboard, or by dropping image
-files on the box. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are,
-another format (HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. An image over the
-host's 20 MB limit (a large camera photo once converted) is scaled down until it fits; one within it goes at full size,
+photo picker, which needs no access to the library, or Files), by pasting, or by dropping image files on the box. Paste
+(⌘V; on iOS also the edit menu's and the keyboard's paste suggestion) attaches the pasteboard's images only when it
+holds no text: one with text pastes the text into the field, plain. On the Mac copied image files attach whatever else
+the pasteboard holds. On iOS a paste delegate on the field's own text view takes images out of a paste
+(`ImagePasteHandler`); the suggestion offers an image only to a text view that edits attributed text, so the field does
+while the pasteboard holds images and no text. The prompt has no text view of its own yet, so this reaches into
+SwiftUI's. An image's bytes decide its type (`AttachableImage.convert`): PNG, JPEG, GIF, and WebP go as they are, another format
+(HEIC, TIFF) converts first, an opaque one to JPEG and one with transparency to PNG. An image over the host's 20 MB
+limit (a large camera photo once converted) is scaled down until it fits; one within it goes at full size,
 and pi resizes it as its settings say. Send takes images without text. A click on an attached image opens the box's
 images in the same viewer as the conversation's (below), at that image; ← and → step through them there.
 By keyboard, Select Images (⇧⌘I) selects the first image (an accent outline): ← and → move, ⇧← and ⇧→ extend the

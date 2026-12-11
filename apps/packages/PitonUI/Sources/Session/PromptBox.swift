@@ -35,9 +35,10 @@ struct QueueEditing {
 /// Every session screen's prompt box: one surface with its images (thumbnails, `AttachmentsRow`) and its text, which
 /// grows with its content up to the theme's line count and then scrolls, above the buttons row: + (attach images), then
 /// the `leading` controls (model and thinking, and a new session's where and sandbox or host) on the left, Send (or
-/// Steer and Abort) on the right. Images also come by pasting (⌘V with an image on the pasteboard) and dropping files on
-/// the box. Its text and images are a draft the host keeps (`PromptDraft`, `DraftImages`): the text saved after a pause
-/// in typing and when the box goes, each image as it's added or removed, all shown on every device.
+/// Steer and Abort) on the right. Images also come by pasting (Paste with only images on the pasteboard; one that holds
+/// text pastes the text) and dropping files on the box. Its text and images are a draft the host keeps (`PromptDraft`,
+/// `DraftImages`): the text saved after a pause in typing and when the box goes, each image as it's added or removed, all
+/// shown on every device.
 ///
 /// On the Mac an enabled box holds keyboard focus whenever no modal is open: it takes it as it appears, back when the
 /// last modal closes, and back when its window becomes key again (returning from another app), and a disabled box gives
@@ -65,6 +66,10 @@ struct PromptBox<Leading: View>: View {
     @Environment(ImageViewerModel.self) private var viewer: ImageViewerModel?
     #if os(macOS)
         @Environment(\.controlActiveState) private var windowState
+    #else
+        /// Pasting into the text (`ImagePasteHandler`): installed on the field's text view as it takes focus. Its text
+        /// view holds it weakly, so the box keeps it.
+        @State private var imagePaste = ImagePasteHandler()
     #endif
 
     init(
@@ -285,22 +290,27 @@ struct PromptBox<Leading: View>: View {
         .onKeyPress(keys: [.return]) { press in
             press.modifiers.subtracting([.capsLock, .numericPad]) == .shift ? insertNewline() : .ignored
         }
-        // ⌘V with an image on the pasteboard attaches it; text pastes into the field as usual. On the Mac ⌘V is the
-        // Edit menu's key equivalent, which never reaches a key handler: a window key monitor sees it first
-        // (`ImagePasteMonitor`), while the box has focus.
+        // Paste with only an image on the pasteboard attaches it; a pasteboard with text pastes the text into the field.
+        // On the Mac ⌘V is the Edit menu's key equivalent, which never reaches a key handler: a window key monitor sees
+        // it first (`ImagePasteMonitor`), while the box has focus. On iOS every Paste (the edit menu's, ⌘V, the
+        // keyboard's suggestion) goes to the field's text view, which takes only text: the paste handler takes images
+        // out (`ImagePasteHandler`), installed on that view once it has focus.
         #if os(macOS)
             .background(
                 ImagePasteMonitor(active: focused && state == .enabled) { pasted in
                     Task { await images.add(pasted) }
                 })
         #else
-            .onKeyPress(keys: ["v"]) { press in
-                guard press.modifiers.subtracting([.capsLock, .numericPad]) == .command else { return .ignored }
-                let pasted = AttachableImages.pasted()
-                guard !pasted.isEmpty else { return .ignored }
-                Task { await images.add(pasted) }
-                return .handled
+            .onChange(of: focused) { _, now in
+                guard now else { return }
+                Task {
+                    // The field is the first responder by the next turn.
+                    guard focused, let view = UIResponder.current as? UITextView else { return }
+                    imagePaste.paste = { [images] pasted in Task { await images.add(pasted) } }
+                    imagePaste.install(on: view)
+                }
             }
+            .onChange(of: state, initial: true) { _, now in imagePaste.enabled = now == .enabled }
         #endif
         // In line with the controls' text below it; off the box's top edge as before when it's first.
         .padding(.horizontal, theme.space.xs)
