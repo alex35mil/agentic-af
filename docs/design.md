@@ -1433,13 +1433,15 @@ lost to a drop: that one is sent again, and the link says what happened.
 
 The apps show the link over every screen (`Sessions/LinkNotice.swift`, drawn by `.linkNotice(store)` at each window's
 root), floating, so nothing moves when it comes and goes: a 2 pt line along the window's top edge (under the status
-bar), its color and motion the state (connecting, an accent sweep; not answering, a warning pulse; reconnecting, a
-warning sweep; no network, steady danger), and under it a chip with the words and a countdown to the next attempt.
+bar), its color and motion the state (connecting, an accent sweep; not answering or waiting for the next try, a warning
+pulse; a try running, a warning sweep; no network, steady danger), and under it a chip with the words, all one height.
+Waiting for the next try reads "Reconnecting in 8 s", counting down, and "Reconnecting…" while a try runs; a wait
+under 3 s (the first quick retries) shows no number, so a short outage shows one steady label.
 Connected shows nothing; connecting shows only after 1 s, so a quick connection doesn't flash; an attempt while a
 problem shows stays that outage. The chip stays as long as the problem; its ✕ closes it until another problem (or a
 tap on the line), and "Connected" shows for 2 s after a problem. A tap on the chip opens the details: the host, the
-attempt and its error, what waits on this device, and Reconnect now (`wake(.user)`). A Mac host's words name its
-daemon ("Daemon not running"), and it never shows no network.
+attempt and its error, when the next try is, what waits on this device, and Reconnect now (`wake(.user)`). A Mac host's
+words name its daemon ("Daemon not running · retrying in 8 s"), and it never shows no network.
 
 A box shows its session's unsent messages (not the queue: those the host has) in a tray at its top, "Not sent" while
 the link is down, "Sending" while it goes, or refused with the reason; once the host has one, it shows in the

@@ -20,19 +20,34 @@ public enum LinkNotice: Sendable, Equatable {
         case connecting
         /// The daemon hasn't answered a probe on a quiet connection.
         case unresponsive
-        /// The connection ended; an attempt is due `at`, or running (nil).
-        case reconnecting(at: ContinuousClock.Instant?)
+        /// The connection ended, and the next try waits.
+        case waiting(Wait)
+        /// The connection ended, and a try to open a new one is running.
+        case retrying
         /// The device has no network.
         case offline
 
-        /// Whether `other` is another problem, not the same one with a new attempt: a closed chip opens again for it.
+        /// Whether `other` is another problem, not the same outage at another step: a closed chip opens again for it.
         func differs(from other: Problem) -> Bool {
             switch (self, other) {
-            case (.connecting, .connecting), (.unresponsive, .unresponsive), (.reconnecting, .reconnecting),
-                (.offline, .offline):
+            case (.connecting, .connecting), (.unresponsive, .unresponsive), (.offline, .offline),
+                (.waiting, .waiting), (.waiting, .retrying), (.retrying, .waiting), (.retrying, .retrying):
                 false
-            case (.connecting, _), (.unresponsive, _), (.reconnecting, _), (.offline, _): true
+            case (.connecting, _), (.unresponsive, _), (.waiting, _), (.retrying, _), (.offline, _): true
             }
+        }
+    }
+
+    /// A wait before the next try, as shown.
+    public enum Wait: Sendable, Equatable {
+        /// Shorter than `Timing.countdownFrom`: no number, so the early quick retries don't flicker.
+        case short
+        /// Counted down to the next try, due `until`.
+        case counted(until: ContinuousClock.Instant)
+
+        /// The wait for a try due `at`, starting `now`.
+        static func until(_ at: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Wait {
+            now.duration(to: at) >= Timing.countdownFrom ? .counted(until: at) : .short
         }
     }
 
@@ -47,6 +62,8 @@ public enum LinkNotice: Sendable, Equatable {
         public static let connectingGrace: Duration = .seconds(1)
         /// How long "Connected" shows after a problem.
         public static let recovered: Duration = .seconds(2)
+        /// The shortest wait for the next try that shows a countdown.
+        public static let countdownFrom: Duration = .seconds(3)
     }
 
     public enum Event: Sendable, Equatable {
@@ -105,14 +122,14 @@ public enum LinkNotice: Sendable, Equatable {
             switch self {
             // An attempt while a problem shows is still that outage, whatever its attempt number (`wake` resets it).
             case .showing(.connecting, _): return self
-            case .showing: return showing(.reconnecting(at: nil))
+            case .showing: return showing(.retrying)
             case .pending: return self
             case .hidden, .recovered: return .pending(showAt: now + Timing.connectingGrace)
             }
         case .unresponsive:
             return showing(.unresponsive)
         case .retrying(_, _, let at):
-            return showing(.reconnecting(at: at))
+            return showing(.waiting(.until(at, now: now)))
         case .offline:
             return showing(.offline)
         }
@@ -130,18 +147,26 @@ public enum LinkNotice: Sendable, Equatable {
 }
 
 extension LinkNotice.Problem {
-    /// The chip's words for the link to `endpoint`. A Mac host's app reaches its own daemon over its socket: its words
-    /// name the daemon, and it never loses a network.
-    public func title(for endpoint: Endpoint) -> String {
+    /// The chip's words for the link to `endpoint` at `now`. A Mac host's app reaches its own daemon over its socket:
+    /// its words name the daemon, and it never loses a network.
+    public func title(for endpoint: Endpoint, now: ContinuousClock.Instant = .now) -> String {
         switch (self, endpoint) {
         case (.connecting, .remote): "Connecting"
         case (.connecting, .local): "Starting"
         case (.unresponsive, .remote): "Not answering"
         case (.unresponsive, .local): "Daemon not answering"
-        case (.reconnecting, .remote): "Reconnecting"
-        case (.reconnecting, .local): "Daemon not running"
+        case (.waiting(.counted(let until)), .remote): "Reconnecting in \(Self.seconds(until, now: now)) s"
+        case (.waiting(.counted(let until)), .local):
+            "Daemon not running · retrying in \(Self.seconds(until, now: now)) s"
+        case (.waiting(.short), .remote), (.retrying, .remote): "Reconnecting…"
+        case (.waiting(.short), .local), (.retrying, .local): "Daemon not running"
         case (.offline, .remote), (.offline, .local): "No network"
         }
+    }
+
+    /// Whole seconds left until `until`, at least 1: the try is due within the last second.
+    private static func seconds(_ until: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Int {
+        max(1, Int((now.duration(to: until) / .seconds(1)).rounded(.up)))
     }
 
     /// The details' sentence for the link to `endpoint`.
@@ -155,9 +180,9 @@ extension LinkNotice.Problem {
             "Piton on \(endpoint.label) isn't answering. If it doesn't soon, the app reconnects."
         case (.unresponsive, .local):
             "This Mac's daemon isn't answering. If it doesn't soon, the app reconnects."
-        case (.reconnecting, .remote):
+        case (.waiting, .remote), (.retrying, .remote):
             "The connection to Piton on \(endpoint.label) dropped. The app keeps trying; what's waiting goes then."
-        case (.reconnecting, .local):
+        case (.waiting, .local), (.retrying, .local):
             "This Mac's daemon isn't running, or is restarting. Start it with piton daemon; what's waiting goes once it's back."
         case (.offline, .remote), (.offline, .local):
             "This device has no network. Nothing is tried until it's back; what's waiting is kept."
