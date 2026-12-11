@@ -2,10 +2,10 @@ import SwiftUI
 
 /// How a control in a prompt box's buttons row looks: every one the same height (`prompt.control.height`), padding,
 /// and corners; neutral and muted (`prompt.control.background`, `.text`) unless it's the send button (`primary`) or a
-/// role's (Abort's danger, Host's warning). Pickers and buttons both use it, so the row lines up.
+/// role's (Abort's danger, Host's warning). Selects and buttons both use it, so the row lines up.
 struct PromptControl: ButtonStyle {
     enum Kind: Equatable {
-        /// Text with an optional symbol: a picker, a button with a label.
+        /// Text with an optional symbol: a select, a button with a label.
         case label
         /// A symbol in a square: +, Send, Abort.
         case icon

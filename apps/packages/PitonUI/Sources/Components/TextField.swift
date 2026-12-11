@@ -39,7 +39,7 @@ struct PitonTextField: View {
     }
 }
 
-/// A search field: a magnifier, the query, and a clear button once there's text. The selector's and menus' field. It
+/// A search field: a magnifier, the query, and a clear button once there's text. The picker's and menus' field. It
 /// has focus while `focus` is `equals`. The placeholder is drawn here, not by the field: AppKit's own moves a point or
 /// two when the field takes focus.
 struct PitonSearchField<Focus: Hashable>: View {

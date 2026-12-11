@@ -1,4 +1,4 @@
-//! The models a session not running yet can use, for the apps' model selector (`models.list`): listed by pi's SDK in
+//! The models a session not running yet can use, for the apps' model select (`models.list`): listed by pi's SDK in
 //! the workspace's launch, as its sessions would run (`pi::models`), under the trust the user decided. A live session's
 //! list is its pi's (`session.models` on the session).
 

@@ -52,7 +52,7 @@ struct PromptBox<Leading: View>: View {
     @ViewBuilder let leading: () -> Leading
     @State private var saving: Task<Void, Never>?
     @FocusState private var focused: Bool
-    /// The caret or selection in the text: kept while focus is away (a picker's menu), and put back when it returns,
+    /// The caret or selection in the text: kept while focus is away (a select's menu), and put back when it returns,
     /// so a field taking focus again doesn't select all its text.
     @State private var selection: TextSelection?
     @State private var kept: TextSelection?
@@ -163,7 +163,7 @@ struct PromptBox<Leading: View>: View {
             TapGesture().onEnded {
                 endImageSelection("click")
                 // On the Mac the text always has focus anyway; so does it on iOS with a hardware keyboard. Touch-only,
-                // a tap on a control (+, a picker) isn't a tap on the text: raising the on-screen keyboard there would
+                // a tap on a control (+, a select) isn't a tap on the text: raising the on-screen keyboard there would
                 // push the box up while the control's menu opens.
                 #if os(macOS)
                     if state == .enabled { focused = true }
@@ -224,7 +224,7 @@ struct PromptBox<Leading: View>: View {
             .onChange(of: actions.focused) { _, context in
                 switch context {
                 case .sessionList: takeFocus()
-                case .app, .conversation, .prompt, .selector, .inspector: break
+                case .app, .conversation, .prompt, .picker, .inspector: break
                 }
             }
         #endif

@@ -322,7 +322,7 @@ private let decoder = JSONDecoder()
             == .devices(sections: [.default: .string("Inter"), .ipad: .string("Berkeley Mono")], section: .default))
     #expect(state.setting(.client, ClientPreference.codeFont.key)?.location == .devices(sections: [:], section: nil))
     #expect(state.setting(.client, ClientPreference.codeFont.key)?.value == .null)
-    // The theme the host resolved for this device: Midnight for dark, and every theme for the pickers.
+    // The theme the host resolved for this device: Midnight for dark, and every theme for the selects.
     let theme = try #require(state.theme.resolved)
     #expect(theme.theme == "piton" && theme.mode == .system)
     #expect(theme.dark.id == "midnight" && theme.dark.appearance == .dark)

@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// Nothing to show: a symbol, a title, and an optional hint, centered in the space it gets. `compact` fits a short list
-/// (a selector's, at its minimum height): a smaller symbol and title, no outer padding.
+/// (a picker's, at its minimum height): a smaller symbol and title, no outer padding.
 struct PitonEmptyState: View {
     enum Size {
         /// A screen or a pane.
         case regular
-        /// A selector's list.
+        /// A picker's list.
         case compact
     }
 

@@ -428,7 +428,7 @@ pub struct DaemonState {
     /// The client file's `[[keyboard.shortcuts]]` blocks as written, every device's (the apps resolve them and check a
     /// write for the devices it covers): the last good read's when the file can't be used.
     pub keyboard_shortcuts: Vec<crate::config::KeymapBlock>,
-    /// The theme this device draws with (or why its selection can't be used), and every theme for the pickers.
+    /// The theme this device draws with (or why its selection can't be used), and every theme for the selects.
     pub theme: crate::apps::ThemeState,
     /// Why the global files' latest version can't be used (the settings are the last good values).
     pub settings_error: Option<String>,

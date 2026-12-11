@@ -80,9 +80,9 @@ private struct KeyDispatch: ViewModifier {
                     // Esc while an input method composes (marked text) cancels the composition, not the modal.
                     let composing = (event.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
                     let consumed = MainActor.assumeIsolated {
-                        // The topmost selector (in this window): its keys, and Esc closing its menu or stepping back,
+                        // The topmost picker (in this window): its keys, and Esc closing its menu or stepping back,
                         // before Esc and ⌘W close it.
-                        if !(composing && chord == KeyChord(.escape)), handler.pressInSelector(chord) {
+                        if !(composing && chord == KeyChord(.escape)), handler.pressInPicker(chord) {
                             return true
                         }
                         // Esc and ⌘W close the topmost modal first, wherever focus is in it.
@@ -130,10 +130,10 @@ private struct KeyDispatch: ViewModifier {
                         .opacity(0)
                         .accessibilityHidden(true)
                 }
-                // A selector on top: its keys, and Esc and ⌘W through it (Esc closes its menu or steps back first).
-                if handler.activeSelector != nil {
-                    ForEach(selectorChords, id: \.self) { chord in
-                        Button("") { _ = handler.pressInSelector(chord) }
+                // A picker on top: its keys, and Esc and ⌘W through it (Esc closes its menu or steps back first).
+                if handler.activePicker != nil {
+                    ForEach(pickerChords, id: \.self) { chord in
+                        Button("") { _ = handler.pressInPicker(chord) }
                             .keyboardShortcut(KeyEquivalents.shortcut(chord))
                             .opacity(0)
                             .accessibilityHidden(true)
@@ -161,10 +161,10 @@ private struct KeyDispatch: ViewModifier {
             .allowsHitTesting(false)
         }
 
-        /// The selector context's first chords, and Esc and ⌘W.
-        private var selectorChords: [KeyChord] {
-            let bound = handler.keymap.active(on: KeymapContext.selector.path)
-                .filter { $0.context == .selector }.map(\.sequence.first)
+        /// The picker context's first chords, and Esc and ⌘W.
+        private var pickerChords: [KeyChord] {
+            let bound = handler.keymap.active(on: KeymapContext.picker.path)
+                .filter { $0.context == .picker }.map(\.sequence.first)
             return Array(Set(bound + [KeyChord(.escape), KeyChord(.w, [.command])]))
         }
 

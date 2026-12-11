@@ -532,7 +532,7 @@ pub struct ThemeState {
     pub resolved: Result<crate::config::ResolvedTheme, String>,
     /// Pairs the resolved palettes don't keep readable (`contrast::PAIRS`): a warning, never a refusal.
     pub contrast: Vec<String>,
-    /// Every theme, for the pickers.
+    /// Every theme, for the selects.
     pub themes: Vec<crate::config::ThemeSummary>,
 }
 

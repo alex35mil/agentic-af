@@ -22,7 +22,7 @@ struct PitonRow<Trailing: View>: View {
     var subtitleHighlight: [String.Index]
     @ViewBuilder var trailing: () -> Trailing
     /// Where it sits in a tree (`tree(_:toggle:)`); nil for a flat list.
-    private var tree: SelectorTreePlace?
+    private var tree: PickerTreePlace?
     private var toggle: (() -> Void)?
     /// The pointer over the row, as hovering shows it (`RowHover`).
     @State private var hover = RowHover.outside
@@ -160,7 +160,7 @@ enum RowHover: Equatable {
 
 extension PitonRow {
     /// The row in a tree: indented to `place.depth`, with a disclosure chevron for a branch (a click runs `toggle`).
-    func tree(_ place: SelectorTreePlace?, toggle: (() -> Void)? = nil) -> PitonRow {
+    func tree(_ place: PickerTreePlace?, toggle: (() -> Void)? = nil) -> PitonRow {
         var row = self
         row.tree = place
         row.toggle = toggle

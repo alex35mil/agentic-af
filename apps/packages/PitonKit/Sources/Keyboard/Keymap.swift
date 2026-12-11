@@ -354,15 +354,15 @@ public struct Keymap: Sendable, Hashable {
                 // Only while a queued message is open in the box: Cancel's key.
                 (KeySequence(KeyChord(.escape)), .action(.cancelEdit)),
             ]),
-        // Every selector's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
+        // Every picker's: ↩ (the search field's submit) runs a row's first action; these the rest. A row's action
         // with its own keymap action (an existing worker, in the new-session flow) runs on that action's binding.
         KeymapBlock(
-            context: [.selector],
+            context: [.picker],
             bindings: [
-                (KeySequence(KeyChord(.return, [.command])), .action(.selectorSecondary)),
-                (KeySequence(KeyChord(.return, [.option])), .action(.selectorTertiary)),
-                (KeySequence(KeyChord(.k, [.command])), .action(.selectorActions)),
-                (KeySequence(KeyChord(.k, [.shift, .command])), .action(.selectorMenu)),
+                (KeySequence(KeyChord(.return, [.command])), .action(.pickerSecondary)),
+                (KeySequence(KeyChord(.return, [.option])), .action(.pickerTertiary)),
+                (KeySequence(KeyChord(.k, [.command])), .action(.pickerActions)),
+                (KeySequence(KeyChord(.k, [.shift, .command])), .action(.pickerMenu)),
                 (KeySequence(KeyChord(.return, [.option, .command])), .action(.newSessionExistingWorker)),
                 // The new-session flow's: the projects over the step it's on.
                 (KeySequence(KeyChord(.o, [.command])), .action(.changeProject)),

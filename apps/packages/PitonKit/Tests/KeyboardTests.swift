@@ -220,11 +220,11 @@ private let conversation: [KeymapContext] = [.app, .conversation]
 
 @Test func aWriteIsCheckedForTheDevicesItCovers() throws {
     let keymap = Keymap(file: [wire(device: "mac", [("command+k", .action("command_palette"))])], device: .mac)
-    // ⌘K in the window is checked against the contexts inside it: every selector's ⌘K (a row's actions) is there on
+    // ⌘K in the window is checked against the contexts inside it: every picker's ⌘K (a row's actions) is there on
     // every device.
     #expect(
         keymap.check(try seq("command+k"), for: .newSession, in: .app, device: .ipad)
-            == .conflict(.selectorActions, .selector, .ipad))
+            == .conflict(.pickerActions, .picker, .ipad))
     #expect(
         keymap.check(try seq("command+k"), for: .newSession, in: .app, device: .mac)
             == .conflict(.commandPalette, .app, .mac))
@@ -369,10 +369,10 @@ private let conversation: [KeymapContext] = [.app, .conversation]
     #expect(json["changes"]?[1]?["binding"] == .bool(false))
 }
 
-/// The new-session project row's action beyond the slots, an existing worker, is bound in every selector (it runs only
-/// where the selected row has it); Esc isn't a binding (the selector's own: menu, step, close).
-@Test func theExistingWorkerKeyResolvesInSelectors() throws {
-    let path = KeymapContext.selector.path
+/// The new-session project row's action beyond the slots, an existing worker, is bound in every picker (it runs only
+/// where the selected row has it); Esc isn't a binding (the picker's own: menu, step, close).
+@Test func theExistingWorkerKeyResolvesInPickers() throws {
+    let path = KeymapContext.picker.path
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
         #expect(
