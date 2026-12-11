@@ -1,7 +1,7 @@
 // End-to-end tests of the `view` protocol (native clients) against real pi with the faux extension.
 // Usage (in cli/): cargo build && node tests/e2e/view.mjs, or `mise run cli:test`.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import net from "node:net";
@@ -591,20 +591,45 @@ const tests = {
         c.close();
     },
 
+    async "draft images: an attach or a removal sent again settles"(ctx) {
+        const c = viewClient(ctx, "mac");
+        const png = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001449444154789c63f8cfc0c000c20cffffffff0f001fee05fbb0b897c90000000049454e44ae426082", "hex").toString("base64");
+        const target = newSession(ctx.ws);
+        // The same attach twice (its reply lost): one image, one file.
+        await c.req("draft.attach", { draft: "rep-1", image: "x1", target, mime_type: "image/png", data: png, at: 1 });
+        const { draft } = await c.req("draft.attach", { draft: "rep-1", image: "x1", target, mime_type: "image/png", data: png, at: 1 });
+        assert.deepEqual(draft.images.map((i) => i.id), ["x1"]);
+        await c.req("draft.attach", { draft: "rep-1", image: "x2", target, mime_type: "image/png", data: png, at: 2 });
+        assert.equal(readdirSync(join(ctx.dir, "attachments", "rep-1")).length, 2);
+        // An id that could name another file is refused.
+        const bad = await c.reqRaw("draft.attach", { draft: "rep-1", image: "../x", target, mime_type: "image/png", data: png, at: 3 });
+        assert.equal(bad.ok, false);
+        // The same removal twice: the second finds the image gone and keeps the draft.
+        await c.req("draft.detach", { draft: "rep-1", image: "x1" });
+        const again = await c.req("draft.detach", { draft: "rep-1", image: "x1" });
+        assert.deepEqual(again.draft.images.map((i) => i.id), ["x2"]);
+        // The last image's removal twice: the first removes the draft, the second finds it gone.
+        assert.deepEqual(await c.req("draft.detach", { draft: "rep-1", image: "x2" }), {});
+        assert.deepEqual(await c.req("draft.detach", { draft: "rep-1", image: "x2" }), {});
+        assert.equal((await c.req("sessions.list")).drafts.length, 0);
+        c.close();
+    },
+
     async "draft images: kept with the draft, sent with its message, gone with it"(ctx) {
         const c = viewClient(ctx, "mac");
         // A 2×2 RGB PNG.
         const png = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001449444154789c63f8cfc0c000c20cffffffff0f001fee05fbb0b897c90000000049454e44ae426082", "hex").toString("base64");
         const target = newSession(ctx.ws);
         // An image alone makes a draft: listed with the draft, fetched by id.
-        const { draft } = await c.req("draft.attach", { draft: "img-1", target, mime_type: "image/png", data: png, at: 1 });
+        const { draft } = await c.req("draft.attach", { draft: "img-1", image: "a1", target, mime_type: "image/png", data: png, at: 1 });
+        assert.equal(draft.images[0].id, "a1", "the client's id names the image");
         assert.equal(draft.text, "");
         assert.deepEqual(draft.images.map((i) => i.mime_type), ["image/png"]);
         assert.equal((await c.req("sessions.list")).drafts[0].images.length, 1);
         const fetched = await c.req("draft.image", { draft: "img-1", image: draft.images[0].id });
         assert.equal(fetched.data, png);
         // Refusals are typed and attach nothing.
-        const heic = await c.reqRaw("draft.attach", { draft: "img-1", target, mime_type: "image/heic", data: png, at: 2 });
+        const heic = await c.reqRaw("draft.attach", { draft: "img-1", image: "a2", target, mime_type: "image/heic", data: png, at: 2 });
         assert.equal(heic.ok, false);
         assert.match(heic.error, /isn't an image type/);
         // Text saves keep the images; removing the last image of a draft without text removes the draft.
@@ -619,7 +644,7 @@ const tests = {
 
         // A new session's first prompt takes its draft's images: pi gets them (the user item shows an image).
         await writeTitleModel(ctx);
-        await c.req("draft.attach", { draft: "img-2", target, mime_type: "image/png", data: png, at: 5 });
+        await c.req("draft.attach", { draft: "img-2", image: "b1", target, mime_type: "image/png", data: png, at: 5 });
         await c.req("draft.save", { draft: "img-2", target, text: "what's this", at: 6 });
         const { session } = await c.req("session.create", { draft: "img-2" });
         await waitLive(c, session.key);
@@ -631,7 +656,7 @@ const tests = {
 
         // A live session's message takes its box's images too, and ends its draft.
         const box = { kind: "session", session: session.key };
-        await c.req("draft.attach", { draft: "img-3", target: box, mime_type: "image/png", data: png, at: 7 });
+        await c.req("draft.attach", { draft: "img-3", image: "c1", target: box, mime_type: "image/png", data: png, at: 7 });
         await c.req("session.send", { session: session.key, message_id: "m-img", text: "", draft: "img-3" });
         await c.wait(() => c.model(session.key).items.filter((i) => i.type === "user").length >= 2, 20000);
         const second = c.model(session.key).items.filter((i) => i.type === "user")[1];
@@ -640,14 +665,14 @@ const tests = {
         assert.ok(!existsSync(join(ctx.dir, "attachments", "img-3")), "sent: the box's images are gone");
 
         // A session has one draft: another device's image under its own key replaces the text draft, files and all.
-        await c.req("draft.attach", { draft: "img-4", target: box, mime_type: "image/png", data: png, at: 8 });
-        await c.req("draft.attach", { draft: "img-5", target: box, mime_type: "image/png", data: png, at: 9 });
+        await c.req("draft.attach", { draft: "img-4", image: "d1", target: box, mime_type: "image/png", data: png, at: 8 });
+        await c.req("draft.attach", { draft: "img-5", image: "e1", target: box, mime_type: "image/png", data: png, at: 9 });
         const entry = (await c.req("sessions.list")).sessions.find((s) => s.key === session.key);
         assert.equal(entry.draft.key, "img-5");
         assert.ok(!existsSync(join(ctx.dir, "attachments", "img-4")), "the replaced draft's images are gone");
 
         // A new session's draft made by an image takes later choices: retargeted, it's created with them.
-        await c.req("draft.attach", { draft: "img-6", target, mime_type: "image/png", data: png, at: 10 });
+        await c.req("draft.attach", { draft: "img-6", image: "f1", target, mime_type: "image/png", data: png, at: 10 });
         await c.req("draft.retarget", { draft: "img-6", target: { ...target, choice: { model: { provider: "faux", id: "faux-2" } } } });
         const { session: retargeted } = await c.req("session.create", { draft: "img-6" });
         await waitLive(c, retargeted.key);

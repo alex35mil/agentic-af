@@ -47,9 +47,13 @@ struct AttachmentsRow: View {
                         .id(image.id)
                         .task(id: source) { await library.fetch(source) }
                     }
-                    ForEach(images.uploading) { upload in
-                        tile(PlatformImage(data: upload.data), selected: false, remove: nil)
-                            .overlay { PitonProgressBar(active: true).padding(.horizontal, theme.space.xs) }
+                    // On their way to the host, kept on the device through drops: removable like any other.
+                    ForEach(images.waiting) { waiting in
+                        tile(
+                            waiting.data.flatMap { PlatformImage(data: $0) }, selected: false,
+                            remove: enabled ? { images.remove(waiting: waiting) } : nil
+                        )
+                        .overlay { PitonProgressBar(active: true).padding(.horizontal, theme.space.xs) }
                     }
                 }
                 // Room for the selection's outline.

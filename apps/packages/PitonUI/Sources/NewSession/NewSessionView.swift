@@ -187,6 +187,11 @@ struct NewSessionView: View {
     /// Saves the text (so the draft exists), then creates the session from it. The box is disabled meanwhile; a failure
     /// enables it again with the text, and shows the error where the progress was.
     private func submit(_ text: String) async {
+        // The session is made from the host's draft at once: images still on their way wouldn't be in it.
+        guard images.waiting.isEmpty else {
+            error = "Images are still uploading: send once they're attached."
+            return
+        }
         busy = true
         defer { busy = false }
         error = nil

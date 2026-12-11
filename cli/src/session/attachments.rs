@@ -51,6 +51,38 @@ impl ImageType {
     }
 }
 
+/// An image's identity in its draft, which names its file: the client's id for it (so an attach sent again adds one
+/// image), or one the daemon makes for images it attaches itself. Checked at the boundary: 1 to 64 characters of
+/// letters, digits, `-`, and `_`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ImageId(String);
+
+impl<'de> Deserialize<'de> for ImageId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        ImageId::parse(&value).ok_or_else(|| serde::de::Error::custom(format!("invalid image id {value:?}")))
+    }
+}
+
+impl ImageId {
+    pub fn parse(value: &str) -> Option<Self> {
+        let valid = !value.is_empty()
+            && value.len() <= 64
+            && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        valid.then(|| ImageId(value.to_string()))
+    }
+
+    /// A fresh id, for an image the daemon attaches itself.
+    pub fn fresh() -> Self {
+        ImageId(crate::agent::random_hex(16))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// One image of a draft, as its record lists it. `id` names its file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -97,8 +129,16 @@ impl Store {
         self.folder(draft).join(id)
     }
 
-    /// Checks and writes one image (base64 `data` of `mime_type`) for a draft that has `held` already: its listing.
-    pub fn add(&self, draft: &DraftKey, held: usize, mime_type: &str, data: &str) -> Result<Attachment, AttachError> {
+    /// Checks and writes one image (base64 `data` of `mime_type`) as `id`, for a draft that has `held` already: its
+    /// listing.
+    pub fn add(
+        &self,
+        draft: &DraftKey,
+        id: &ImageId,
+        held: usize,
+        mime_type: &str,
+        data: &str,
+    ) -> Result<Attachment, AttachError> {
         let kind = ImageType::parse(mime_type).ok_or_else(|| AttachError::UnsupportedType {
             mime_type: mime_type.to_string(),
         })?;
@@ -123,7 +163,7 @@ impl Store {
                 limit: IMAGE_LIMIT,
             });
         }
-        let id = crate::agent::random_hex(16);
+        let id = id.as_str().to_string();
         let io = |e: std::io::Error| AttachError::Io { message: e.to_string() };
         let folder = self.folder(draft);
         std::fs::create_dir_all(&folder).map_err(io)?;
@@ -213,7 +253,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let key = DraftKey::parse("d1").unwrap();
-        let image = store.add(&key, 0, "image/png", &png(10)).unwrap();
+        let image = store.add(&key, &ImageId::fresh(), 0, "image/png", &png(10)).unwrap();
         assert_eq!((image.mime_type, image.size), (ImageType::Png, 10));
         assert_eq!(store.read(&key, &image).unwrap(), png(10));
         let pi = store.for_pi(&key, std::slice::from_ref(&image)).unwrap();
@@ -228,24 +268,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let key = DraftKey::parse("d1").unwrap();
+        let id = ImageId::fresh();
         assert!(matches!(
-            store.add(&key, 0, "image/heic", &png(1)),
+            store.add(&key, &id, 0, "image/heic", &png(1)),
             Err(AttachError::UnsupportedType { .. })
         ));
         assert_eq!(
-            store.add(&key, IMAGES_PER_DRAFT, "image/png", &png(1)),
+            store.add(&key, &id, IMAGES_PER_DRAFT, "image/png", &png(1)),
             Err(AttachError::TooMany {
                 limit: IMAGES_PER_DRAFT
             })
         );
         assert!(matches!(
-            store.add(&key, 0, "image/png", &png(IMAGE_LIMIT + 1)),
+            store.add(&key, &id, 0, "image/png", &png(IMAGE_LIMIT + 1)),
             Err(AttachError::TooLarge { .. })
         ));
         assert!(matches!(
-            store.add(&key, 0, "image/png", "not base64!"),
+            store.add(&key, &id, 0, "image/png", "not base64!"),
             Err(AttachError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn image_ids_are_checked() {
+        assert!(ImageId::parse("a1-B_2").is_some());
+        for bad in ["", "a/b", "..", "a b", &"x".repeat(65)] {
+            assert!(ImageId::parse(bad).is_none(), "{bad:?}");
+        }
+        assert!(serde_json::from_str::<ImageId>("\"../x\"").is_err());
     }
 
     #[test]
@@ -254,9 +304,9 @@ mod tests {
         let store = Store::new(dir.path());
         let kept = DraftKey::parse("kept").unwrap();
         let gone = DraftKey::parse("gone").unwrap();
-        let listed = store.add(&kept, 0, "image/png", &png(1)).unwrap();
-        let unlisted = store.add(&kept, 1, "image/png", &png(1)).unwrap();
-        let orphan = store.add(&gone, 0, "image/png", &png(1)).unwrap();
+        let listed = store.add(&kept, &ImageId::fresh(), 0, "image/png", &png(1)).unwrap();
+        let unlisted = store.add(&kept, &ImageId::fresh(), 1, "image/png", &png(1)).unwrap();
+        let orphan = store.add(&gone, &ImageId::fresh(), 0, "image/png", &png(1)).unwrap();
         store.keep_only(&[(kept.clone(), vec![listed.clone()])]);
         assert!(store.read(&kept, &listed).is_ok());
         assert!(store.read(&kept, &unlisted).is_err());

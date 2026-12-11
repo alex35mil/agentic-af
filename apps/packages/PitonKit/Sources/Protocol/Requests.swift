@@ -37,8 +37,9 @@ public enum Request: Sendable, Hashable {
     case draftSave(key: String, target: DraftTarget, text: String, at: UInt64)
     /// Changes what a new session's draft is for.
     case draftRetarget(key: String, target: DraftTarget)
-    /// Adds an image to a draft, creating the draft for `target` when needed.
-    case draftAttach(key: String, target: DraftTarget, mimeType: String, data: Data, at: UInt64)
+    /// Adds an image to a draft as `image` (this client's id for it), creating the draft for `target` when needed. Sent
+    /// again with the same id, it adds nothing.
+    case draftAttach(key: String, image: String, target: DraftTarget, mimeType: String, data: Data, at: UInt64)
     /// Removes one image from a draft.
     case draftDetach(key: String, image: String)
     /// One image of a draft, with its data.
@@ -194,9 +195,10 @@ public enum Request: Sendable, Hashable {
             fields["target"] = target.json
             fields["text"] = .string(text)
             fields["at"] = .integer(Int64(at))
-        case .draftAttach(let key, let target, let mimeType, let data, let at):
+        case .draftAttach(let key, let image, let target, let mimeType, let data, let at):
             fields["type"] = .string("draft.attach")
             fields["draft"] = .string(key)
+            fields["image"] = .string(image)
             fields["target"] = target.json
             fields["mime_type"] = .string(mimeType)
             fields["data"] = .string(data.base64EncodedString())

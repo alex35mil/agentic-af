@@ -102,7 +102,8 @@ struct Run {
                         key: key, title: "Reading \(key)", items: conversation.items, paging: paging,
                         window: conversation.items.count)
                 })
-        let store = Store(endpoint: .remote(url: try await daemon.start()), client: "piton-bench", device: .mac)
+        let store = Store(
+            endpoint: .remote(url: try await daemon.start()), client: "piton-bench", device: .mac, unsent: .memory)
         store.start()
         let window = BenchWindow(store: store, session: LongConversation.session)
         await daemon.watched()

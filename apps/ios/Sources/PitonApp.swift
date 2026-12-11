@@ -51,7 +51,9 @@ struct RemoteRoot: View {
 
     init(url: URL, host: Binding<String>, port: Binding<Int>) {
         _store = State(
-            initialValue: Store(endpoint: .remote(url: url), client: UIDevice.current.name, device: .current))
+            initialValue: Store(
+                endpoint: .remote(url: url), client: UIDevice.current.name, device: .current,
+                unsent: .directory(UnsentStorage.device)))
         _host = host
         _port = port
     }
@@ -71,10 +73,22 @@ struct RemoteRoot: View {
                 switch phase {
                 // iOS suspends the app in the background, and its connection can die unnoticed meanwhile.
                 case .active: store.wake(.foreground)
-                case .inactive, .background: break
+                // Suspended soon after, and maybe ended: everything unsent goes to the device first, with the time a
+                // background task gives.
+                case .background: flushUnsent()
+                case .inactive: break
                 @unknown default: break
                 }
             }
+    }
+
+    private func flushUnsent() {
+        let store = store
+        let task = UIApplication.shared.beginBackgroundTask(withName: "piton.unsent")
+        Task {
+            await store.flushUnsent()
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        }
     }
 
     @ViewBuilder private var layout: some View {

@@ -12,7 +12,9 @@
     struct BlockThemeTests {
         private func highlighter() -> CodeHighlighter {
             CodeHighlighter(
-                Store(endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac))
+                Store(
+                    endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac,
+                    unsent: .memory))
         }
 
         private func look(_ appearance: Appearance) -> CodeBlockLook {

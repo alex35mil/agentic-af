@@ -63,9 +63,16 @@ public actor Connection {
     private let liveness: Liveness
     /// When the daemon was last heard: a line, or transfer progress.
     private var heard = ContinuousClock.now
-    /// Until when a large transfer (a write, or a reply that may be large) holds the probe back.
-    private var busyUntil: ContinuousClock.Instant?
+    /// Until when a large write holds the probe back: a message goes out whole, and a probe waits behind it, whether or
+    /// not the transport reports bytes moving while it's written.
+    private var writingUntil: ContinuousClock.Instant?
+    /// Until when a request whose reply may be large (an image) holds the probe back, for a transport that never
+    /// reports bytes moving.
+    private var replyUntil: ContinuousClock.Instant?
     private var lastTraffic = Traffic()
+    /// Whether the transport has reported bytes moving: then the reply's own progress keeps it alive, and the reply's
+    /// flat hold doesn't apply.
+    private var trafficReported = false
     /// Whether the last probe is out unanswered past `Liveness.unresponsiveAfter` (`Event.unresponsive` was sent).
     private var silent = false
     private var models: [SessionKey: SessionModel] = [:]
@@ -129,8 +136,18 @@ public actor Connection {
                 lastTraffic = traffic
                 heard = .now
             }
+            // Where the transport reports bytes moving, a large reply shows its own progress as it arrives: its flat hold
+            // applies only to a transport whose counts never move, so it never delays noticing a connection that died
+            // just after a large request (the phone, 2026-12-11 11:18:57). A write's hold always applies: whether the
+            // counts move during one message's write isn't known.
+            let reported = traffic.sent > 0 || traffic.received > 0
+            if reported && !trafficReported {
+                trafficReported = true
+                diagnostics.record("liveness.traffic_reported", detail: .info)
+            }
+            let holds = [writingUntil, trafficReported ? nil : replyUntil].compactMap { $0 }
             let oldest = writtenAt.values.min()
-            let check = liveness.next(now: .now, heard: heard, waitingSince: oldest, busyUntil: busyUntil)
+            let check = liveness.next(now: .now, heard: heard, waitingSince: oldest, busyUntil: holds.max())
             switch check {
             case .wait(let until):
                 // Short sleeps, so a transfer's progress and new requests are noticed.
@@ -149,7 +166,7 @@ public actor Connection {
         let flag = Task { [liveness] in
             try? await Task.sleep(for: liveness.unresponsiveAfter)
             guard !Task.isCancelled else { return }
-            await self.markSilent()
+            self.markSilent()
         }
         let alive = await transport.probe(within: liveness.answer, reason: reason)
         flag.cancel()
@@ -168,10 +185,16 @@ public actor Connection {
         continuation.yield(.unresponsive)
     }
 
+    /// What holds the probe back.
+    private enum Hold { case writing, reply }
+
     /// Holds the probe back while a large transfer takes its time.
-    private func holdProbe(for duration: Duration) {
+    private func holdProbe(for duration: Duration, _ hold: Hold) {
         let until = ContinuousClock.now + duration
-        busyUntil = max(busyUntil ?? until, until)
+        switch hold {
+        case .writing: writingUntil = max(writingUntil ?? until, until)
+        case .reply: replyUntil = max(replyUntil ?? until, until)
+        }
     }
 
     public func close() async {
@@ -185,7 +208,7 @@ public actor Connection {
     @discardableResult
     public func send(_ request: Request) async throws -> JSON {
         guard !finished else { throw RequestError.notSent }
-        if request.hasLargeReply { holdProbe(for: liveness.largeReply) }
+        if request.hasLargeReply { holdProbe(for: liveness.largeReply, .reply) }
         nextID += 1
         let id = "c\(nextID)"
         let json = request.json(id: id)
@@ -209,7 +232,7 @@ public actor Connection {
                 writtenAt[id] = .now
             }
             // A large message goes out whole, and a probe waits behind it.
-            holdProbe(for: liveness.allowance(forWriting: line.count))
+            holdProbe(for: liveness.allowance(forWriting: line.count), .writing)
             do {
                 try await transport.send(line)
                 diagnostics.record("rpc.written id=\(Self.name(id))")
@@ -289,11 +312,13 @@ public actor Connection {
         return try decode(draft, as: Draft.self)
     }
 
-    /// Adds an image to a draft (creating it for `target` when needed): the draft as kept.
-    public func attachImage(key: String, target: DraftTarget, mimeType: String, data: Data, at: UInt64) async throws
-        -> Draft
-    {
-        let reply = try await send(.draftAttach(key: key, target: target, mimeType: mimeType, data: data, at: at))
+    /// Adds image `image` to a draft (creating it for `target` when needed): the draft as kept. Sent again with the same
+    /// id, it adds nothing.
+    public func attachImage(
+        key: String, image: String, target: DraftTarget, mimeType: String, data: Data, at: UInt64
+    ) async throws -> Draft {
+        let reply = try await send(
+            .draftAttach(key: key, image: image, target: target, mimeType: mimeType, data: data, at: at))
         return try decode(reply["draft"], as: Draft.self)
     }
 

@@ -24,7 +24,9 @@
     @MainActor
     private func highlighter() -> CodeHighlighter {
         CodeHighlighter(
-            Store(endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac))
+            Store(
+                endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac,
+                unsent: .memory))
     }
 
     /// A vertical scroll over a code block (over its header, over its code, and from the code's text view up) goes to

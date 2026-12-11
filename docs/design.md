@@ -596,9 +596,12 @@ A Piton session is piton's own: it exists before pi does and after pi stops (`se
   checked as a new one is. New-session drafts are in the session list's `drafts`; a session's in its entry's `draft`.
   A message sent from a session's box ends its draft; a session's draft goes with it.
 - **Images** (`session/attachments.rs`): a draft's `images` are `[{id, mime_type, size}]` in order, each a file in
-  the state folder's `attachments/<draft key>/<id>` (owner-only). `draft.attach` adds one (base64; PNG, JPEG, GIF, or
-  WebP, what pi takes; at most 20 MB and 10 per draft, refused typed otherwise), creating the draft when it has none;
-  `draft.detach` removes one; `draft.image` returns one's data. Text saves leave them alone. They go to pi in its
+  the state folder's `attachments/<draft key>/<id>` (owner-only). `draft.attach {draft, image, target, mime_type,
+  data, at}` adds one (base64; PNG, JPEG, GIF, or WebP, what pi takes; at most 20 MB and 10 per draft, refused typed
+  otherwise) under `image`, the client's id for it (1 to 64 letters, digits, `-`, `_`), creating the draft when it has
+  none; sent again with an id the draft lists, it adds nothing and replies with the draft. `draft.detach` removes one;
+  an image or a draft already gone is done (the draft as kept, or none), so a removal sent again settles too.
+  `draft.image` returns one's data. Text saves leave them alone. They go to pi in its
   `images` field with the message: a live session's when `session.send` names the box's `draft`, a new session's
   first prompt (and every retry of it) from its draft. They're deleted with their draft (sent, emptied, deleted, its
   session gone), and at start the daemon deletes the files no kept draft lists. A first prompt of images only gets the
@@ -1420,9 +1423,16 @@ The store's link (`Sessions/Link.swift`) is one state: `offline` (no network; no
 `unconfirmed` (written, its reply lost), and each kind follows one rule, decided by the path the store sends it through:
 draft saves and outbox messages are sent again once the link is connected again (the daemon settles a repeat by key and
 time, or by message id); reads are retried once on the next connection; watches are redone by every reconnect; other
-changes fail, saying which of the two happened. A prompt box shows the host's refusals (`DraftRefusal`), not a text
-save lost to a drop: that one is sent again, and the link says what happened. An image attached or removed during a
-drop isn't kept yet: the box says it wasn't attached (or removed).
+changes fail, saying which of the two happened. A prompt box shows the host's refusals (`DraftRefusal`), not a change
+lost to a drop: that one is sent again, and the link says what happened.
+
+What the host hasn't confirmed is one queue in the store (`Sessions/UnsentWork.swift`), in the order the user made it:
+messages, images added to or removed from a box, and a box's text (the last save of each). It's delivered oldest
+first, one at a time, whenever the link is connected: the host gets a box's images before the message that sends them,
+and a message before the text typed after it in its box (sending ends the draft, so the box's earlier text saves go
+with it). An image added to a box shows at once, waiting, and is uploaded under its own id, so a repeat after a lost
+reply adds nothing; removing one that never left the device just drops it, and one whose upload went out is removed
+from the host too. The queue is kept on the device ("Client storage"), so it outlives the app.
 
 A connection can also drop after the daemon passed a message to pi but before the reply arrived (a phone losing signal),
 so the client can't tell whether it was delivered. The apps keep every message in an outbox until it's confirmed and,
@@ -2087,8 +2097,15 @@ decode into Rust sum types at the boundary; a value this binary doesn't know is 
 
 The hosts it connects to and this device's own client preferences in `UserDefaults`; the cached host values for
 this device;
-imported fonts in Application Support; the phone's log capture in its `settings.json`; durable unsent work (outbox,
-local drafts) as versioned Codable files in Application Support, moved aside when they don't decode.
+imported fonts in Application Support; the phone's log capture in its `settings.json`; unsent work ("Lost replies") in
+`Piton/Unsent/<hash of the endpoint>/` in Application Support (`Sessions/UnsentStorage.swift`), so the local socket
+and each remote address keep their own: `queue.json` (versioned) and each waiting image's data in `images/`. Messages
+and images are written when they're made, before they're sent; text only while the link isn't connected, and when the
+app leaves the foreground (iOS, in a background task) or quits (the Mac app waits for the write). Writes happen off the
+main thread, and the newest always wins. Answered entries leave the file, and an empty queue removes the folder. A
+file that doesn't decode or has another version is moved aside with its images, and the app starts with none. There's
+no host check: session keys are never reused, so a kept message for a session the host doesn't have is refused and
+stays in the outbox, not sent, for Retry or Discard.
 
 #### A new or second Mac
 
@@ -2920,8 +2937,8 @@ per target:
     failure is logged. A broken daemon can't be fixed by a deploy through itself, so it must never stay installed.
 - **Mac app.** Replacing it quits and relaunches Piton.app. That ends no session: the app reconnects and resumes
   every watched session from its last `seq`. Not gated by sessions. Gated by the app's outbox: a message not yet
-  confirmed lives only in the app's memory, so the app is replaced only when its outbox is empty (it reports this in
-  its hello and on change; an app that doesn't report it is replaced at once).
+  confirmed is kept on the device but waits until the relaunched app reconnects, so the app is replaced only when its
+  outbox is empty (it reports this in its hello and on change; an app that doesn't report it is replaced at once).
 - **iPhone, iPad.** Installing relaunches the app on the device, which ends nothing on the Mac. The device must be
   paired and reachable; otherwise the request is refused (`device_unavailable`). Gated like the Mac app when that
   device is connected to the daemon.

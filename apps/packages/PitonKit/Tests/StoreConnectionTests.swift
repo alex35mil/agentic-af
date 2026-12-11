@@ -25,8 +25,9 @@ private func daemon(_ rest: @escaping @Sendable (String, JSON) -> FakeTransport.
 }
 
 @MainActor
-private func store(_ fake: FakeConnector) -> Store {
-    Store(endpoint: endpoint, client: "test", device: .iphone, connector: fake.connector(fastLiveness))
+private func store(_ fake: FakeConnector, liveness: Liveness = fastLiveness, unsent: UnsentStorage = .memory) -> Store {
+    Store(
+        endpoint: endpoint, client: "test", device: .iphone, connector: fake.connector(liveness), unsent: unsent)
 }
 
 @Test @MainActor func connectedOnlyOnceTheSessionListArrived() async throws {
@@ -106,8 +107,9 @@ private func store(_ fake: FakeConnector) -> Store {
     #expect(store.lastError == Connection.RequestError.notSent.description)
 }
 
-/// A draft save lost with the connection is sent again after reconnecting, after the outbox.
-@Test @MainActor func aLostDraftSaveIsSentAgainAfterTheOutbox() async throws {
+/// Work lost with the connection goes again after reconnecting, in the order it was made: a text save typed before a
+/// message to another session goes first; one for the message's own session is dropped by it (sending ends the draft).
+@Test @MainActor func lostWorkGoesAgainInTheOrderItWasMade() async throws {
     let fake = daemon()
     let store = store(fake)
     store.start()
@@ -115,16 +117,21 @@ private func store(_ fake: FakeConnector) -> Store {
     try await until { store.link == .connected }
     let first = try #require(fake.last)
     await first.setSilent(true)
-    let save = Task { try await store.saveDraft(key: "k", target: .session(9), text: "typed", at: 5) }
-    let message = Task { store.send(1, text: "hello") }
-    await message.value
-    await #expect(throws: Connection.RequestError.self) { try await save.value }
+    // Not answered: the connection is dead.
+    let other = Task { try await store.saveDraft(key: "k", target: .session(9), text: "typed", at: 5) }
+    try await until { store.unsavedDrafts.count == 1 }
+    let own = Task { try await store.saveDraft(key: "box", target: .session(1), text: "hel", at: 6) }
+    try await until { store.unsavedDrafts.count == 2 }
+    store.send(1, text: "hello", at: 7)
+    await #expect(throws: Connection.RequestError.self) { try await other.value }
+    await #expect(throws: Connection.RequestError.self) { try await own.value }
     try await until("\(fake.transports.count)") { fake.transports.count == 2 }
     let second = fake.transports[1]
-    try await until { await second.count("draft.save") == 1 }
-    let order = await second.types().filter { $0 == "session.send" || $0 == "draft.save" }
-    #expect(order == ["session.send", "draft.save"])
     try await until { store.unsavedDrafts.isEmpty && store.outbox.isEmpty }
+    let order = await second.types().filter { $0 == "session.send" || $0 == "draft.save" }
+    #expect(order == ["draft.save", "session.send"])
+    let saved = await second.received.filter { $0.type == "draft.save" }.map { $0.json["draft"]?.string }
+    #expect(saved == ["k"], "the box's own save was ended by the send")
 }
 
 /// A message sent and a text saved while a probe is slow (unresponsive) go once the pong comes, on the same connection.
@@ -148,6 +155,25 @@ private func store(_ fake: FakeConnector) -> Store {
     #expect(fake.transports.count == 1, "the same connection")
     #expect(await transport.count("session.send") == 1)
     #expect(await transport.count("draft.save") == 1)
+}
+
+/// A watch lost with its connection (the phone, 2026-12-11 09:37:49: the drop came 20 ms after the watch was written)
+/// leaves no error: the reconnect watches again.
+@Test @MainActor func aLostWatchLeavesNoError() async throws {
+    let fake = daemon()
+    let store = store(fake)
+    store.start()
+    defer { store.stop() }
+    try await until { store.link == .connected }
+    // The first connection takes the watch and dies before answering it.
+    let first = try #require(fake.last)
+    await first.setAnswer { _, _ in .none }
+    store.watch(7)
+    try await until { await first.count("session.watch") == 1 }
+    await first.reset()
+    try await until { fake.transports.count == 2 && store.link == .connected }
+    try await until { await fake.transports[1].count("session.watch") == 1 }
+    #expect(store.lastError == nil)
 }
 
 /// The phone, 2026-12-10 23:13: a save and a message went out on a connection that had died unnoticed; once the drop
@@ -185,7 +211,7 @@ private func store(_ fake: FakeConnector) -> Store {
     // A slow answer window, so the replacement wins well before the probe fails.
     let liveness = Liveness(
         idle: .seconds(30), overdue: .seconds(30), answer: .seconds(2), replaceAfter: .milliseconds(40))
-    let store = Store(endpoint: endpoint, client: "test", device: .iphone, connector: fake.connector(liveness))
+    let store = store(fake, liveness: liveness)
     store.start()
     defer { store.stop() }
     try await until { store.link == .connected }
@@ -211,7 +237,7 @@ private func store(_ fake: FakeConnector) -> Store {
     let liveness = Liveness(
         idle: .seconds(30), overdue: .seconds(30), answer: .seconds(2), replaceAfter: .milliseconds(30),
         unresponsiveAfter: .milliseconds(300))
-    let store = Store(endpoint: endpoint, client: "test", device: .iphone, connector: fake.connector(liveness))
+    let store = store(fake, liveness: liveness)
     store.start()
     defer { store.stop() }
     try await until { store.link == .connected }

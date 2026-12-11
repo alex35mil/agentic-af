@@ -33,47 +33,6 @@ import UniformTypeIdentifiers
     #expect(none.defaults.model == nil && none.defaults.thinking == .medium)
 }
 
-/// A box's images: added in order (an upload shows until the host answers), limits checked before sending, removed one
-/// at a time, following the host's list, and a refusal shown without losing what's attached.
-@MainActor @Test func draftImagesFollowTheHost() async {
-    var hosted: [DraftImage] = []
-    var refuse = false
-    let images = DraftImages(
-        key: { "d1" }, target: .session(7),
-        attach: { key, target, mimeType, data in
-            if refuse { throw Connection.RequestError.refused("no") }
-            hosted.append(DraftImage(id: "i\(hosted.count)", mimeType: mimeType, size: data.count))
-            return try JSON.object([
-                "key": .string(key), "text": .string(""), "target": target.json, "updated_at": .integer(1),
-                "images": .array(
-                    hosted.map {
-                        .object([
-                            "id": .string($0.id), "mime_type": .string($0.mimeType), "size": .integer(Int64($0.size)),
-                        ])
-                    }),
-            ]).decode(Draft.self)
-        },
-        detach: { _, image in
-            hosted.removeAll { $0.id == image }
-            return nil
-        })
-    await images.add([("image/png", Data([1])), ("image/jpeg", Data([2, 3]))])
-    #expect(images.attached.map(\.mimeType) == ["image/png", "image/jpeg"])
-    #expect(images.uploading.isEmpty)
-    await images.add([("image/png", Data(count: AttachableImage.maxBytes + 1))])
-    #expect(images.problem != nil && images.count == 2, "too large: not sent")
-    refuse = true
-    await images.add([("image/png", Data([4]))])
-    #expect(
-        images.problem == .refused(DraftRefusal(message: "no")) && images.count == 2, "refused: what's attached stays")
-    images.sent()
-    #expect(images.problem == nil)
-    await images.remove(images.attached[0])
-    #expect(images.attached.isEmpty, "the host dropped the draft: nothing left")
-    images.follow([DraftImage(id: "x", mimeType: "image/gif", size: 1)])
-    #expect(images.attached.map(\.id) == ["x"])
-}
-
 /// The creation screen's status for every step: starting the agent and sending it the prompt read as one.
 @Test func everyStepHasItsStatus() {
     #expect(
@@ -117,26 +76,6 @@ import UniformTypeIdentifiers
     #expect(try #require(ImageSelection.all(count: 4)).afterRemoving(count: 4) == nil, "none left: back to the text")
     #expect(extended.clamped(count: 2)?.range == 1...1)
     #expect(extended.clamped(count: 0) == nil)
-}
-
-@MainActor @Test func removingSeveralImages() async {
-    var hosted = ["a", "b", "c"].map { DraftImage(id: $0, mimeType: "image/png", size: 1) }
-    let images = DraftImages(
-        key: { "d1" }, target: .session(7), attached: hosted,
-        attach: { _, _, _, _ in throw Connection.RequestError.refused("no") },
-        detach: { _, image in
-            hosted.removeAll { $0.id == image }
-            return try JSON.object([
-                "key": .string("d1"), "text": .string("t"), "updated_at": .integer(1),
-                "target": .object(["kind": .string("session"), "session": .integer(7)]),
-                "images": .array(
-                    hosted.map {
-                        .object(["id": .string($0.id), "mime_type": .string($0.mimeType), "size": .integer(1)])
-                    }),
-            ]).decode(Draft.self)
-        })
-    await images.remove(Array(images.attached.prefix(2)))
-    #expect(images.attached.map(\.id) == ["c"])
 }
 
 /// Every key on a selection of several: ⌫ and d both remove the whole range, ⇧→ extends past two, any other key ends
