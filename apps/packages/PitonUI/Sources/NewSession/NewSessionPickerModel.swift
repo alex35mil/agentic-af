@@ -1,20 +1,20 @@
 import PitonKit
 import SwiftUI
 
-/// The new-session flow as a selector: its pages built from the flow's steps (`NewSessionFlow`, which decides where
+/// The new-session flow as a picker: its pages built from the flow's steps (`NewSessionFlow`, which decides where
 /// things go) and what the host lists. The projects page (`ProjectsPage`) is the root when the flow starts there (New
 /// Session, the project on screen preselected, or any entry with none on screen); otherwise the flow opens the project
 /// on screen and its first step is the root. A project row's actions: its entry's first (↩: Continue, or an empty prompt, or its tracker), New Worker (⌘↩),
 /// Source (⌥↩), a tracker issue, and an existing worker (⌥⌘↩). The tracker step lists the project's items, Priority or
 /// Recent from the tabs, and searches the host as it's typed. The existing workers are a step too. Esc goes back one
 /// step the user took; on the root it closes. Change Project (⌘O, or the menu) shows the projects over any step. The
-/// trust question is a dialog over the selector (`trust`).
+/// trust question is a dialog over the picker (`trust`).
 @MainActor
 @Observable
 final class NewSessionPickerModel {
     let store: Store
     let steps: NewSessionFlow
-    let model: SelectorModel
+    let model: PickerModel
     let entry: NewSessionEntry
     /// The projects page, for the root or a Change Project step.
     private let projects: ProjectsPage
@@ -60,7 +60,7 @@ final class NewSessionPickerModel {
             host: .of(store), selected: start.project, startsOnProjects: start.startsOnProjects, open: open)
         self.steps = steps
         projects = ProjectsPage(store: store, shown: start.project)
-        model = SelectorModel(SelectorPage(title: "New Session", sections: [], status: .loading))
+        model = PickerModel(PickerPage(title: "New Session", sections: [], status: .loading))
         projects.actions = { [weak self] project in self?.projectActions(project) ?? [] }
         projects.changed = { [weak self] in self?.refreshProjects() }
         if start.startsOnProjects {
@@ -74,7 +74,7 @@ final class NewSessionPickerModel {
     }
 
     /// What the flow does first: an entry that skips ahead opens the project on screen straight where it goes (the
-    /// selector shows once there's a step to show: the tracker, the workers, the trust question); otherwise the
+    /// picker shows once there's a step to show: the tracker, the workers, the trust question); otherwise the
     /// projects load.
     func start() async {
         async let loading: Void = projects.load()
@@ -91,7 +91,7 @@ final class NewSessionPickerModel {
     }
 
     /// The flow has no page to show yet: it's opening the project on screen, or asking its trust question first (a
-    /// dialog of its own). The selector stays hidden meanwhile, so it doesn't flash before the prompt.
+    /// dialog of its own). The picker stays hidden meanwhile, so it doesn't flash before the prompt.
     var skipping: Bool {
         !steps.steps.contains { step in
             switch step {
@@ -108,7 +108,7 @@ final class NewSessionPickerModel {
 
     // MARK: Projects
 
-    /// Where the projects page sits in the selector's pages: the root, or a Change Project step over another step. The
+    /// Where the projects page sits in the picker's pages: the root, or a Change Project step over another step. The
     /// pages are the steps (trust isn't a page: it's a dialog over the step below, and always the top step).
     private var projectsDepth: Int? {
         steps.steps.lastIndex(of: .project)
@@ -123,7 +123,7 @@ final class NewSessionPickerModel {
     }
 
     /// The projects page; over another step (Change Project), leaving it goes back to that step.
-    private func projectsPage(depth: Int) -> SelectorPage {
+    private func projectsPage(depth: Int) -> PickerPage {
         let left: (@MainActor () -> Void)?
         if depth == 0 {
             left = nil
@@ -135,41 +135,41 @@ final class NewSessionPickerModel {
     }
 
     /// A project row's own actions: the entry's first (↩), then the other ways to start there.
-    private func projectActions(_ project: ProjectEntry) -> [SelectorAction] {
+    private func projectActions(_ project: ProjectEntry) -> [PickerAction] {
         // ↩ is the entry's: Continue, or straight to what the entry was for.
-        let first: SelectorAction =
+        let first: PickerAction =
             switch entry {
             case .steps:
-                SelectorAction("Continue", systemImage: "arrow.right") { [weak self] in self?.go(project, .next) }
+                PickerAction("Continue", systemImage: "arrow.right") { [weak self] in self?.go(project, .next) }
             case .emptySession:
-                SelectorAction("Empty Prompt", systemImage: "square.and.pencil") { [weak self] in
+                PickerAction("Empty Prompt", systemImage: "square.and.pencil") { [weak self] in
                     self?.go(project, .emptyPrompt)
                 }
             case .tracker(let list):
-                SelectorAction(
+                PickerAction(
                     list == .recent ? "Recent Tracker Items\u{2026}" : "Tracker Issue\u{2026}", systemImage: "checklist"
                 ) { [weak self] in self?.go(project, .tracker) }
             }
         var rest = [
-            SelectorAction("Empty Prompt in a New Worker", systemImage: "plus.square.on.square") { [weak self] in
+            PickerAction("Empty Prompt in a New Worker", systemImage: "plus.square.on.square") { [weak self] in
                 self?.go(project, .prompt(.newWorker))
             },
-            SelectorAction("Empty Prompt in the Source", systemImage: "folder") { [weak self] in
+            PickerAction("Empty Prompt in the Source", systemImage: "folder") { [weak self] in
                 self?.go(project, .prompt(.source))
             },
         ]
         switch entry {
         case .steps, .emptySession:
             rest.append(
-                SelectorAction("Tracker Issue\u{2026}", systemImage: "checklist") { [weak self] in
+                PickerAction("Tracker Issue\u{2026}", systemImage: "checklist") { [weak self] in
                     self?.go(project, .tracker)
                 })
         case .tracker:
             rest.append(
-                SelectorAction("Continue", systemImage: "arrow.right") { [weak self] in self?.go(project, .next) })
+                PickerAction("Continue", systemImage: "arrow.right") { [weak self] in self?.go(project, .next) })
         }
         rest.append(
-            SelectorAction(
+            PickerAction(
                 "In an Existing Worker\u{2026}", systemImage: "arrow.triangle.branch",
                 keymapAction: .newSessionExistingWorker
             ) { [weak self] in self?.go(project, .existingWorker) })
@@ -177,8 +177,8 @@ final class NewSessionPickerModel {
     }
 
     /// The flow's own menu entry on a step past the projects: the projects over it (its keymap action is ⌘O's).
-    private var changeProject: SelectorAction {
-        SelectorAction(
+    private var changeProject: PickerAction {
+        PickerAction(
             "Change Project\u{2026}", id: "change-project", systemImage: "shippingbox", keymapAction: .changeProject
         ) { [weak self] in self?.showProjects() }
     }
@@ -203,7 +203,7 @@ final class NewSessionPickerModel {
         let ticket = openings.begin()
         steps.selected = project.path
         let before = steps.steps.count
-        // Opening asks the host (trust, workflows, the tracker): the selector shows it's working meanwhile.
+        // Opening asks the host (trust, workflows, the tracker): the picker shows it's working meanwhile.
         model.working = true
         await steps.go(goal)
         // Esc closed the flow meanwhile: nothing to show.
@@ -217,7 +217,7 @@ final class NewSessionPickerModel {
         search?.cancel()
         for generation in [searches, trackerLoads, openings] { generation.end() }
         projects.end()
-        // An opening still in flight opens no prompt (its reply reaches the steps, not the selector).
+        // An opening still in flight opens no prompt (its reply reaches the steps, not the picker).
         steps.close()
         closed = true
     }
@@ -225,7 +225,7 @@ final class NewSessionPickerModel {
     /// The flow closed: an action that would switch to a session does nothing.
     private var closed = false
 
-    /// The flow's steps as the selector's pages, after an opening that started with `before` steps: a new step is
+    /// The flow's steps as the picker's pages, after an opening that started with `before` steps: a new step is
     /// pushed (the tracker, the workers); the trust question is a dialog over the step below; a failure shows on the
     /// projects.
     private func show(from before: Int) {
@@ -265,7 +265,7 @@ final class NewSessionPickerModel {
 
     /// A step's page: the flow's first step replaces the empty placeholder it opened with; any other is pushed over the
     /// page below.
-    private func place(_ page: SelectorPage) {
+    private func place(_ page: PickerPage) {
         if steps.steps.count == 1 {
             model.update(page)
         } else {
@@ -290,7 +290,7 @@ final class NewSessionPickerModel {
     /// The tracker step: the tab's list (Priority or Recent), both fetched at once. A query filters both lists' items
     /// at once (an item in both shows once); the host's search, after a pause, adds what they don't have, below. A
     /// reference or a pasted link finds its item even when a worker is for it.
-    private func trackerPage(_ opened: OpenedProject) -> SelectorPage {
+    private func trackerPage(_ opened: OpenedProject) -> PickerPage {
         let searching = !trackerQuery.trimmingCharacters(in: .whitespaces).isEmpty
         var problems: [String] = []
         var loading = false
@@ -310,10 +310,10 @@ final class NewSessionPickerModel {
         let shown = items(lists[list])
         // The other tab's items: searched too, not shown without a query.
         let other = items(lists[list == .priority ? .recent : .priority])
-        var sections = [SelectorSection(nil, items: shown.map(trackerItem))]
+        var sections = [PickerSection(nil, items: shown.map(trackerItem))]
         if searching {
             sections.append(
-                SelectorSection(
+                PickerSection(
                     nil,
                     items: other.map(trackerItem).map { row in
                         var row = row
@@ -336,22 +336,22 @@ final class NewSessionPickerModel {
         }
         var seen = Set<String>()
         let unique = problems.filter { seen.insert($0).inserted }
-        let status: SelectorStatus =
+        let status: PickerStatus =
             if let first = unique.first {
                 .failed(unique.count > 1 ? unique.joined(separator: "; ") : first)
             } else if loading {
                 .loading
             } else { .ready }
-        return SelectorPage(
+        return PickerPage(
             title: opened.name, placeholder: "Filter, search, #12, or paste a link", sections: sections,
-            search: .combined(found: SelectorSection("From the tracker", items: more.map(trackerItem))) {
+            search: .combined(found: PickerSection("From the tracker", items: more.map(trackerItem))) {
                 [weak self] query in self?.searchTracker(opened, query)
             },
             status: status,
             // What the step offers besides an item: an empty session for the project, another project (the tabs switch
             // with ← →).
             menu: [
-                SelectorAction("New Empty Session", id: "empty", systemImage: "square.and.pencil") { [weak self] in
+                PickerAction("New Empty Session", id: "empty", systemImage: "square.and.pencil") { [weak self] in
                     self?.steps.emptyPrompt()
                 },
                 changeProject,
@@ -365,8 +365,8 @@ final class NewSessionPickerModel {
                 trackerLoads.end()
                 _ = steps.back()
             },
-            tabs: SelectorTabs(
-                [TrackerList.priority, .recent].map { SelectorTab(id: $0.rawValue, title: Self.title($0)) },
+            tabs: PickerTabs(
+                [TrackerList.priority, .recent].map { PickerTab(id: $0.rawValue, title: Self.title($0)) },
                 current: list.rawValue,
                 switched: { [weak self] id in
                     guard let which = TrackerList(rawValue: id) else { return }
@@ -386,7 +386,7 @@ final class NewSessionPickerModel {
         model.update(trackerPage(opened))
     }
 
-    private func trackerItem(_ item: TrackerItem) -> SelectorItem {
+    private func trackerItem(_ item: TrackerItem) -> PickerItem {
         var details: [String] = []
         switch item.kind {
         case .epic: details.append("Epic")
@@ -397,9 +397,9 @@ final class NewSessionPickerModel {
         case .set(let name, _): details.append(name)
         case .unset: break
         }
-        var accessories: [SelectorAccessory] = []
+        var accessories: [PickerAccessory] = []
         if let priority = item.priority { accessories.append(.badge(priority, .quiet)) }
-        let actions: [SelectorAction]
+        let actions: [PickerAction]
         if let worker = item.worker {
             // A worker is for it already: its session, else a new one there.
             accessories.insert(.badge("In a worker", .info), at: 0)
@@ -408,15 +408,15 @@ final class NewSessionPickerModel {
             actions =
                 [
                     // ↩ starts at once with the item's prompt; ⌘↩ opens it to edit first.
-                    SelectorAction("Start", systemImage: "play") { [weak self] in
+                    PickerAction("Start", systemImage: "play") { [weak self] in
                         self?.steps.chose(item: item, sending: .now)
                     },
-                    SelectorAction("Edit Prompt", systemImage: "square.and.pencil") { [weak self] in
+                    PickerAction("Edit Prompt", systemImage: "square.and.pencil") { [weak self] in
                         self?.steps.chose(item: item, sending: .afterEditing)
                     },
                 ] + Self.linkActions(item)
         }
-        return SelectorItem(
+        return PickerItem(
             id: item.id, title: item.title,
             subtitle: ([item.reference].compactMap { $0 } + details).joined(separator: " \u{00b7} "),
             systemImage: item.kind == .pullRequest ? "arrow.triangle.pull" : "circle.dotted",
@@ -425,7 +425,7 @@ final class NewSessionPickerModel {
 
     /// An item's pages, grouped in ⌘K: its own (the issue's or pull request's, the Linear item's) and, when it's on the
     /// GitHub Project board, its board pane. Each opens in the browser or copies; all read with the item, no request.
-    private static func linkActions(_ item: TrackerItem) -> [SelectorAction] {
+    private static func linkActions(_ item: TrackerItem) -> [PickerAction] {
         let page: String =
             switch item.kind {
             case .pullRequest: "Pull Request"
@@ -435,10 +435,10 @@ final class NewSessionPickerModel {
         if let board = item.boardURL { links.append(("Project Board", board, "rectangle.split.3x1")) }
         return links.flatMap { title, url, symbol in
             [
-                SelectorAction("Open \(title) Page", id: "open.\(title)", systemImage: symbol, group: "Links") {
+                PickerAction("Open \(title) Page", id: "open.\(title)", systemImage: symbol, group: "Links") {
                     Browser.open(url)
                 },
-                SelectorAction("Copy \(title) Link", id: "copy.\(title)", systemImage: "link", group: "Links") {
+                PickerAction("Copy \(title) Link", id: "copy.\(title)", systemImage: "link", group: "Links") {
                     Pasteboard.copy(url)
                 },
             ]
@@ -446,16 +446,16 @@ final class NewSessionPickerModel {
     }
 
     /// An item's worker's actions: switch to its session (the most recent one there), and a new session in it.
-    private func workerActions(_ worker: String) -> [SelectorAction] {
+    private func workerActions(_ worker: String) -> [PickerAction] {
         let name = URL(fileURLWithPath: worker).lastPathComponent
-        let newSession = SelectorAction("New Session in \(name)", systemImage: "plus.square.on.square") {
+        let newSession = PickerAction("New Session in \(name)", systemImage: "plus.square.on.square") {
             [weak self] in self?.steps.newSession(inWorker: name)
         }
         let latest = store.sessions
             .filter { $0.workspace == worker }
             .max { $0.updatedAt < $1.updatedAt }
         guard let latest else { return [newSession] }
-        let show = SelectorAction("Switch to Its Session", systemImage: "arrow.right.circle") { [weak self] in
+        let show = PickerAction("Switch to Its Session", systemImage: "arrow.right.circle") { [weak self] in
             guard let self, !closed else { return }
             showSession(latest.key)
         }
@@ -542,18 +542,18 @@ final class NewSessionPickerModel {
 
     // MARK: Workers
 
-    private func workersPage(_ workers: [ProjectWorker]) -> SelectorPage {
-        SelectorPage(
+    private func workersPage(_ workers: [ProjectWorker]) -> PickerPage {
+        PickerPage(
             title: "Existing Worker", placeholder: "Search workers",
             sections: [
-                SelectorSection(
+                PickerSection(
                     nil,
                     items: workers.map { worker in
-                        SelectorItem(
+                        PickerItem(
                             id: worker.path, title: worker.label.isEmpty ? worker.name : worker.label,
                             subtitle: worker.name, systemImage: "arrow.triangle.branch", keywords: [worker.name],
                             actions: [
-                                SelectorAction("Open Prompt") { [weak self] in self?.steps.chose(worker: worker) }
+                                PickerAction("Open Prompt") { [weak self] in self?.steps.chose(worker: worker) }
                             ])
                     })
             ],

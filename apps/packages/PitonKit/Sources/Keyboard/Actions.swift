@@ -6,8 +6,8 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     case app
     case sessionList = "session_list"
     case conversation
-    /// Any selector: a search over a list with its actions (the command palette, the new-session flow).
-    case selector
+    /// Any picker: a search over a list with its actions (the command palette, the new-session flow).
+    case picker
     /// A prompt box with keyboard focus: a new session's, a failed first run's, a live session's (inside its
     /// conversation).
     case prompt
@@ -18,7 +18,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
     public var parent: KeymapContext? {
         switch self {
         case .app: nil
-        case .sessionList, .conversation, .selector, .inspector: .app
+        case .sessionList, .conversation, .picker, .inspector: .app
         // A live session's box is in its conversation; a new session's box has no conversation around it, and the
         // conversation's bindings apply to any box all the same.
         case .prompt: .conversation
@@ -41,7 +41,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         // The composer.
         case .conversation: true
         // Its search field has focus.
-        case .selector: true
+        case .picker: true
         // The box's text.
         case .prompt: true
         // A diagram: nothing to type in.
@@ -60,7 +60,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         guard !chord.hasCommandModifier, !chord.key.isFunctionKey, acceptsText else { return false }
         switch self {
         case .prompt: return chord != KeyChord(.return) && !action.passesThroughWhenUnavailable
-        case .app, .sessionList, .conversation, .selector, .inspector: return true
+        case .app, .sessionList, .conversation, .picker, .inspector: return true
         }
     }
 
@@ -69,7 +69,7 @@ public enum KeymapContext: String, CaseIterable, Sendable, Hashable {
         case .app: "Everywhere"
         case .sessionList: "Session list"
         case .conversation: "Conversation"
-        case .selector: "Selectors"
+        case .picker: "Pickers"
         case .prompt: "Prompt box"
         case .inspector: "Inspector"
         }
@@ -103,17 +103,17 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
     case switchSession = "switch_session"
     case nextSession = "next_session"
     case previousSession = "previous_session"
-    /// A selector's selected row: its second action (the first is ↩).
-    case selectorSecondary = "selector_secondary"
-    /// A selector's selected row: its third action.
-    case selectorTertiary = "selector_tertiary"
-    /// A selector's selected row: every action, in a menu.
-    case selectorActions = "selector_actions"
-    /// A selector's own menu: what it offers besides the rows (filters, other places), when it has one.
-    case selectorMenu = "selector_menu"
-    /// The prompt box's model picker, opened.
+    /// A picker's selected row: its second action (the first is ↩).
+    case pickerSecondary = "picker_secondary"
+    /// A picker's selected row: its third action.
+    case pickerTertiary = "picker_tertiary"
+    /// A picker's selected row: every action, in a menu.
+    case pickerActions = "picker_actions"
+    /// A picker's own menu: what it offers besides the rows (filters, other places), when it has one.
+    case pickerMenu = "picker_menu"
+    /// The prompt box's model select, opened.
     case changeModel = "change_model"
-    /// The prompt box's thinking-level picker, opened.
+    /// The prompt box's thinking-level select, opened.
     case changeThinking = "change_thinking"
     /// The prompt box's file picker for images.
     case attachImages = "attach_images"
@@ -165,10 +165,10 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .switchSession: "Switch Session…"
         case .nextSession: "Next Session"
         case .previousSession: "Previous Session"
-        case .selectorSecondary: "Second Action"
-        case .selectorTertiary: "Third Action"
-        case .selectorActions: "Show Actions"
-        case .selectorMenu: "Show Menu"
+        case .pickerSecondary: "Second Action"
+        case .pickerTertiary: "Third Action"
+        case .pickerActions: "Show Actions"
+        case .pickerMenu: "Show Menu"
         case .changeModel: "Change Model…"
         case .changeThinking: "Change Thinking Level…"
         case .attachImages: "Attach Images…"
@@ -196,9 +196,9 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
             .refreshCredentials, .commandPalette, .switchSession, .nextSession, .previousSession:
             .app
-        case .newSessionExistingWorker, .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions,
-            .selectorMenu:
-            .selector
+        case .newSessionExistingWorker, .changeProject, .pickerSecondary, .pickerTertiary, .pickerActions,
+            .pickerMenu:
+            .picker
         case .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit:
             .prompt
         case .scrollLineUp, .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
@@ -214,7 +214,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .renameSession, .stopSession,
             .refreshCredentials, .commandPalette, .switchSession, .nextSession, .previousSession,
             .newSessionExistingWorker,
-            .changeProject, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu, .changeModel,
+            .changeProject, .pickerSecondary, .pickerTertiary, .pickerActions, .pickerMenu, .changeModel,
             .changeThinking,
             .attachImages, .focusImages, .steer, .followUp, .editQueued, .cancelEdit, .scrollLineUp, .scrollLineDown,
             .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse, .scrollToLastResponse,
@@ -231,7 +231,7 @@ public enum AppAction: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .editQueued, .cancelEdit: true
         case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent, .newSessionExistingWorker,
             .changeProject, .renameSession, .stopSession, .refreshCredentials, .commandPalette, .switchSession,
-            .nextSession, .previousSession, .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu,
+            .nextSession, .previousSession, .pickerSecondary, .pickerTertiary, .pickerActions, .pickerMenu,
             .changeModel, .changeThinking, .attachImages, .focusImages, .steer, .followUp, .scrollLineUp,
             .scrollLineDown, .scrollLinesUp, .scrollLinesDown, .scrollToBottom, .scrollToFirstResponse,
             .scrollToLastResponse, .closeInspector, .toggleInspectorView, .copyInspected:

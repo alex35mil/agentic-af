@@ -62,7 +62,7 @@ public struct ClientPreferences {
             guard let setting = state.setting(.client, preference.key) else { continue }
             switch setting.value {
             case .string(let value): defaults.set(value, forKey: preference.cacheKey)
-            // Families in order of preference, as a theme writes them: the picker shows the first.
+            // Families in order of preference, as a theme writes them: the select shows the first.
             case .array(let families):
                 if case .string(let first)? = families.first {
                     defaults.set(first, forKey: preference.cacheKey)

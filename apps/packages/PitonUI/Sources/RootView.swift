@@ -125,7 +125,7 @@ public struct RootView: View {
         }
         // Every modal joins the window's modal stack, so Esc and ⌘W close the topmost one. Inside `.environment` below:
         // they read the handler from it.
-        // The new-session flow, a selector over the window like the palette: it joins the modal stack itself.
+        // The new-session flow, a picker over the window like the palette: it joins the modal stack itself.
         .overlay {
             if let start = actions.picking {
                 NewSessionPicker(store: store, start: start) { chosen in
@@ -159,23 +159,23 @@ public struct RootView: View {
         }
         .modalDismissal(isPresented: actions.refreshingCredentials) { actions.refreshingCredentials = false }
         .overlay {
-            // It joins the modal stack itself (`PitonSelector`), under the id its key handling checks.
+            // It joins the modal stack itself (`PitonPicker`), under the id its key handling checks.
             if let path = actions.palette {
                 CommandPalette(handler: actions, path: path)
             }
         }
         .overlay {
-            // The session picker (⌘T), a selector like the palette: it joins the modal stack itself.
+            // The session picker (⌘T), a picker like the palette: it joins the modal stack itself.
             if actions.switchingSession {
                 SessionPicker(handler: actions)
             }
         }
-        // A picker's menu (the prompt box's model, thinking, where it runs), over everything.
+        // A select's menu (the prompt box's model, thinking, where it runs), over everything.
         .windowMenu(actions.menu) { actions.menu = nil }
         // A tooltip, over everything but never in the way of a click.
         .windowTooltip(actions.tooltip)
         // A question over everything (the trust question, a new worker's protected files): over the sidebar and any
-        // selector too.
+        // picker too.
         .windowDialog(actions.dialog)
         #if os(iOS)
             // Over the whole app, without a sheet: the conversation shows through as a swipe down fades the backdrop.

@@ -122,7 +122,7 @@ extension ResolvedTheme {
     }()
 }
 
-/// A theme as the pickers list it.
+/// A theme as the selects list it.
 public struct ThemeSummary: Codable, Sendable, Hashable, Identifiable {
     public struct Palette: Codable, Sendable, Hashable, Identifiable {
         public let id: String

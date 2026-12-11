@@ -580,7 +580,7 @@ pub static TOKENS: &[Token] = &[
         "corner.round.m",
         Length,
         "4",
-        "An overlay's corner radius (the command palette, a selector), when corners are round.",
+        "An overlay's corner radius (the command palette, a picker), when corners are round.",
     ),
     token(
         "corner.round.s",
@@ -598,7 +598,7 @@ pub static TOKENS: &[Token] = &[
         "corner.chamfer.m",
         Length,
         "8",
-        "An overlay's corner cut (the command palette, a selector), when corners are chamfered.",
+        "An overlay's corner cut (the command palette, a picker), when corners are chamfered.",
     ),
     token(
         "corner.chamfer.s",
@@ -690,7 +690,7 @@ pub static TOKENS: &[Token] = &[
         "0.14",
         "How strongly a role tints a badge's or a banner's background, 0...1.",
     ),
-    // Rows: lists, menus, selectors. Each state is layers: a zero width or a transparent color is off.
+    // Rows: lists, menus, pickers. Each state is layers: a zero width or a transparent color is off.
     token(
         "row.padding.horizontal",
         Length,
@@ -909,31 +909,31 @@ pub static TOKENS: &[Token] = &[
         "overlay.width",
         Length,
         "\"{font.body.size} * 36\"",
-        "An overlay's width: the command palette, a selector.",
+        "An overlay's width: the command palette, a picker.",
     ),
     token(
         "overlay.background",
         Color,
         "\"{color.surface.overlay}\"",
-        "The command palette's and a selector's background.",
+        "The command palette's and a picker's background.",
     ),
     token(
         "menu.background",
         Color,
         "\"lighten({color.surface.overlay}, 4%)\"",
-        "A menu's background: a step above the selector it opens over, so its edges show.",
+        "A menu's background: a step above the picker it opens over, so its edges show.",
     ),
     token(
-        "selector.rows.min",
+        "picker.rows.min",
         Number,
         "3",
-        "A selector's list is at least this many rows tall, so a short list doesn't jump as it narrows.",
+        "A picker's list is at least this many rows tall, so a short list doesn't jump as it narrows.",
     ),
     token(
-        "selector.height",
+        "picker.height",
         Number,
         "0.9",
-        "A selector grows with its rows up to this share of the window's height, its offset from the top included; past it, its list scrolls.",
+        "A picker grows with its rows up to this share of the window's height, its offset from the top included; past it, its list scrolls.",
     ),
     token(
         "menu.rows.max",
@@ -975,7 +975,7 @@ pub static TOKENS: &[Token] = &[
         "prompt.control.height",
         Length,
         "28",
-        "The height of every control in a prompt box's buttons row: its pickers and its buttons alike.",
+        "The height of every control in a prompt box's buttons row: its selects and its buttons alike.",
     ),
     token(
         "prompt.control.background",

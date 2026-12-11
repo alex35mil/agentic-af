@@ -39,7 +39,7 @@ public final class ActionHandler {
     var refreshingCredentials = false
     /// The dialog over the whole window, while one is open (`.windowDialog` draws it).
     var dialog: WindowDialog?
-    /// A picker's open menu, over the whole window (`.windowMenu` draws it).
+    /// A select's open menu, over the whole window (`.windowMenu` draws it).
     var menu: WindowMenu?
     /// The tooltip shown, over the whole window (`.windowTooltip` draws it).
     var tooltip: WindowTooltip?
@@ -129,14 +129,14 @@ public final class ActionHandler {
         case .commandPalette: return palette == nil
         case .switchSession: return !switchingSession && !store.switchable.isEmpty
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
-        // The open selector's: it runs them while it's the topmost modal.
-        case .selectorSecondary, .selectorTertiary, .selectorActions, .selectorMenu:
-            return activeSelector != nil
-        // A selector row's own action (the new-session project's existing worker), when the selected row has it; a
+        // The open picker's: it runs them while it's the topmost modal.
+        case .pickerSecondary, .pickerTertiary, .pickerActions, .pickerMenu:
+            return activePicker != nil
+        // A picker row's own action (the new-session project's existing worker), when the selected row has it; a
         // page's own (the new-session flow's Change Project), when the page has it.
         case .newSessionExistingWorker, .changeProject:
-            return activeSelector?.model.action(for: action) != nil
-        // The box on the focus path: its pickers and its file picker, unless a menu or a modal is open.
+            return activePicker?.model.action(for: action) != nil
+        // The box on the focus path: its selects and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
         // The box on the focus path sends, unless a menu or a modal is open.
         case .steer, .followUp: return modals.isEmpty && menu == nil
@@ -160,7 +160,7 @@ public final class ActionHandler {
         case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
         case .newSessionFromTracker: picking = PickerStart(entry: .tracker(.priority), project: shownProject)
         case .newSessionFromRecent: picking = PickerStart(entry: .tracker(.recent), project: shownProject)
-        case .newSessionExistingWorker, .changeProject: activeSelector?.model.run(action)
+        case .newSessionExistingWorker, .changeProject: activePicker?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
         case .refreshCredentials: refreshingCredentials = true
@@ -168,10 +168,10 @@ public final class ActionHandler {
         case .switchSession: switchingSession = true
         case .nextSession: moveSelection(by: 1)
         case .previousSession: moveSelection(by: -1)
-        case .selectorSecondary: activeSelector?.model.run(.secondary)
-        case .selectorTertiary: activeSelector?.model.run(.tertiary)
-        case .selectorActions: activeSelector?.model.open(.actions)
-        case .selectorMenu: activeSelector?.model.open(.selector)
+        case .pickerSecondary: activePicker?.model.run(.secondary)
+        case .pickerTertiary: activePicker?.model.run(.tertiary)
+        case .pickerActions: activePicker?.model.open(.actions)
+        case .pickerMenu: activePicker?.model.open(.picker)
         case .changeModel: promptRequests.model += 1
         case .changeThinking: promptRequests.thinking += 1
         case .attachImages: promptRequests.images += 1
@@ -261,54 +261,54 @@ public final class ActionHandler {
         selected = .newSession(NewPrompt(session: session))
     }
 
-    /// The open selectors, in the order they opened, each with its modal id: the topmost one, while no other modal is
-    /// over it, takes the selector's keys.
-    private var selectors: [(id: UUID, model: SelectorModel, close: () -> Void)] = []
+    /// The open pickers, in the order they opened, each with its modal id: the topmost one, while no other modal is
+    /// over it, takes the picker's keys.
+    private var pickers: [(id: UUID, model: PickerModel, close: () -> Void)] = []
 
-    /// The selector the keys go to: the last opened, when it's the topmost modal.
-    var activeSelector: (model: SelectorModel, close: () -> Void)? {
-        guard let top = selectors.last, modals.topID == top.id else { return nil }
+    /// The picker the keys go to: the last opened, when it's the topmost modal.
+    var activePicker: (model: PickerModel, close: () -> Void)? {
+        guard let top = pickers.last, modals.topID == top.id else { return nil }
         return (top.model, top.close)
     }
 
-    /// A selector opening (its modal id is the one it joined the modal stack with).
-    func register(selector model: SelectorModel, id: UUID, close: @escaping () -> Void) {
-        selectors.removeAll { $0.id == id }
-        selectors.append((id, model, close))
+    /// A picker opening (its modal id is the one it joined the modal stack with).
+    func register(picker model: PickerModel, id: UUID, close: @escaping () -> Void) {
+        pickers.removeAll { $0.id == id }
+        pickers.append((id, model, close))
     }
 
-    func unregister(selector id: UUID) {
-        selectors.removeAll { $0.id == id }
+    func unregister(picker id: UUID) {
+        pickers.removeAll { $0.id == id }
     }
 
-    /// A key while a selector is on top, before the modal stack and the keymap: Esc closes its menu, else steps back,
+    /// A key while a picker is on top, before the modal stack and the keymap: Esc closes its menu, else steps back,
     /// else closes it; ⌘W closes its menu, else closes it; its context's bindings (⌘↩, ⌥↩, ⌘K, ⇧⌘K) run its actions. ↩ and the
-    /// arrows are its view's own (the search field's). True when the key was the selector's.
-    func pressInSelector(_ chord: KeyChord) -> Bool {
-        guard let selector = activeSelector, !ShortcutRecording.shared.isRecording else { return false }
+    /// arrows are its view's own (the search field's). True when the key was the picker's.
+    func pressInPicker(_ chord: KeyChord) -> Bool {
+        guard let picker = activePicker, !ShortcutRecording.shared.isRecording else { return false }
         if chord == KeyChord(.escape) {
-            switch selector.model.back() {
+            switch picker.model.back() {
             case .closedMenu, .steppedBack: break
-            case .close: selector.close()
+            case .close: picker.close()
             }
             return true
         }
         if chord == KeyChord(.w, [.command]) {
-            switch selector.model.menu {
-            case .some: selector.model.closeMenu()
-            case nil: selector.close()
+            switch picker.model.menu {
+            case .some: picker.model.closeMenu()
+            case nil: picker.close()
             }
             return true
         }
         // → and ← while the query is empty: a tree row opens or closes, else the page's tabs switch. Here, before the
         // search field's editor takes them for the caret; with a query they're the caret's.
         if chord == KeyChord(.right) || chord == KeyChord(.left) {
-            return selector.model.horizontal(forward: chord == KeyChord(.right))
+            return picker.model.horizontal(forward: chord == KeyChord(.right))
         }
-        let path = KeymapContext.selector.path
+        let path = KeymapContext.picker.path
         switch keymap.resolve(KeySequence(chord), on: path) {
-        // A selector's key runs only where it can (⌥⌘↩ on a project row); elsewhere it passes on.
-        case .action(let action) where action.context == .selector && canRun(action, on: path):
+        // A picker's key runs only where it can (⌥⌘↩ on a project row); elsewhere it passes on.
+        case .action(let action) where action.context == .picker && canRun(action, on: path):
             perform(action, on: path)
             return true
         case .action, .prefix, .off, .unbound:
@@ -516,7 +516,7 @@ struct PickerStart: Identifiable, Hashable {
 enum NewSessionEntry: Hashable {
     /// The projects (the one on screen selected), ↩ continuing where the host says.
     case steps
-    /// An empty prompt for the project on screen, without the selector; with none, the projects, ↩ opening one.
+    /// An empty prompt for the project on screen, without the picker; with none, the projects, ↩ opening one.
     case emptySession
     /// The tracker step for the project on screen, on `list`; with none, the projects, ↩ going to their tracker.
     case tracker(TrackerList)
@@ -530,7 +530,7 @@ extension View {
         modifier(ModalDismissal(isPresented: isPresented, given: nil, close: close))
     }
 
-    /// The same, under the modal id the caller holds: a selector registers that id with the handler, which hands it
+    /// The same, under the modal id the caller holds: a picker registers that id with the handler, which hands it
     /// keys only while it's the topmost modal.
     func modalDismissal(isPresented: Bool, id: UUID, close: @escaping () -> Void) -> some View {
         modifier(ModalDismissal(isPresented: isPresented, given: id, close: close))

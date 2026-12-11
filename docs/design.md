@@ -1048,7 +1048,7 @@ of its Epic). The apps place a top-level group where its first session would be 
 decide nothing else; a group is one list row, so a grouped card stops through its context menu (no swipe of its own on
 touch); a project's stopped sessions fold inside groups too, and the next and previous session actions move through the cards in the order drawn.
 
-Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a selector over the live sessions
+Switch Session (⌘T, `switch_session`, also in the Go menu and the palette) opens a picker over the live sessions
 and the drafts of sessions not created yet, where the order does follow state: needing input first, then drafts, then
 working, then idle; within each, the latest activity first (a live session's `active_at`, a draft's last edit)
 (`Store.switchable`). Stopping, creating, failed, and stopped sessions aren't offered. Each row is the session's title
@@ -1057,21 +1057,21 @@ its status (or Draft) on the right in the status's color; a search matches the t
 and the reference. ↩ shows the session or opens the draft. The list is taken as the picker opens, so rows don't move
 while choosing.
 
-New Session (⌘N) opens the new-session flow, built for a new worker, as a selector: favorites and recent projects (the
+New Session (⌘N) opens the new-session flow, built for a new worker, as a picker: favorites and recent projects (the
 project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
 its folders closed: → opens a folder and ← closes it, ← on a project selects its folder, a click on a chevron
-toggles it. A project listed above shows in the tree only inside an open folder. Every selector grows with its rows up
-to `selector.height` of the window, then scrolls. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
+toggles it. A project listed above shows in the tree only inside an open folder. Every picker grows with its rows up
+to `picker.height` of the window, then scrolls. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
 under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row, ↩
 continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an empty prompt in a
-new worker or the source, ⌥⌘↩ (`new_session_existing_worker`, in the `selector` context) one in an existing worker,
+new worker or the source, ⌥⌘↩ (`new_session_existing_worker`, in the `picker` context) one in an existing worker,
 and ⌘K lists them all. Two more entries skip ahead for the project on screen: New Empty Session (⇧⌘N,
 `new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
 `next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step, on
 Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with ↩
 doing that instead of Continue. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
 step the user took, and on the root closes the flow, so a flow that skipped ahead never shows the projects on Esc
-(cancelling the trust question there closes it too). Change Project (⌘O in the `selector` context, `change_project`,
+(cancelling the trust question there closes it too). Change Project (⌘O in the `picker` context, `change_project`,
 also in a step's ⇧⌘K menu) shows the projects over the current step; choosing one goes on as the entry does, and Esc
 returns to the step below. The tracker step has two tabs next to its field, Priority and Recent (with incoming
 pull requests), both fetched at once: → and ← switch them while the field is empty. Its menu (⇧⌘K) offers New
@@ -1083,7 +1083,7 @@ runs). An item's ↩ (Start) creates its session at once from the item's `prompt
 (a failure leaves the text in the box with the error); ⌘↩ (Edit Prompt) opens the prompt to edit first. `#12`,
 `ENG-12`, or a pasted link finds its item even when a worker is for it: that row's ↩ switches to the
 worker's latest session, and its second action opens a new session in that worker. It lists items only: an empty
-prompt is New Empty Session's or a project row's ⌘↩. A line under the selector's field sweeps while it waits on the
+prompt is New Empty Session's or a project row's ⌘↩. A line under the picker's field sweeps while it waits on the
 host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no conversation yet, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it.
@@ -1195,7 +1195,7 @@ alone never does: a lazy conversation shifts its own offset as items measure the
 end as a scroll comes to rest would otherwise leave it short. The end is `content − containerSize`: SwiftUI's container
 size is already without the toolbar's inset. A conversation shorter than its frame is never scrolled: scrolling it anyway
 fed back into layout until AppKit gave up on the window. On touch with
-no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a picker)
+no hardware keyboard, a tap on the box's controls doesn't raise the on-screen keyboard, and a short menu (+, a select)
 doesn't take focus, so the keyboard stays as it was while it's open; with a hardware keyboard (an iPad's), menus take
 the arrows and ↩ as on the Mac. Without a hardware keyboard, a tap anywhere on the history hides the on-screen
 keyboard at once (a control tapped still does its own thing), and so does a drag that starts in the history once the
@@ -1203,10 +1203,10 @@ finger reaches the box or anything below it, the keyboard included (`KeyboardDis
 the history's own gestures; SwiftUI's tap waited out a possible double tap over selectable text, and the system's
 interactive dismissal started only where the finger met the keyboard). Only focus goes; the box keeps its text. With a
 hardware keyboard connected (`HardwareKeyboard`), neither takes focus from the box.
-On the row's left are +, then the model and the thinking level (`ModelControls`: the model picker searches the list,
-each model with `provider/id` under its name; the thinking picker, under the `ellipsis.bubble` that marks thinking in
+On the row's left are +, then the model and the thinking level (`ModelControls`: the model select searches the list,
+each model with `provider/id` under its name; the thinking select, under the `ellipsis.bubble` that marks thinking in
 the conversation, offers the levels the model supports, and is disabled for a model that doesn't reason), and for a new session where it runs and sandbox or host, all
-`PitonPicker`s, each symbol muted like its chevron so the label reads first. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
+`PitonSelect`s, each symbol muted like its chevron so the label reads first. On the right is Send, or while the agent works Abort and Steer: one solid button with two sides, the
 symbol steering now and a caret opening its menu (Steer now, Follow up after), a rule between them. Every control in
 the row is a `PromptControl`: one height (`prompt.control.height`), one padding and corner, neutral and muted
 (`prompt.control.background`, `.text`); only Send and Steer are filled with the accent, Abort is in the danger color,
@@ -1214,12 +1214,12 @@ and Host in the warning color. A disabled control is neutral and muted whatever 
 color, so it reads (a faded accent didn't). The box's outline is neutral (`prompt.border.color`), focused or not; its
 spacing is the theme's (`prompt.padding` inside, `prompt.gap` between images, text, and controls, thumbnails
 `prompt.image.size`), and a conversation's box lines up with its cards in the conversation column. A
-picker opens the same `PitonMenuList` the selector's ⌘K opens, drawn over the whole window above the control
+select opens the same `PitonMenuList` the picker's ⌘K opens, drawn over the whole window above the control
 (`WindowMenu`), on its current value with a check at the row's end; its key (⇧⌘M, ⇧⌘T) opens it centered. When focus
 comes back to the box (a menu closed), its caret is where it was, not all the text selected. Return (`steer`) sends, steering while the agent works; Option+Return (`follow_up`) sends, as a follow-up while it works; Shift+Return breaks the line. A queued message open in the box ("The queue") shows an "Editing a queued steer" or "follow-up" bar with Cancel above its text. A box is `enabled` or `disabled`: a disabled box keeps
 its text, dimmed, and takes no input. On the Mac an enabled box holds keyboard focus whenever no modal is open: it
 takes it as its screen appears (switching to a session, a new session with or without a prefilled prompt) and back
-when the last modal (the palette, a selector, a sheet, a dialog) closes, when a click on the session list's empty
+when the last modal (the palette, a picker, a sheet, a dialog) closes, when a click on the session list's empty
 area moves focus to the list, and when its window becomes key again (back from another app or window), unless a menu
 is open or another field (a question's pattern) is being edited; on iOS the keyboard comes up on a tap. A prompt
 longer than the box's line limit scrolls with the trackpad and the mouse wheel while the pointer is over it, and a
@@ -1611,7 +1611,7 @@ Settings UI: one view per section, shared by both apps; only the container diffe
 also in the menu bar item) with a sidebar: General (keep-awake, daemon version), Appearance, Keyboard, Logging (host
 level). It
 follows System Settings' geometry: a fixed width (715 pt, sidebar 215 pt) and resizable height, and Esc closes it, after
-anything inside that uses Esc first (a search field, an open picker). The phone has a Settings tab next to Sessions:
+anything inside that uses Esc first (a search field, an open select). The phone has a Settings tab next to Sessions:
 General, Connection (the Mac's address), Appearance, Keyboard, Logging (the phone's capture). Before an address is set, the phone
 opens on Connection. The tab bar shows only at the top level, not inside a conversation. The iPad, when its window is
 wide enough for two columns, has no tab bar: one split view whose sidebar switches between the sessions and the
@@ -1765,7 +1765,7 @@ and controls `control.<part or state>.<property>`
 - **Code colors:** one `color.syntax.<meaning>` token per meaning code is tagged with (see "Code highlighting"), in
   every palette. The colors are Draftist's code theme: the dark palettes share its dark set, Light uses its light
   set; variables are a warm beige and modules a teal, deepened in Light. Plain code is the primary text color.
-- **Selection** in lists, menus, and selectors is a neutral wash of the ink (`row.selected.background`), inset from the
+- **Selection** in lists, menus, and pickers is a neutral wash of the ink (`row.selected.background`), inset from the
   list's edges (`row.inset`), with corners concentric with its overlay's when the gap allows (`row.radius`). Only the
   keys select; a click or tap runs the row. The pointer shows a fainter wash (`row.hover.*`), and only once it moves
   over a row: a still pointer where rows appear or shift (results arriving, a folder opening) hovers nothing.
@@ -1790,7 +1790,7 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
 
 - **Contexts follow focus.** `app` is the window; views inside it add theirs while keyboard focus is inside them:
   `session_list`, `conversation`, and `prompt` (a prompt box, under `conversation`: Change Model ⇧⌘M, Change Thinking
-  Level ⇧⌘T, Attach Images ⇧⌘A open its pickers and file picker as a click does; Select Images ⇧⌘I focuses its
+  Level ⇧⌘T, Attach Images ⇧⌘A open its selects and file picker as a click does; Select Images ⇧⌘I focuses its
   images), and `inspector` (the Inspector, active while it shows whatever focus says: Close Inspector on Esc, Toggle
   Inspector View on ⇥; ⌘W closes it, and on the Mac ⌘C copies what it shows unless text is selected (then the Edit
   menu copies the selection), both before the window and Edit menus). The tree is fixed in code; a diff view or picker adds a case under the context it
@@ -1838,16 +1838,16 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
 - **Reserved chords:** the system's (⌘Tab, ⌘Space, screenshots, ⌃ + arrows on the Mac) and the standard app-menu and
   text-editing ones (⌘Q, ⌘H, ⌘W, ⌘M, ⌘,, the Find menu, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A). Shortcuts the user defined in
   System Settings aren't read.
-- **Command palette** (⌘P; a toolbar button on iOS): a selector over what can run on the focus path it was opened
+- **Command palette** (⌘P; a toolbar button on iOS): a picker over what can run on the focus path it was opened
   from, each action a row with every shortcut it has there as keycaps; ↩ runs it.
-- **Selectors** (`PitonSelector`, its state `SelectorModel` in PitonKit): a search field over sectioned two-line rows,
-  and a footer with the selector's own menu on the left (when it has one) and the selected row's primary action and
+- **Pickers** (`PitonPicker`, its state `PickerModel` in PitonKit): a search field over sectioned two-line rows,
+  and a footer with the picker's own menu on the left (when it has one) and the selected row's primary action and
   its actions menu on the right. A row's actions fill the slots in order: ↩ runs the first (the field's submit), the
-  `selector` context's `selector_secondary` (⌘↩) and `selector_tertiary` (⌥↩) the next two; `selector_actions` (⌘K)
-  lists them all, `selector_menu` (⇧⌘K) opens the selector's menu. Esc closes an open menu, else goes back a step
-  (a step keeps its own query and selection), else closes; ⌘W closes. The topmost selector registers with the
+  `picker` context's `picker_secondary` (⌘↩) and `picker_tertiary` (⌥↩) the next two; `picker_actions` (⌘K)
+  lists them all, `picker_menu` (⇧⌘K) opens the picker's menu. Esc closes an open menu, else goes back a step
+  (a step keeps its own query and selection), else closes; ⌘W closes. The topmost picker registers with the
   window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal.
-- **Modals close with Esc and ⌘W,** every one: the palette, selectors (new session), sheets, the window's dialog
+- **Modals close with Esc and ⌘W,** every one: the palette, pickers (new session), sheets, the window's dialog
   (`ActionHandler.dialog`: the trust question, a new worker's protected files), the stop confirmation, the image
   viewer. Each joins the window's modal stack where it's presented (`.modalDismissal`), and
   the keys close the topmost, before the keymap sees them; ⌘W closes the window only when none is open. A new modal

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A surface over the window: the theme's scrim behind it, centered across and near the top, the theme's overlay width.
-/// A click on the scrim calls `close`. A selector is presented in `SelectorOverlay`, which builds on it. It doesn't join the modal stack itself: its presenter does
+/// A click on the scrim calls `close`. A picker is presented in `PickerOverlay`, which builds on it. It doesn't join the modal stack itself: its presenter does
 /// (`.modalDismissal`), as every modal does, so Esc and ⌘W reach it in order.
 struct PitonOverlay<Content: View>: View {
     let close: () -> Void

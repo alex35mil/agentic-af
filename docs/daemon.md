@@ -158,8 +158,8 @@ socket = "~/.local/state/piton/piton.sock"  # debug builds only, for tests: rele
 log = "~/.local/state/piton/logs/daemon/current.log" # five files, 2 MiB each
 roots = []                # where the apps may browse and start sessions; none until you list some,
                           # e.g. ["~/Projects"]; piton attach and the CLI aren't limited
-favorites = []            # projects the apps' new-session selector offers first, e.g. ["~/Projects/app"];
-                          # the selector's ⌘K adds and removes them here
+favorites = []            # projects the apps' new-session picker offers first, e.g. ["~/Projects/app"];
+                          # the picker's ⌘K adds and removes them here
 approval_timeout = "10m"  # an approval (a blocked command, a held connection, a protected write, delete, or
                           # rename, a lift, a worker operation) waits this long for your answer, counted from when it's shown; then the
                           # action doesn't happen. "never" waits until it's answered, dismissed, or the run ends
@@ -284,12 +284,12 @@ bindings = {
 ```
 
 `[[keyboard.shortcuts]]` blocks layer over the apps' defaults. Each has an optional `context` (`session_list`,
-`conversation`, `selector`, `prompt`, `inspector`; absent: the window), an optional `device`, an optional `override`,
+`conversation`, `picker`, `prompt`, `inspector`; absent: the window), an optional `device`, an optional `override`,
 and `bindings` from a key sequence to an action (`new_session`, `new_empty_session`, `new_session_from_tracker`,
 `new_session_from_recent`,
 `rename_session`, `stop_session`, `refresh_credentials`, `command_palette`, `switch_session`, `next_session`,
-`previous_session`; in `selector`, every selector's `selector_secondary`, `selector_tertiary`, `selector_actions`,
-`selector_menu`, the new-session project row's `new_session_existing_worker`, and the new-session flow's
+`previous_session`; in `picker`, every picker's `picker_secondary`, `picker_tertiary`, `picker_actions`,
+`picker_menu`, the new-session project row's `new_session_existing_worker`, and the new-session flow's
 `change_project` (⌘O); in `conversation` (so from its prompt box too), the conversation's `scroll_lines_up` and
 `scroll_lines_down` (15 lines, ⌥⌘↑ and ⌥⌘↓), `scroll_line_up` and `scroll_line_down` (⇧⌥⌘↑ and ⇧⌥⌘↓),
 `scroll_to_first_response` and `scroll_to_last_response` (the latest turn's, ⌥⌘← and ⌥⌘→), and `scroll_to_bottom`

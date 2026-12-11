@@ -247,7 +247,7 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// Every theme's id and name, and its palettes', for the apps' pickers.
+    /// Every theme's id and name, and its palettes', for the apps' selects.
     pub fn summaries(&self) -> Vec<ThemeSummary> {
         self.themes
             .keys()
@@ -388,7 +388,7 @@ pub fn check_values(at: &str, values: &TokenValues, place: Place) -> Result<(), 
     Ok(())
 }
 
-/// A theme as the pickers list it.
+/// A theme as the selects list it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ThemeSummary {
     pub id: String,

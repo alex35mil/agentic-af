@@ -10,7 +10,7 @@ import SwiftUI
 final class ProjectsPage {
     let store: Store
     /// The project's own actions, first in its row (↩ runs the first).
-    var actions: (ProjectEntry) -> [SelectorAction] = { _ in [] }
+    var actions: (ProjectEntry) -> [PickerAction] = { _ in [] }
     /// Called whenever what the page shows changed: its owner redraws it where it is.
     var changed: () -> Void = {}
     /// The projects offered: favorites, then recent (only those sessions can start in).
@@ -105,12 +105,12 @@ final class ProjectsPage {
 
     /// The page: `failure` (the owner's, an opening that failed) shows over the page's own; `left` runs when a step
     /// pushed over another page is left.
-    func page(title: String, failure owner: String? = nil, left: (@MainActor () -> Void)? = nil) -> SelectorPage {
+    func page(title: String, failure owner: String? = nil, left: (@MainActor () -> Void)? = nil) -> PickerPage {
         let listed = [shown].compactMap { $0 } + favorites + recent
         var sections = [
-            SelectorSection(nil, items: [shown].compactMap { $0 }.map { projectItem($0) }),
-            SelectorSection("Favorites", items: favorites.map { projectItem($0) }),
-            SelectorSection("Recent", items: recent.map { projectItem($0) }),
+            PickerSection(nil, items: [shown].compactMap { $0 }.map { projectItem($0) }),
+            PickerSection("Favorites", items: favorites.map { projectItem($0) }),
+            PickerSection("Recent", items: recent.map { projectItem($0) }),
         ]
         let listedPaths = Set(listed.map(\.path))
         var failure = owner ?? loadError
@@ -122,11 +122,11 @@ final class ProjectsPage {
             failure = failure ?? message
         case .loaded(let tree):
             let rows = ProjectTree.rows(tree, open: openFolders).compactMap { treeItem($0, listed: listedPaths) }
-            sections.append(SelectorSection(tree.truncated ? "On Disk (partly read)" : "On Disk", items: rows))
+            sections.append(PickerSection(tree.truncated ? "On Disk (partly read)" : "On Disk", items: rows))
         }
-        return SelectorPage(
+        return PickerPage(
             title: title, placeholder: "Search projects", sections: sections,
-            status: failure.map(SelectorStatus.failed) ?? (loading ? .loading : .ready),
+            status: failure.map(PickerStatus.failed) ?? (loading ? .loading : .ready),
             empty: "No projects under the roots",
             left: left,
             toggle: { [weak self] id, open in
@@ -138,8 +138,8 @@ final class ProjectsPage {
 
     /// A folder or project of the tree. A project listed above (a favorite, a recent one) is in the tree too, for
     /// browsing, but a search lists it once, above.
-    private func treeItem(_ row: ProjectTreeRow, listed: Set<String>) -> SelectorItem? {
-        let place = SelectorTreePlace(
+    private func treeItem(_ row: ProjectTreeRow, listed: Set<String>) -> PickerItem? {
+        let place = PickerTreePlace(
             depth: row.depth, parent: row.parent.map(Self.treeID),
             kind: {
                 switch row.kind {
@@ -149,10 +149,10 @@ final class ProjectsPage {
             }())
         switch row.kind {
         case .folder(let open):
-            return SelectorItem(
+            return PickerItem(
                 id: Self.treeID(row.path), title: row.name, systemImage: open ? "folder.fill" : "folder",
                 actions: [
-                    SelectorAction(open ? "Close" : "Open") { [weak self] in
+                    PickerAction(open ? "Close" : "Open") { [weak self] in
                         guard let self else { return }
                         if open { openFolders.remove(row.path) } else { openFolders.insert(row.path) }
                         changed()
@@ -163,7 +163,7 @@ final class ProjectsPage {
             let project = ProjectEntry(path: row.path, name: row.name)
             // In an open folder it's browsed; under a closed one only a search finds it, and a project listed above is
             // found there instead.
-            let visibility: SelectorVisibility
+            let visibility: PickerVisibility
             switch (row.shown, listed.contains(row.path)) {
             case (true, true): visibility = .browsing
             case (true, false): visibility = .always
@@ -185,18 +185,18 @@ final class ProjectsPage {
     private static let treePrefix = "tree:"
 
     private func projectItem(
-        _ project: ProjectEntry, id: String? = nil, tree: SelectorTreePlace? = nil,
-        visibility: SelectorVisibility = .always
-    ) -> SelectorItem {
+        _ project: ProjectEntry, id: String? = nil, tree: PickerTreePlace? = nil,
+        visibility: PickerVisibility = .always
+    ) -> PickerItem {
         var all = actions(project)
         let favorite = favorites.contains { $0.path == project.path }
         all.append(
-            SelectorAction(
+            PickerAction(
                 favorite ? "Remove from Favorites" : "Add to Favorites", id: "favorite",
                 systemImage: favorite ? "star.slash" : "star", group: "Project"
             ) { [weak self] in self?.setFavorite(project, !favorite) })
         all += Self.copyActions(project.path)
-        return SelectorItem(
+        return PickerItem(
             id: id ?? project.path, title: project.name, subtitle: Self.abbreviated(project.path),
             systemImage: "shippingbox", keywords: [Self.relative(project.path)], actions: all, tree: tree,
             visibility: visibility)
@@ -204,15 +204,15 @@ final class ProjectsPage {
 
     /// A path's Copy actions, grouped in ⌘K: the absolute path, the path from the home folder (`~/…`), the folder's
     /// name.
-    private static func copyActions(_ path: String) -> [SelectorAction] {
+    private static func copyActions(_ path: String) -> [PickerAction] {
         [
-            SelectorAction("Copy Absolute Path", id: "copy.path", systemImage: "doc.on.doc", group: "Copy") {
+            PickerAction("Copy Absolute Path", id: "copy.path", systemImage: "doc.on.doc", group: "Copy") {
                 Pasteboard.copy(path)
             },
-            SelectorAction("Copy Home Path", id: "copy.home", systemImage: "house", group: "Copy") {
+            PickerAction("Copy Home Path", id: "copy.home", systemImage: "house", group: "Copy") {
                 Pasteboard.copy(abbreviated(path))
             },
-            SelectorAction("Copy Name", id: "copy.name", systemImage: "textformat", group: "Copy") {
+            PickerAction("Copy Name", id: "copy.name", systemImage: "textformat", group: "Copy") {
                 Pasteboard.copy(URL(fileURLWithPath: path).lastPathComponent)
             },
         ]

@@ -19,8 +19,8 @@ enum ModelSource: Equatable {
     }
 }
 
-/// The model picker and the thinking-level picker, for any prompt box. What they show: a live session's model and level
-/// from its view state (`current`); otherwise the choice over the list's defaults. The list loads when a picker opens,
+/// The model select and the thinking-level select, for any prompt box. What they show: a live session's model and level
+/// from its view state (`current`); otherwise the choice over the list's defaults. The list loads when a select opens,
 /// or at once when nothing's shown yet (a new session). `choose` gets a new choice (the caller saves or sends it). The
 /// keys (`change_model`, `change_thinking`) open them as a click does.
 struct ModelControls: View {
@@ -46,13 +46,13 @@ struct ModelControls: View {
 
     var body: some View {
         HStack(spacing: theme.space.xs) {
-            PitonPicker(
+            PitonSelect(
                 selection: Binding(get: { model?.ref }, set: { ref in pick(model: ref) }),
                 options: modelOptions, label: model?.name ?? "Default model", icon: .robot,
                 title: "Model", opening: actions.promptRequests.model, open: load)
-            PitonPicker(
+            PitonSelect(
                 selection: Binding(get: { thinking }, set: { level in pick(thinking: level) }),
-                options: .given(levels.map { PickerOption(value: $0, title: Self.title($0)) }),
+                options: .given(levels.map { SelectOption(value: $0, title: Self.title($0)) }),
                 label: Self.title(thinking), icon: .system("ellipsis.bubble"), title: "Thinking",
                 opening: actions.promptRequests.thinking
             )
@@ -90,13 +90,13 @@ struct ModelControls: View {
     /// The levels the shown model supports; a model that doesn't reason has `off` alone.
     private var levels: [ThinkingLevel] { model?.thinking ?? [thinking] }
 
-    private var modelOptions: PickerOptions<ModelRef?> {
+    private var modelOptions: SelectOptions<ModelRef?> {
         switch list {
         case .idle, .loading: .loading
         case .failed(let message): .failed(message)
         case .loaded(let list):
             .given(
-                list.models.map { PickerOption(value: $0.ref, title: $0.name, subtitle: "\($0.provider)/\($0.id)") })
+                list.models.map { SelectOption(value: $0.ref, title: $0.name, subtitle: "\($0.provider)/\($0.id)") })
         }
     }
 
@@ -123,7 +123,7 @@ struct ModelControls: View {
         guard let ref else { return }
         var next = choice
         next.model = ref
-        // The level stays when the new model supports it; else pi's clamping decides, and the picker shows it.
+        // The level stays when the new model supports it; else pi's clamping decides, and the select shows it.
         choose(next)
     }
 

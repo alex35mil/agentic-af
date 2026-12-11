@@ -109,7 +109,7 @@ struct PitonShape: InsettableShape {
 
 extension View {
     /// Fills and outlines this view's background in the theme's shape: the common surface treatment. The outline is
-    /// part of the background, under the content: something drawn over the surface (a menu over a selector) covers it.
+    /// part of the background, under the content: something drawn over the surface (a menu over a picker) covers it.
     func pitonShape(
         _ size: CornerSize, fill: Color, border: Color? = nil, borderWidth: CGFloat? = nil
     ) -> some View {

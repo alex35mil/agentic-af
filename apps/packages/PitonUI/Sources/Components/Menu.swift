@@ -11,7 +11,7 @@ struct MenuEntry: Identifiable {
     var shortcut: KeySequence?
     var role: Role = .quiet
     var section: String?
-    /// The current value of a picker's menu: a check at the trailing edge, and the menu opens on it.
+    /// The current value of a select's menu: a check at the trailing edge, and the menu opens on it.
     var chosen = false
     let run: () -> Void
 
@@ -21,7 +21,7 @@ struct MenuEntry: Identifiable {
 
 /// A small searchable list over the content: the theme's menu surface (a step above the overlay it opens over, opaque),
 /// a search field (`search`), rows with keycaps.
-/// ↑↓ move, ↩ runs, typing searches. The picker's options and the selector's ⌘K and ⇧⌘K menus are these. Closing
+/// ↑↓ move, ↩ runs, typing searches. A select's options and the picker's ⌘K and ⇧⌘K menus are these. Closing
 /// (Esc, a click outside) is its presenter's.
 struct PitonMenuList: View {
     let entries: [MenuEntry]
@@ -42,9 +42,9 @@ struct PitonMenuList: View {
 
     /// When a menu has a search field.
     enum MenuSearch {
-        /// Always: a selector's menus, searched as they're typed, like the selector.
+        /// Always: a picker's menus, searched as they're typed, like the picker.
         case always
-        /// Above six entries: a picker's options.
+        /// Above six entries: a select's options.
         case whenLong
     }
 
@@ -162,7 +162,7 @@ struct PitonMenuList: View {
             focus = target
         }
         .onChange(of: query) { selected = 0 }
-        // A picker's menu opens on its current value.
+        // A select's menu opens on its current value.
         .onAppear { selected = entries.firstIndex(where: \.chosen) ?? 0 }
         .onKeyPress(.downArrow) { move(1) }
         .onKeyPress(.upArrow) { move(-1) }

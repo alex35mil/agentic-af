@@ -13,7 +13,7 @@ public final class ModalStack {
 
     public var isEmpty: Bool { entries.isEmpty }
 
-    /// The topmost modal's id: a selector takes keys only while it's on top (no sheet or confirmation over it).
+    /// The topmost modal's id: a picker takes keys only while it's on top (no sheet or confirmation over it).
     public var topID: UUID? { entries.last?.id }
 
     /// Puts a modal on top (again, when it's already open).

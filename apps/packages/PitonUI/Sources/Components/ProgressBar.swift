@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// An indeterminate progress line: a short accent segment sweeping across a hairline, while `active`. It keeps its height
-/// when idle (a plain hairline), so what's around it doesn't move. A selector shows it under its field while it waits
+/// when idle (a plain hairline), so what's around it doesn't move. A picker shows it under its field while it waits
 /// on the host.
 struct PitonProgressBar: View {
     let active: Bool

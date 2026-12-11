@@ -2,7 +2,7 @@
   "contexts": [
     "session_list",
     "conversation",
-    "selector",
+    "picker",
     "prompt",
     "inspector"
   ],
@@ -20,10 +20,10 @@
     "switch_session",
     "next_session",
     "previous_session",
-    "selector_secondary",
-    "selector_tertiary",
-    "selector_actions",
-    "selector_menu",
+    "picker_secondary",
+    "picker_tertiary",
+    "picker_actions",
+    "picker_menu",
     "change_model",
     "change_thinking",
     "attach_images",
