@@ -307,12 +307,14 @@ struct PromptBox<Leading: View>: View {
         .padding(.top, images.isEmpty ? theme.space.xs : 0)
     }
 
-    /// An image the host refused, the draft's save problem, or that another device's text replaced it.
+    /// An image change that didn't happen, the host's refusal of the text, or that another device's text replaced it. A
+    /// text save lost with the connection isn't shown: the store sends it again.
     @ViewBuilder private var status: some View {
-        if let error = images.error {
-            Text(error).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
-        } else if let error = draft.error {
-            Text(error).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
+        if let problem = images.problem {
+            Text(problem.description).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg)
+                .lineLimit(1)
+        } else if let refusal = draft.refusal {
+            Text(refusal.message).font(theme.typography.data(.caption)).foregroundStyle(theme.danger.fg).lineLimit(1)
         } else if draft.replaced {
             Text("Updated from another device").font(theme.typography.data(.caption)).foregroundStyle(theme.dim)
                 .lineLimit(1)

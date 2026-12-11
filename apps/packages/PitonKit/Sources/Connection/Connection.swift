@@ -16,20 +16,35 @@ public actor Connection {
         case resyncing(SessionKey)
         /// A watched session's context panel changed.
         case context(ContextLine)
+        /// A probe is out on a silent connection and hasn't answered within `Liveness.unresponsiveAfter`.
+        case unresponsive
+        /// The daemon was heard again after `unresponsive`.
+        case responsive
     }
 
     public enum RequestError: Error, Equatable, CustomStringConvertible {
         /// The daemon refused the request.
         case refused(String)
-        /// The connection closed before the reply.
-        case disconnected
+        /// The connection was gone before the request was written: the daemon never got it.
+        case notSent
+        /// The request was written, and the connection died before its reply: the daemon may or may not have applied it.
+        case unconfirmed
         case badReply(String)
 
         public var description: String {
             switch self {
             case .refused(let message): message
-            case .disconnected: "disconnected from Piton"
+            case .notSent: "not applied: the connection to Piton dropped"
+            case .unconfirmed: "the connection to Piton dropped before it confirmed this"
             case .badReply(let detail): "unexpected reply: \(detail)"
+            }
+        }
+
+        /// Whether the connection was lost: the request may go again on the next one.
+        public var isLost: Bool {
+            switch self {
+            case .notSent, .unconfirmed: true
+            case .refused, .badReply: false
             }
         }
     }
@@ -40,6 +55,19 @@ public actor Connection {
     private var waiting: [RequestID: CheckedContinuation<JSON, Error>] = [:]
     /// When each waiting request was made, for the reply's latency in diagnostics.
     private var sentAt: [RequestID: ContinuousClock.Instant] = [:]
+    /// The requests written to the transport and still waiting: one lost with the connection is `unconfirmed`, one not
+    /// written yet is `notSent`.
+    private var written: Set<RequestID> = []
+    /// When each waiting request was written, for `Liveness.overdue`.
+    private var writtenAt: [RequestID: ContinuousClock.Instant] = [:]
+    private let liveness: Liveness
+    /// When the daemon was last heard: a line, or transfer progress.
+    private var heard = ContinuousClock.now
+    /// Until when a large transfer (a write, or a reply that may be large) holds the probe back.
+    private var busyUntil: ContinuousClock.Instant?
+    private var lastTraffic = Traffic()
+    /// Whether the last probe is out unanswered past `Liveness.unresponsiveAfter` (`Event.unresponsive` was sent).
+    private var silent = false
     private var models: [SessionKey: SessionModel] = [:]
     private var limits: [SessionKey: Int] = [:]
     private var finished = false
@@ -52,9 +80,11 @@ public actor Connection {
     /// Opens a connection over `transport` and sends the hello. `client` names this client in the daemon's log; `device`
     /// decides which client settings the host sends it.
     public init(
-        transport: any Transport, client: String, device: ClientDevice, diagnosticID: String = UUID().uuidString
+        transport: any Transport, client: String, device: ClientDevice, diagnosticID: String = UUID().uuidString,
+        liveness: Liveness = Liveness()
     ) async throws {
         self.transport = transport
+        self.liveness = liveness
         diagnostics = Diagnostics(id: diagnosticID)
         let (events, continuation) = AsyncStream<Event>.makeStream()
         self.events = events
@@ -66,11 +96,82 @@ public actor Connection {
         diagnostics.record("rpc.hello_sent")
         Task { await self.readLoop() }
         Task { await self.writeLoop(lines) }
+        Task { await self.livenessLoop() }
     }
 
-    /// Checks that the daemon still answers; a dead connection is closed and `events` finishes.
-    public func probe(within timeout: Duration, reason: String) async -> Bool {
-        await transport.probe(within: timeout, reason: reason)
+    /// Checks that the daemon still answers within `Liveness.answer`, reporting `unresponsive` when it takes longer than
+    /// `Liveness.unresponsiveAfter`; a dead connection is closed and `events` finishes.
+    public func probe(reason: String) async -> Bool {
+        await probeQuietly(reason: reason)
+    }
+
+    /// Whether the connection is still open.
+    public var isOpen: Bool { !finished }
+
+    // MARK: Liveness
+
+    /// The daemon answered: whatever was silent isn't.
+    private func hear() {
+        heard = .now
+        if silent {
+            silent = false
+            diagnostics.record("liveness.responsive", detail: .info)
+            continuation.yield(.responsive)
+        }
+    }
+
+    /// Probes when the connection goes quiet or a reply is overdue (`Liveness`), and closes it when the probe isn't
+    /// answered. Ends with the connection.
+    private func livenessLoop() async {
+        while !finished {
+            let traffic = await transport.traffic()
+            if traffic != lastTraffic {
+                lastTraffic = traffic
+                heard = .now
+            }
+            let oldest = writtenAt.values.min()
+            let check = liveness.next(now: .now, heard: heard, waitingSince: oldest, busyUntil: busyUntil)
+            switch check {
+            case .wait(let until):
+                // Short sleeps, so a transfer's progress and new requests are noticed.
+                let step = min(ContinuousClock.now.duration(to: until), .milliseconds(500))
+                try? await Task.sleep(for: max(step, .milliseconds(10)))
+            case .probe:
+                await probeQuietly(reason: oldest.map { $0 >= heard ? "overdue" : "idle" } ?? "idle")
+            }
+        }
+    }
+
+    /// One probe: reports `unresponsive` when it takes longer than `unresponsiveAfter`, and the transport closes itself
+    /// when it fails.
+    @discardableResult
+    private func probeQuietly(reason: String) async -> Bool {
+        let flag = Task { [liveness] in
+            try? await Task.sleep(for: liveness.unresponsiveAfter)
+            guard !Task.isCancelled else { return }
+            await self.markSilent()
+        }
+        let alive = await transport.probe(within: liveness.answer, reason: reason)
+        flag.cancel()
+        if alive {
+            hear()
+        } else {
+            diagnostics.record("liveness.dead reason=\(reason)", detail: .info)
+        }
+        return alive
+    }
+
+    private func markSilent() {
+        guard !finished, !silent else { return }
+        silent = true
+        diagnostics.record("liveness.unresponsive", detail: .info)
+        continuation.yield(.unresponsive)
+    }
+
+    /// Holds the probe back while a large transfer takes its time.
+    private func holdProbe(for duration: Duration) {
+        let until = ContinuousClock.now + duration
+        busyUntil = max(busyUntil ?? until, until)
     }
 
     public func close() async {
@@ -83,7 +184,8 @@ public actor Connection {
     /// Sends `request` and waits for its reply's data.
     @discardableResult
     public func send(_ request: Request) async throws -> JSON {
-        guard !finished else { throw RequestError.disconnected }
+        guard !finished else { throw RequestError.notSent }
+        if request.hasLargeReply { holdProbe(for: liveness.largeReply) }
         nextID += 1
         let id = "c\(nextID)"
         let json = request.json(id: id)
@@ -101,12 +203,19 @@ public actor Connection {
 
     private func writeLoop(_ lines: AsyncStream<(id: RequestID, line: Data)>) async {
         for await (id, line) in lines {
+            // Marked written before it goes: a drop while it's being written may leave it applied.
+            if waiting[id] != nil {
+                written.insert(id)
+                writtenAt[id] = .now
+            }
+            // A large message goes out whole, and a probe waits behind it.
+            holdProbe(for: liveness.allowance(forWriting: line.count))
             do {
                 try await transport.send(line)
                 diagnostics.record("rpc.written id=\(Self.name(id))")
             } catch {
                 diagnostics.record("rpc.write_failed request=\(Self.name(id)) error=\(Diagnostics.failure(error))")
-                fail(id, with: RequestError.disconnected)
+                fail(id, with: RequestError.notSent)
             }
         }
     }
@@ -446,12 +555,15 @@ public actor Connection {
     }
 
     private func handle(_ incoming: Incoming) {
+        hear()
         switch incoming {
         case .reply(.ok(let id, let data)):
             recordReply(id, ok: true)
+            settle(id)
             waiting.removeValue(forKey: id)?.resume(returning: data)
         case .reply(.failed(let id, let error)):
             recordReply(id, ok: false)
+            settle(id)
             waiting.removeValue(forKey: id)?.resume(throwing: RequestError.refused(error))
         case .sessions(let list):
             continuation.yield(.sessions(list))
@@ -518,16 +630,26 @@ public actor Connection {
         }
     }
 
+    private func settle(_ id: RequestID) {
+        written.remove(id)
+        writtenAt[id] = nil
+    }
+
     private func fail(_ id: RequestID, with error: Error) {
         sentAt[id] = nil
+        settle(id)
         waiting.removeValue(forKey: id)?.resume(throwing: error)
     }
 
     private func finish() {
         finished = true
-        for continuation in waiting.values { continuation.resume(throwing: RequestError.disconnected) }
+        for (id, continuation) in waiting {
+            continuation.resume(throwing: written.contains(id) ? RequestError.unconfirmed : RequestError.notSent)
+        }
         waiting.removeAll()
         sentAt.removeAll()
+        written.removeAll()
+        writtenAt.removeAll()
         continuation.finish()
         outgoing.finish()
     }

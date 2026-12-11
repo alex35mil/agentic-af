@@ -70,7 +70,7 @@ struct RemoteRoot: View {
                     category: "lifecycle", detail: .info)
                 switch phase {
                 // iOS suspends the app in the background, and its connection can die unnoticed meanwhile.
-                case .active: store.verifyConnection(reason: "foreground")
+                case .active: store.wake(.foreground)
                 case .inactive, .background: break
                 @unknown default: break
                 }

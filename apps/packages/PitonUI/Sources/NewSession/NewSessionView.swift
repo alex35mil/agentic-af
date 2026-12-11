@@ -192,12 +192,17 @@ struct NewSessionView: View {
         error = nil
         draft.edit(text)
         // A draft with images exists on the host already; with only images, there's no text to save.
-        await draft.commit()
-        if let failure = draft.error {
-            error = failure
-            return
+        // The session is made from the host's copy: only a save that reached it goes on.
+        switch await draft.commit() {
+        case .saved:
+            await create()
+        case .refused(let refusal):
+            error = refusal.message
+        case .lost:
+            error = "The connection to Piton dropped: try again once it's back."
+        case .pending:
+            error = "Still saving: try again in a moment."
         }
-        await create()
     }
 
     /// The project's trust question, over everything; trusted (or declined), the session is created.

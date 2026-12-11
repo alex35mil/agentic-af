@@ -1387,7 +1387,9 @@ session shows Resume there. The trust question is that dialog wherever it's aske
 new-session flow, a new session's submit, and a failed run's retry. Every prompt box (a new session's, a live one's, a failed run's) saves its draft after a pause in
 typing. Text typed in a box and not saved yet (a save in flight, a failed one) is never replaced by the host's copy: the
 box follows the host's copy (another device's text, the draft sent or deleted) only while it shows what was last saved,
-and another device's later save wins only when this box's save reaches the host. A session has one draft on the host,
+and another device's later save wins only when this box's save reaches the host. A save the connection loses is kept
+by the store and sent again after reconnecting, after the outbox, with when it was typed ("Lost replies"); a message
+sent from the box drops its session's older kept saves, as the host drops the draft. A session has one draft on the host,
 under the key of whichever box made it, and another key for it replaces it (images and all). A session's box that
 opened before another device made its draft joins that draft when it shows up (`PromptDraft.follow(session:)`): it
 takes its key, so its next save and image go to the same draft, and text typed here stays and saves into it. Before,
@@ -1401,7 +1403,28 @@ project's History resumes and deletes its entries; archived ones show as `archiv
 
 #### Lost replies
 
-A connection can drop after the daemon passed a message to pi but before the reply arrived (a phone losing signal),
+A connection can drop without either end closing it. On a phone whose traffic goes through a VPN app's local proxy,
+the app's leg to the proxy stays open when the proxy's leg to the Mac dies: the daemon sees the reset at once, the app
+hears nothing. So the apps' `Connection` checks liveness itself (`Connection/Liveness.swift`): anything heard (a line,
+or bytes of a long transfer moving) counts as life; after 5 s of silence, or a request 3 s without its reply and nothing
+heard since, it pings, and a ping unanswered in 3 s ends the connection. A large message (an image) goes out whole and
+a ping waits behind it, so each one holds the ping back for its size at 64 KiB/s, and an image reply for 20 s. A ping
+still unanswered after 1 s makes the link `unresponsive` (the first ping after the phone wakes its radio often takes a
+few hundred milliseconds, and a slow answer isn't shown). Coming back to the foreground, a ping unanswered after 300 ms
+opens a replacement connection beside the old one, and whichever answers first is kept. Reconnect delays grow from 0.5 s to 15 s with
+±20 % jitter, and start over on returning to the foreground or a network change.
+
+The store's link (`Sessions/Link.swift`) is one state: `offline` (no network; no attempts), `connecting`, `connected`
+(only once the session list and every watched session's catch-up or snapshot arrived), `unresponsive`, and `retrying`
+(with when the next attempt is due). A request the connection loses is `notSent` (it was never written) or
+`unconfirmed` (written, its reply lost), and each kind follows one rule, decided by the path the store sends it through:
+draft saves and outbox messages are sent again once the link is connected again (the daemon settles a repeat by key and
+time, or by message id); reads are retried once on the next connection; watches are redone by every reconnect; other
+changes fail, saying which of the two happened. A prompt box shows the host's refusals (`DraftRefusal`), not a text
+save lost to a drop: that one is sent again, and the link says what happened. An image attached or removed during a
+drop isn't kept yet: the box says it wasn't attached (or removed).
+
+A connection can also drop after the daemon passed a message to pi but before the reply arrived (a phone losing signal),
 so the client can't tell whether it was delivered. The apps keep every message in an outbox until it's confirmed and,
 after reconnecting, send it again with the same `message_id`. The session remembers its last 256 message ids: a repeat
 of one pi is still answering waits for that answer, a repeat of an accepted one gets the same reply without reaching

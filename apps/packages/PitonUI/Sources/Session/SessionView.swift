@@ -614,6 +614,8 @@ private struct LiveBox: View {
         let images = attachments.attached.count
         store.send(session, text: text, mode: mode, draft: images > 0 ? draft.key : nil, images: images)
         attachments.follow(nil)
+        attachments.sent()
+        draft.sent()
         draft.edit("")
         // With images, the host drops the draft itself once it sent them; saving the emptied text now would delete
         // the draft, and its images with it, before the message reads them.

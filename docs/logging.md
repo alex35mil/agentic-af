@@ -9,8 +9,9 @@ the daemon or the app's connection path.
 Records are `info` or `debug`, and the logging level decides which are kept.
 
 **Info** is the default: essential lifecycle/connection events and failures only. These also go to small rotating files
-so agents can investigate an earlier incident. Detailed timing, network-path, ping/pong, snapshot, and outbox traces are
-omitted. The collector makes **no device calls** at Info.
+so agents can investigate an earlier incident, including the connection's liveness (`liveness.unresponsive`,
+`liveness.responsive`, `liveness.dead`), replacements, and `store.offline`/`store.online`. Detailed timing,
+network-path, ping/pong, snapshot, and outbox traces are omitted. The collector makes **no device calls** at Info.
 
 **Debug** adds those detailed traces and turns on phone-log collection. Enable it for **one hour** (the default) or
 **until disabled**. Expiration is an absolute timestamp, so re-reading or reconnecting never extends the hour. Switching

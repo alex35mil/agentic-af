@@ -14,10 +14,10 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
     private var opened: CheckedContinuation<Void, Error>?
     private var openResult: Result<Void, Error>?
     private enum Lifecycle {
-        case active(pinger: Task<Void, Never>?)
+        case active
         case finished
     }
-    private var lifecycle: Lifecycle = .active(pinger: nil)
+    private var lifecycle: Lifecycle = .active
     public let lines: AsyncThrowingStream<Data, Error>
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
 
@@ -33,13 +33,6 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
             }
         }
     }
-
-    /// How often to ping: keeps the connection alive through idle periods and notices a dead one (Wi-Fi to cellular,
-    /// the Mac asleep) instead of waiting forever.
-    static let pingInterval: Duration = .seconds(15)
-    /// How long a ping may go unanswered. On a dead link (out of signal) URLSession may never call the pong handler,
-    /// so without a deadline a dead connection would look alive.
-    static let pongTimeout: Duration = .seconds(10)
 
     /// Connects to `url` and waits for the handshake, at most `timeout`.
     public static func connect(
@@ -78,7 +71,6 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
             } onCancel: {
                 self.finish(.closed)
             }
-            startPinging()
         } catch {
             finish(.closed)
             throw error
@@ -86,7 +78,7 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
     }
 
     /// Pings and waits for the pong, at most `timeout`. A connection that doesn't answer is closed: the stream
-    /// finishing tells the Connection (and the Store) to reconnect.
+    /// finishing tells the Connection (and the Store) to reconnect. When to ping is the Connection's (`Liveness`).
     @discardableResult
     private func ping(timeout: Duration, reason: String) async -> Bool {
         guard let task else { return false }
@@ -124,24 +116,11 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
         await ping(timeout: timeout, reason: reason)
     }
 
-    private func startPinging() {
-        let pinger = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: Self.pingInterval)
-                guard let self, !Task.isCancelled else { return }
-                guard await self.ping(timeout: Self.pongTimeout, reason: "interval") else { return }
-            }
-        }
-        lock.lock()
-        switch lifecycle {
-        case .active(let previous):
-            lifecycle = .active(pinger: pinger)
-            lock.unlock()
-            previous?.cancel()
-        case .finished:
-            lock.unlock()
-            pinger.cancel()
-        }
+    /// URLSession's byte counts for the task, which may not move for a WebSocket task on every OS version: the
+    /// Connection's allowance for a large transfer covers it then.
+    public func traffic() async -> Traffic {
+        guard let task else { return Traffic() }
+        return Traffic(sent: task.countOfBytesSent, received: task.countOfBytesReceived)
     }
 
     /// A continuation that ignores every resume after the first.
@@ -188,18 +167,15 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
     /// URLSession retains its delegate until invalidated, even after its task fails. Idempotent cleanup is required
     /// on failure/timeout/cancellation/remote close too, not just the explicit close button.
     private func finish(_ error: WebSocketError, code: URLSessionWebSocketTask.CloseCode = .goingAway) {
-        let pinger: Task<Void, Never>?
         lock.lock()
         switch lifecycle {
         case .finished:
             lock.unlock()
             return
-        case .active(let running):
-            pinger = running
+        case .active:
             lifecycle = .finished
             lock.unlock()
         }
-        pinger?.cancel()
         settleOpen(.failure(error))
         task?.cancel(with: code, reason: nil)
         session?.invalidateAndCancel()

@@ -262,15 +262,17 @@ struct SessionListView: View {
     private var emptyTitle: String {
         switch store.link {
         case .connected: "No sessions"
-        case .connecting, .retrying: "Not connected"
+        case .offline, .connecting, .unresponsive, .retrying: "Not connected"
         }
     }
 
     private var emptyDescription: String {
         switch store.link {
         case .connected: "Start one here, or with :Pi in Neovim."
+        case .offline: "No network."
         case .connecting: "Connecting to Piton on \(store.endpoint.label)…"
-        case .retrying(let error, _): error
+        case .unresponsive: "Piton on \(store.endpoint.label) isn't answering…"
+        case .retrying(let error, _, _): error
         }
     }
 }
@@ -427,9 +429,13 @@ struct LinkBanner: View {
         switch link {
         case .connected:
             EmptyView()
+        case .offline:
+            banner("No network", systemImage: "wifi.slash")
         case .connecting:
             banner("Connecting to \(endpoint.label)…", systemImage: "antenna.radiowaves.left.and.right")
-        case .retrying(let error, let attempt):
+        case .unresponsive:
+            banner("\(endpoint.label) isn't answering…", systemImage: "antenna.radiowaves.left.and.right")
+        case .retrying(let error, let attempt, _):
             banner("Reconnecting (\(attempt)): \(error)", systemImage: "exclamationmark.triangle")
         }
     }

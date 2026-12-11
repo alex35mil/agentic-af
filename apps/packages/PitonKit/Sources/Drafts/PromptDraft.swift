@@ -41,8 +41,12 @@ public final class PromptDraft {
     /// The text in the box.
     public private(set) var text: String
     public private(set) var state: State
-    /// The last failure, to show.
-    public private(set) var error: String?
+    /// Why the host refused the last save, to show. A save lost with the connection isn't one: the store sends it again
+    /// after reconnecting, and the connection's state says what happened.
+    public private(set) var refusal: DraftRefusal?
+    /// Whether the last save was lost with the connection: the store sends it again, and an empty box still saves its
+    /// emptiness so the lost text isn't brought back.
+    private var lost = false
     /// The text was replaced by a newer save from another device: the box shows it.
     public private(set) var replaced = false
 
@@ -90,24 +94,38 @@ public final class PromptDraft {
         }
     }
 
+    /// What a commit came to.
+    public enum CommitOutcome: Sendable, Equatable {
+        /// The host has what the box shows (or there was nothing to save).
+        case saved
+        /// The host refused it (`refusal` says why).
+        case refused(DraftRefusal)
+        /// The connection lost it: the store sends it again after reconnecting.
+        case lost
+        /// A save in flight will save it once its reply comes.
+        case pending
+    }
+
     /// Saves the text typed since the last save, or asks the save in flight to save it once it returns.
-    public func commit() async {
+    @discardableResult
+    public func commit() async -> CommitOutcome {
         var onHost: Bool
         switch state {
         case .synced:
             // The host has what the box shows.
-            return
+            return .saved
         case .saving(let onHost, _):
             state = .saving(onHost: onHost, again: true)
-            return
+            return .pending
         case .edited(let known):
             onHost = known
         }
         while true {
-            if !onHost && text.isEmpty {
+            if !onHost && text.isEmpty && !lost {
                 // Nothing on the host, nothing typed: nothing to save.
                 state = .synced(onHost: false)
-                return
+                refusal = nil
+                return .saved
             }
             let sending = text
             state = .saving(onHost: onHost, again: false)
@@ -115,20 +133,28 @@ public final class PromptDraft {
             let kept: Draft?
             do {
                 kept = try await save(key, target, sending, at)
+            } catch let error as Connection.RequestError where error.isLost {
+                // The store sends it again after reconnecting; the box keeps the text, with no error of its own.
+                lost = true
+                state = .edited(onHost: onHost)
+                return .lost
             } catch {
-                self.error = String(describing: error)
+                let refused = DraftRefusal(error)
+                refusal = refused
+                lost = false
                 // The text stays typed: the next commit saves it.
                 state = .edited(onHost: onHost)
-                return
+                return .refused(refused)
             }
-            error = nil
+            refusal = nil
+            lost = false
             onHost = kept != nil
             // Another device's newer text won: show it, and drop what was typed meanwhile here.
             if let kept, kept.updatedAt > at {
                 text = kept.text
                 replaced = true
                 state = .synced(onHost: true)
-                return
+                return .saved
             }
             let again: Bool
             switch state {
@@ -137,12 +163,12 @@ public final class PromptDraft {
             }
             if text == sending {
                 state = .synced(onHost: onHost)
-                return
+                return .saved
             }
             // Typed while it was saving: saved now when asked, otherwise by the commit still to come.
             guard again else {
                 state = .edited(onHost: onHost)
-                return
+                return .pending
             }
         }
     }
@@ -181,8 +207,9 @@ public final class PromptDraft {
                 state = .edited(onHost: hostText != nil)
                 return
             }
-            // The host has the text: a failed save's error is over.
-            error = nil
+            // The host has the text: a refused or lost save is over.
+            refusal = nil
+            lost = false
             state = .synced(onHost: hostText != nil)
         }
     }
@@ -195,6 +222,12 @@ public final class PromptDraft {
         case .edited: state = .edited(onHost: true)
         case .saving(_, let again): state = .saving(onHost: true, again: again)
         }
+    }
+
+    /// The box's content was sent (as a message, or as a new session's first prompt): a refusal of an earlier save is
+    /// over.
+    public func sent() {
+        refusal = nil
     }
 
     /// Changes what a new session's draft is for; `send` tells the host when a draft exists there.

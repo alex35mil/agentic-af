@@ -20,7 +20,8 @@ struct Diagnostics: Sendable {
         if let request = error as? Connection.RequestError {
             switch request {
             case .refused: return "daemon_refused"
-            case .disconnected: return "disconnected"
+            case .notSent: return "not_sent"
+            case .unconfirmed: return "unconfirmed"
             case .badReply: return "bad_reply"
             }
         }
