@@ -74,8 +74,10 @@ public struct GeneralSettings: View {
     private var connection: String {
         switch store.link {
         case .connected: "Connected to \(store.endpoint.label)"
+        case .offline: "No network"
         case .connecting: "Connecting…"
-        case .retrying(let error, _): "Reconnecting: \(error)"
+        case .unresponsive: "Not answering…"
+        case .retrying(let error, _, _): "Reconnecting: \(error)"
         }
     }
 }

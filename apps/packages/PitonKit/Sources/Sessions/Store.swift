@@ -28,6 +28,30 @@ public enum Endpoint: Sendable, Hashable, Codable {
         case .remote(let url): url.host() ?? url.absoluteString
         }
     }
+
+    /// Whether the device's network decides if it can be reached: a Unix socket on this Mac needs none.
+    var needsNetwork: Bool {
+        switch self {
+        case .local: false
+        case .remote: true
+        }
+    }
+}
+
+/// How a store opens its connections: the transport, and when a connection checks that the daemon still answers.
+public struct Connector: Sendable {
+    public let open: @Sendable (_ diagnosticID: String) async throws -> any Transport
+    public let liveness: Liveness
+
+    public init(liveness: Liveness, open: @escaping @Sendable (_ diagnosticID: String) async throws -> any Transport) {
+        self.liveness = liveness
+        self.open = open
+    }
+
+    /// The endpoint's own transport, with the default timings: what the apps use.
+    public static func standard(_ endpoint: Endpoint) -> Connector {
+        Connector(liveness: Liveness()) { id in try await endpoint.transport(diagnosticID: id) }
+    }
 }
 
 /// The app's state: one connection to the daemon, the session list, and the sessions being watched. Reconnects with
@@ -35,14 +59,8 @@ public enum Endpoint: Sendable, Hashable, Codable {
 @MainActor
 @Observable
 public final class Store {
-    public enum Link: Sendable, Equatable {
-        case connecting
-        case connected
-        /// Waiting before the next attempt; `error` is why the last one failed.
-        case retrying(error: String, attempt: Int)
-    }
-
-    public private(set) var link: Link = .connecting
+    /// The connection to the daemon: set only through `transition` (see `Link`).
+    public private(set) var link: Link = .connecting(attempt: 1)
     /// Every session the host keeps, in any state but archived.
     public private(set) var sessions: [SessionEntry] = []
     /// The drafts of sessions not created yet, newest first.
@@ -87,16 +105,23 @@ public final class Store {
     /// Messages not yet confirmed by the daemon, oldest first. A message leaves the outbox when the daemon accepts it
     /// (it then appears in the conversation); see `send`.
     public private(set) var outbox: [Outgoing] = []
+    /// Prompt boxes' text saves the host hasn't answered, the last one per draft key; see `saveDraft`. Sent again after
+    /// reconnecting, after the outbox.
+    private(set) var unsavedDrafts: [UnsavedDraft] = []
 
     public let endpoint: Endpoint
     private let client: String
     /// The device this app runs on: the host resolves client settings for it.
     public let device: ClientDevice
+    private let connector: Connector
     private var connection: Connection?
+    /// A connection opened beside a quiet one when the app came back to the foreground, ready to take over: `run`
+    /// adopts it when the quiet one closes.
+    private var replacement: (connection: Connection, trace: Diagnostics)?
     /// Highlighted code by content (`highlight`).
     @ObservationIgnored private lazy var highlights = CodeHighlights { [weak self] language, code in
-        guard let connection = await self?.connection else { throw Connection.RequestError.disconnected }
-        return try await connection.highlight(language: language, code: code)
+        guard let self else { throw Connection.RequestError.notSent }
+        return try await self.read { try await $0.highlight(language: language, code: code) }
     }
     /// Pending file reviews' diffs, by session and dialog (`fileReview`).
     @ObservationIgnored private var reviews: [ReviewKey: FileDiff] = [:]
@@ -111,15 +136,29 @@ public final class Store {
     private var runner: Task<Void, Never>?
     private let diagnostics = Diagnostics()
     private var pathMonitor: NWPathMonitor?
-    /// A connection check in flight (`verifyConnection`), so overlapping triggers send one ping.
+    /// A connection check in flight (`wake`), so overlapping triggers send one ping.
     private var verifying: Task<Void, Never>?
-    /// How long a connection check waits for the daemon: a live tailnet answers in milliseconds.
-    static let verifyTimeout: Duration = .seconds(2)
+    /// Attempts that failed in a row since the last connection that worked: the next delay grows with it.
+    private var failures = 0
+    /// The wait `run` is in (before a retry, or for the network), and which one: `wake` ends it early.
+    private var sleeper: CheckedContinuation<Void, Never>?
+    private var sleepID = 0
+    /// Reads waiting for the next connection (`read`), resumed when the link is connected again.
+    private var readyWaiters: [UUID: CheckedContinuation<Connection?, Never>] = [:]
+    /// How long a read lost with its connection waits for the next one.
+    static let readWait: Duration = .seconds(15)
 
-    public init(endpoint: Endpoint, client: String, device: ClientDevice) {
+    /// A store that reaches `endpoint` through `connector` (tests pass one over a fake transport).
+    public init(endpoint: Endpoint, client: String, device: ClientDevice, connector: Connector) {
         self.endpoint = endpoint
         self.client = client
         self.device = device
+        self.connector = connector
+    }
+
+    /// A store that reaches `endpoint` through its own transport (`Connector.standard`).
+    public convenience init(endpoint: Endpoint, client: String, device: ClientDevice) {
+        self.init(endpoint: endpoint, client: client, device: device, connector: .standard(endpoint))
     }
 
     /// Starts connecting (and keeps reconnecting) until `stop`.
@@ -138,7 +177,8 @@ public final class Store {
             // A network change (Wi-Fi to cellular, a VPN or proxy switching) can leave the connection dead while
             // writes still seem to succeed. The first update is the current path, not a change.
             let signature = "\(path.status) \(interfaces)"
-            Task { @MainActor in self?.networkChanged(to: signature) }
+            let satisfied = path.status == .satisfied
+            Task { @MainActor in self?.networkChanged(to: signature, satisfied: satisfied) }
         }
         monitor.start(queue: DispatchQueue(label: "piton.network-diagnostics"))
         pathMonitor = monitor
@@ -154,44 +194,151 @@ public final class Store {
         verifying = nil
         runner?.cancel()
         runner = nil
+        endSleep()
+        for waiter in readyWaiters.values { waiter.resume(returning: nil) }
+        readyWaiters.removeAll()
         let connection = connection
+        let replacement = replacement?.connection
         self.connection = nil
-        Task { await connection?.close() }
+        self.replacement = nil
+        Task {
+            await connection?.close()
+            await replacement?.close()
+        }
     }
 
     /// Makes sure the connection works, for when it may have died unnoticed: the app returning to the foreground (iOS
-    /// suspends it in the background), or a network change. A connected store pings the daemon and reconnects when it
-    /// doesn't answer within `verifyTimeout`, instead of waiting up to the regular ping interval plus its timeout
-    /// while requests go nowhere. A store waiting to retry retries now.
-    public func verifyConnection(reason: String) {
-        guard runner != nil, verifying == nil else { return }
+    /// suspends it in the background), or a network change. A store waiting to retry retries now, with the shortest
+    /// delay again. A connected store probes the daemon; coming back to the foreground, a probe still unanswered after
+    /// `Liveness.replaceAfter` opens a replacement beside the connection, and whichever answers first is kept.
+    public func wake(_ reason: Wakeup) {
+        guard runner != nil else { return }
+        failures = 0
         switch link {
-        case .connecting:
+        case .offline, .connecting:
             return
         case .retrying:
-            diagnostics.record("store.retry_now reason=\(reason)", detail: .info)
-            stop()
-            start()
-        case .connected:
-            guard let connection else { return }
-            verifying = Task { [weak self] in
-                let started = ContinuousClock.now
-                let alive = await connection.probe(within: Self.verifyTimeout, reason: reason)
-                self?.diagnostics.record(
-                    "store.verified reason=\(reason) alive=\(alive) elapsed=\(started.duration(to: .now))",
-                    detail: .info)
-                self?.verifying = nil
+            diagnostics.record("store.retry_now reason=\(reason.rawValue)", detail: .info)
+            endSleep()
+        case .connected, .unresponsive:
+            check(reason)
+        }
+    }
+
+    /// Probes the connection; see `wake`.
+    private func check(_ reason: Wakeup) {
+        guard let connection, verifying == nil else { return }
+        let liveness = connector.liveness
+        verifying = Task { [weak self] in
+            let started = ContinuousClock.now
+            let probe = Task { await connection.probe(reason: reason.rawValue) }
+            let replacing: Task<Void, Never>? =
+                switch reason {
+                case .foreground:
+                    Task { [weak self] in
+                        try? await Task.sleep(for: liveness.replaceAfter)
+                        guard !Task.isCancelled else { return }
+                        await self?.replace(connection)
+                    }
+                case .network: nil
+                }
+            let alive = await probe.value
+            if alive { replacing?.cancel() }
+            await replacing?.value
+            self?.diagnostics.record(
+                "store.verified reason=\(reason.rawValue) alive=\(alive) elapsed=\(started.duration(to: .now))",
+                detail: .info)
+            self?.verifying = nil
+        }
+    }
+
+    /// Opens a connection beside `quiet`; when it's ready before `quiet` answers its probe (the caller cancels this
+    /// task when it does), it takes over and `quiet` is closed.
+    private func replace(_ quiet: Connection) async {
+        let trace = Diagnostics()
+        trace.record("connect.replacement_begin store=\(diagnostics.id)", detail: .info)
+        let started = ContinuousClock.now
+        do {
+            let fresh = try await open(trace: trace)
+            guard !Task.isCancelled, connection === quiet, runner != nil else {
+                trace.record("connect.replacement_dropped elapsed=\(started.duration(to: .now))", detail: .info)
+                await fresh.close()
+                return
             }
+            trace.record("connect.replacement_ready elapsed=\(started.duration(to: .now))", detail: .info)
+            replacement = (fresh, trace)
+            await quiet.close()
+        } catch {
+            trace.record("connect.replacement_failed error=\(Diagnostics.failure(error))", detail: .info)
         }
     }
 
     /// The last network path seen (status and interfaces), to tell a change from a repeat.
     private var lastPath: String?
 
-    private func networkChanged(to path: String) {
+    private func networkChanged(to path: String, satisfied: Bool) {
         defer { lastPath = path }
+        guard endpoint.needsNetwork else { return }
+        switch (satisfied, link) {
+        case (false, .offline):
+            return
+        case (false, .connecting), (false, .connected), (false, .unresponsive), (false, .retrying):
+            diagnostics.record("store.offline", detail: .info)
+            transition(.pathLost)
+            // Whatever was open can't answer now: its requests fail at once instead of waiting for a probe.
+            let open = connection
+            Task { await open?.close() }
+            return
+        case (true, .offline):
+            diagnostics.record("store.online", detail: .info)
+            failures = 0
+            transition(.pathRestored)
+            endSleep()
+            return
+        case (true, .connecting), (true, .connected), (true, .unresponsive), (true, .retrying):
+            break
+        }
         guard let lastPath, lastPath != path else { return }
-        verifyConnection(reason: "network")
+        wake(.network)
+    }
+
+    /// Moves the link on (see `Link.next`). Connected (ready, or answering again after an unresponsive spell), reads
+    /// waiting for a connection go, and so do the outbox and the draft saves kept meanwhile.
+    private func transition(_ event: Link.Event) {
+        let next = link.next(event)
+        guard next != link else { return }
+        link = next
+        switch next {
+        case .connected:
+            guard let connection else { return }
+            let waiters = readyWaiters
+            readyWaiters.removeAll()
+            for waiter in waiters.values { waiter.resume(returning: connection) }
+            deliverOutbox()
+        case .offline, .connecting, .unresponsive, .retrying:
+            break
+        }
+    }
+
+    /// Waits until `deadline` (or, without one, until woken), or until `endSleep`.
+    private func sleep(until deadline: ContinuousClock.Instant?) async {
+        sleepID += 1
+        let id = sleepID
+        await withCheckedContinuation { continuation in
+            sleeper = continuation
+            guard let deadline else { return }
+            Task { [weak self] in
+                try? await Task.sleep(until: deadline)
+                guard let self, self.sleepID == id else { return }
+                self.endSleep()
+            }
+        }
+    }
+
+    private func endSleep() {
+        let waiting = sleeper
+        sleeper = nil
+        waiting?.resume()
     }
 
     // MARK: Sessions
@@ -297,12 +444,17 @@ public final class Store {
     /// Sends a message. It waits in the outbox until the daemon confirms it. When the connection drops before the
     /// reply, the message may or may not have reached pi: it's sent again with the same id after reconnecting, and the
     /// daemon passes it on only if it hadn't.
+    ///
+    /// Sending ends the session's draft, on the host and here: a save of the box's text the host hasn't confirmed yet is
+    /// dropped, so it can't bring the sent text back as the draft after a reconnect.
     public func send(
-        _ session: SessionKey, text: String, mode: SendMode = .prompt, draft: String? = nil, images: Int = 0
+        _ session: SessionKey, text: String, mode: SendMode = .prompt, draft: String? = nil, images: Int = 0,
+        at: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)
     ) {
         let message = Outgoing(
             id: UUID().uuidString, session: session, text: text, mode: mode, draft: draft, images: images,
             state: .sending)
+        unsavedDrafts.removeAll { $0.target == .session(session) && $0.at <= at }
         outbox.append(message)
         diagnostics.record(
             "outbox.queued message=\(message.id) session=\(session) mode=\(mode.rawValue)", detail: .info)
@@ -324,18 +476,39 @@ public final class Store {
     private var delivering: Task<Void, Never>?
 
     /// Sends the outbox's messages one at a time, oldest first, each after the previous one's reply, so pi gets them
-    /// in the order the user wrote them. Stops when the connection drops; `run` starts it again after reconnecting.
+    /// in the order the user wrote them; then the draft saves the connection lost, oldest first. Messages go first:
+    /// sending one ends its session's draft on the host, so a draft typed after it must be saved after it. Stops when
+    /// the connection drops; `run` starts it again after reconnecting.
     private func deliverOutbox() {
         guard delivering == nil else { return }
         delivering = Task { [weak self] in
-            while let self, let connection = self.connection,
-                let message = self.outbox.first(where: { $0.state == .sending })
-            {
-                let delivered = await self.deliver(message, over: connection)
+            while let self, let connection = self.connection, self.link.isConnected {
+                let delivered: Bool
+                if let message = self.outbox.first(where: { $0.state == .sending }) {
+                    delivered = await self.deliver(message, over: connection)
+                } else if let draft = self.unsavedDrafts.min(by: { $0.at < $1.at }) {
+                    delivered = await self.resave(draft, over: connection)
+                } else {
+                    break
+                }
                 // A connection that dropped meanwhile may already have been replaced: carry on over the new one.
                 if !delivered && self.connection === connection { break }
             }
             self?.delivering = nil
+        }
+    }
+
+    /// Sends a lost draft save again; false when the connection dropped before the reply.
+    private func resave(_ draft: UnsavedDraft, over connection: Connection) async -> Bool {
+        diagnostics.record("draft.resend at=\(draft.at)")
+        do {
+            _ = try await save(draft, over: connection)
+            return true
+        } catch let error as Connection.RequestError where error.isLost {
+            return false
+        } catch {
+            // Refused: `save` dropped it, and the box's next save shows why.
+            return true
         }
     }
 
@@ -349,9 +522,10 @@ public final class Store {
             diagnostics.record("outbox.confirmed message=\(id)", detail: .info)
             discard(id)
             return true
-        } catch Connection.RequestError.disconnected {
-            // Unknown whether it reached pi; it's sent again with the same id after reconnecting.
-            diagnostics.record("outbox.unconfirmed message=\(id)", detail: .info)
+        } catch let error as Connection.RequestError where error.isLost {
+            // Maybe it reached pi (`unconfirmed`), maybe not (`notSent`): it's sent again with the same id after
+            // reconnecting, and the daemon passes it on only if it hadn't.
+            diagnostics.record("outbox.lost message=\(id) error=\(Diagnostics.failure(error))", detail: .info)
             return false
         } catch {
             diagnostics.record("outbox.failed message=\(id) error=\(Diagnostics.failure(error))", detail: .info)
@@ -471,7 +645,7 @@ public final class Store {
 
     /// The secrets the live sessions' fnox proxies use. Throws when the request failed.
     public func credentials() async throws -> CredentialListing {
-        try await require().credentials()
+        try await read { try await $0.credentials() }
     }
 
     /// Clears `secrets` from fnox's daemon and restarts the sessions that use them. Throws when the daemon refused.
@@ -497,8 +671,40 @@ public final class Store {
 
     /// Saves a prompt box's text under `key` (empty deletes it). The draft as the host keeps it, or nil; throws when the
     /// request failed.
+    ///
+    /// A save the connection loses (`notSent` or `unconfirmed`) is kept and sent again after reconnecting, with its
+    /// `at`, so the host's newer-save-wins rule settles it; a newer save of the same key replaces it. The host settles
+    /// a repeat of one it already has.
     public func saveDraft(key: String, target: DraftTarget, text: String, at: UInt64) async throws -> Draft? {
-        try await require().saveDraft(key: key, target: target, text: text, at: at)
+        let draft = UnsavedDraft(key: key, target: target, text: text, at: at)
+        keep(draft)
+        guard let connection, link.isConnected else { throw Connection.RequestError.notSent }
+        return try await save(draft, over: connection)
+    }
+
+    /// Keeps `draft` as its key's last save, unless a newer one is kept already.
+    private func keep(_ draft: UnsavedDraft) {
+        if let index = unsavedDrafts.firstIndex(where: { $0.key == draft.key }) {
+            if unsavedDrafts[index].at <= draft.at { unsavedDrafts[index] = draft }
+        } else {
+            unsavedDrafts.append(draft)
+        }
+    }
+
+    /// Sends a kept draft save. Answered (kept or refused), it's no longer kept, unless a newer save of its key replaced
+    /// it meanwhile; lost with the connection, it stays for the next one.
+    private func save(_ draft: UnsavedDraft, over connection: Connection) async throws -> Draft? {
+        do {
+            let kept = try await connection.saveDraft(
+                key: draft.key, target: draft.target, text: draft.text, at: draft.at)
+            unsavedDrafts.removeAll { $0.key == draft.key && $0.at <= draft.at }
+            return kept
+        } catch let error as Connection.RequestError where error.isLost {
+            throw error
+        } catch {
+            unsavedDrafts.removeAll { $0.key == draft.key && $0.at <= draft.at }
+            throw error
+        }
     }
 
     /// Adds an image to a draft: the draft as kept. Throws the host's refusal (a type, a limit).
@@ -514,7 +720,7 @@ public final class Store {
 
     /// One image of a draft, with its data.
     public func draftImage(key: String, image: String) async throws -> ImageData {
-        try await require().draftImage(key: key, image: image)
+        try await read { try await $0.draftImage(key: key, image: image) }
     }
 
     /// Changes where a new session's draft runs, or sandbox or host. False when it failed (`lastError` says why).
@@ -564,7 +770,7 @@ public final class Store {
 
     /// The models a session can use, and what it starts with. Throws when the host can't list them.
     public func models(for target: ModelsFor) async throws -> ModelList {
-        try await require().models(for: target)
+        try await read { try await $0.models(for: target) }
     }
 
     /// A failed first run's model and thinking level, for its retry.
@@ -594,7 +800,7 @@ public final class Store {
 
     /// What deleting the worker at `path` would do, for the confirmation.
     public func workerDeleteCheck(_ path: String) async throws -> WorkerDeleteCheck {
-        try await require().workerDeleteCheck(path)
+        try await read { try await $0.workerDeleteCheck(path) }
     }
 
     /// Deletes a worker the user confirmed: its outcome, or nil when the request failed (`lastError` says why).
@@ -609,7 +815,7 @@ public final class Store {
 
     /// Favorites and recent projects. Throws when the daemon refuses or isn't connected.
     public func projectsList() async throws -> Projects {
-        try await require().projects()
+        try await read { try await $0.projects() }
     }
 
     /// Adds `project` to the host's favorites (`favorites` in its host file) or removes it; the projects after.
@@ -619,22 +825,22 @@ public final class Store {
 
     /// A project's workers, for the new-session sheet.
     public func projectWorkers(_ project: String) async throws -> [ProjectWorker] {
-        try await require().projectWorkers(project)
+        try await read { try await $0.projectWorkers(project) }
     }
 
     /// A page of a project's stopped sessions, older than `before` when given.
     public func projectHistory(_ project: String, before: UInt64? = nil) async throws -> ProjectHistory {
-        try await require().projectHistory(project, before: before)
+        try await read { try await $0.projectHistory(project, before: before) }
     }
 
     /// One list (a tab) of a project's tracker issues, or why it has none.
     public func trackerIssues(_ project: String, list: TrackerList) async throws -> TrackerListing {
-        try await require().trackerIssues(workspace: project, list: list)
+        try await read { try await $0.trackerIssues(workspace: project, list: list) }
     }
 
     /// The project's tracker issues `query` finds.
     public func searchTracker(_ project: String, query: String) async throws -> TrackerListing {
-        try await require().searchTracker(workspace: project, query: query)
+        try await read { try await $0.searchTracker(workspace: project, query: query) }
     }
 
     /// Records the user's answer to the trust question, for the grants it showed. False when it failed (`lastError`
@@ -646,14 +852,15 @@ public final class Store {
     /// Every project under the daemon's workspace roots, in their folders. Throws when the daemon refuses (for example,
     /// no roots configured) or isn't connected; the error describes why.
     public func workspaceTree() async throws -> WorkspaceTree {
-        try await require().workspaceTree()
+        try await read { try await $0.workspaceTree() }
     }
 
     /// Loads the page of older items before the watched model's first. The model with the page comes after, as every
     /// change does: `models` may not have it yet when this returns.
     public func loadEarlier(_ session: SessionKey) async -> EarlierLoad {
         do {
-            guard let page = try await require().loadEarlier(session) else { return .loaded(more: false) }
+            let page = try await read { try await $0.loadEarlier(session) }
+            guard let page else { return .loaded(more: false) }
             return .loaded(more: page.hasMore)
         } catch {
             lastError = String(describing: error)
@@ -663,7 +870,7 @@ public final class Store {
 
     public func toolOutput(_ session: SessionKey, callID: String) async -> JSON? {
         do {
-            return try await require().toolOutput(session, callID: callID)
+            return try await read { try await $0.toolOutput(session, callID: callID) }
         } catch {
             lastError = String(describing: error)
             return nil
@@ -673,7 +880,7 @@ public final class Store {
     /// One image's data. Screens keep what they fetched (see PitonUI's ImageLibrary).
     public func image(_ session: SessionKey, id: ImageID) async -> ImageData? {
         do {
-            return try await require().image(session, id: id)
+            return try await read { try await $0.image(session, id: id) }
         } catch {
             lastError = String(describing: error)
             return nil
@@ -695,7 +902,7 @@ public final class Store {
     public func fileReview(_ session: SessionKey, dialog: String) async throws -> FileDiff {
         let key = ReviewKey(session: session, dialog: dialog)
         if let kept = reviews[key] { return kept }
-        let diff = try await require().fileReview(session, dialog: dialog)
+        let diff = try await read { try await $0.fileReview(session, dialog: dialog) }
         // Answered dialogs leave the state; keep only the reviews still pending.
         let pending = Set(
             models.flatMap { key, model in model.state?.dialogs.map { ReviewKey(session: key, dialog: $0.id) } ?? [] })
@@ -707,13 +914,48 @@ public final class Store {
     /// An `edit` or `write` call's highlighted diff. Not kept here: the view that shows it keeps it, and the core keeps
     /// what it highlighted.
     public func toolDiff(_ session: SessionKey, callID: String) async throws -> FileDiff {
-        try await require().toolDiff(session, callID: callID)
+        try await read { try await $0.toolDiff(session, callID: callID) }
     }
 
     // MARK: Connection
 
+    /// The connection, when the link is connected; a request made otherwise was never sent.
     private func require() throws -> Connection {
-        guard let connection else { throw Connection.RequestError.disconnected }
+        guard let connection, link.isConnected else { throw Connection.RequestError.notSent }
+        return connection
+    }
+
+    /// A read: sent once more on the next connection when the first is lost with its connection, waiting up to
+    /// `readWait` for one.
+    ///
+    /// What a request lost with its connection becomes is decided where the store makes it ("Lost replies" in
+    /// docs/design.md): reads go through `read`; changes through `require`, failing `notSent` or `unconfirmed`; text
+    /// saves through `saveDraft`, kept and sent again; messages through the outbox, sent again by id. Watches are
+    /// redone by every reconnect (`prepare`).
+    private func read<T: Sendable>(_ body: @escaping (Connection) async throws -> T) async throws -> T {
+        do {
+            return try await body(try await ready())
+        } catch let error as Connection.RequestError where error.isLost {
+            diagnostics.record("read.retry after=\(Diagnostics.failure(error))")
+            return try await body(try await ready())
+        }
+    }
+
+    /// The connection once the link is connected, waiting up to `readWait`; throws `notSent` when it isn't by then. A
+    /// connection that just ended counts as gone even before `run` has seen it end, so a read lost with it waits for the
+    /// next one instead of going out on it again.
+    private func ready() async throws -> Connection {
+        if let connection, link.isConnected, await connection.isOpen { return connection }
+        guard runner != nil else { throw Connection.RequestError.notSent }
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: Self.readWait)
+            guard !Task.isCancelled else { return }
+            self?.readyWaiters.removeValue(forKey: id)?.resume(returning: nil)
+        }
+        defer { timeout.cancel() }
+        let connection = await withCheckedContinuation { continuation in readyWaiters[id] = continuation }
+        guard let connection else { throw Connection.RequestError.notSent }
         return connection
     }
 
@@ -728,71 +970,111 @@ public final class Store {
         }
     }
 
+    /// Opens a connection: the transport, then the hello.
+    private func open(trace: Diagnostics) async throws -> Connection {
+        try await Connection(
+            transport: try await connector.open(trace.id), client: client, device: device, diagnosticID: trace.id,
+            liveness: connector.liveness)
+    }
+
+    /// The delay before attempt `failures + 1`: 0.5 s doubling to 15 s, each ±20 % so many clients don't retry in step.
+    nonisolated static func retryDelay(failures: Int, jitter: Double = Double.random(in: -0.2...0.2)) -> Duration {
+        let base = min(15.0, 0.5 * pow(2.0, Double(max(failures - 1, 0))))
+        return .milliseconds(Int64(base * (1 + jitter) * 1000))
+    }
+
     private func run() async {
-        var attempt = 0
         while !Task.isCancelled {
-            link = .connecting
-            let trace = Diagnostics()
+            switch link {
+            case .offline:
+                // No network: nothing to try until it's back (`networkChanged` ends the wait).
+                await sleep(until: nil)
+                continue
+            case .connecting, .connected, .unresponsive, .retrying:
+                break
+            }
+            transition(.connecting(attempt: failures + 1))
             let started = ContinuousClock.now
-            let kind =
-                switch endpoint {
-                case .local: "local"
-                case .remote: "remote"
-                }
-            trace.record(
-                "connect.begin store=\(diagnostics.id) attempt=\(attempt + 1) transport=\(kind)", detail: .info)
+            let connection: Connection
+            let trace: Diagnostics
             do {
-                let connection = try await Connection(
-                    transport: try await endpoint.transport(diagnosticID: trace.id), client: client,
-                    device: device, diagnosticID: trace.id)
-                trace.record("connect.transport_ready elapsed=\(started.duration(to: .now))")
-                self.connection = connection
-                attempt = 0
-                link = .connected
-                trace.record("connect.subscribing")
-                try await connection.subscribeSessions()
-                trace.record("connect.subscribed elapsed=\(started.duration(to: .now))", detail: .info)
-                // Resume what was watched before the drop: a catch-up, or a snapshot. A session that ended meanwhile
-                // (for example the daemon restarted) is refused: forget it, don't fail the connection.
-                for key in Array(watched) {
-                    do {
-                        if let model = models[key], model.resumePoint != nil {
-                            trace.record("watch.resume session=\(key) seq=\(model.seq)")
-                            try await connection.resume(model)
-                        } else {
-                            trace.record("watch.snapshot session=\(key)")
-                            try await connection.watch(key)
+                if let ready = replacement {
+                    replacement = nil
+                    (connection, trace) = ready
+                    trace.record("connect.adopted_replacement", detail: .info)
+                } else {
+                    trace = Diagnostics()
+                    let kind =
+                        switch endpoint {
+                        case .local: "local"
+                        case .remote: "remote"
                         }
-                    } catch Connection.RequestError.refused {
-                        trace.record("watch.refused session=\(key)")
-                        forget(key)
-                    }
+                    trace.record(
+                        "connect.begin store=\(diagnostics.id) attempt=\(failures + 1) transport=\(kind)",
+                        detail: .info)
+                    connection = try await open(trace: trace)
+                    trace.record("connect.transport_ready elapsed=\(started.duration(to: .now))")
                 }
-                // Messages whose reply the drop lost (or sent while disconnected): again, with the same ids.
-                deliverOutbox()
-                for await event in connection.events {
-                    apply(event)
-                }
-                trace.record(
-                    "connect.ended elapsed=\(started.duration(to: .now)) cancelled=\(Task.isCancelled)",
-                    detail: .info)
-                self.connection = nil
-                if Task.isCancelled { return }
-                link = .retrying(error: "connection lost", attempt: 1)
+                self.connection = connection
+                try await prepare(connection, trace: trace, started: started)
             } catch {
-                trace.record(
+                Diagnostics().record(
                     "connect.failed elapsed=\(started.duration(to: .now)) error=\(Diagnostics.failure(error)) cancelled=\(Task.isCancelled)",
                     detail: .info)
                 self.connection = nil
                 if Task.isCancelled { return }
-                attempt += 1
-                link = .retrying(error: String(describing: error), attempt: attempt)
+                failures += 1
+                await retry(after: String(describing: error))
+                continue
             }
-            // 0.5 s, 1 s, 2 s, ... up to 15 s.
-            let delay = min(15.0, 0.5 * pow(2.0, Double(max(attempt - 1, 0))))
-            trace.record("connect.retry_scheduled delay_seconds=\(delay)")
-            try? await Task.sleep(for: .seconds(delay))
+            failures = 0
+            // Connected: messages whose reply the drop lost (or sent while disconnected), then draft saves, go again.
+            transition(.ready)
+            for await event in connection.events {
+                apply(event)
+            }
+            trace.record(
+                "connect.ended elapsed=\(started.duration(to: .now)) cancelled=\(Task.isCancelled)", detail: .info)
+            if self.connection === connection { self.connection = nil }
+            if Task.isCancelled { return }
+            // A replacement ready to take over is adopted at once.
+            if replacement != nil { continue }
+            failures = 1
+            await retry(after: "connection lost")
         }
+    }
+
+    /// Subscribes to the session list and resumes what was watched before the drop (a catch-up, or a snapshot). A
+    /// session that ended meanwhile (for example the daemon restarted) is refused: forget it, don't fail the
+    /// connection. The link is connected only after this.
+    private func prepare(_ connection: Connection, trace: Diagnostics, started: ContinuousClock.Instant) async throws {
+        trace.record("connect.subscribing")
+        try await connection.subscribeSessions()
+        trace.record("connect.subscribed elapsed=\(started.duration(to: .now))", detail: .info)
+        for key in Array(watched) {
+            do {
+                if let model = models[key], model.resumePoint != nil {
+                    trace.record("watch.resume session=\(key) seq=\(model.seq)")
+                    try await connection.resume(model)
+                } else {
+                    trace.record("watch.snapshot session=\(key)")
+                    try await connection.watch(key)
+                }
+            } catch Connection.RequestError.refused {
+                trace.record("watch.refused session=\(key)")
+                forget(key)
+            }
+        }
+        trace.record("connect.ready elapsed=\(started.duration(to: .now))", detail: .info)
+    }
+
+    /// Waits before the next attempt, unless woken (`wake`, the network coming back).
+    private func retry(after error: String) async {
+        let delay = Self.retryDelay(failures: failures)
+        let at = ContinuousClock.now + delay
+        transition(.ended(error: error, attempt: failures, at: at))
+        diagnostics.record("connect.retry_scheduled delay=\(delay)")
+        await sleep(until: at)
     }
 
     private func apply(_ event: Connection.Event) {
@@ -827,6 +1109,10 @@ public final class Store {
         case .context(let line):
             guard watchers[line.session] != nil else { return }
             contexts[line.session] = line.context
+        case .unresponsive:
+            transition(.unresponsive)
+        case .responsive:
+            transition(.responsive)
         }
     }
 

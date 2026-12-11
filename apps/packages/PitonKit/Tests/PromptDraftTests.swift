@@ -12,15 +12,16 @@ private final class FakeHost {
     /// While set, saves wait here until released.
     var gate: CheckedContinuation<Void, Never>?
     var holding = false
-    /// While set, saves throw (the connection dropped) without reaching the host.
+    /// While set, saves are lost with the connection without reaching the host.
     var failing = false
-
-    struct Disconnected: Error {}
+    /// While set, the host refuses saves with this message.
+    var refusing: String?
 
     func save(_ key: String, _ target: DraftTarget, _ text: String, _ at: UInt64) async throws -> Draft? {
         saves.append((key, text))
         if holding { await withCheckedContinuation { gate = $0 } }
-        if failing { throw Disconnected() }
+        if failing { throw Connection.RequestError.unconfirmed }
+        if let refusing { throw Connection.RequestError.refused(refusing) }
         if let kept = drafts[key], kept.updatedAt > at { return kept }
         if text.isEmpty {
             drafts[key] = nil
@@ -154,16 +155,16 @@ private func ticking() -> @MainActor () -> UInt64 {
     // The connection drops: the next save fails, and the user keeps typing.
     host.failing = true
     draft.edit("first sentence. Second one.")
-    await draft.commit()
-    #expect(draft.error != nil)
+    #expect(await draft.commit() == .lost)
+    #expect(draft.refusal == nil, "a drop isn't the box's error: the store sends it again")
     #expect(draft.state == .edited(onHost: true))
     draft.edit("first sentence. Second one. Third.")
     // Reconnected: the list carries the host's copy, the last save that reached it.
     host.failing = false
     draft.follow("first sentence.")
     #expect(draft.text == "first sentence. Second one. Third.")
-    await draft.commit()
-    #expect(draft.error == nil)
+    #expect(await draft.commit() == .saved)
+    #expect(draft.refusal == nil)
     #expect(host.drafts["k"]?.text == "first sentence. Second one. Third.")
     #expect(draft.state == .synced(onHost: true))
 }
@@ -212,24 +213,58 @@ private func ticking() -> @MainActor () -> UInt64 {
     #expect(retargeted == ["k"])
 }
 
-@Test @MainActor func aLostReplyTheHostMatchesClearsTheError() async throws {
+@Test @MainActor func aLostReplyTheHostMatchesIsSaved() async throws {
     let host = FakeHost()
     let draft = box(host, clock: ticking())
     draft.edit("new session prompt")
     // The save reaches the host, but its reply is lost.
     host.drafts["k"] = try makeDraft("k", "new session prompt", 2)
     host.failing = true
-    await draft.commit()
-    #expect(draft.error != nil)
+    #expect(await draft.commit() == .lost)
     // Reconnected: the list carries the same text.
     host.failing = false
     draft.follow("new session prompt")
     #expect(draft.state == .synced(onHost: true))
-    #expect(draft.error == nil, "the host has the text: nothing failed any more")
-    // Submitting saves the text it shows, and nothing fails.
+    // Submitting finds the host has what the box shows.
     draft.edit("new session prompt")
+    #expect(await draft.commit() == .saved)
+    #expect(draft.refusal == nil)
+}
+
+/// The host's refusal is the box's error; it stays until a save is taken, or the box is sent.
+@Test @MainActor func aRefusalShowsUntilASaveIsTakenOrTheBoxIsSent() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    host.refusing = "the draft is too large"
+    draft.edit("huge")
+    #expect(await draft.commit() == .refused(DraftRefusal(message: "the draft is too large")))
+    #expect(draft.refusal?.message == "the draft is too large")
+    host.refusing = nil
+    draft.edit("smaller")
+    #expect(await draft.commit() == .saved)
+    #expect(draft.refusal == nil)
+    host.refusing = "the session ended"
+    draft.edit("more")
     await draft.commit()
-    #expect(draft.error == nil)
+    #expect(draft.refusal != nil)
+    draft.sent()
+    #expect(draft.refusal == nil, "sending the box ends an earlier refusal")
+}
+
+/// A save lost with the connection, then the box emptied (a send): the empty text is saved too, so the resend of the
+/// lost one can't bring the sent text back.
+@Test @MainActor func emptyingAfterALostSaveSavesTheEmptyText() async throws {
+    let host = FakeHost()
+    let draft = box(host, clock: ticking())
+    host.failing = true
+    draft.edit("typed during a drop")
+    #expect(await draft.commit() == .lost)
+    #expect(draft.state == .edited(onHost: false))
+    host.failing = false
+    draft.edit("")
+    #expect(await draft.commit() == .saved)
+    #expect(host.saves.map(\.text) == ["typed during a drop", ""])
+    #expect(draft.state == .synced(onHost: false))
 }
 
 @Test @MainActor func anEditedBoxTheHostMatchesFollowsAgain() async throws {

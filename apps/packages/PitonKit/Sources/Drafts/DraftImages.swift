@@ -21,8 +21,27 @@ public final class DraftImages {
     /// The host's list, in order.
     public private(set) var attached: [DraftImage]
     public private(set) var uploading: [Upload] = []
-    /// Why the last change was refused, to show.
-    public private(set) var error: String?
+    /// What went wrong with the last change, to show until the next one.
+    public private(set) var problem: Problem?
+
+    /// Why an image change didn't happen.
+    public enum Problem: Sendable, Equatable, CustomStringConvertible {
+        /// The host refused it (a type, a limit), or the box's own limits did.
+        case refused(DraftRefusal)
+        /// The connection dropped before the host confirmed an image: it may not be attached. Nothing keeps it, so
+        /// it has to be attached again.
+        case notAttached
+        /// The connection dropped before the host confirmed a removal: the image may still be there.
+        case notRemoved
+
+        public var description: String {
+            switch self {
+            case .refused(let refusal): refusal.message
+            case .notAttached: "Not attached: the connection dropped. Attach it again."
+            case .notRemoved: "Not removed: the connection dropped."
+            }
+        }
+    }
 
     private let currentKey: @MainActor () -> String
     private let attach: @MainActor (String, DraftTarget, String, Data) async throws -> Draft
@@ -61,14 +80,16 @@ public final class DraftImages {
     /// Adds images (each `(mimeType, data)`, in a type the host takes), in order. One over the host's limits isn't
     /// sent: the box says why.
     public func add(_ images: [(mimeType: String, data: Data)]) async {
-        error = nil
+        problem = nil
         for (mimeType, data) in images {
             if count >= AttachableImage.maxPerDraft {
-                error = "A prompt takes at most \(AttachableImage.maxPerDraft) images."
+                problem = .refused(
+                    DraftRefusal(message: "A prompt takes at most \(AttachableImage.maxPerDraft) images."))
                 return
             }
             if data.count > AttachableImage.maxBytes {
-                error = "An image is at most \(AttachableImage.maxBytes / 1024 / 1024) MB."
+                problem = .refused(
+                    DraftRefusal(message: "An image is at most \(AttachableImage.maxBytes / 1024 / 1024) MB."))
                 continue
             }
             let upload = Upload(id: UUID(), mimeType: mimeType, data: data)
@@ -77,8 +98,10 @@ public final class DraftImages {
                 let draft = try await attach(key, target, mimeType, data)
                 attached = draft.images
                 onCreated()
+            } catch let error as Connection.RequestError where error.isLost {
+                problem = .notAttached
             } catch {
-                self.error = String(describing: error)
+                problem = .refused(DraftRefusal(error))
             }
             uploading.removeAll { $0.id == upload.id }
         }
@@ -86,23 +109,31 @@ public final class DraftImages {
 
     /// Removes one attached image.
     public func remove(_ image: DraftImage) async {
-        error = nil
+        problem = nil
         let before = attached
         attached.removeAll { $0.id == image.id }
         do {
             attached = try await detach(key, image.id)?.images ?? []
+        } catch let error as Connection.RequestError where error.isLost {
+            attached = before
+            problem = .notRemoved
         } catch {
             attached = before
-            self.error = String(describing: error)
+            problem = .refused(DraftRefusal(error))
         }
     }
 
-    /// Removes several attached images, in order; one refused stops there (the box says why).
+    /// Removes several attached images, in order; one that fails stops there (the box says why).
     public func remove(_ images: [DraftImage]) async {
         for image in images {
             await remove(image)
-            if error != nil { return }
+            if problem != nil { return }
         }
+    }
+
+    /// The box's content was sent: a problem with an earlier change is over.
+    public func sent() {
+        problem = nil
     }
 
     /// The host's list changed (another device, or the draft was sent or deleted): the box shows it.

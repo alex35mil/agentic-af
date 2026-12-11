@@ -467,7 +467,7 @@ struct IntegrationTests {
 
         // The daemon restarts: its pi ends with it, and the session comes back live by itself, its composer text too.
         try daemon.restart()
-        try await eventually(state: describe) { if case .retrying = store.link { true } else { false } }
+        try await eventually(state: describe) { store.link != .connected }
         try await eventually(state: describe) { store.link == .connected }
         try await eventually(state: describe) { store.sessions.first { $0.key == key }?.live != nil }
         let kept = try #require(store.sessions.first { $0.key == key }?.draft)
@@ -607,9 +607,9 @@ struct IntegrationTests {
         #expect(AppLogging.shared.policy == .info)
     }
 
-    /// A connection that died unnoticed (open, but nothing answers) is found by `verifyConnection` within its deadline,
-    /// not after the regular ping interval plus its timeout; the store reconnects once the daemon answers again.
-    @Test @MainActor func verifyFindsADeadConnection() async throws {
+    /// A connection that died unnoticed (open, but nothing answers): coming back to the foreground finds it within the
+    /// probe's deadline, and the store shows it unresponsive, then reconnects once the daemon answers again.
+    @Test @MainActor func foregroundFindsADeadConnection() async throws {
         let daemon = try Daemon()
         defer {
             daemon.thaw()
@@ -621,23 +621,24 @@ struct IntegrationTests {
         try await eventually { store.link == .connected }
 
         // Alive: the check changes nothing.
-        store.verifyConnection(reason: "test")
+        store.wake(.foreground)
         try await Task.sleep(for: .milliseconds(500))
         #expect(store.link == .connected)
 
         daemon.freeze()
         let started = ContinuousClock.now
-        store.verifyConnection(reason: "test")
+        store.wake(.foreground)
         try await eventually(.seconds(5), state: { "\(store.link)" }, { store.link != .connected })
-        #expect(started.duration(to: .now) < .seconds(4), "found by the check, not the 15 s pinger")
+        // Unresponsive once the probe takes longer than `unresponsiveAfter` (1 s): soon, not after a timeout.
+        #expect(started.duration(to: .now) < .seconds(2), "found by the check, not by waiting")
 
         daemon.thaw()
-        store.verifyConnection(reason: "test")
+        store.wake(.foreground)
         try await eventually(state: { "\(store.link)" }, { store.link == .connected })
     }
 
-    /// A quiet WebSocket stays up past the old 10 s request timeout, with pings running. (On macOS loopback the old
-    /// timeout didn't drop it either, so this guards the pinger, not the iOS behavior.)
+    /// A quiet WebSocket stays up: the connection probes it while it's quiet, and the daemon answers, so it's never
+    /// mistaken for a dead one.
     @Test @MainActor func idleWebSocketStaysUp() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }

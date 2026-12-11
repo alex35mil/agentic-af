@@ -103,6 +103,25 @@ public enum Request: Sendable, Hashable {
     /// Cancels the refresh that waits.
     case credentialsCancel
 
+    /// Whether the reply can be large (an image's data): such a reply holds the connection's probe back while it
+    /// arrives (`Liveness.largeReply`).
+    var hasLargeReply: Bool {
+        switch self {
+        case .sessionImage, .draftImage: true
+        case .sessionsList, .sessionsSubscribe, .daemonState, .settingsSet, .keyboardEdit, .daemonLogging,
+            .workspacesTree, .trackerIssues, .trackerSearch, .projectsList, .projectFavorite, .projectWorkers,
+            .projectSessions, .projectOpen, .draftSave, .draftRetarget, .draftAttach, .draftDetach, .sessionCreate,
+            .sessionRetry, .sessionResume, .sessionResumeFile, .sessionDiscard, .sessionRename, .modelsList,
+            .sessionChoose, .sessionSetModel, .sessionSetThinking, .sessionDelete, .sessionDeleteFile,
+            .workerDeleteCheck,
+            .workerDelete, .trustDecide, .sessionStop, .sessionWatch, .sessionUnwatch, .conversationHistory,
+            .sessionToolOutput, .sessionFileReview, .sessionToolDiff, .codeHighlight, .sessionSend, .sessionAbort,
+            .queue,
+            .sessionAnswer, .sessionDecide, .credentialsList, .credentialsRefresh, .credentialsCancel:
+            false
+        }
+    }
+
     /// The request as a JSON object with `id`.
     public func json(id: String) -> JSON {
         var fields: [String: JSON] = ["id": .string(id)]

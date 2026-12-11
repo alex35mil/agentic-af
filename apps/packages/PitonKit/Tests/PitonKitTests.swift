@@ -853,7 +853,8 @@ private func decodeSnapshot(_ name: String) throws -> Snapshot {
     #expect(Diagnostics.failure(error) == "NSURLErrorDomain:-1001 <- NSPOSIXErrorDomain:60")
     #expect(Diagnostics.failure(Connection.RequestError.refused("secret daemon reply")) == "daemon_refused")
     #expect(Diagnostics.failure(Connection.RequestError.badReply("secret payload")) == "bad_reply")
-    #expect(Diagnostics.failure(Connection.RequestError.disconnected) == "disconnected")
+    #expect(Diagnostics.failure(Connection.RequestError.notSent) == "not_sent")
+    #expect(Diagnostics.failure(Connection.RequestError.unconfirmed) == "unconfirmed")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.refused("secret URL")) == "websocket_open_failed")
     #expect(Diagnostics.failure(WebSocketTransport.WebSocketError.closed) == "websocket_closed")
 }

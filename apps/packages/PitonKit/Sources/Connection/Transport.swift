@@ -12,6 +12,9 @@ public protocol Transport: Sendable {
     /// `lines`. A connection can die without the client noticing: an app suspended in the background, or a network or
     /// proxy change, and writes into it seem to succeed.
     func probe(within timeout: Duration, reason: String) async -> Bool
+    /// Bytes moved so far each way, as far as the transport can tell: progress on a long transfer counts as life
+    /// (`Liveness`). A transport that can't tell reports none; the transfer's allowance covers it then.
+    func traffic() async -> Traffic
 }
 
 public enum TransportError: Error, Equatable, CustomStringConvertible {
@@ -105,6 +108,11 @@ public actor UnixSocketTransport: Transport {
     /// A local socket can't go stale: the kernel ends `lines` as soon as the daemon closes it.
     public func probe(within timeout: Duration, reason: String) async -> Bool {
         !closed
+    }
+
+    /// A local socket never needs it: its probe always answers.
+    public func traffic() async -> Traffic {
+        Traffic()
     }
 
     public func close() {

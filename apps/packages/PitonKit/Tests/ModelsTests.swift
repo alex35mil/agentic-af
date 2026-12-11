@@ -61,10 +61,13 @@ import UniformTypeIdentifiers
     #expect(images.attached.map(\.mimeType) == ["image/png", "image/jpeg"])
     #expect(images.uploading.isEmpty)
     await images.add([("image/png", Data(count: AttachableImage.maxBytes + 1))])
-    #expect(images.error != nil && images.count == 2, "too large: not sent")
+    #expect(images.problem != nil && images.count == 2, "too large: not sent")
     refuse = true
     await images.add([("image/png", Data([4]))])
-    #expect(images.error != nil && images.count == 2, "refused: what's attached stays")
+    #expect(
+        images.problem == .refused(DraftRefusal(message: "no")) && images.count == 2, "refused: what's attached stays")
+    images.sent()
+    #expect(images.problem == nil)
     await images.remove(images.attached[0])
     #expect(images.attached.isEmpty, "the host dropped the draft: nothing left")
     images.follow([DraftImage(id: "x", mimeType: "image/gif", size: 1)])
