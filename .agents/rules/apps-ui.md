@@ -21,5 +21,8 @@ Every screen, control, and surface the apps draw is built from Piton's own compo
   (or extend one) in `Components/`, themed by tokens, then use it. Never inline a one-off look in the screen.
 - **Touching a screen moves it on.** A change to a screen that still uses default chrome moves the part it touches onto
   the components, or says why it can't in the same change.
+- **Labels have no articles.** Action titles, menu entries, buttons, section titles, and badges drop "a", "an", and
+  "the": "Empty Prompt in New Worker", "From Tracker", "In Worker". Sentences (placeholders, errors, explanations)
+  keep them.
 - **Keyboard and touch are both designed.** Keyboard flows (pickers, ⌘K, arrow keys) are the Mac's and an iPad's
   with a keyboard; on touch, a flow gets its own touch design, not the keyboard UI shrunk.
