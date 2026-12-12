@@ -1069,7 +1069,7 @@ its folders closed: ↩ or a click opens or closes a folder (`folder_toggle`), �
 arrows' actions give the keys back to the field's caret while a query is typed. A project listed above shows in the tree only inside an open folder. Every picker grows with its rows up
 to `picker.height` of the window, then scrolls. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
 under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row (`projects` context), ↩
-(`project_choose`, Choose Project) goes where the trigger goes, titled with it ("Empty Prompt in a New Worker", "Pick
+(`project_choose`, Choose Project) goes where the trigger goes, titled with it ("Empty Prompt in New Worker", "Pick
 Tracker Issue…"); the other ways to start keep their keys, all but the one ↩ already is: ⌘↩
 (`project_prompt_in_new_worker`), ⌥↩ (`project_prompt_in_source`), ⌃↩ (`project_pick_tracker_issue`), ⌥⌘↩
 (`project_prompt_in_existing_worker`), and ⌘K lists them all. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
@@ -1855,11 +1855,11 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
   ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
   In `picker`, Show Actions ⌘K, Show Menu ⇧⌘K, Change Project ⌘O, and the session picker's ↩. In `projects`, a project's
-  Choose Project ↩, Empty Prompt in a New Worker ⌘↩, in the Source ⌥↩, Pick Tracker Issue ⌃↩, Empty Prompt in an
+  Choose Project ↩, Empty Prompt in New Worker ⌘↩, in Source ⌥↩, Pick Tracker Issue ⌃↩, Empty Prompt in
   Existing Worker ⌥⌘↩, and Select Parent Folder ←; a folder's Open or Close ↩, Open →, Close ←. In `tracker`, a new
   item's Start Session ↩ and Edit Prompt ⌘↩, a started item's Switch to Its Session ↩ and Empty Prompt in Its Worker
   ⌘↩, and the tabs on → and ←. ↩ in `workers` and `command_palette`. Toggle Favorite, the copy and link actions, and
-  the tracker menu's Empty Prompt in a New Worker have no key.
+  the tracker menu's Empty Prompt in New Worker have no key.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
@@ -1891,7 +1891,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   real binding: the field's submit runs it, and a click runs it too (the row's first action when nothing is on ↩); on
   the Mac ⌘-click and ⌥-click run the ⌘↩ and ⌥↩ actions (⌃-click is the right click). In ⌘K and the footer the
   actions bound to ↩, ⌘↩, ⌥↩, ⌃↩ come first, in that order, and every other keeps its declared place, bound or not.
-  `picker_show_actions` (⌘K) lists them all, `picker_show_menu` (⇧⌘K) opens the picker's menu. Esc closes an open menu, else
+  `picker_show_actions` (⌘K) lists them all, `picker_show_menu` (⇧⌘K) opens the picker's menu; both menus are as wide
+  as their widest entry, between the theme's `menu.width.min` and `menu.width.max`, so entries read in full. Esc closes an open menu, else
   goes back a step (a step keeps its own query and selection), else closes; ⌘W closes. The topmost picker registers
   with the window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal; on iOS
   its chords are hidden shortcuts, a key whose action gives it back only while that action can run.

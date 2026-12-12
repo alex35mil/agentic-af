@@ -30,7 +30,11 @@ struct PitonMenuList: View {
     /// The most height the whole menu may take (its presenter's room); nil: only the theme's row count bounds it. Past
     /// it, the list scrolls, so the menu never runs out of its presenter (under the window's toolbar).
     var room: CGFloat?
+    /// How wide it is: the standard width, or its widest entry's within bounds.
+    var width: MenuWidth = .standard
     let close: () -> Void
+    /// The widest entry's natural width, measured, for `.fitting`.
+    @State private var widest: CGFloat = 0
     @State private var query = ""
     @State private var selected = 0
     /// The title's and the search field's heights, measured: what the list leaves room for.
@@ -52,6 +56,14 @@ struct PitonMenuList: View {
         case list, field
     }
 
+    /// A menu's width.
+    enum MenuWidth {
+        /// A short list of choices: about 300 pt, never under 240.
+        case standard
+        /// As wide as its widest entry (title and keycaps in full), from `min` to `max`.
+        case fitting(min: CGFloat, max: CGFloat)
+    }
+
     private var searchable: Bool {
         switch search {
         case .always: true
@@ -60,86 +72,76 @@ struct PitonMenuList: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let title {
-                Text(title)
-                    .font(theme.typography.content(.footnote))
-                    .foregroundStyle(theme.dim)
-                    .padding(.horizontal, theme.space.m)
-                    .padding(.top, theme.space.s)
-                    .padding(.bottom, theme.space.xs)
-                    .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height
-                    } action: {
-                        titleHeight = $0
-                    }
-            }
-            ScrollViewReader { proxy in
-                FittedScroll(min: 0, max: listMax) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
-                            // A new group: a rule after the one before it, as far from the rows as their highlight is
-                            // from the menu's sides (`row.inset`), then its title.
-                            if index > 0, shown[index - 1].section != entry.section {
-                                PitonDivider().padding(.vertical, theme.length("row.inset"))
-                            }
-                            if let section = entry.section, index == 0 || shown[index - 1].section != section {
-                                SectionLabel(section)
-                                    .padding(.horizontal, theme.space.m)
-                                    .padding(.bottom, theme.length("row.inset"))
-                            }
-                            Button {
-                                run(entry)
-                            } label: {
-                                PitonRow(
-                                    entry.title, subtitle: entry.subtitle, systemImage: entry.systemImage,
-                                    selected: index == selected
-                                ) {
-                                    if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
-                                    if entry.chosen {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: theme.typography.points(.caption), weight: .semibold))
-                                            .foregroundStyle(theme.accent.fg)
-                                    }
+        sized(
+            VStack(alignment: .leading, spacing: 0) {
+                if let title {
+                    Text(title)
+                        .font(theme.typography.content(.footnote))
+                        .foregroundStyle(theme.dim)
+                        .padding(.horizontal, theme.space.m)
+                        .padding(.top, theme.space.s)
+                        .padding(.bottom, theme.space.xs)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            titleHeight = $0
+                        }
+                }
+                ScrollViewReader { proxy in
+                    FittedScroll(min: 0, max: listMax) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
+                                // A new group: a rule after the one before it, as far from the rows as their highlight is
+                                // from the menu's sides (`row.inset`), then its title.
+                                if index > 0, shown[index - 1].section != entry.section {
+                                    PitonDivider().padding(.vertical, theme.length("row.inset"))
                                 }
-                                .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
+                                if let section = entry.section, index == 0 || shown[index - 1].section != section {
+                                    SectionLabel(section)
+                                        .padding(.horizontal, theme.space.m)
+                                        .padding(.bottom, theme.length("row.inset"))
+                                }
+                                Button {
+                                    run(entry)
+                                } label: {
+                                    row(entry, selected: index == selected)
+                                }
+                                .buttonStyle(.plain)
+                                // Its own id, apart from the ForEach's: that one also covers the group's rule and title
+                                // above the row, so scrolling to it stopped once they showed.
+                                .id(Self.rowID(entry.id))
                             }
-                            .buttonStyle(.plain)
-                            // Its own id, apart from the ForEach's: that one also covers the group's rule and title
-                            // above the row, so scrolling to it stopped once they showed.
-                            .id(Self.rowID(entry.id))
+                            if shown.isEmpty {
+                                Text("No matches")
+                                    .font(theme.typography.content(.footnote))
+                                    .foregroundStyle(theme.dim)
+                                    .padding(theme.space.m)
+                            }
                         }
-                        if shown.isEmpty {
-                            Text("No matches")
-                                .font(theme.typography.content(.footnote))
-                                .foregroundStyle(theme.dim)
-                                .padding(theme.space.m)
-                        }
+                        .padding(.vertical, theme.length("row.inset"))
                     }
-                    .padding(.vertical, theme.length("row.inset"))
+                    // The selected entry stays in view as ↑↓ move past the visible ones.
+                    .onChange(of: selected) { _, index in
+                        guard shown.indices.contains(index) else { return }
+                        proxy.scrollTo(Self.rowID(shown[index].id))
+                    }
                 }
-                // The selected entry stays in view as ↑↓ move past the visible ones.
-                .onChange(of: selected) { _, index in
-                    guard shown.indices.contains(index) else { return }
-                    proxy.scrollTo(Self.rowID(shown[index].id))
+                if searchable {
+                    PitonDivider()
+                    PitonSearchField(placeholder: "Search…", text: $query, focus: $focus, equals: .field)
+                        .onSubmit {
+                            if shown.indices.contains(selected) { run(shown[selected]) }
+                        }
+                        .padding(.horizontal, theme.space.m)
+                        .padding(.vertical, theme.space.s)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            fieldHeight = $0
+                        }
                 }
             }
-            if searchable {
-                PitonDivider()
-                PitonSearchField(placeholder: "Search…", text: $query, focus: $focus, equals: .field)
-                    .onSubmit {
-                        if shown.indices.contains(selected) { run(shown[selected]) }
-                    }
-                    .padding(.horizontal, theme.space.m)
-                    .padding(.vertical, theme.space.s)
-                    .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height
-                    } action: {
-                        fieldHeight = $0
-                    }
-            }
-        }
-        .frame(minWidth: 240, idealWidth: 300)
+        )
         .pitonShape(.m, fill: theme.color("menu.background"))
         .compositingGroup()
         .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
@@ -192,6 +194,44 @@ struct PitonMenuList: View {
             case .absent: searchable
             }
         #endif
+    }
+
+    /// One entry as a row: its title, symbol, keycap, and check, in its role's color.
+    private func row(_ entry: MenuEntry, selected: Bool) -> some View {
+        PitonRow(entry.title, subtitle: entry.subtitle, systemImage: entry.systemImage, selected: selected) {
+            if let shortcut = entry.shortcut { PitonKeycap(shortcut) }
+            if entry.chosen {
+                Image(systemName: "checkmark")
+                    .font(.system(size: theme.typography.points(.caption), weight: .semibold))
+                    .foregroundStyle(theme.accent.fg)
+            }
+        }
+        .foregroundStyle(entry.role == .quiet ? theme.text : entry.role.colors(theme).fg)
+    }
+
+    /// The menu at its width: the standard one, or (`.fitting`) its widest row's natural width within the bounds,
+    /// measured from every entry's row laid out unconstrained (hidden), so a search that narrows the list keeps it.
+    @ViewBuilder private func sized(_ content: some View) -> some View {
+        switch width {
+        case .standard:
+            content.frame(minWidth: 240, idealWidth: 300)
+        case .fitting(let min, let max):
+            content
+                .frame(width: Swift.min(Swift.max(widest, min), max))
+                .background(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(entries) { entry in row(entry, selected: false).fixedSize() }
+                    }
+                    .fixedSize()
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.width
+                    } action: {
+                        widest = $0
+                    }
+                }
+        }
     }
 
     /// The list's maximum: the theme's row count, and within `room` what the title and the field leave (at least two

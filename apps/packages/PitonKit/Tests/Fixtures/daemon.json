@@ -315,6 +315,8 @@
           "layout.panel.width": 320.0,
           "marker.width": 2.0,
           "menu.rows.max": 8.0,
+          "menu.width.max": 480.0,
+          "menu.width.min": 320.0,
           "overlay.offset": 80.0,
           "overlay.width": 576.0,
           "picker.height": 0.9,

@@ -942,6 +942,18 @@ pub static TOKENS: &[Token] = &[
         "A menu grows with its entries up to this many; past it, it scrolls.",
     ),
     token(
+        "menu.width.min",
+        Length,
+        "\"{font.body.size} * 20\"",
+        "A picker's menu (⌘K, ⇧⌘K) is at least this wide.",
+    ),
+    token(
+        "menu.width.max",
+        Length,
+        "\"{font.body.size} * 30\"",
+        "A picker's menu grows with its widest entry up to this width; past it, entries are cut short.",
+    ),
+    token(
         "prompt.lines.max",
         Number,
         "10",

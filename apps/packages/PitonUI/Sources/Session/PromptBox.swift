@@ -399,8 +399,10 @@ struct PromptBox<Leading: View>: View {
     /// duration); a new note shows again.
     @ViewBuilder private var noteLayer: some View {
         if let note, note != closedNote {
+            // The guide's closure is Sendable: it takes the gap as a value, not the main actor's theme.
+            let gap = theme.space.s
             BoxNoteView(note: note) { closedNote = note }
-                .alignmentGuide(.top) { $0[.bottom] + theme.space.s }
+                .alignmentGuide(VerticalAlignment.top) { dimensions in dimensions[VerticalAlignment.bottom] + gap }
                 .transition(.opacity)
                 .task(id: note) {
                     switch note {
