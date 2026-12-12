@@ -344,7 +344,7 @@ final class NewSessionPickerModel {
         return PickerPage(
             context: .tracker, title: opened.name, placeholder: "Filter, search, #12, or paste a link",
             sections: sections,
-            search: .combined(found: PickerSection("From the tracker", items: more.map(trackerItem))) {
+            search: .combined(found: PickerSection("From Tracker", items: more.map(trackerItem))) {
                 [weak self] query in self?.searchTracker(opened, query)
             },
             status: status,
@@ -403,7 +403,7 @@ final class NewSessionPickerModel {
         let kind: PickerRowKind
         if let worker = item.worker {
             // Started: a worker is for it already. Its session, else a new one there.
-            accessories.insert(.badge("In a worker", .info), at: 0)
+            accessories.insert(.badge("In Worker", .info), at: 0)
             actions = workerActions(worker) + Self.linkActions(item)
             kind = .started
         } else {

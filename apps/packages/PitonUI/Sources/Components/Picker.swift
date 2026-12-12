@@ -25,6 +25,8 @@ struct PitonPicker: View {
     @State private var footerHeight: CGFloat = 0
     /// The picker's own height, measured: an open menu fits in it and the space above it.
     @State private var height: CGFloat = 0
+    /// The picker's own width, measured: its menus fit in it.
+    @State private var width: CGFloat = 0
     @State private var id = UUID()
     @FocusState private var focused: Bool
     @Environment(ActionHandler.self) private var handler
@@ -87,10 +89,11 @@ struct PitonPicker: View {
                     footerHeight = $0
                 }
         }
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
+        .onGeometryChange(for: CGSize.self) {
+            $0.size
         } action: {
-            height = $0
+            height = $0.height
+            width = $0.width
         }
         .onChange(of: fieldHeight + footerHeight, initial: true) { _, total in
             // The progress line (at least 2 pt) and the rule above the footer.
@@ -320,6 +323,11 @@ struct PitonPicker: View {
         }
     }
 
+    /// The width a menu may take inside the picker, once it's measured.
+    private var menuRoom: CGFloat {
+        width > 0 ? width - 2 * theme.space.s : .infinity
+    }
+
     @ViewBuilder private var menu: some View {
         if let open = model.menu {
             let keys = model.keys
@@ -335,9 +343,12 @@ struct PitonPicker: View {
                 // Anchored above the footer, it grows up: it may rise past the picker's top into the space over it
                 // (`overlay.offset`, below the window's toolbar), never under the toolbar.
                 room: height + theme.length("overlay.offset") - theme.space.xl - 2 * theme.space.s,
+                // As wide as its widest entry, within the theme's bounds and the picker: entries read in full.
+                width: .fitting(
+                    min: Swift.min(theme.length("menu.width.min"), menuRoom),
+                    max: Swift.min(theme.length("menu.width.max"), menuRoom)),
                 close: { model.closeMenu() }
             )
-            .frame(maxWidth: 320)
             .padding(theme.space.s)
             .padding(.bottom, theme.space.xl)
         }

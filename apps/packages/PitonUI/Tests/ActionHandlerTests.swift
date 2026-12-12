@@ -109,7 +109,7 @@ private let diagram = SessionInspector.Subject.diagram(MarkdownDiagram(source: "
         return flow.projectActions(project, choose: goal).map { ($0.action, $0.title) }
     }
     let prompt = rows(.prompt(.newWorker))
-    #expect(prompt.first?.0 == .projectChoose && prompt.first?.1 == "Empty Prompt in a New Worker")
+    #expect(prompt.first?.0 == .projectChoose && prompt.first?.1 == "Empty Prompt in New Worker")
     #expect(
         prompt.map(\.0).dropFirst() == [
             .projectPromptInSource, .projectPickTrackerIssue, .projectPromptInExistingWorker,
