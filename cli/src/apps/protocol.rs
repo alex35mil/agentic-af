@@ -490,8 +490,8 @@ mod tests {
         let request = parse(serde_json::json!({
             "id": 1, "type": "keyboard.edit", "context": ["picker", "projects"],
             "changes": [
-                {"sequence": "return", "binding": {"project": "project_continue", "folder": false}},
-                {"sequence": "command+c", "binding": "copy_path"},
+                {"sequence": "return", "binding": {"project": "project_choose", "folder": false}},
+                {"sequence": "command+c", "binding": "copy_absolute_path"},
                 {"sequence": "command+x", "binding": false},
                 {"sequence": "command+y", "binding": null},
             ]

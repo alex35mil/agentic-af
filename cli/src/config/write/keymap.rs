@@ -12,7 +12,7 @@
 //!
 //! Keys are matched by their parsed sequence, so `"command+shift+k"` and `"shift+command+k"` are the same key. A change
 //! sets a key's whole value (an action, `false`, or a table of row kinds, which the apps work out), written as given; a
-//! table of row kinds is written inline on the key's line (`return = { project = "project_continue" }`).
+//! table of row kinds is written inline on the key's line (`return = { project = "project_choose" }`).
 
 use std::path::Path;
 
@@ -358,13 +358,13 @@ mod tests {
         let paths = paths(dir.path());
         write(
             &paths,
-            "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\nbindings = { \"command+c\" = \"copy_path\" }\n",
+            "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\nbindings = { \"command+c\" = \"copy_absolute_path\" }\n",
         );
         let projects = vec![
             ContextName::parse("picker").unwrap(),
             ContextName::parse("projects").unwrap(),
         ];
-        // Settings worked out the new value: copy_path keeps projects, folders get folder_toggle.
+        // Settings worked out the new value: copy_absolute_path keeps projects, folders get folder_toggle.
         edit_keymap(
             &paths,
             &projects,
@@ -372,14 +372,14 @@ mod tests {
             BlockTarget::Last,
             &[change(
                 "command+c",
-                kinds(&[("project", "copy_path"), ("folder", "folder_toggle")]),
+                kinds(&[("project", "copy_absolute_path"), ("folder", "folder_toggle")]),
             )],
         )
         .unwrap();
         assert_eq!(
             file(&paths),
             "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\nbindings = {\n\
-             \x20   \"command+c\" = { project = \"copy_path\", folder = \"folder_toggle\" },\n\
+             \x20   \"command+c\" = { project = \"copy_absolute_path\", folder = \"folder_toggle\" },\n\
              }\n"
         );
         // And back to a plain name.
@@ -388,11 +388,11 @@ mod tests {
             &projects,
             None,
             BlockTarget::Last,
-            &[change("command+c", action("copy_path"))],
+            &[change("command+c", action("copy_absolute_path"))],
         )
         .unwrap();
         assert!(
-            file(&paths).contains("\"command+c\" = \"copy_path\","),
+            file(&paths).contains("\"command+c\" = \"copy_absolute_path\","),
             "{}",
             file(&paths)
         );
@@ -410,7 +410,7 @@ mod tests {
             &list(),
             None,
             BlockTarget::Last,
-            &[change("return", kinds(&[("project", "copy_path")]))],
+            &[change("return", kinds(&[("project", "copy_absolute_path")]))],
         );
         assert!(refused.is_err(), "{refused:?}");
     }
@@ -555,7 +555,7 @@ context = [\"session_list\"]
             BlockTarget::Last,
             &[
                 change("option+shift+command+n", OFF),
-                change("shift+command+n", action("new_empty_session")),
+                change("shift+command+n", action("new_session_in_current_project")),
             ],
         )
         .unwrap();
@@ -565,7 +565,7 @@ context = [\"session_list\"]
              \x20   \"option+command+n\" = false,\n\
              \x20   \"command+p\" = false,\n\
              \x20   \"option+shift+command+n\" = false,\n\
-             \x20   \"shift+command+n\" = \"new_empty_session\",\n\
+             \x20   \"shift+command+n\" = \"new_session_in_current_project\",\n\
              }\n"
         );
         // Removing a binding takes its line; the rest stay as they are.

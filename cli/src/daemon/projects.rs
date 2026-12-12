@@ -98,40 +98,6 @@ pub struct OpenedProject {
     pub name: String,
     pub workflows: WorkflowsState,
     pub tracker: TrackerState,
-    /// Where Continue goes.
-    pub next: NextStep,
-}
-
-/// Where the new-session flow goes after the project: the tracker step, or an empty prompt in a checkout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "step", rename_all = "snake_case")]
-pub enum NextStep {
-    Tracker,
-    Prompt { checkout: NextCheckout },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NextCheckout {
-    Source,
-    NewWorker,
-}
-
-impl NextStep {
-    /// Continue's rule: the tracker step when there's one to pick from; else the source checkout when workflows are on
-    /// but the project isn't set up (a candidate for project setup); else a new worker, as most sessions start.
-    pub fn of(workflows: WorkflowsState, tracker: TrackerState) -> Self {
-        match (workflows, tracker) {
-            (WorkflowsState::Ready | WorkflowsState::NotSetUp, TrackerState::Available) => NextStep::Tracker,
-            (WorkflowsState::NotSetUp, TrackerState::None) => NextStep::Prompt {
-                checkout: NextCheckout::Source,
-            },
-            (WorkflowsState::Ready, TrackerState::None)
-            | (WorkflowsState::Off, TrackerState::None | TrackerState::Available) => NextStep::Prompt {
-                checkout: NextCheckout::NewWorker,
-            },
-        }
-    }
 }
 
 /// Whether the project uses workflows: off, on but not set up for it (no `.piton/` configuration in its source
@@ -223,7 +189,6 @@ impl Daemon {
                 name,
                 workflows,
                 tracker,
-                next: NextStep::of(workflows, tracker),
             },
         })
     }
@@ -487,26 +452,5 @@ mod tests {
         );
         assert_eq!(home_relative(Path::new("/opt/app"), home), "/opt/app");
         assert_eq!(home_relative(Path::new("/Users/me"), home), "/Users/me");
-    }
-
-    #[test]
-    fn continue_goes_where_the_project_points() {
-        let next = NextStep::of;
-        assert_eq!(next(WorkflowsState::Ready, TrackerState::Available), NextStep::Tracker);
-        assert_eq!(
-            next(WorkflowsState::NotSetUp, TrackerState::Available),
-            NextStep::Tracker
-        );
-        assert_eq!(
-            next(WorkflowsState::NotSetUp, TrackerState::None),
-            NextStep::Prompt {
-                checkout: NextCheckout::Source
-            }
-        );
-        let new_worker = NextStep::Prompt {
-            checkout: NextCheckout::NewWorker,
-        };
-        assert_eq!(next(WorkflowsState::Ready, TrackerState::None), new_worker);
-        assert_eq!(next(WorkflowsState::Off, TrackerState::None), new_worker);
     }
 }

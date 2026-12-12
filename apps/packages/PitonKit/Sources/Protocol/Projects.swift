@@ -56,30 +56,6 @@ public struct OpenedProject: Decodable, Sendable, Hashable {
     public let name: String
     public let workflows: WorkflowsState
     public let tracker: TrackerAvailability
-    /// Where Continue goes, as the host decides it.
-    public let next: NewSessionNext
-}
-
-/// Where the new-session flow goes after the project: the tracker step, or an empty prompt in a checkout.
-public enum NewSessionNext: Sendable, Hashable, Decodable {
-    case tracker
-    case prompt(CheckoutChoice)
-
-    private enum Keys: String, CodingKey { case step, checkout }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Keys.self)
-        switch try c.decode(String.self, forKey: .step) {
-        case "tracker": self = .tracker
-        case "prompt":
-            switch try c.decode(String.self, forKey: .checkout) {
-            case "source": self = .prompt(.source)
-            case "new_worker": self = .prompt(.newWorker)
-            case let checkout: throw UnknownVariant(kind: "next checkout", value: checkout)
-            }
-        case let step: throw UnknownVariant(kind: "next step", value: step)
-        }
-    }
 }
 
 public enum WorkflowsState: String, Decodable, Sendable {

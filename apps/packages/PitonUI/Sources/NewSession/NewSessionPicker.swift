@@ -2,11 +2,11 @@ import PitonKit
 import SwiftUI
 
 /// The new-session flow before the prompt, as a picker over the window (`NewSessionPickerModel` builds its pages): New
-/// Session starts on the projects (favorites, recent projects, every project under the roots as a folder tree), the
-/// project on screen preselected; New Empty Session and the tracker entries skip ahead to the project on screen (to its
-/// tracker items, or straight to a prompt), or start on the projects with none on screen. The project's trust question comes first when it needs one (a dialog over the picker).
-/// ↩ runs the entry's action (Continue, an empty prompt, the tracker); ⌘↩ and ⌥↩ open an empty prompt in a new worker
-/// or the source; ⌥⌘↩ one in an existing worker; ⌘K lists them all; ⌘O shows the projects over any step. The picker
+/// Session and New Session from Tracker start on the projects (favorites, recent projects, every project under the roots
+/// as a folder tree), the project on screen preselected; their "in current project" triggers go straight to the project
+/// on screen (an empty prompt, or its tracker items). The project's trust question comes first when it needs one (a
+/// dialog over the picker). ↩ chooses the project for the trigger's step; ⌘↩, ⌥↩, ⌃↩, and ⌥⌘↩ the other ways to start;
+/// ⌘K lists them all; ⌘O shows the projects over any step. The picker
 /// stays hidden until it has a step to show. `open` gets the chosen prompt.
 struct NewSessionPicker: View {
     @State private var flow: NewSessionPickerModel

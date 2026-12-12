@@ -524,10 +524,9 @@ Where sessions start, for the apps' new-session flow (`daemon/projects.rs`):
 
 - `project.open {project}` → a project chosen for a new session: `{state: "trust_needed", needed}` when the user
   hasn't decided its repository's trust (asked before any prompt), else `{state: "ready", project: {path, name,
-  workflows, tracker, next}}`. `workflows` is `off`, `not_set_up` (on, but the source checkout has no `.piton/`: a
-  candidate for project setup), or `ready`; `tracker` is `available` when there's a tracker or a GitHub forge; `next`
-  is where the flow's Continue goes, decided here: `{step: "tracker"}`, or `{step: "prompt", checkout: "source" |
-  "new_worker"}` (the source when it isn't set up, else a new worker). Computed under the trust the user gave.
+  workflows, tracker}}`. `workflows` is `off`, `not_set_up` (on, but the source checkout has no `.piton/`: a
+  candidate for project setup), or `ready`; `tracker` is `available` when there's a tracker or a GitHub forge.
+  Computed under the trust the user gave. Where the flow goes next is its trigger's, never the project's.
 - `workspaces.tree` lists grouping folders and projects only: workers and the `<repo>.workers` folders that hold
   them are left out.
 - `tracker.issues` and `tracker.search` merge the tracker's items and the `[forge]`'s incoming pull requests (open
@@ -1057,36 +1056,38 @@ its status (or Draft) on the right in the status's color; a search matches the t
 and the reference. ↩ shows the session or opens the draft. The list is taken as the picker opens, so rows don't move
 while choosing.
 
-New Session (⌘N) opens the new-session flow, built for a new worker, as a picker: favorites and recent projects (the
-project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
+Four triggers start a new session, each with one flow, so a project row always says what ↩ does there (where a
+project's own setup would lead is only known after opening it): New Session (⌘N, `new_session`) picks a project, then
+opens an empty prompt in a new worker; New Session from Tracker (⌃N, `new_session_from_tracker`) picks a project, then
+opens its tracker issues; New Session in Current Project (⇧⌘N, `new_session_in_current_project`) and New Session from
+Tracker in Current Project (⌃⇧N, `new_session_from_tracker_in_current_project`) do the same for the project on screen
+without the projects, and can't run with none on screen. ⌃N takes macOS's Emacs-style "move down a line" from text
+fields (↓ does the same); ⌥N would have taken typing ˜ and ñ. The projects are a picker: favorites and recent projects
+(the project on screen preselected), then every project under the roots (`workspaces.tree`) as a folder tree under On Disk,
 its folders closed: ↩ or a click opens or closes a folder (`folder_toggle`), → opens it and ← closes it (`folder_open`,
-`folder_close`), ← on a project selects its folder (`project_select_folder`), a click on a chevron toggles it. The
+`folder_close`), ← on a project selects its folder (`project_select_parent_folder`), a click on a chevron toggles it. The
 arrows' actions give the keys back to the field's caret while a query is typed. A project listed above shows in the tree only inside an open folder. Every picker grows with its rows up
 to `picker.height` of the window, then scrolls. A search lists projects only, each once, wherever they are in the tree: name matches first, then path matches (the path
 under the home folder). Choosing a project asks its trust question first (`project.open`). On a project row (`projects` context), ↩
-(`project_continue`) continues where the host's `next` says (the tracker step, or an empty prompt), ⌘↩ and ⌥↩ open an
-empty prompt in a new worker or the source, ⌃↩ its tracker step, ⌥⌘↩ (`project_existing_worker`) one in an existing
-worker, and ⌘K lists them all. Two more entries skip ahead for the project on screen: New Empty Session (⇧⌘N,
-`new_empty_session`) opens an empty prompt where Continue would prompt (its `next` checkout, or a new worker when
-`next` is the tracker), and New Session from Tracker (⌥⌘N, `new_session_from_tracker`) opens its tracker step, on
-Priority, or on Recent (⌥⇧⌘N, `new_session_from_recent`). With no project on screen, they show the projects with
-`project_continue` doing that instead, titled for it (Empty Prompt, Tracker Issue…); under the tracker entries the row
-has no separate tracker action. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
+(`project_choose`, Choose Project) goes where the trigger goes, titled with it ("Empty Prompt in a New Worker", "Pick
+Tracker Issue…"); the other ways to start keep their keys, all but the one ↩ already is: ⌘↩
+(`project_prompt_in_new_worker`), ⌥↩ (`project_prompt_in_source`), ⌃↩ (`project_pick_tracker_issue`), ⌥⌘↩
+(`project_prompt_in_existing_worker`), and ⌘K lists them all. The flow's steps are a stack whose root is the step it opened on: Esc goes back one
 step the user took, and on the root closes the flow, so a flow that skipped ahead never shows the projects on Esc
 (cancelling the trust question there closes it too). Change Project (⌘O in the `picker` context, `change_project`,
-also in a step's ⇧⌘K menu) shows the projects over the current step; choosing one goes on as the entry does, and Esc
+also in a step's ⇧⌘K menu) shows the projects over the current step; Choose Project goes on with that step (its tracker issues, its workers), and Esc
 returns to the step below. The tracker step has two tabs next to its field, Priority and Recent (with incoming
-pull requests), both fetched at once: → and ← (`tab_next`, `tab_previous`) switch them while the field is empty. Its menu (⇧⌘K) offers New
-Empty Session for the project, and an item's ⌘K its links: open or copy its page, and its board pane when it's on the
+pull requests), both fetched at once: → and ← (`tracker_next_tab`, `tracker_previous_tab`) switch them while the field is empty. Its menu (⇧⌘K) offers an
+empty prompt for the project in a new worker (`tracker_prompt_in_new_worker`), and an item's ⌘K its links: open or copy its page, and its board pane when it's on the
 GitHub Project board. Typing hides the tabs and filters both lists' items at once, each once;
 after a pause the
 host's search (`tracker.search`) adds what they don't have, under them (the last results stay while the next search
 runs). An item's ↩ (Start) creates its session at once from the item's `prompt`, in a new worker, as a submit would
 (a failure leaves the text in the box with the error); ⌘↩ (Edit Prompt) opens the prompt to edit first. `#12`,
 `ENG-12`, or a pasted link finds its item even when a worker is for it: such a row is a started item, whose ↩
-(`item_switch_to_session`) switches to the worker's latest session and ⌘↩ (`item_new_session_in_worker`) opens a new
+(`item_switch_to_session`) switches to the worker's latest session and ⌘↩ (`item_prompt_in_its_worker`) opens a new
 session in that worker; with no session there yet, ↩ does nothing and a click opens the new session. It lists items only: an empty
-prompt is New Empty Session's or a project row's ⌘↩. A line under the picker's field sweeps while it waits on the
+prompt is its menu's, or New Session's. A line under the picker's field sweeps while it waits on the
 host (a list loading, a search, a project opening). The existing workers are a step too; Esc goes back one. Then the session view itself is the prompt: no conversation yet, the prompt box at
 the bottom with where it runs and sandbox or host under it, prefilled from an item's `prompt`. Its text is a draft
 once there's any; submitting creates the session from it.
@@ -1838,7 +1839,8 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
 - **Precedence:** of the blocks matching the focus path and this device, the deepest context wins, then the more
   specific device (`ipad` over `mobile` over none), then the later block (the file's after the defaults).
   One resolution (`Keymap.resolve`) decides every key.
-- **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), Stop Session ⇧⌘⌫ (the active session: the
+- **Defaults:** New Session ⌘N (it replaces the Mac's File > New Window), New Session from Tracker ⌃N, and in the
+  current project ⇧⌘N and ⌃⇧N, Stop Session ⇧⌘⌫ (the active session: the
   one selected and shown, after a confirmation), Command Palette ⌘P, Switch Session ⌘T, in the window; Change Project ⌘O in the
   new-session flow (Refresh Credentials has none: it
   clears secrets and restarts sessions), Next and Previous Session ⌥↓ and ⌥↑, in the window (not the session list: on
@@ -1853,10 +1855,11 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   ⌥⌘↓, one line ⇧⌥⌘↑ and ⇧⌥⌘↓, the latest turn's first and last agent response ⌥⌘← and ⌥⌘→, the bottom ⌥⌘B. ⌘↑ and
   ⌘↓ stay the box's own (the text's start and end), ⌥↑ and ⌥↓ switch sessions, and ⌃ with an arrow is the Mac's.
   In `picker`, Show Actions ⌘K, Show Menu ⇧⌘K, Change Project ⌘O, and the session picker's ↩. In `projects`, a project's
-  Continue ↩, New Worker ⌘↩, Source ⌥↩, Tracker Issue ⌃↩, Existing Worker ⌥⌘↩, and Select Its Folder ←; a folder's
-  Open or Close ↩, Open →, Close ←. In `tracker`, a new item's Start ↩ and Edit Prompt ⌘↩, a started item's Switch to
-  Its Session ↩ and New Session in Its Worker ⌘↩, and the tabs on → and ←. ↩ in `workers` and `command_palette`.
-  Favorites, the copy and link actions, and the tracker menu's New Empty Session have no key.
+  Choose Project ↩, Empty Prompt in a New Worker ⌘↩, in the Source ⌥↩, Pick Tracker Issue ⌃↩, Empty Prompt in an
+  Existing Worker ⌥⌘↩, and Select Parent Folder ←; a folder's Open or Close ↩, Open →, Close ←. In `tracker`, a new
+  item's Start Session ↩ and Edit Prompt ⌘↩, a started item's Switch to Its Session ↩ and Empty Prompt in Its Worker
+  ⌘↩, and the tabs on → and ←. ↩ in `workers` and `command_palette`. Toggle Favorite, the copy and link actions, and
+  the tracker menu's Empty Prompt in a New Worker have no key.
 - **Keys:** a chord is modifiers and one key joined by `+` (any order and case when read, written control, option,
   shift, command); a sequence is chords separated by spaces (`command+j u`). Keys are US-layout positions (names in
   `cli/src/config/model/keyboard.rs`), `f1`–`f20` included. On the Mac a key is matched by key code and shown with the
@@ -1879,7 +1882,7 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   text-editing ones (⌘Q, ⌘H, ⌘W, ⌘M, ⌘,, the Find menu, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A). Shortcuts the user defined in
   System Settings aren't read.
 - **Command palette** (⌘P; a toolbar button on iOS): a picker over what can run on the focus path it was opened
-  from, each action a row with every shortcut it has there as keycaps; ↩ (`palette_run`) runs it.
+  from, each action a row with every shortcut it has there as keycaps; ↩ (`palette_run_command`) runs it.
 - **Pickers** (`PitonPicker`, its state `PickerModel` in PitonKit): a search field over sectioned two-line rows,
   and a footer with the picker's own menu on the left (when it has one) and the selected row's primary action and
   its actions menu on the right. Every row and page-menu entry is a keymap action (`PickerAction.action`); a key runs
@@ -1888,7 +1891,7 @@ an action: the keymap binds them. The model follows Zed's (and Kiddo's planned k
   real binding: the field's submit runs it, and a click runs it too (the row's first action when nothing is on ↩); on
   the Mac ⌘-click and ⌥-click run the ⌘↩ and ⌥↩ actions (⌃-click is the right click). In ⌘K and the footer the
   actions bound to ↩, ⌘↩, ⌥↩, ⌃↩ come first, in that order, and every other keeps its declared place, bound or not.
-  `picker_actions` (⌘K) lists them all, `picker_menu` (⇧⌘K) opens the picker's menu. Esc closes an open menu, else
+  `picker_show_actions` (⌘K) lists them all, `picker_show_menu` (⇧⌘K) opens the picker's menu. Esc closes an open menu, else
   goes back a step (a step keeps its own query and selection), else closes; ⌘W closes. The topmost picker registers
   with the window's `ActionHandler`, which gives it keys before the modal stack, while it's the topmost modal; on iOS
   its chords are hidden shortcuts, a key whose action gives it back only while that action can run.

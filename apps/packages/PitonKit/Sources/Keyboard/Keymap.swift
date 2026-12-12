@@ -438,10 +438,12 @@ public struct Keymap: Sendable, Hashable {
     /// The app's default bindings.
     public static let defaults: [KeymapBlock] = [
         KeymapBlock(values: [
+            // ⌘ for an empty prompt, ⌃ for the tracker; ⇧ skips the projects for the project on screen. ⌃N is also
+            // macOS's Emacs-style "move down a line" in text fields, which ↓ does too; ⌥N would take typing ˜ and ñ.
             (KeySequence(KeyChord(.n, [.command])), .action(.newSession)),
-            (KeySequence(KeyChord(.n, [.shift, .command])), .action(.newEmptySession)),
-            (KeySequence(KeyChord(.n, [.option, .command])), .action(.newSessionFromTracker)),
-            (KeySequence(KeyChord(.n, [.option, .shift, .command])), .action(.newSessionFromRecent)),
+            (KeySequence(KeyChord(.n, [.control])), .action(.newSessionFromTracker)),
+            (KeySequence(KeyChord(.n, [.shift, .command])), .action(.newSessionInCurrentProject)),
+            (KeySequence(KeyChord(.n, [.control, .shift])), .action(.newSessionFromTrackerInCurrentProject)),
             (KeySequence(KeyChord(.r, [.control, .command])), .action(.renameSession)),
             (KeySequence(KeyChord(.delete, [.shift, .command])), .action(.stopSession)),
             (KeySequence(KeyChord(.p, [.command])), .action(.commandPalette)),
@@ -483,10 +485,10 @@ public struct Keymap: Sendable, Hashable {
         KeymapBlock(
             context: [.picker],
             values: [
-                (KeySequence(KeyChord(.k, [.command])), .every(.action(.pickerActions))),
-                (KeySequence(KeyChord(.k, [.shift, .command])), .every(.action(.pickerMenu))),
+                (KeySequence(KeyChord(.k, [.command])), .every(.action(.pickerShowActions))),
+                (KeySequence(KeyChord(.k, [.shift, .command])), .every(.action(.pickerShowMenu))),
                 (KeySequence(KeyChord(.o, [.command])), .every(.action(.changeProject))),
-                (KeySequence(KeyChord(.return)), .every(.action(.sessionOpen))),
+                (KeySequence(KeyChord(.return)), .every(.action(.sessionShow))),
             ]),
         // A row action's place sets its default key: first ↩, then ⌘↩, ⌥↩, ⌃↩. Folders and tabs move on → and ←,
         // giving the keys back to the field's caret while a query is typed.
@@ -495,16 +497,16 @@ public struct Keymap: Sendable, Hashable {
             values: [
                 (
                     KeySequence(KeyChord(.return)),
-                    .perKind([.project: .action(.projectContinue), .folder: .action(.folderToggle)])
+                    .perKind([.project: .action(.projectChoose), .folder: .action(.folderToggle)])
                 ),
-                (KeySequence(KeyChord(.return, [.command])), .every(.action(.projectNewWorker))),
-                (KeySequence(KeyChord(.return, [.option])), .every(.action(.projectSource))),
-                (KeySequence(KeyChord(.return, [.control])), .every(.action(.projectTrackerIssue))),
-                (KeySequence(KeyChord(.return, [.option, .command])), .every(.action(.projectExistingWorker))),
+                (KeySequence(KeyChord(.return, [.command])), .every(.action(.projectPromptInNewWorker))),
+                (KeySequence(KeyChord(.return, [.option])), .every(.action(.projectPromptInSource))),
+                (KeySequence(KeyChord(.return, [.control])), .every(.action(.projectPickTrackerIssue))),
+                (KeySequence(KeyChord(.return, [.option, .command])), .every(.action(.projectPromptInExistingWorker))),
                 (KeySequence(KeyChord(.right)), .every(.action(.folderOpen))),
                 (
                     KeySequence(KeyChord(.left)),
-                    .perKind([.folder: .action(.folderClose), .project: .action(.projectSelectFolder)])
+                    .perKind([.folder: .action(.folderClose), .project: .action(.projectSelectParentFolder)])
                 ),
             ]),
         KeymapBlock(
@@ -512,21 +514,21 @@ public struct Keymap: Sendable, Hashable {
             values: [
                 (
                     KeySequence(KeyChord(.return)),
-                    .perKind([.new: .action(.itemStart), .started: .action(.itemSwitchToSession)])
+                    .perKind([.new: .action(.itemStartSession), .started: .action(.itemSwitchToSession)])
                 ),
                 (
                     KeySequence(KeyChord(.return, [.command])),
-                    .perKind([.new: .action(.itemEditPrompt), .started: .action(.itemNewSessionInWorker)])
+                    .perKind([.new: .action(.itemEditPrompt), .started: .action(.itemPromptInItsWorker)])
                 ),
-                (KeySequence(KeyChord(.right)), .every(.action(.tabNext))),
-                (KeySequence(KeyChord(.left)), .every(.action(.tabPrevious))),
+                (KeySequence(KeyChord(.right)), .every(.action(.trackerNextTab))),
+                (KeySequence(KeyChord(.left)), .every(.action(.trackerPreviousTab))),
             ]),
         KeymapBlock(
-            context: [.picker, .workers], values: [(KeySequence(KeyChord(.return)), .every(.action(.workerOpenPrompt)))]
+            context: [.picker, .workers], values: [(KeySequence(KeyChord(.return)), .every(.action(.workerPromptHere)))]
         ),
         KeymapBlock(
             context: [.picker, .commandPalette],
-            values: [(KeySequence(KeyChord(.return)), .every(.action(.paletteRun)))]),
+            values: [(KeySequence(KeyChord(.return)), .every(.action(.paletteRunCommand)))]),
         // The Inspector's: Esc goes back to the session, ⇥ toggles its view. ⌘W closes it and ⌘C copies what it shows
         // too, in the window's key handling before the keymap (they're the window and Edit menus', so no binding can
         // take them). A kind inside the Inspector that wants these keys binds them in its own context.

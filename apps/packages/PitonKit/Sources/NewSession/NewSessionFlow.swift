@@ -27,8 +27,8 @@ public struct ChosenPrompt: Equatable, Sendable {
 }
 
 /// The new-session flow's steps, without any view: choosing a project (its trust question asked when it's chosen),
-/// picking a tracker item for it, or opening a prompt. Where Continue goes is the host's (`OpenedProject.next`); this
-/// only follows it. The views (PitonUI's picker) render it and run its actions.
+/// picking a tracker item for it, or opening a prompt. Where it goes is the trigger's (`Goal`), never the project's: a
+/// row always says what it does. The views (PitonUI's picker) render it and run its actions.
 ///
 /// The steps are a stack the user went through, its root the step the flow opened on: the projects when it starts
 /// there, else the step opening the project it skipped to leads to (the tracker, the workers, the trust question). Back pops
@@ -47,12 +47,7 @@ public final class NewSessionFlow {
     }
 
     /// What an action asks for, once the project is open.
-    public enum Goal: Equatable, Sendable {
-        /// The host's next step for the project.
-        case next
-        /// An empty prompt where the host's next step would run it: its checkout when that's a prompt, else a new
-        /// worker (a project with a tracker, where Continue would list it).
-        case emptyPrompt
+    public enum Goal: Hashable, Sendable {
         case tracker
         case prompt(CheckoutChoice)
         case existingWorker
@@ -100,15 +95,15 @@ public final class NewSessionFlow {
     public var selected: String?
     public private(set) var opening = false
     public private(set) var error: String?
-    private var pendingGoal = Goal.next
+    private var pendingGoal = Goal.prompt(.newWorker)
     private let host: Host
     /// Opens the chosen prompt, while the flow is open (`closed` drops it).
     private let opener: (ChosenPrompt) -> Void
     /// The flow closed (Esc, ⌘W, a click outside): what's still in flight (an opening's reply) opens nothing.
     public private(set) var closed = false
 
-    /// `startsOnProjects`: the projects are the root (New Session, or nothing on screen); else the flow opens `selected`
-    /// and its first step is the root.
+    /// `startsOnProjects`: the projects are the root (New Session, New Session from Tracker); else (the "in current
+    /// project" triggers) the flow opens `selected` and its first step is the root.
     public init(
         host: Host, selected: String?, startsOnProjects: Bool = true, open: @escaping (ChosenPrompt) -> Void
     ) {
@@ -176,14 +171,7 @@ public final class NewSessionFlow {
     }
 
     private func proceed(_ opened: OpenedProject, _ goal: Goal) async throws {
-        let resolved: Goal =
-            switch (goal, opened.next) {
-            case (.next, .tracker): .tracker
-            case (.next, .prompt(let checkout)): .prompt(checkout)
-            case (.emptyPrompt, _): .prompt(Self.emptyPromptCheckout(opened))
-            case (.tracker, _), (.prompt, _), (.existingWorker, _): goal
-            }
-        switch resolved {
+        switch goal {
         case .tracker:
             steps.append(.tracker(opened))
         case .prompt(let checkout):
@@ -192,13 +180,10 @@ public final class NewSessionFlow {
             let workers = try await host.workers(opened.path)
             guard !closed else { return }
             steps.append(.workers(project: opened.path, workers))
-        case .next, .emptyPrompt:
-            break
         }
     }
 
-    /// A tracker item chosen: its prompt, in a new worker, sent at once (Start) or after editing (Edit Prompt). (An
-    /// empty prompt is New Empty Session's, or a project row's ⌘↩.)
+    /// A tracker item chosen: its prompt, in a new worker, sent at once (Start) or after editing (Edit Prompt).
     public func chose(item: TrackerItem, sending: ChosenPrompt.Sending) {
         guard case .tracker(let opened)? = step else { return }
         open(
@@ -207,19 +192,10 @@ public final class NewSessionFlow {
                 text: item.prompt, sending: sending))
     }
 
-    /// On the tracker step, an empty session for the project instead of an item, where New Empty Session puts it.
+    /// On the tracker step, an empty prompt for the project in a new worker, instead of an item.
     public func emptyPrompt() {
         guard case .tracker(let opened)? = step else { return }
-        open(.empty(NewSession(project: opened.path, checkout: Self.emptyPromptCheckout(opened))))
-    }
-
-    /// Where an empty prompt opens: the checkout Continue would prompt in, or a new worker when Continue lists the
-    /// tracker.
-    private static func emptyPromptCheckout(_ opened: OpenedProject) -> CheckoutChoice {
-        switch opened.next {
-        case .prompt(let checkout): checkout
-        case .tracker: .newWorker
-        }
+        open(.empty(NewSession(project: opened.path, checkout: .newWorker)))
     }
 
     /// On the tracker step, a new session in the worker an item already has (named by its folder): an empty prompt
