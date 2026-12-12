@@ -3,15 +3,13 @@ import Testing
 
 @testable import PitonKit
 
-/// A project the fake host opens, its next step `next`.
-private func opened(_ path: String, next: String, checkout: String? = nil) throws -> ProjectOpen {
-    var nextJSON: [String: JSON] = ["step": .string(next)]
-    if let checkout { nextJSON["checkout"] = .string(checkout) }
+/// A project the fake host opens.
+private func opened(_ path: String) throws -> ProjectOpen {
     return try JSON.object([
         "state": .string("ready"),
         "project": .object([
             "path": .string(path), "name": .string(URL(fileURLWithPath: path).lastPathComponent),
-            "workflows": .string("ready"), "tracker": .string("available"), "next": .object(nextJSON),
+            "workflows": .string("ready"), "tracker": .string("available"),
         ]),
     ]).decode(ProjectOpen.self)
 }
@@ -46,10 +44,11 @@ private func steps(
         selected: "/p/app", startsOnProjects: startsOnProjects, open: { log.chosen.append($0) })
 }
 
-@Test @MainActor func continueGoesWhereTheHostSays() async throws {
+/// The flow goes where it's asked, whatever the project: the tracker step, or a prompt in the checkout asked for.
+@Test @MainActor func theFlowGoesWhereItsAsked() async throws {
     let log = Opened()
-    let toTracker = steps({ try opened($0, next: "tracker") }, log)
-    await toTracker.go(.next)
+    let toTracker = steps({ try opened($0) }, log)
+    await toTracker.go(.tracker)
     guard case .tracker(let project)? = toTracker.step else {
         Issue.record("not the tracker step: \(String(describing: toTracker.step))")
         return
@@ -60,32 +59,19 @@ private func steps(
     #expect(toTracker.steps == [.project] && toTracker.selected == "/p/app")
     #expect(!toTracker.back(), "on the projects, back is the flow's close")
 
-    let toSource = steps({ try opened($0, next: "prompt", checkout: "source") }, log)
-    await toSource.go(.next)
-    #expect(log.prompts.last?.0.checkout == .source)
-    // ⌘↩ asks for a new worker whatever the host's next step is.
-    await toSource.go(.prompt(.newWorker))
-    #expect(log.prompts.last?.0.checkout == .newWorker)
-}
-
-/// New Empty Session: the host's prompt checkout when Continue would open a prompt, a new worker when it would list the
-/// tracker; never the tracker step.
-@Test @MainActor func anEmptyPromptOpensWhereContinueWouldPrompt() async throws {
-    let log = Opened()
-    let source = steps({ try opened($0, next: "prompt", checkout: "source") }, log)
-    await source.go(.emptyPrompt)
+    let prompting = steps({ try opened($0) }, log)
+    await prompting.go(.prompt(.source))
     #expect(log.prompts.last?.0.checkout == .source && log.prompts.last?.1 == "")
-    let tracked = steps({ try opened($0, next: "tracker") }, log)
-    await tracked.go(.emptyPrompt)
-    #expect(tracked.steps == [.project])
-    #expect(log.prompts.last?.0.checkout == .newWorker && log.prompts.count == 2)
+    await prompting.go(.prompt(.newWorker))
+    #expect(log.prompts.last?.0.checkout == .newWorker)
+    #expect(prompting.steps == [.project], "a prompt opens, no step")
 }
 
 @Test @MainActor func trustIsAskedBeforeAnythingElse() async throws {
     let log = Opened()
     var trusted = false
-    let flow = steps({ trusted ? try opened($0, next: "tracker") : try trustNeeded($0) }, log)
-    await flow.go(.next)
+    let flow = steps({ trusted ? try opened($0) : try trustNeeded($0) }, log)
+    await flow.go(.tracker)
     guard case .trust(let project, _)? = flow.step else {
         Issue.record("not the trust question: \(flow.step)")
         return
@@ -96,7 +82,7 @@ private func steps(
     await flow.answered(nil)
     #expect(flow.steps == [.project] && log.decided.isEmpty)
     // Decided: the flow goes on where it was going.
-    await flow.go(.next)
+    await flow.go(.tracker)
     trusted = true
     await flow.answered(.trusted)
     #expect(log.decided == [.trusted])
@@ -107,9 +93,9 @@ private func steps(
 /// never showing the projects it skipped.
 @Test @MainActor func aFlowThatSkippedTheProjectsClosesFromItsFirstStep() async throws {
     let log = Opened()
-    let flow = steps({ try opened($0, next: "tracker") }, log, startsOnProjects: false)
+    let flow = steps({ try opened($0) }, log, startsOnProjects: false)
     #expect(flow.steps.isEmpty, "nothing shown while the project opens")
-    await flow.go(.next)
+    await flow.go(.tracker)
     guard case .tracker? = flow.step else {
         Issue.record("not the tracker step: \(String(describing: flow.step))")
         return
@@ -120,7 +106,7 @@ private func steps(
     #expect(flow.step == .project && flow.steps.count == 2)
     // Another project chosen there: its tracker over the projects; back goes the way the user came.
     flow.selected = "/p/site"
-    await flow.go(.next)
+    await flow.go(.tracker)
     guard case .tracker(let site)? = flow.step else {
         Issue.record("not the second tracker step: \(String(describing: flow.step))")
         return
@@ -137,7 +123,7 @@ private func steps(
 @Test @MainActor func cancellingTrustOnASkippedToProjectClosesTheFlow() async throws {
     let log = Opened()
     let flow = steps({ try trustNeeded($0) }, log, startsOnProjects: false)
-    await flow.go(.next)
+    await flow.go(.tracker)
     guard case .trust? = flow.step else {
         Issue.record("not the trust question: \(String(describing: flow.step))")
         return
@@ -150,7 +136,7 @@ private func steps(
 /// The workers step as a flow's root (it skipped ahead to the project on screen): Esc there closes the flow.
 @Test @MainActor func aWorkersRootClosesTheFlow() async throws {
     let log = Opened()
-    let flow = steps({ try opened($0, next: "tracker") }, log, startsOnProjects: false)
+    let flow = steps({ try opened($0) }, log, startsOnProjects: false)
     await flow.go(.existingWorker)
     guard case .workers? = flow.step else {
         Issue.record("not the workers step: \(String(describing: flow.step))")
@@ -165,14 +151,14 @@ private func steps(
     let log = Opened()
     struct Refused: Error {}
     let flow = steps({ _ in throw Refused() }, log, startsOnProjects: false)
-    await flow.go(.next)
+    await flow.go(.tracker)
     #expect(flow.steps == [.project] && flow.error != nil)
 }
 
 @Test @MainActor func anItemOpensItsPromptInANewWorker() async throws {
     let log = Opened()
-    let flow = steps({ try opened($0, next: "tracker") }, log)
-    await flow.go(.next)
+    let flow = steps({ try opened($0) }, log)
+    await flow.go(.tracker)
     let item = try JSON.object([
         "id": .string("github:o/r#12"), "reference": .string("#12"), "title": .string("Fix login"),
         "url": .string("u"), "kind": .object(["kind": .string("unclassified")]),
@@ -196,19 +182,18 @@ private func steps(
 /// On the tracker step, a new session in an item's worker: an empty prompt in that worker.
 @Test @MainActor func aNewSessionInAnItemsWorker() async throws {
     let log = Opened()
-    let flow = steps({ try opened($0, next: "tracker") }, log)
-    await flow.go(.next)
+    let flow = steps({ try opened($0) }, log)
+    await flow.go(.tracker)
     flow.newSession(inWorker: "12-fix-login")
     let (session, text) = try #require(log.prompts.last)
     #expect(session.checkout == .worker("12-fix-login") && session.item == nil && text == "")
 }
 
-/// On the tracker step, an empty session instead of an item: where New Empty Session puts it (a new worker, since the
-/// project lists a tracker).
+/// On the tracker step, an empty prompt instead of an item: in a new worker.
 @Test @MainActor func anEmptySessionFromTheTrackerStep() async throws {
     let log = Opened()
-    let flow = steps({ try opened($0, next: "tracker") }, log)
-    await flow.go(.next)
+    let flow = steps({ try opened($0) }, log)
+    await flow.go(.tracker)
     flow.emptyPrompt()
     let (session, text) = try #require(log.prompts.last)
     #expect(session.checkout == .newWorker && session.item == nil && text == "")
@@ -223,11 +208,11 @@ private func steps(
             open: { path in
                 // The user closes the flow while the host is answering.
                 flow.close()
-                return try opened(path, next: "prompt", checkout: "source")
+                return try opened(path)
             },
             decideTrust: { _, _, _ in }, workers: { _ in [] }),
         selected: "/p/app", open: { log.chosen.append($0) })
-    await flow.go(.next)
+    await flow.go(.tracker)
     #expect(log.chosen.isEmpty, "no prompt after the close")
     #expect(flow.steps == [.project])
     // A trust question arriving late isn't asked either.
@@ -240,6 +225,6 @@ private func steps(
             },
             decideTrust: { _, _, _ in }, workers: { _ in [] }),
         selected: "/p/app", open: { log.chosen.append($0) })
-    await asking.go(.next)
+    await asking.go(.tracker)
     #expect(asking.steps == [.project])
 }

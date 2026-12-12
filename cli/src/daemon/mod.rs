@@ -46,8 +46,8 @@ pub use self::{
         Listing as CredentialListing, Outcome as CredentialOutcome, Reply as CredentialReply,
     },
     projects::{
-        NextCheckout, NextStep, OpenedProject, ProjectEntry, ProjectHistory, ProjectHistoryEntry, ProjectOpen,
-        ProjectState, ProjectWorker, Projects, TrackerState, WorkflowsState,
+        OpenedProject, ProjectEntry, ProjectHistory, ProjectHistoryEntry, ProjectOpen, ProjectState, ProjectWorker,
+        Projects, TrackerState, WorkflowsState,
     },
     workers::{DeleteCheck, DeleteCheckSession, DeleteCheckWorker, SessionFate},
 };

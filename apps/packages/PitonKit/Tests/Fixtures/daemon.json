@@ -257,7 +257,7 @@
         ],
         "bindings": {
           "return": {
-            "project": "project_continue",
+            "project": "project_choose",
             "folder": false
           }
         }

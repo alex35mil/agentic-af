@@ -269,7 +269,7 @@ struct PitonPicker: View {
                 } label: {
                     HStack(spacing: theme.space.xs) {
                         Image(systemName: "line.3.horizontal")
-                        if let key = keys.key(for: .pickerMenu) { PitonKeycap(key) }
+                        if let key = keys.key(for: .pickerShowMenu) { PitonKeycap(key) }
                     }
                 }
                 .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))
@@ -300,7 +300,7 @@ struct PitonPicker: View {
                 } label: {
                     HStack(spacing: theme.space.xs) {
                         Text("Actions")
-                        if let key = keys.key(for: .pickerActions) { PitonKeycap(key) }
+                        if let key = keys.key(for: .pickerShowActions) { PitonKeycap(key) }
                     }
                 }
                 .buttonStyle(PitonButton(.ghost, role: .quiet, size: .s))

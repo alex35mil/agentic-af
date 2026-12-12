@@ -72,8 +72,8 @@ private let diagram = SessionInspector.Subject.diagram(MarkdownDiagram(source: "
     let project = PickerItem(
         id: "p", title: "Piton", kind: .project,
         actions: [
-            PickerAction(.projectContinue) { ran.append("continue") },
-            PickerAction(.projectNewWorker) { ran.append("new worker") },
+            PickerAction(.projectChoose) { ran.append("choose") },
+            PickerAction(.projectPromptInNewWorker) { ran.append("new worker") },
         ])
     let model = PickerModel(
         PickerPage(
@@ -93,6 +93,41 @@ private let diagram = SessionInspector.Subject.diagram(MarkdownDiagram(source: "
     model.query = "a"
     #expect(!actions.pressInPicker(KeyChord(.right)), "the caret's while a query is typed")
     #expect(!actions.pressInPicker(KeyChord(.n, [.command])), "the window's")
+}
+
+/// A project row's ↩ is Choose Project, titled with where the trigger goes; the other ways to start follow, without
+/// the one ↩ already is.
+@MainActor
+@Test func aProjectRowSaysWhereReturnGoes() {
+    let store = Store(
+        endpoint: .remote(url: URL(string: "ws://127.0.0.1:1")!), client: "tests", device: .mac, unsent: .memory)
+    let project = ProjectEntry(path: "/p/app", name: "app")
+    func rows(_ goal: NewSessionFlow.Goal) -> [(AppAction, String)] {
+        let flow = NewSessionPickerModel(
+            store: store, start: PickerStart(goal: goal, start: .projects(selected: nil)), open: { _ in },
+            showSession: { _ in }, close: {})
+        return flow.projectActions(project, choose: goal).map { ($0.action, $0.title) }
+    }
+    let prompt = rows(.prompt(.newWorker))
+    #expect(prompt.first?.0 == .projectChoose && prompt.first?.1 == "Empty Prompt in a New Worker")
+    #expect(
+        prompt.map(\.0).dropFirst() == [
+            .projectPromptInSource, .projectPickTrackerIssue, .projectPromptInExistingWorker,
+        ])
+    let tracker = rows(.tracker)
+    #expect(tracker.first?.1 == "Pick Tracker Issue…")
+    #expect(
+        tracker.map(\.0).dropFirst() == [
+            .projectPromptInNewWorker, .projectPromptInSource, .projectPromptInExistingWorker,
+        ])
+}
+
+/// The "in current project" triggers need a project on screen.
+@MainActor
+@Test func currentProjectTriggersNeedAProject() {
+    let actions = handler()
+    #expect(!actions.canRun(.newSessionInCurrentProject) && !actions.canRun(.newSessionFromTrackerInCurrentProject))
+    #expect(actions.shownProject == nil)
 }
 
 /// Showing another session closes the Inspector; showing the same one keeps it.

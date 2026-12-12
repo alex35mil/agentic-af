@@ -35,7 +35,7 @@ struct CommandPalette: View {
                 accessories: keymap.sequences(for: action, on: path).map { .keys($0.sequence) },
                 keywords: [action.context.title],
                 actions: [
-                    PickerAction(.paletteRun) { [weak handler] in
+                    PickerAction(.paletteRunCommand) { [weak handler] in
                         handler?.palette = nil
                         handler?.perform(action, on: path)
                     }

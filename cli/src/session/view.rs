@@ -3484,7 +3484,6 @@ mod tests {
                             name: "app".into(),
                             workflows: crate::daemon::WorkflowsState::Ready,
                             tracker: crate::daemon::TrackerState::Available,
-                            next: crate::daemon::NextStep::Tracker,
                         },
                     },
                     crate::daemon::ProjectOpen::Ready {
@@ -3493,9 +3492,6 @@ mod tests {
                             name: "new".into(),
                             workflows: crate::daemon::WorkflowsState::NotSetUp,
                             tracker: crate::daemon::TrackerState::None,
-                            next: crate::daemon::NextStep::Prompt {
-                                checkout: crate::daemon::NextCheckout::Source,
-                            },
                         },
                     },
                 ])
@@ -3673,7 +3669,7 @@ mod tests {
                          [[keyboard.shortcuts]]\ncontext = [\"session_list\"]\ndevice = \"ipad\"\noverride = true\n\
                          bindings = { j = \"next_session\", \"Command+J x\" = \"stop_session\" }\n\n\
                          [[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\n\
-                         bindings = { return = { project = \"project_continue\", folder = false } }\n",
+                         bindings = { return = { project = \"project_choose\", folder = false } }\n",
                     )
                     .unwrap()
                     .keyboard

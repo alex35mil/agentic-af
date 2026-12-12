@@ -17,7 +17,7 @@ private func seq(_ text: String) throws -> KeySequence { try KeySequence(parsing
 private func project(_ id: String, _ title: String, keywords: [String] = [], ran: Ran) -> PickerItem {
     PickerItem(
         id: id, title: title, keywords: keywords, kind: .project,
-        actions: [AppAction.projectContinue, .projectNewWorker, .projectSource].map { action in
+        actions: [AppAction.projectChoose, .projectPromptInNewWorker, .projectPromptInSource].map { action in
             PickerAction(action) { ran.actions.append("\(id).\(action.rawValue)") }
         })
 }
@@ -37,7 +37,7 @@ private func projects(_ ran: Ran) -> PickerPage {
 @MainActor
 private func worker(_ id: String, ran: Ran) -> PickerItem {
     PickerItem(
-        id: id, title: id, actions: [PickerAction(.workerOpenPrompt) { ran.actions.append("\(id).open") }])
+        id: id, title: id, actions: [PickerAction(.workerPromptHere) { ran.actions.append("\(id).open") }])
 }
 
 /// The first row starts selected; ↑↓ stop at the ends; a query ranks one list and selects the best match.
@@ -68,10 +68,11 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
         let action = try #require(model.boundAction(try seq(key).first))
         #expect(model.run(action))
     }
-    #expect(ran.actions == ["piton.project_continue", "piton.project_new_worker", "piton.project_source"])
+    #expect(
+        ran.actions == ["piton.project_choose", "piton.project_prompt_in_new_worker", "piton.project_prompt_in_source"])
     // ⌃↩ is the tracker issue's: this row has none, so nothing happens.
     let tracker = try #require(model.boundAction(try seq("control+return").first))
-    #expect(tracker == .projectTrackerIssue)
+    #expect(tracker == .projectPickTrackerIssue)
     #expect(!model.run(tracker) && ran.actions.count == 3)
 }
 
@@ -83,19 +84,19 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
             KeymapBlockWire(
                 context: ["picker", "projects"], device: nil, overrides: false,
                 bindings: [
-                    ("return", .perKind(["project": .action("project_source")])),
-                    ("command+return", .action("project_continue")),
+                    ("return", .perKind(["project": .action("project_prompt_in_source")])),
+                    ("command+return", .action("project_choose")),
                 ])
         ], device: .mac)
     let model = PickerModel(projects(ran), keymap: keymap)
     #expect(model.submit())
-    #expect(ran.actions == ["piton.project_source"])
+    #expect(ran.actions == ["piton.project_prompt_in_source"])
     // The order follows: ↩'s action first, then ⌘↩'s, ⌥↩ (now nothing here), then the rest as declared.
-    #expect(model.orderedActions.map(\.action) == [.projectSource, .projectContinue, .projectNewWorker])
-    #expect(model.keys.key(for: .projectContinue) == (try seq("command+return")))
+    #expect(model.orderedActions.map(\.action) == [.projectPromptInSource, .projectChoose, .projectPromptInNewWorker])
+    #expect(model.keys.key(for: .projectChoose) == (try seq("command+return")))
     // A click runs ↩'s action too.
     model.click("kiddo")
-    #expect(ran.actions.last == "kiddo.project_source")
+    #expect(ran.actions.last == "kiddo.project_prompt_in_source")
 }
 
 /// ⌘K and the footer list the actions bound to ↩, ⌘↩, ⌥↩, ⌃↩ first, in that order; everything else keeps its place,
@@ -104,16 +105,18 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
     let row = PickerItem(
         id: "p", title: "P", kind: .project,
         actions: [
-            PickerAction(.copyPath, group: "Copy") {},
-            PickerAction(.projectExistingWorker) {},
-            PickerAction(.projectSource) {},
-            PickerAction(.projectContinue) {},
+            PickerAction(.copyAbsolutePath, group: "Copy") {},
+            PickerAction(.projectPromptInExistingWorker) {},
+            PickerAction(.projectPromptInSource) {},
+            PickerAction(.projectChoose) {},
         ])
     let model = PickerModel(
         PickerPage(context: .projects, title: "Projects", sections: [PickerSection(nil, items: [row])]), keymap: mac)
-    // ↩ Continue, ⌥↩ Source first; Copy and Existing Worker (⌥⌘↩, not a slot key) keep their places.
+    // ↩ Choose Project, ⌥↩ Source first; Copy and Existing Worker (⌥⌘↩, not a slot key) keep their places.
     #expect(
-        model.orderedActions.map(\.action) == [.projectContinue, .projectSource, .copyPath, .projectExistingWorker])
+        model.orderedActions.map(\.action) == [
+            .projectChoose, .projectPromptInSource, .copyAbsolutePath, .projectPromptInExistingWorker,
+        ])
     model.open(.actions)
     #expect(model.menuEntries.map(\.action) == model.orderedActions.map(\.action))
 }
@@ -124,7 +127,7 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
     let model = PickerModel(projects(ran), keymap: mac)
     model.click("kiddo", modifiers: [.command])
     model.click("kiddo", modifiers: [.option])
-    #expect(ran.actions == ["kiddo.project_new_worker", "kiddo.project_source"])
+    #expect(ran.actions == ["kiddo.project_prompt_in_new_worker", "kiddo.project_prompt_in_source"])
     #expect(model.selectedID == "kiddo")
     // Nothing on ↩ (off for projects): the row's first.
     let off = Keymap(
@@ -135,7 +138,7 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
     let other = PickerModel(projects(ran), keymap: off)
     #expect(!other.submit())
     other.click("draft")
-    #expect(ran.actions.last == "draft.project_continue")
+    #expect(ran.actions.last == "draft.project_choose")
 }
 
 /// A click follows ↩ when it's bound to one of the picker's own moves (opening a folder), as the field's submit does.
@@ -160,7 +163,7 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
     #expect(ran == ["opened"])
 }
 
-/// Kinds of row run their own action on one key: ↩ continues on a project and opens a folder.
+/// Kinds of row run their own action on one key: ↩ chooses a project and opens a folder.
 @MainActor @Test func oneKeyRunsEachKindsAction() {
     var ran: [String] = []
     let page = PickerPage(
@@ -171,7 +174,7 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
                 items: [
                     PickerItem(
                         id: "p", title: "P", kind: .project,
-                        actions: [PickerAction(.projectContinue) { ran.append("continue") }]),
+                        actions: [PickerAction(.projectChoose) { ran.append("choose") }]),
                     PickerItem(
                         id: "f", title: "F", kind: .folder,
                         actions: [PickerAction(.folderToggle) { ran.append("toggle") }]),
@@ -182,7 +185,7 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
     model.move(1)
     #expect(model.boundAction(KeyChord(.return)) == .folderToggle)
     #expect(model.submit())
-    #expect(ran == ["continue", "toggle"])
+    #expect(ran == ["choose", "toggle"])
 }
 
 /// A tracker item no worker is for starts on ↩ and edits on ⌘↩; a started one switches to its session and opens a new
@@ -193,18 +196,18 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
         PickerItem(
             id: "12", title: "New", kind: .new,
             actions: [
-                PickerAction(.itemStart) { ran.append("start") },
+                PickerAction(.itemStartSession) { ran.append("start") },
                 PickerAction(.itemEditPrompt) { ran.append("edit") },
             ]),
         PickerItem(
             id: "15", title: "Started", kind: .started,
             actions: [
                 PickerAction(.itemSwitchToSession) { ran.append("switch") },
-                PickerAction(.itemNewSessionInWorker) { ran.append("new in worker") },
+                PickerAction(.itemPromptInItsWorker) { ran.append("new in worker") },
             ]),
         PickerItem(
             id: "18", title: "Empty worker", kind: .started,
-            actions: [PickerAction(.itemNewSessionInWorker) { ran.append("new in 18") }]),
+            actions: [PickerAction(.itemPromptInItsWorker) { ran.append("new in 18") }]),
     ]
     let model = PickerModel(
         PickerPage(context: .tracker, title: "Tracker", sections: [PickerSection(nil, items: items)]), keymap: mac)
@@ -240,12 +243,12 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
 @MainActor @Test func menusOpenOnlyWithEntries() {
     let ran = Ran()
     let model = PickerModel(projects(ran), keymap: mac)
-    #expect(model.run(.pickerMenu))
+    #expect(model.run(.pickerShowMenu))
     #expect(model.menuEntries.map(\.title) == ["Change Project…"])
     #expect(model.open(.picker))
     #expect(model.menu == nil)
     let bare = PickerModel(PickerPage(title: "Commands", sections: []), keymap: mac)
-    #expect(!bare.open(.picker) && !bare.canRun(.pickerMenu))
+    #expect(!bare.open(.picker) && !bare.canRun(.pickerShowMenu))
     #expect(!bare.open(.actions))
 }
 
@@ -295,17 +298,17 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
                 current: current, switched: { current = $0 }))
     }
     let model = PickerModel(page(), keymap: mac)
-    #expect(model.boundAction(KeyChord(.right)) == .tabNext)
-    #expect(model.run(.tabNext) && current == "recent")
+    #expect(model.boundAction(KeyChord(.right)) == .trackerNextTab)
+    #expect(model.run(.trackerNextTab) && current == "recent")
     model.update(page())
-    #expect(model.run(.tabNext) && current == "priority", "wraps")
+    #expect(model.run(.trackerNextTab) && current == "priority", "wraps")
     model.update(page())
-    #expect(model.run(.tabPrevious) && current == "recent", "← goes back, wrapping")
+    #expect(model.run(.trackerPreviousTab) && current == "recent", "← goes back, wrapping")
     model.update(page())
     model.query = "fix"
     #expect(model.tabs == nil, "a search covers both: no tabs")
-    #expect(!model.canRun(.tabNext) && !model.run(.tabNext) && current == "recent", "the caret's")
-    #expect(AppAction.tabNext.passesThroughWhenUnavailable)
+    #expect(!model.canRun(.trackerNextTab) && !model.run(.trackerNextTab) && current == "recent", "the caret's")
+    #expect(AppAction.trackerNextTab.passesThroughWhenUnavailable)
     model.query = ""
     #expect(model.tabs?.current == "recent", "back as they were")
 }
@@ -329,28 +332,28 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
 /// Every picker's defaults resolve on its path and for its kinds, on every device, with nothing refused or shadowed.
 @Test func eachPickersDefaultsResolve() throws {
     let expected: [(KeymapContext, PickerRowKind?, String, AppAction)] = [
-        (.picker, nil, "return", .sessionOpen),
-        (.picker, nil, "command+k", .pickerActions),
-        (.picker, nil, "shift+command+k", .pickerMenu),
+        (.picker, nil, "return", .sessionShow),
+        (.picker, nil, "command+k", .pickerShowActions),
+        (.picker, nil, "shift+command+k", .pickerShowMenu),
         (.picker, nil, "command+o", .changeProject),
-        (.projects, .project, "return", .projectContinue),
-        (.projects, .project, "command+return", .projectNewWorker),
-        (.projects, .project, "option+return", .projectSource),
-        (.projects, .project, "control+return", .projectTrackerIssue),
-        (.projects, .project, "option+command+return", .projectExistingWorker),
-        (.projects, .project, "left", .projectSelectFolder),
+        (.projects, .project, "return", .projectChoose),
+        (.projects, .project, "command+return", .projectPromptInNewWorker),
+        (.projects, .project, "option+return", .projectPromptInSource),
+        (.projects, .project, "control+return", .projectPickTrackerIssue),
+        (.projects, .project, "option+command+return", .projectPromptInExistingWorker),
+        (.projects, .project, "left", .projectSelectParentFolder),
         (.projects, .folder, "return", .folderToggle),
         (.projects, .folder, "right", .folderOpen),
         (.projects, .folder, "left", .folderClose),
-        (.projects, .folder, "command+k", .pickerActions),
-        (.tracker, .new, "return", .itemStart),
+        (.projects, .folder, "command+k", .pickerShowActions),
+        (.tracker, .new, "return", .itemStartSession),
         (.tracker, .new, "command+return", .itemEditPrompt),
         (.tracker, .started, "return", .itemSwitchToSession),
-        (.tracker, .started, "command+return", .itemNewSessionInWorker),
-        (.tracker, .new, "right", .tabNext),
-        (.tracker, .started, "left", .tabPrevious),
-        (.workers, nil, "return", .workerOpenPrompt),
-        (.commandPalette, nil, "return", .paletteRun),
+        (.tracker, .started, "command+return", .itemPromptInItsWorker),
+        (.tracker, .new, "right", .trackerNextTab),
+        (.tracker, .started, "left", .trackerPreviousTab),
+        (.workers, nil, "return", .workerPromptHere),
+        (.commandPalette, nil, "return", .paletteRunCommand),
     ]
     for device in ClientDevice.allCases {
         let keymap = Keymap(file: [], device: device)
@@ -450,8 +453,8 @@ private func worker(_ id: String, ran: Ran) -> PickerItem {
     model.update(page(open: true))
     #expect(!model.canRun(.folderOpen) && toggled.count == 1, "→ on an open one: nothing to do")
     model.move(1)
-    #expect(model.boundAction(KeyChord(.left)) == .projectSelectFolder)
-    #expect(model.run(.projectSelectFolder) && model.selectedID == "apps", "← on a project selects its folder")
+    #expect(model.boundAction(KeyChord(.left)) == .projectSelectParentFolder)
+    #expect(model.run(.projectSelectParentFolder) && model.selectedID == "apps", "← on a project selects its folder")
     #expect(model.run(.folderClose))
     #expect(toggled.last! == ("apps", false))
     model.query = "a"

@@ -21,7 +21,7 @@
 //! ```toml
 //! [[keyboard.shortcuts]]
 //! context = ["picker", "projects"]
-//! bindings = { return = { project = "project_continue", folder = "folder_toggle" } }
+//! bindings = { return = { project = "project_choose", folder = "folder_toggle" } }
 //! ```
 //!
 //! The apps own the defaults, precedence, and every rule that needs them (an action outside its context or kind,
@@ -175,9 +175,9 @@ const ROW_KIND_NAMES: &[&str] = &["project", "folder", "new", "started"];
 /// The app actions a binding may run.
 pub const ACTIONS: &[&str] = &[
     "new_session",
-    "new_empty_session",
     "new_session_from_tracker",
-    "new_session_from_recent",
+    "new_session_in_current_project",
+    "new_session_from_tracker_in_current_project",
     "change_project",
     "rename_session",
     "stop_session",
@@ -186,35 +186,35 @@ pub const ACTIONS: &[&str] = &[
     "switch_session",
     "next_session",
     "previous_session",
-    "picker_actions",
-    "picker_menu",
-    "session_open",
-    "project_continue",
-    "project_new_worker",
-    "project_source",
-    "project_tracker_issue",
-    "project_existing_worker",
-    "project_favorite",
-    "project_select_folder",
+    "picker_show_actions",
+    "picker_show_menu",
+    "session_show",
+    "project_choose",
+    "project_prompt_in_new_worker",
+    "project_prompt_in_source",
+    "project_pick_tracker_issue",
+    "project_prompt_in_existing_worker",
+    "project_toggle_favorite",
+    "project_select_parent_folder",
     "folder_toggle",
     "folder_open",
     "folder_close",
-    "copy_path",
-    "copy_home_path",
-    "copy_name",
-    "item_start",
+    "copy_absolute_path",
+    "copy_home_relative_path",
+    "copy_folder_name",
+    "item_start_session",
     "item_edit_prompt",
     "item_switch_to_session",
-    "item_new_session_in_worker",
+    "item_prompt_in_its_worker",
     "item_open_page",
     "item_copy_link",
-    "item_open_board",
+    "item_open_board_page",
     "item_copy_board_link",
-    "tracker_new_empty_session",
-    "tab_next",
-    "tab_previous",
-    "worker_open_prompt",
-    "palette_run",
+    "tracker_prompt_in_new_worker",
+    "tracker_next_tab",
+    "tracker_previous_tab",
+    "worker_prompt_here",
+    "palette_run_command",
     "change_model",
     "change_thinking",
     "attach_images",
@@ -677,7 +677,7 @@ mod tests {
     fn a_picker_with_row_kinds_binds_a_key_per_kind() {
         let file = parse(
             "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"projects\"]\n\
-             bindings = { return = { project = \"project_continue\", folder = false }, \"command+c\" = \"copy_path\" }\n",
+             bindings = { return = { project = \"project_choose\", folder = false }, \"command+c\" = \"copy_absolute_path\" }\n",
         )
         .unwrap();
         let block = &file.keyboard.shortcuts[0];
@@ -690,7 +690,7 @@ mod tests {
             [
                 (
                     "project",
-                    KeyAction::Action(ActionName::parse("project_continue").unwrap())
+                    KeyAction::Action(ActionName::parse("project_choose").unwrap())
                 ),
                 ("folder", KeyAction::Off)
             ]
@@ -700,7 +700,7 @@ mod tests {
         let json = serde_json::to_value(block).unwrap();
         assert_eq!(
             json["bindings"]["return"],
-            serde_json::json!({"project": "project_continue", "folder": false})
+            serde_json::json!({"project": "project_choose", "folder": false})
         );
     }
 
@@ -708,19 +708,19 @@ mod tests {
     fn a_table_of_kinds_needs_a_context_with_those_kinds() {
         for (text, says) in [
             (
-                "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"workers\"]\nbindings = { return = { project = \"worker_open_prompt\" } }\n",
+                "[[keyboard.shortcuts]]\ncontext = [\"picker\", \"workers\"]\nbindings = { return = { project = \"worker_prompt_here\" } }\n",
                 "needs a context whose rows come in kinds",
             ),
             (
-                "[[keyboard.shortcuts]]\nbindings = { return = { project = \"project_continue\" } }\n",
+                "[[keyboard.shortcuts]]\nbindings = { return = { project = \"project_choose\" } }\n",
                 "needs a context whose rows come in kinds",
             ),
             (
-                "[[keyboard.shortcuts]]\ncontext = [\"projects\"]\nbindings = { return = { new = \"item_start\" } }\n",
+                "[[keyboard.shortcuts]]\ncontext = [\"projects\"]\nbindings = { return = { new = \"item_start_session\" } }\n",
                 "\"new\" isn't a row kind here",
             ),
             (
-                "[[keyboard.shortcuts]]\ncontext = [\"tracker\"]\nbindings = { return = { done = \"item_start\" } }\n",
+                "[[keyboard.shortcuts]]\ncontext = [\"tracker\"]\nbindings = { return = { done = \"item_start_session\" } }\n",
                 "done",
             ),
             (

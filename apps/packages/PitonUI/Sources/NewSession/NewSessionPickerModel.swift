@@ -2,13 +2,13 @@ import PitonKit
 import SwiftUI
 
 /// The new-session flow as a picker: its pages built from the flow's steps (`NewSessionFlow`, which decides where
-/// things go) and what the host lists. The projects page (`ProjectsPage`) is the root when the flow starts there (New
-/// Session, the project on screen preselected, or any entry with none on screen); otherwise the flow opens the project
-/// on screen and its first step is the root. A project row's actions, each a keymap action whose default key comes from
-/// its place: Continue (↩: where the entry goes, titled for it), New Worker (⌘↩), Source (⌥↩), a tracker issue (⌃↩;
-/// not under the tracker entries, where Continue goes there), and an existing worker (⌥⌘↩). The tracker step lists the
-/// project's items, new or started (a worker is for them), Priority or
-/// Recent from the tabs, and searches the host as it's typed. The existing workers are a step too. Esc goes back one
+/// things go) and what the host lists. Where the flow goes is its trigger's (`PickerStart.goal`: an empty prompt in a new
+/// worker, or the tracker step). The projects page (`ProjectsPage`) is the root when it starts there (the project on
+/// screen preselected); the "in current project" triggers open the project on screen instead, and its first step is the
+/// root. A project row's ↩ is Choose Project (`project_choose`), titled with where it goes: the trigger's goal, or on a
+/// Change Project page the step it was opened over. The other ways to start keep their keys (⌘↩ new worker, ⌥↩ source,
+/// ⌃↩ tracker, ⌥⌘↩ existing worker), all but the one ↩ already is. The tracker step lists the project's items, new or
+/// started (a worker is for them), Priority or Recent from the tabs, and searches the host as it's typed. The existing workers are a step too. Esc goes back one
 /// step the user took; on the root it closes. Change Project (⌘O, or the menu) shows the projects over any step. The
 /// trust question is a dialog over the picker (`trust`).
 @MainActor
@@ -17,10 +17,11 @@ final class NewSessionPickerModel {
     let store: Store
     let steps: NewSessionFlow
     let model: PickerModel
-    let entry: NewSessionEntry
+    /// Where the trigger goes once there's a project.
+    let goal: NewSessionFlow.Goal
     /// The projects page, for the root or a Change Project step.
     private let projects: ProjectsPage
-    /// The project on screen the flow skips ahead to (New Empty Session, the tracker entries), when it does.
+    /// The project on screen the flow opens without the projects (the "in current project" triggers), when it does.
     private let skippedTo: ProjectEntry?
     /// The tracker step's lists, fetched together; the tab shown; the host search's results.
     private var lists: [TrackerList: TrackerLoad] = [:]
@@ -56,17 +57,24 @@ final class NewSessionPickerModel {
         self.store = store
         self.showSession = showSession
         self.close = close
-        entry = start.entry
-        skippedTo = start.startsOnProjects ? nil : start.project.map(Self.entry)
+        goal = start.goal
+        let startsOnProjects: Bool
+        switch start.start {
+        case .projects:
+            skippedTo = nil
+            startsOnProjects = true
+        case .currentProject(let project):
+            skippedTo = Self.entry(project)
+            startsOnProjects = false
+        }
         let steps = NewSessionFlow(
-            host: .of(store), selected: start.project, startsOnProjects: start.startsOnProjects, open: open)
+            host: .of(store), selected: start.project, startsOnProjects: startsOnProjects, open: open)
         self.steps = steps
         projects = ProjectsPage(store: store, shown: start.project)
         model = PickerModel(
             PickerPage(context: .projects, title: "New Session", sections: [], status: .loading), keymap: store.keymap)
-        projects.actions = { [weak self] project in self?.projectActions(project) ?? [] }
         projects.changed = { [weak self] in self?.refreshProjects() }
-        if start.startsOnProjects {
+        if startsOnProjects {
             model.update(projectsPage(depth: 0))
             if let project = start.project { model.select(project) }
         }
@@ -76,20 +84,12 @@ final class NewSessionPickerModel {
         ProjectEntry(path: path, name: URL(fileURLWithPath: path).lastPathComponent)
     }
 
-    /// What the flow does first: an entry that skips ahead opens the project on screen straight where it goes (the
+    /// What the flow does first: an "in current project" trigger opens the project on screen straight where it goes (the
     /// picker shows once there's a step to show: the tracker, the workers, the trust question); otherwise the
     /// projects load.
     func start() async {
         async let loading: Void = projects.load()
-        if let skippedTo {
-            let goal: NewSessionFlow.Goal =
-                switch entry {
-                case .steps: .next
-                case .emptySession: .emptyPrompt
-                case .tracker: .tracker
-                }
-            await open(skippedTo, goal)
-        }
+        if let skippedTo { await open(skippedTo, goal) }
         _ = await loading
     }
 
@@ -133,47 +133,51 @@ final class NewSessionPickerModel {
         } else {
             left = { [weak self] in _ = self?.steps.back() }
         }
+        let choose = chooseGoal(depth: depth)
         return projects.page(
-            title: depth == 0 ? "New Session" : "Change Project", failure: steps.error, left: left)
+            title: depth == 0 ? Self.title(goal) : "Change Project",
+            actions: { [weak self] project in self?.projectActions(project, choose: choose) ?? [] },
+            failure: steps.error, left: left)
     }
 
-    /// A project row's own actions: Continue (where the entry goes, titled for it), then the other ways to start there.
-    private func projectActions(_ project: ProjectEntry) -> [PickerAction] {
-        let goal: NewSessionFlow.Goal
-        let title: String
-        let symbol: String
-        switch entry {
-        case .steps: (goal, title, symbol) = (.next, "Continue", "arrow.right")
-        case .emptySession: (goal, title, symbol) = (.emptyPrompt, "Empty Prompt", "square.and.pencil")
-        case .tracker(let list):
-            (goal, title, symbol) = (
-                .tracker, list == .recent ? "Recent Tracker Items\u{2026}" : "Tracker Issue\u{2026}", "checklist"
-            )
+    /// Where Choose Project goes on the projects page at `depth`: the trigger's goal on the root; on a Change Project
+    /// page, on with the step it was opened over.
+    private func chooseGoal(depth: Int) -> NewSessionFlow.Goal {
+        guard depth > 0, steps.steps.indices.contains(depth - 1) else { return goal }
+        switch steps.steps[depth - 1] {
+        case .tracker: return .tracker
+        case .workers: return .existingWorker
+        case .project, .trust: return goal
         }
-        var actions = [
-            PickerAction(.projectContinue, title: title, systemImage: symbol) { [weak self] in self?.go(project, goal)
-            },
-            PickerAction(.projectNewWorker, systemImage: "plus.square.on.square") { [weak self] in
-                self?.go(project, .prompt(.newWorker))
-            },
-            PickerAction(.projectSource, systemImage: "folder") { [weak self] in
-                self?.go(project, .prompt(.source))
-            },
-        ]
-        // Under the tracker entries Continue goes to the tracker already.
-        switch entry {
-        case .steps, .emptySession:
-            actions.append(
-                PickerAction(.projectTrackerIssue, systemImage: "checklist") { [weak self] in
-                    self?.go(project, .tracker)
-                })
-        case .tracker: break
+    }
+
+    private static func title(_ goal: NewSessionFlow.Goal) -> String {
+        switch goal {
+        case .tracker: "New Session from Tracker"
+        case .prompt, .existingWorker: "New Session"
         }
-        actions.append(
-            PickerAction(.projectExistingWorker, systemImage: "arrow.triangle.branch") { [weak self] in
-                self?.go(project, .existingWorker)
-            })
-        return actions
+    }
+
+    /// The ways to start in a project: each concrete action, where it goes, and its symbol.
+    private static let ways: [(action: AppAction, goal: NewSessionFlow.Goal, symbol: String)] = [
+        (.projectPromptInNewWorker, .prompt(.newWorker), "plus.square.on.square"),
+        (.projectPromptInSource, .prompt(.source), "folder"),
+        (.projectPickTrackerIssue, .tracker, "checklist"),
+        (.projectPromptInExistingWorker, .existingWorker, "arrow.triangle.branch"),
+    ]
+
+    /// A project row's own actions: Choose Project (↩), titled with where `choose` goes, then the other ways to start
+    /// there, leaving out the one it already is.
+    func projectActions(_ project: ProjectEntry, choose: NewSessionFlow.Goal) -> [PickerAction] {
+        let same = Self.ways.first { $0.goal == choose }
+        let first = PickerAction(
+            .projectChoose, title: same?.action.title ?? AppAction.projectChoose.title,
+            systemImage: same?.symbol ?? "arrow.right"
+        ) { [weak self] in self?.go(project, choose) }
+        return [first]
+            + Self.ways.filter { $0.goal != choose }.map { way in
+                PickerAction(way.action, systemImage: way.symbol) { [weak self] in self?.go(project, way.goal) }
+            }
     }
 
     /// The flow's own menu entry on a step past the projects: the projects over it (⌘O by default).
@@ -245,11 +249,8 @@ final class NewSessionPickerModel {
             found = nil
             lastResults = []
             trackerQuery = ""
-            // The list the entry asked for (From Recent Items), else Priority.
-            switch entry {
-            case .tracker(let first): list = first
-            case .steps, .emptySession: list = .priority
-            }
+            // Priority first; Recent is a tab away.
+            list = .priority
             searches.end()
             let ticket = trackerLoads.begin()
             place(trackerPage(opened))
@@ -350,7 +351,7 @@ final class NewSessionPickerModel {
             // What the step offers besides an item: an empty session for the project, another project (the tabs switch
             // with ← →).
             menu: [
-                PickerAction(.trackerNewEmptySession, systemImage: "square.and.pencil") { [weak self] in
+                PickerAction(.trackerPromptInNewWorker, systemImage: "square.and.pencil") { [weak self] in
                     self?.steps.emptyPrompt()
                 },
                 changeProject,
@@ -409,7 +410,7 @@ final class NewSessionPickerModel {
             actions =
                 [
                     // ↩ starts at once with the item's prompt; ⌘↩ opens it to edit first.
-                    PickerAction(.itemStart, systemImage: "play") { [weak self] in
+                    PickerAction(.itemStartSession, systemImage: "play") { [weak self] in
                         self?.steps.chose(item: item, sending: .now)
                     },
                     PickerAction(.itemEditPrompt, systemImage: "square.and.pencil") { [weak self] in
@@ -443,7 +444,7 @@ final class NewSessionPickerModel {
         ]
         if let board = item.boardURL {
             actions += [
-                PickerAction(.itemOpenBoard, systemImage: "rectangle.split.3x1", group: "Links") {
+                PickerAction(.itemOpenBoardPage, systemImage: "rectangle.split.3x1", group: "Links") {
                     Browser.open(board)
                 },
                 PickerAction(.itemCopyBoardLink, systemImage: "link", group: "Links") { Pasteboard.copy(board) },
@@ -457,7 +458,7 @@ final class NewSessionPickerModel {
     private func workerActions(_ worker: String) -> [PickerAction] {
         let name = URL(fileURLWithPath: worker).lastPathComponent
         let newSession = PickerAction(
-            .itemNewSessionInWorker, title: "New Session in \(name)", systemImage: "plus.square.on.square"
+            .itemPromptInItsWorker, title: "New Session in \(name)", systemImage: "plus.square.on.square"
         ) { [weak self] in self?.steps.newSession(inWorker: name) }
         let latest = store.sessions
             .filter { $0.workspace == worker }
@@ -561,7 +562,7 @@ final class NewSessionPickerModel {
                             id: worker.path, title: worker.label.isEmpty ? worker.name : worker.label,
                             subtitle: worker.name, systemImage: "arrow.triangle.branch", keywords: [worker.name],
                             actions: [
-                                PickerAction(.workerOpenPrompt) { [weak self] in self?.steps.chose(worker: worker) }
+                                PickerAction(.workerPromptHere) { [weak self] in self?.steps.chose(worker: worker) }
                             ])
                     })
             ],

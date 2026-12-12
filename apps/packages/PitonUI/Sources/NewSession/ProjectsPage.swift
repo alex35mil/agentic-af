@@ -4,14 +4,12 @@ import SwiftUI
 /// The new-session flow's projects page, for its root and for Change Project: favorites and recent projects (the one
 /// `shown` listed first when it isn't among them), then every project under the roots as a folder tree under On Disk (→
 /// and ← open and close a folder; a search finds any project by name, then by path). A project row (kind `project`)
-/// has its owner's actions (`actions`), then Add to Favorites and the Copy group; a folder (kind `folder`) has Open or
+/// has the actions its page gives it (`page(actions:)`), then Toggle Favorite and the Copy group; a folder (kind `folder`) has Open or
 /// Close and Copy. Every one is a keymap action in the `projects` context.
 @MainActor
 @Observable
 final class ProjectsPage {
     let store: Store
-    /// The project's own actions, first in its row (↩ runs the first).
-    var actions: (ProjectEntry) -> [PickerAction] = { _ in [] }
     /// Called whenever what the page shows changed: its owner redraws it where it is.
     var changed: () -> Void = {}
     /// The projects offered: favorites, then recent (only those sessions can start in).
@@ -104,14 +102,18 @@ final class ProjectsPage {
         changed()
     }
 
-    /// The page: `failure` (the owner's, an opening that failed) shows over the page's own; `left` runs when a step
-    /// pushed over another page is left.
-    func page(title: String, failure owner: String? = nil, left: (@MainActor () -> Void)? = nil) -> PickerPage {
+    /// The page: `actions` are a project row's own, first in it (the root's and Change Project's differ); `failure` (the
+    /// owner's, an opening that failed) shows over the page's own; `left` runs when a step pushed over another page is
+    /// left.
+    func page(
+        title: String, actions: (ProjectEntry) -> [PickerAction], failure owner: String? = nil,
+        left: (@MainActor () -> Void)? = nil
+    ) -> PickerPage {
         let listed = [shown].compactMap { $0 } + favorites + recent
         var sections = [
-            PickerSection(nil, items: [shown].compactMap { $0 }.map { projectItem($0) }),
-            PickerSection("Favorites", items: favorites.map { projectItem($0) }),
-            PickerSection("Recent", items: recent.map { projectItem($0) }),
+            PickerSection(nil, items: [shown].compactMap { $0 }.map { projectItem($0, actions: actions) }),
+            PickerSection("Favorites", items: favorites.map { projectItem($0, actions: actions) }),
+            PickerSection("Recent", items: recent.map { projectItem($0, actions: actions) }),
         ]
         let listedPaths = Set(listed.map(\.path))
         var failure = owner ?? loadError
@@ -122,7 +124,9 @@ final class ProjectsPage {
         case .failed(let message):
             failure = failure ?? message
         case .loaded(let tree):
-            let rows = ProjectTree.rows(tree, open: openFolders).compactMap { treeItem($0, listed: listedPaths) }
+            let rows = ProjectTree.rows(tree, open: openFolders).compactMap {
+                treeItem($0, listed: listedPaths, actions: actions)
+            }
             sections.append(PickerSection(tree.truncated ? "On Disk (partly read)" : "On Disk", items: rows))
         }
         return PickerPage(
@@ -139,7 +143,9 @@ final class ProjectsPage {
 
     /// A folder or project of the tree. A project listed above (a favorite, a recent one) is in the tree too, for
     /// browsing, but a search lists it once, above.
-    private func treeItem(_ row: ProjectTreeRow, listed: Set<String>) -> PickerItem? {
+    private func treeItem(
+        _ row: ProjectTreeRow, listed: Set<String>, actions: (ProjectEntry) -> [PickerAction]
+    ) -> PickerItem? {
         let place = PickerTreePlace(
             depth: row.depth, parent: row.parent.map(Self.treeID),
             kind: {
@@ -172,7 +178,8 @@ final class ProjectsPage {
             case (false, false): visibility = .searching
             case (false, true): return nil
             }
-            return projectItem(project, id: Self.treeID(row.path), tree: place, visibility: visibility)
+            return projectItem(
+                project, actions: actions, id: Self.treeID(row.path), tree: place, visibility: visibility)
         }
     }
 
@@ -187,14 +194,15 @@ final class ProjectsPage {
     private static let treePrefix = "tree:"
 
     private func projectItem(
-        _ project: ProjectEntry, id: String? = nil, tree: PickerTreePlace? = nil,
+        _ project: ProjectEntry, actions: (ProjectEntry) -> [PickerAction], id: String? = nil,
+        tree: PickerTreePlace? = nil,
         visibility: PickerVisibility = .always
     ) -> PickerItem {
         var all = actions(project)
         let favorite = favorites.contains { $0.path == project.path }
         all.append(
             PickerAction(
-                .projectFavorite, title: favorite ? "Remove from Favorites" : "Add to Favorites",
+                .projectToggleFavorite, title: favorite ? "Remove from Favorites" : "Add to Favorites",
                 systemImage: favorite ? "star.slash" : "star", group: "Project"
             ) { [weak self] in self?.setFavorite(project, !favorite) })
         all += Self.copyActions(project.path)
@@ -208,13 +216,13 @@ final class ProjectsPage {
     /// name.
     private static func copyActions(_ path: String) -> [PickerAction] {
         [
-            PickerAction(.copyPath, systemImage: "doc.on.doc", group: "Copy") {
+            PickerAction(.copyAbsolutePath, systemImage: "doc.on.doc", group: "Copy") {
                 Pasteboard.copy(path)
             },
-            PickerAction(.copyHomePath, systemImage: "house", group: "Copy") {
+            PickerAction(.copyHomeRelativePath, systemImage: "house", group: "Copy") {
                 Pasteboard.copy(abbreviated(path))
             },
-            PickerAction(.copyName, systemImage: "textformat", group: "Copy") {
+            PickerAction(.copyFolderName, systemImage: "textformat", group: "Copy") {
                 Pasteboard.copy(URL(fileURLWithPath: path).lastPathComponent)
             },
         ]

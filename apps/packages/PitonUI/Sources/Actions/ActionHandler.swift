@@ -121,8 +121,10 @@ public final class ActionHandler {
     func canRun(_ action: AppAction, on path: [KeymapContext]) -> Bool {
         guard action.devices.contains(store.device), path.contains(action.context) else { return false }
         switch action {
-        case .newSession, .newEmptySession, .newSessionFromTracker, .newSessionFromRecent:
-            return store.link == .connected
+        case .newSession, .newSessionFromTracker: return store.link == .connected
+        // The project on screen's: none, nothing to start in.
+        case .newSessionInCurrentProject, .newSessionFromTrackerInCurrentProject:
+            return store.link == .connected && shownProject != nil
         case .renameSession: return store.link == .connected && selectedSession != nil
         case .stopSession: return activeSession != nil
         case .refreshCredentials: return store.link == .connected
@@ -131,11 +133,15 @@ public final class ActionHandler {
         case .nextSession, .previousSession: return !sessionOrder.isEmpty
         // The open picker's, while it's the topmost modal: its own moves (menus, folders, tabs), or the selected row's
         // or the page menu's entry for it (a row without one does nothing).
-        case .changeProject, .pickerActions, .pickerMenu, .sessionOpen, .projectContinue, .projectNewWorker,
-            .projectSource, .projectTrackerIssue, .projectExistingWorker, .projectFavorite, .projectSelectFolder,
-            .folderToggle, .folderOpen, .folderClose, .copyPath, .copyHomePath, .copyName, .itemStart, .itemEditPrompt,
-            .itemSwitchToSession, .itemNewSessionInWorker, .itemOpenPage, .itemCopyLink, .itemOpenBoard,
-            .itemCopyBoardLink, .trackerNewEmptySession, .tabNext, .tabPrevious, .workerOpenPrompt, .paletteRun:
+        case .changeProject, .pickerShowActions, .pickerShowMenu, .sessionShow, .projectChoose,
+            .projectPromptInNewWorker,
+            .projectPromptInSource, .projectPickTrackerIssue, .projectPromptInExistingWorker, .projectToggleFavorite,
+            .projectSelectParentFolder,
+            .folderToggle, .folderOpen, .folderClose, .copyAbsolutePath, .copyHomeRelativePath, .copyFolderName,
+            .itemStartSession, .itemEditPrompt,
+            .itemSwitchToSession, .itemPromptInItsWorker, .itemOpenPage, .itemCopyLink, .itemOpenBoardPage,
+            .itemCopyBoardLink, .trackerPromptInNewWorker, .trackerNextTab, .trackerPreviousTab, .workerPromptHere,
+            .paletteRunCommand:
             return activePicker?.model.canRun(action) ?? false
         // The box on the focus path: its selects and its file picker, unless a menu or a modal is open.
         case .changeModel, .changeThinking, .attachImages, .focusImages: return modals.isEmpty
@@ -157,15 +163,25 @@ public final class ActionHandler {
     func perform(_ action: AppAction, on path: [KeymapContext]) {
         guard canRun(action, on: path) else { return }
         switch action {
-        case .newSession: picking = PickerStart(entry: .steps, project: shownProject)
-        case .newEmptySession: picking = PickerStart(entry: .emptySession, project: shownProject)
-        case .newSessionFromTracker: picking = PickerStart(entry: .tracker(.priority), project: shownProject)
-        case .newSessionFromRecent: picking = PickerStart(entry: .tracker(.recent), project: shownProject)
-        case .changeProject, .pickerActions, .pickerMenu, .sessionOpen, .projectContinue, .projectNewWorker,
-            .projectSource, .projectTrackerIssue, .projectExistingWorker, .projectFavorite, .projectSelectFolder,
-            .folderToggle, .folderOpen, .folderClose, .copyPath, .copyHomePath, .copyName, .itemStart, .itemEditPrompt,
-            .itemSwitchToSession, .itemNewSessionInWorker, .itemOpenPage, .itemCopyLink, .itemOpenBoard,
-            .itemCopyBoardLink, .trackerNewEmptySession, .tabNext, .tabPrevious, .workerOpenPrompt, .paletteRun:
+        case .newSession:
+            picking = PickerStart(goal: .prompt(.newWorker), start: .projects(selected: shownProject))
+        case .newSessionFromTracker:
+            picking = PickerStart(goal: .tracker, start: .projects(selected: shownProject))
+        case .newSessionInCurrentProject:
+            guard let project = shownProject else { return }
+            picking = PickerStart(goal: .prompt(.newWorker), start: .currentProject(project))
+        case .newSessionFromTrackerInCurrentProject:
+            guard let project = shownProject else { return }
+            picking = PickerStart(goal: .tracker, start: .currentProject(project))
+        case .changeProject, .pickerShowActions, .pickerShowMenu, .sessionShow, .projectChoose,
+            .projectPromptInNewWorker,
+            .projectPromptInSource, .projectPickTrackerIssue, .projectPromptInExistingWorker, .projectToggleFavorite,
+            .projectSelectParentFolder,
+            .folderToggle, .folderOpen, .folderClose, .copyAbsolutePath, .copyHomeRelativePath, .copyFolderName,
+            .itemStartSession, .itemEditPrompt,
+            .itemSwitchToSession, .itemPromptInItsWorker, .itemOpenPage, .itemCopyLink, .itemOpenBoardPage,
+            .itemCopyBoardLink, .trackerPromptInNewWorker, .trackerNextTab, .trackerPreviousTab, .workerPromptHere,
+            .paletteRunCommand:
             activePicker?.model.run(action)
         case .renameSession: renaming = selectedSession
         case .stopSession: stopping = activeSession
@@ -254,7 +270,7 @@ public final class ActionHandler {
 
     /// Opens the new-session flow on `project`.
     func create(in project: String?) {
-        picking = PickerStart(entry: .steps, project: project)
+        picking = PickerStart(goal: .prompt(.newWorker), start: .projects(selected: project))
     }
 
     /// Opens a new session's prompt directly: in an existing worker ("New session in this worker").
@@ -495,29 +511,25 @@ struct PromptRequests: Equatable {
 
 /// The new-session flow opening: how it was entered, and the project on screen, if any.
 struct PickerStart: Identifiable, Hashable {
-    let entry: NewSessionEntry
-    var project: String?
+    /// Where the trigger goes once there's a project: an empty prompt (New Session), or the tracker step.
+    let goal: NewSessionFlow.Goal
+    let start: Start
     let id = UUID()
 
-    /// Whether the flow starts on the projects: New Session does (the project on screen preselected), and so does any
-    /// entry with no project on screen; New Empty Session and the tracker entries skip ahead to the project on screen.
-    var startsOnProjects: Bool {
-        switch (entry, project) {
-        case (.steps, _), (.emptySession, nil), (.tracker, nil): true
-        case (.emptySession, .some), (.tracker, .some): false
+    /// Where the flow starts: on the projects (the one on screen, if any, selected), or straight on the project on
+    /// screen (the "in current project" triggers).
+    enum Start: Hashable {
+        case projects(selected: String?)
+        case currentProject(String)
+    }
+
+    /// The project the flow starts with: the one it opens, or the one selected on the projects.
+    var project: String? {
+        switch start {
+        case .projects(let selected): selected
+        case .currentProject(let project): project
         }
     }
-}
-
-/// How the new-session flow was entered (its keymap action): what it does with the project on screen, and what ↩ does on
-/// a project row when it starts on the projects.
-enum NewSessionEntry: Hashable {
-    /// The projects (the one on screen selected), ↩ continuing where the host says.
-    case steps
-    /// An empty prompt for the project on screen, without the picker; with none, the projects, ↩ opening one.
-    case emptySession
-    /// The tracker step for the project on screen, on `list`; with none, the projects, ↩ going to their tracker.
-    case tracker(TrackerList)
 }
 
 extension View {
